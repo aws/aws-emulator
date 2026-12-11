@@ -310,6 +310,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        // Every address the create places is an address of an elastic network
+        // interface IN the subnet it was named in, so one the subnet does not
+        // span, or reserves, is refused before the store is locked — the same
+        // rule `AssociateResolverEndpointIpAddress` applies to the one address it
+        // adds. The addresses are judged in request order, so the one the caller
+        // wrote first is the one it is told about. The walk is bounded by the
+        // model's own `IpAddressesRequest` length (2..20, the bounds
+        // [`crate::state::MAX_ENDPOINT_IP_ADDRESSES`] states), which the request
+        // walk enforces before this handler runs, and each step is one CIDR
+        // reading.
+        for (requested, placement) in input.ip_addresses.iter().zip(&placements) {
+            if let Some(refusal) = crate::state::endpoint_address_subnet_range_refusal(
+                placement,
+                requested.ip.as_deref(),
+                requested.ipv6.as_deref(),
+            ) {
+                return Err(
+                    CreateResolverEndpointErrorModeled::InvalidRequestException(refusal).into(),
+                );
+            }
+        }
+
         let mut store = state.lock();
         // `CreatorRequestId` exists so "failed requests [can] be retried without
         // the risk of running the operation twice": a repeat of a request id that
@@ -379,7 +401,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ipv6: requested.ipv6.clone(),
                 network_interface_id: placed.network_interface_id,
                 status: crate::state::IP_STATUS_CREATING.to_string(),
-                status_message: None,
                 creation_time: timestamp.clone(),
                 modification_time: timestamp.clone(),
                 attached_at: ready_at,

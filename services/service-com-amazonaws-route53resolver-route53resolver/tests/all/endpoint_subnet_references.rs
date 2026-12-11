@@ -48,14 +48,31 @@ fn endpoint(body: &Value) -> &Value {
 
 /// A create body placing `count` addresses, the one at `unknown_at` in
 /// `unknown_subnet` and the rest in subnets named after `creator`.
-fn create_body(creator: &str, count: usize, unknown_at: Option<(usize, &str)>) -> Value {
+///
+/// Every address the account's inventory CAN place names an address of its own
+/// subnet's block, read off that inventory, so a case about an unresolvable
+/// subnet id is never also a case about an address outside a subnet's range
+/// (`tests/all/endpoint_ip_address_subnet_range.rs` owns that rule). The address
+/// in the unresolvable subnet is a literal, because there is no block to read.
+fn create_body(
+    router: &super::harness::Emulator,
+    creator: &str,
+    count: usize,
+    unknown_at: Option<(usize, &str)>,
+) -> Value {
     let ip_addresses: Vec<Value> = (0..count)
         .map(|index| {
-            let subnet = match unknown_at {
-                Some((position, unknown)) if position == index => unknown.to_string(),
-                _ => format!("subnet-{creator}-{index}"),
-            };
-            json!({ "SubnetId": subnet, "Ip": format!("10.0.{index}.10") })
+            let host = 10 + u8::try_from(index).unwrap_or(0);
+            match unknown_at {
+                Some((position, unknown)) if position == index => {
+                    json!({ "SubnetId": unknown, "Ip": format!("10.0.{index}.10") })
+                }
+                _ => {
+                    let subnet = format!("subnet-{creator}-{index}");
+                    let ip = router.address_in_subnet(&subnet, host);
+                    json!({ "SubnetId": subnet, "Ip": ip })
+                }
+            }
         })
         .collect();
     json!({
@@ -159,7 +176,7 @@ async fn a_create_naming_a_subnet_the_account_does_not_hold_is_refused() {
         // about the one id that resolves to nothing.
         router.hold_subnets(own_subnets("refused", *count));
 
-        let body = create_body("refused", *count, Some((*unknown_at, unknown)));
+        let body = create_body(&router, "refused", *count, Some((*unknown_at, unknown)));
         let (status, parsed) = call(&router, "CreateResolverEndpoint", body).await;
         assert_eq!(
             status, 400,
@@ -215,10 +232,11 @@ async fn a_create_whose_subnets_the_account_holds_is_served() {
 
         let ip_addresses: Vec<Value> = (0..count)
             .map(|index| {
-                json!({
-                    "SubnetId": subnets[index % distinct],
-                    "Ip": format!("10.1.{index}.10"),
-                })
+                let subnet = subnets[index % distinct].clone();
+                // An address of THAT subnet's own block: several addresses may
+                // share a subnet, so each takes a host of its own.
+                let ip = router.address_in_subnet(&subnet, 10 + u8::try_from(index).unwrap_or(0));
+                json!({ "SubnetId": subnet, "Ip": ip })
             })
             .collect();
         let created = ok(
@@ -276,7 +294,7 @@ async fn a_subnet_taken_out_of_the_account_stops_resolving() {
     let first = ok(
         &router,
         "CreateResolverEndpoint",
-        create_body("released", 2, None),
+        create_body(&router, "released", 2, None),
     )
     .await;
     assert!(
@@ -284,10 +302,13 @@ async fn a_subnet_taken_out_of_the_account_stops_resolving() {
         "a create into subnets the account holds must answer an endpoint, got {first}"
     );
 
+    // The SAME create, built while both subnets are still held, so the only
+    // thing that changes below is whether the account still holds one of them.
+    let mut second = create_body(&router, "released", 2, None);
+    second["CreatorRequestId"] = json!("released-again");
+
     router.release_subnet(&subnets[1]);
 
-    let mut second = create_body("released", 2, None);
-    second["CreatorRequestId"] = json!("released-again");
     let (status, parsed) = call(&router, "CreateResolverEndpoint", second).await;
     assert_eq!(
         status, 400,
@@ -317,7 +338,7 @@ async fn an_added_address_is_placed_only_in_a_subnet_the_account_holds() {
     let created = ok(
         &router,
         "CreateResolverEndpoint",
-        create_body("assoc", 2, None),
+        create_body(&router, "assoc", 2, None),
     )
     .await;
     let id = string_member(endpoint(&created), "Id");
@@ -417,7 +438,10 @@ async fn an_added_address_is_placed_only_in_a_subnet_the_account_holds() {
         "AssociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-assoc-added", "Ip": "10.9.1.10" },
+            "IpAddress": {
+                "SubnetId": "subnet-assoc-added",
+                "Ip": router.address_in_subnet("subnet-assoc-added", 10),
+            },
         }),
     )
     .await;

@@ -11,11 +11,11 @@
 //! that a refused call writes nothing. Every case goes over the wire the
 //! service actually speaks, through the shared [`super::harness`].
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_route53resolver_route53resolver::state::{
-    MAX_ENDPOINT_IP_ADDRESSES, MIN_ENDPOINT_IP_ADDRESSES, PROVISIONING_DELAY,
+    MAX_ENDPOINT_IP_ADDRESSES, MIN_ENDPOINT_IP_ADDRESSES,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -24,13 +24,25 @@ use super::harness::{
     Emulator,
 };
 
+/// How long a case waits for the attach the clock owes before giving up.
+///
+/// Generous on purpose: the CONDITION is what is waited for, so a loaded host
+/// only makes the wait longer and never changes the outcome.
+const ATTACH_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one look at the stored addresses is apart from the next.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+
 /// A create request body with `count` IP addresses, one per subnet named
 /// `subnet-<creator>-<index>`.
+///
+/// The addresses name no `Ip`: "If you specify a subnet ID, Resolver chooses an
+/// IP address for you from the available IPs in the specified subnet", so each
+/// seeded address is one of its own subnet's, whatever block the account holds
+/// that subnet with.
 fn create_body(creator: &str, count: usize) -> Value {
     let ip_addresses: Vec<Value> = (0..count)
-        .map(|index| {
-            json!({ "SubnetId": format!("subnet-{creator}-{index}"), "Ip": format!("10.0.{index}.10") })
-        })
+        .map(|index| json!({ "SubnetId": format!("subnet-{creator}-{index}") }))
         .collect();
     json!({
         "CreatorRequestId": creator,
@@ -92,11 +104,16 @@ async fn reported_count(router: &MultiServiceRouter, endpoint_id: &str) -> i64 {
         .unwrap_or_default()
 }
 
-/// One row of the associate table: the `IpAddress` a request carries.
+/// One row of the associate table: the subnet the request names the address in,
+/// the address of that subnet it asks for (by the host counted into the
+/// subnet's own block, `None` to leave the choice to Resolver), and the IPv6
+/// address it carries.
 #[derive(Debug)]
 struct AssociateCase {
     case: &'static str,
-    ip_address: Value,
+    subnet: &'static str,
+    host: Option<u8>,
+    ipv6: Option<&'static str>,
 }
 
 /// An associated address is persisted: the response's `IpAddressCount` counts
@@ -116,40 +133,57 @@ async fn an_associated_ip_address_is_read_back_from_state() {
     let cases = [
         AssociateCase {
             case: "IPv4 address in a new subnet",
-            ip_address: json!({ "SubnetId": "subnet-assoc-new-a", "Ip": "10.9.0.10" }),
+            subnet: "subnet-assoc-new-a",
+            host: Some(10),
+            ipv6: None,
         },
         AssociateCase {
             case: "IPv6 address only",
-            ip_address: json!({ "SubnetId": "subnet-assoc-new-b", "Ipv6": "2001:db8::50" }),
+            subnet: "subnet-assoc-new-b",
+            host: None,
+            ipv6: Some("2001:db8::50"),
         },
         AssociateCase {
             case: "both address families",
-            ip_address: json!({
-                "SubnetId": "subnet-assoc-new-c",
-                "Ip": "10.9.0.11",
-                "Ipv6": "2001:db8::51",
-            }),
+            subnet: "subnet-assoc-new-c",
+            host: Some(11),
+            ipv6: Some("2001:db8::51"),
         },
         AssociateCase {
             case: "subnet only, so Resolver chooses the address",
-            ip_address: json!({ "SubnetId": "subnet-assoc-new-d" }),
+            subnet: "subnet-assoc-new-d",
+            host: None,
+            ipv6: None,
         },
         AssociateCase {
             case: "a second address in a subnet the endpoint already uses",
-            ip_address: json!({ "SubnetId": "subnet-assoc-0", "Ip": "10.0.0.11" }),
+            subnet: "subnet-assoc-0",
+            host: Some(11),
+            ipv6: None,
         },
     ];
 
     let mut expected_count = 2;
-    for AssociateCase { case, ip_address } in &cases {
+    for AssociateCase {
+        case,
+        subnet,
+        host,
+        ipv6,
+    } in &cases
+    {
         // The subnet the addition names is one of the account's own, as on a
         // create.
-        router.hold_subnets(
-            ip_address
-                .get("SubnetId")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-        );
+        router.hold_subnets([subnet]);
+        // An address the row names is an address of THAT subnet's own block,
+        // read off the account's inventory now the subnet is held.
+        let mut ip_address = json!({ "SubnetId": subnet });
+        if let Some(host) = host {
+            ip_address["Ip"] = json!(router.address_in_subnet(subnet, *host));
+        }
+        if let Some(ipv6) = ipv6 {
+            ip_address["Ipv6"] = json!(ipv6);
+        }
+        let ip_address = ip_address;
         let before: Vec<String> = stored_addresses(&router, &id)
             .await
             .iter()
@@ -159,7 +193,7 @@ async fn an_associated_ip_address_is_read_back_from_state() {
         let associated = ok(
             &router,
             "AssociateResolverEndpointIpAddress",
-            json!({ "ResolverEndpointId": id, "IpAddress": ip_address }),
+            json!({ "ResolverEndpointId": id, "IpAddress": ip_address.clone() }),
         )
         .await;
         let reported = endpoint(&associated);
@@ -263,13 +297,14 @@ async fn an_associated_address_attaches_once_the_clock_owes_it() {
     let router = emulator();
     let id = seed_endpoint(&router, "assoc-clock", 2).await;
     router.hold_subnets(["subnet-assoc-clock-new"]);
+    let added_ip = router.address_in_subnet("subnet-assoc-clock-new", 10);
 
     let associated = ok(
         &router,
         "AssociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-assoc-clock-new", "Ip": "10.9.1.10" },
+            "IpAddress": { "SubnetId": "subnet-assoc-clock-new", "Ip": added_ip.clone() },
         }),
     )
     .await;
@@ -282,7 +317,7 @@ async fn an_associated_address_attaches_once_the_clock_owes_it() {
     let immediate = stored_addresses(&router, &id).await;
     let added = immediate
         .iter()
-        .find(|address| string_member(address, "Ip") == "10.9.1.10")
+        .find(|address| string_member(address, "Ip") == added_ip)
         .expect("the added address is stored");
     assert_eq!(
         string_member(added, "Status"),
@@ -290,16 +325,29 @@ async fn an_associated_address_attaches_once_the_clock_owes_it() {
         "case \"immediately after the associate\": the added address must still be CREATING, got {added}"
     );
 
-    tokio::time::sleep(PROVISIONING_DELAY + Duration::from_millis(250)).await;
-
-    let settled = stored_addresses(&router, &id).await;
-    for address in &settled {
-        assert_eq!(
-            string_member(address, "Status"),
-            "ATTACHED",
-            "case \"after the owed transition\": every address must be ATTACHED, got {address}"
+    // The attach the clock owes is waited for by LOOKING AGAIN until it has
+    // landed, never for a span of the clock, so a loaded or a faster host
+    // changes nothing about the outcome.
+    let deadline = Instant::now() + ATTACH_DEADLINE;
+    let settled = loop {
+        let listed = stored_addresses(&router, &id).await;
+        if listed
+            .iter()
+            .all(|address| string_member(address, "Status") == "ATTACHED")
+        {
+            break listed;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case \"after the owed transition\": every address must reach ATTACHED, got {listed:?}"
         );
-    }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    };
+    assert_eq!(
+        settled.len(),
+        3,
+        "the endpoint must still hold the two seeded addresses and the added one, got {settled:?}"
+    );
     let fetched = ok(
         &router,
         "GetResolverEndpoint",
@@ -322,7 +370,7 @@ struct DisassociateCase {
     /// address by the `IpId` the emulator minted (filled in at run time).
     ip_address: Option<Value>,
     /// The `Ip` of the address the row must remove.
-    removes_ip: &'static str,
+    removes_ip: String,
 }
 
 /// A disassociated address is gone from state: the response's
@@ -338,7 +386,9 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
     let router = emulator();
     let id = seed_endpoint(&router, "disassoc", 2).await;
 
-    // Headroom, so each removal below is well clear of the minimum.
+    // Headroom, so each removal below is well clear of the minimum. Each extra
+    // address is one of its own subnet's, read off the account's inventory.
+    let mut extra_ips: Vec<String> = Vec::new();
     for (index, ipv6) in [
         (0, Some("2001:db8::60")),
         (1, None),
@@ -346,14 +396,14 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
         (3, None),
         (4, None),
     ] {
-        let mut address = json!({
-            "SubnetId": format!("subnet-disassoc-extra-{index}"),
-            "Ip": format!("10.8.{index}.10"),
-        });
+        let subnet = format!("subnet-disassoc-extra-{index}");
+        router.hold_subnets([subnet.clone()]);
+        let ip = router.address_in_subnet(&subnet, 10);
+        let mut address = json!({ "SubnetId": subnet, "Ip": ip.clone() });
         if let Some(ipv6) = ipv6 {
             address["Ipv6"] = json!(ipv6);
         }
-        router.hold_subnets([format!("subnet-disassoc-extra-{index}")]);
+        extra_ips.push(ip);
         ok(
             &router,
             "AssociateResolverEndpointIpAddress",
@@ -366,30 +416,30 @@ async fn a_disassociated_ip_address_is_removed_from_state() {
         DisassociateCase {
             case: "by the minted IpId",
             ip_address: None,
-            removes_ip: "10.8.1.10",
+            removes_ip: extra_ips[1].clone(),
         },
         DisassociateCase {
             case: "by the IPv4 address",
-            ip_address: Some(json!({ "Ip": "10.8.2.10" })),
-            removes_ip: "10.8.2.10",
+            ip_address: Some(json!({ "Ip": extra_ips[2].clone() })),
+            removes_ip: extra_ips[2].clone(),
         },
         DisassociateCase {
             case: "by the IPv6 address",
             ip_address: Some(json!({ "Ipv6": "2001:db8::60" })),
-            removes_ip: "10.8.0.10",
+            removes_ip: extra_ips[0].clone(),
         },
         DisassociateCase {
             case: "by address and subnet together",
             ip_address: Some(json!({
                 "SubnetId": "subnet-disassoc-extra-3",
-                "Ip": "10.8.3.10",
+                "Ip": extra_ips[3].clone(),
             })),
-            removes_ip: "10.8.3.10",
+            removes_ip: extra_ips[3].clone(),
         },
         DisassociateCase {
             case: "by the subnet that holds it",
             ip_address: Some(json!({ "SubnetId": "subnet-disassoc-extra-4" })),
-            removes_ip: "10.8.4.10",
+            removes_ip: extra_ips[4].clone(),
         },
     ];
 
@@ -467,9 +517,10 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
     let smallest = seed_endpoint(&router, "bounds-min", MIN_ENDPOINT_IP_ADDRESSES).await;
     let before = stored_addresses(&router, &smallest).await;
     let ip_id = string_member(&before[0], "IpId");
+    let stored_ip = string_member(&before[0], "Ip");
     for (case, ip_address) in [
         ("named by IpId", json!({ "IpId": ip_id })),
-        ("named by its IPv4 address", json!({ "Ip": "10.0.0.10" })),
+        ("named by its IPv4 address", json!({ "Ip": stored_ip })),
         (
             "named by its subnet",
             json!({ "SubnetId": "subnet-bounds-min-1" }),
@@ -540,13 +591,14 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
     // created with takes no more.
     let largest = seed_endpoint(&router, "bounds-max", MAX_ENDPOINT_IP_ADDRESSES).await;
     router.hold_subnets(["subnet-bounds-max-new"]);
+    let new_ip = router.address_in_subnet("subnet-bounds-max-new", 10);
     let full = stored_addresses(&router, &largest).await;
     expect_error(
         &router,
         "AssociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": largest,
-            "IpAddress": { "SubnetId": "subnet-bounds-max-new", "Ip": "10.7.0.10" },
+            "IpAddress": { "SubnetId": "subnet-bounds-max-new", "Ip": new_ip.clone() },
         }),
         "one address past the maximum",
         "LimitExceededException",
@@ -573,7 +625,7 @@ async fn the_address_set_stays_within_its_modelled_bounds() {
         "AssociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": largest,
-            "IpAddress": { "SubnetId": "subnet-bounds-max-new", "Ip": "10.7.0.10" },
+            "IpAddress": { "SubnetId": "subnet-bounds-max-new", "Ip": new_ip },
         }),
     )
     .await;
@@ -593,6 +645,13 @@ async fn a_refused_request_writes_nothing() {
     router.hold_subnets(["subnet-refusals-new"]);
     let before = stored_addresses(&router, &id).await;
     let stored_ip_id = string_member(&before[0], "IpId");
+    // Addresses the endpoint already holds, with the subnets holding them, and
+    // addresses of the new subnet's own block.
+    let held_ip = string_member(&before[0], "Ip");
+    let second_held_ip = string_member(&before[1], "Ip");
+    let second_held_subnet = string_member(&before[1], "SubnetId");
+    let new_ip = router.address_in_subnet("subnet-refusals-new", 10);
+    let unused_ip = router.address_in_subnet("subnet-refusals-new", 11);
 
     let cases = [
         (
@@ -600,7 +659,7 @@ async fn a_refused_request_writes_nothing() {
             "AssociateResolverEndpointIpAddress",
             json!({
                 "ResolverEndpointId": "rslvr-out-0000000000000000",
-                "IpAddress": { "SubnetId": "subnet-refusals-new", "Ip": "10.6.0.10" },
+                "IpAddress": { "SubnetId": "subnet-refusals-new", "Ip": new_ip.clone() },
             }),
             "ResourceNotFoundException",
         ),
@@ -609,7 +668,7 @@ async fn a_refused_request_writes_nothing() {
             "DisassociateResolverEndpointIpAddress",
             json!({
                 "ResolverEndpointId": "rslvr-out-0000000000000000",
-                "IpAddress": { "Ip": "10.0.0.10" },
+                "IpAddress": { "Ip": held_ip.clone() },
             }),
             "ResourceNotFoundException",
         ),
@@ -618,7 +677,7 @@ async fn a_refused_request_writes_nothing() {
             "AssociateResolverEndpointIpAddress",
             json!({
                 "ResolverEndpointId": id,
-                "IpAddress": { "SubnetId": "subnet-refusals-new", "Ip": "10.0.1.10" },
+                "IpAddress": { "SubnetId": second_held_subnet, "Ip": second_held_ip },
             }),
             "ResourceExistsException",
         ),
@@ -634,7 +693,7 @@ async fn a_refused_request_writes_nothing() {
         (
             "an addition that names no subnet",
             "AssociateResolverEndpointIpAddress",
-            json!({ "ResolverEndpointId": id, "IpAddress": { "Ip": "10.6.0.11" } }),
+            json!({ "ResolverEndpointId": id, "IpAddress": { "Ip": unused_ip.clone() } }),
             "InvalidParameterException",
         ),
         (
@@ -649,7 +708,7 @@ async fn a_refused_request_writes_nothing() {
         (
             "an address the endpoint does not hold",
             "DisassociateResolverEndpointIpAddress",
-            json!({ "ResolverEndpointId": id, "IpAddress": { "Ip": "10.6.9.9" } }),
+            json!({ "ResolverEndpointId": id, "IpAddress": { "Ip": unused_ip } }),
             "ResourceNotFoundException",
         ),
         (
@@ -657,7 +716,7 @@ async fn a_refused_request_writes_nothing() {
             "DisassociateResolverEndpointIpAddress",
             json!({
                 "ResolverEndpointId": id,
-                "IpAddress": { "SubnetId": "subnet-refusals-elsewhere", "Ip": "10.0.0.10" },
+                "IpAddress": { "SubnetId": "subnet-refusals-elsewhere", "Ip": held_ip },
             }),
             "ResourceNotFoundException",
         ),
@@ -686,7 +745,7 @@ async fn a_refused_request_writes_nothing() {
         "AssociateResolverEndpointIpAddress",
         json!({
             "ResolverEndpointId": id,
-            "IpAddress": { "SubnetId": "subnet-refusals-new", "Ip": "10.6.0.10" },
+            "IpAddress": { "SubnetId": "subnet-refusals-new", "Ip": new_ip },
         }),
     )
     .await;

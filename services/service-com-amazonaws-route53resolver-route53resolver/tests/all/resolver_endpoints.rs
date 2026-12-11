@@ -18,8 +18,8 @@ use service_com_amazonaws_route53resolver_route53resolver::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    call, emulator, error_type, expect_error, ok, parse_time, string_member, without_status,
-    Emulator, ACCOUNT, REGION,
+    address_inside_block, call, emulator, error_type, expect_error, ok, parse_time, string_member,
+    without_status, Emulator, ACCOUNT, REGION,
 };
 
 /// The page size a list operation applies when the request names no
@@ -30,11 +30,15 @@ fn default_page_size() -> i64 {
 }
 
 /// A create request body with `count` IP addresses in distinct subnets.
+///
+/// The addresses name no `Ip`: "If you specify a subnet ID, Resolver chooses an
+/// IP address for you from the available IPs in the specified subnet", so the
+/// address each one gets is one of its own subnet's — which is what keeps a row
+/// about anything else from naming an address its subnet does not span
+/// (`tests/all/endpoint_ip_address_subnet_range.rs` owns that rule).
 fn create_body(creator: &str, name: Option<&str>, direction: &str, count: usize) -> Value {
     let ip_addresses: Vec<Value> = (0..count)
-        .map(|index| {
-            json!({ "SubnetId": format!("subnet-{creator}-{index}"), "Ip": format!("10.0.{index}.10") })
-        })
+        .map(|index| json!({ "SubnetId": format!("subnet-{creator}-{index}") }))
         .collect();
     let mut body = json!({
         "CreatorRequestId": creator,
@@ -173,8 +177,8 @@ async fn a_created_endpoint_is_read_back_from_state() {
                 "ResolverEndpointType": "DUALSTACK",
                 "Tags": [{ "Key": "team", "Value": "networking" }],
                 "IpAddresses": [
-                    { "SubnetId": "subnet-d-a", "Ip": "10.1.0.10", "Ipv6": "2001:db8:1::a" },
-                    { "SubnetId": "subnet-d-b", "Ip": "10.1.1.10", "Ipv6": "2001:db8:1::b" },
+                    { "SubnetId": "subnet-d-a", "Ipv6": "2001:db8:1::a" },
+                    { "SubnetId": "subnet-d-b", "Ipv6": "2001:db8:1::b" },
                 ],
             }),
             id_prefix: "rslvr-in-",
@@ -307,11 +311,35 @@ async fn a_created_endpoint_is_read_back_from_state() {
                 asked.get("SubnetId"),
                 "case {case:?}: address {index} must keep its SubnetId, got {stored}"
             );
-            assert_eq!(
-                stored.get("Ip"),
-                asked.get("Ip"),
-                "case {case:?}: address {index} must keep its Ip, got {stored}"
-            );
+            // An address the request NAMED is the address stored; one it left
+            // to Resolver is an address of the subnet the request named it in;
+            // and an address the request described by its IPv6 address has
+            // named it, so no IPv4 address is chosen for it.
+            match (asked.get("Ip"), asked.get("Ipv6")) {
+                (Some(asked_ip), _) => assert_eq!(
+                    stored.get("Ip"),
+                    Some(asked_ip),
+                    "case {case:?}: address {index} must keep its Ip, got {stored}"
+                ),
+                (None, Some(_)) => assert_eq!(
+                    stored.get("Ip"),
+                    None,
+                    "case {case:?}: an IPv6-named address {index} must carry no IPv4 address, \
+                     got {stored}"
+                ),
+                (None, None) => {
+                    let subnet = string_member(stored, "SubnetId");
+                    let block = router
+                        .cidr_block_of_subnet(&subnet)
+                        .unwrap_or_else(|| panic!("the account holds the subnet {subnet:?}"));
+                    let chosen = string_member(stored, "Ip");
+                    assert!(
+                        address_inside_block(&block, &chosen),
+                        "case {case:?}: address {index} must come out of its subnet's block \
+                         {block:?}, got {chosen:?}"
+                    );
+                }
+            }
             assert_eq!(
                 stored.get("Ipv6"),
                 asked.get("Ipv6"),
@@ -751,8 +779,8 @@ async fn filters_select_on_every_documented_member() {
             "Direction": "OUTBOUND",
             "SecurityGroupIds": ["sg-shared", "sg-alpha"],
             "IpAddresses": [
-                { "SubnetId": "subnet-alpha-1", "Ip": "10.0.0.1" },
-                { "SubnetId": "subnet-alpha-2", "Ip": "10.0.0.2" },
+                { "SubnetId": "subnet-alpha-1", "Ip": router.address_in_subnet("subnet-alpha-1", 10) },
+                { "SubnetId": "subnet-alpha-2", "Ip": router.address_in_subnet("subnet-alpha-2", 10) },
             ],
         }),
     )
@@ -766,8 +794,8 @@ async fn filters_select_on_every_documented_member() {
             "Direction": "INBOUND",
             "SecurityGroupIds": ["sg-shared"],
             "IpAddresses": [
-                { "SubnetId": "subnet-beta-1", "Ip": "10.0.1.1" },
-                { "SubnetId": "subnet-beta-2", "Ip": "10.0.1.2" },
+                { "SubnetId": "subnet-beta-1", "Ip": router.address_in_subnet("subnet-beta-1", 10) },
+                { "SubnetId": "subnet-beta-2", "Ip": router.address_in_subnet("subnet-beta-2", 10) },
             ],
         }),
     )
@@ -781,9 +809,9 @@ async fn filters_select_on_every_documented_member() {
             "Direction": "INBOUND_DELEGATION",
             "SecurityGroupIds": ["sg-gamma"],
             "IpAddresses": [
-                { "SubnetId": "subnet-gamma-1", "Ip": "10.0.2.1" },
-                { "SubnetId": "subnet-gamma-2", "Ip": "10.0.2.2" },
-                { "SubnetId": "subnet-gamma-3", "Ip": "10.0.2.3" },
+                { "SubnetId": "subnet-gamma-1", "Ip": router.address_in_subnet("subnet-gamma-1", 10) },
+                { "SubnetId": "subnet-gamma-2", "Ip": router.address_in_subnet("subnet-gamma-2", 10) },
+                { "SubnetId": "subnet-gamma-3", "Ip": router.address_in_subnet("subnet-gamma-3", 10) },
             ],
         }),
     )

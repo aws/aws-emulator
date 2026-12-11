@@ -313,8 +313,8 @@ async fn tag_carrying_writes(router: &Emulator) -> Vec<WriteCase> {
                 "Direction": "OUTBOUND",
                 "SecurityGroupIds": ["sg-00000000000000001"],
                 "IpAddresses": [
-                    { "SubnetId": "sn-tagged-a", "Ip": "10.0.0.10" },
-                    { "SubnetId": "sn-tagged-b", "Ip": "10.0.1.10" },
+                    { "SubnetId": "sn-tagged-a", "Ip": router.address_in_subnet("sn-tagged-a", 10) },
+                    { "SubnetId": "sn-tagged-b", "Ip": router.address_in_subnet("sn-tagged-b", 10) },
                 ],
             }),
         },

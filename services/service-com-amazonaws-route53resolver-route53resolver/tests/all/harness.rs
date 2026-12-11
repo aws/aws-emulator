@@ -147,6 +147,34 @@ impl Emulator {
         }
     }
 
+    /// Give the subnet `subnet_id` the IPv6 block `ipv6_cidr_block`, as
+    /// `AssociateSubnetCidrBlock` would: "You can only associate a single IPv6
+    /// CIDR block with your subnet", so this is the one association the subnet
+    /// holds.
+    ///
+    /// An endpoint's IPv6 address is an address of its subnet's IPv6 range, so a
+    /// suite about that range registers one here first — the way
+    /// [`Emulator::hold_subnets`] registers the subnets themselves.
+    pub fn hold_subnet_ipv6_block(&self, subnet_id: &str, ipv6_cidr_block: &str) {
+        let ec2_state = self.ec2_store();
+        let mut store = ec2_state.lock();
+        let subnet = store
+            .subnets
+            .get_mut(subnet_id)
+            .unwrap_or_else(|| panic!("the account holds the subnet {subnet_id:?}"));
+        subnet.ipv6_cidr_block_association_set = Some(vec![
+            ec2::ops::types::SubnetIpv6CidrBlockAssociation {
+                association_id: Some(format!("subnet-cidr-assoc-{subnet_id}")),
+                ipv6_cidr_block: Some(ipv6_cidr_block.to_string()),
+                ipv6_cidr_block_state: Some(ec2::ops::types::SubnetCidrBlockState {
+                    state: Some(ec2::state::CIDR_BLOCK_STATE_ASSOCIATED.to_string()),
+                    status_message: None,
+                }),
+                ..Default::default()
+            },
+        ]);
+    }
+
     /// Put one VPC per id into the account's own Amazon EC2 store.
     ///
     /// A Resolver resource is associated WITH a VPC of the caller's account, and
@@ -221,6 +249,32 @@ impl Emulator {
             .subnets
             .get(subnet_id)
             .and_then(|subnet| subnet.cidr_block.clone())
+    }
+
+    /// The address `host` places into the subnet `subnet_id`'s own block,
+    /// counted from that block's base.
+    ///
+    /// An endpoint answers on the address of an interface IN its subnet, so an
+    /// address a suite NAMES for an endpoint has to be one of that subnet's own:
+    /// it is read off the account's inventory here rather than written out as a
+    /// literal, so a suite cannot name an address the subnet it registered does
+    /// not span. `host` is kept above the four addresses a subnet reserves at
+    /// the bottom of its block and below the one it reserves at the top.
+    pub fn address_in_subnet(&self, subnet_id: &str, host: u8) -> String {
+        let block = self
+            .cidr_block_of_subnet(subnet_id)
+            .unwrap_or_else(|| panic!("the account holds the subnet {subnet_id:?}"));
+        let base = block
+            .split_once('/')
+            .map(|(base, _)| base)
+            .unwrap_or(block.as_str())
+            .parse::<std::net::Ipv4Addr>()
+            .unwrap_or_else(|error| panic!("the subnet block {block:?} is an IPv4 block: {error}"));
+        assert!(
+            (4..=254).contains(&u32::from(host)),
+            "host {host} must be an address the subnet neither reserves nor spans past"
+        );
+        std::net::Ipv4Addr::from(u32::from(base) + u32::from(host)).to_string()
     }
 
     /// Every elastic network interface the account's Amazon EC2 store holds, as

@@ -42,8 +42,14 @@ pub async fn outbound_endpoint(router: &Emulator, creator: &str) -> String {
             "Direction": "OUTBOUND",
             "SecurityGroupIds": ["sg-00000000000000001"],
             "IpAddresses": [
-                { "SubnetId": "subnet-00000000000000001", "Ip": "10.0.0.10" },
-                { "SubnetId": "subnet-00000000000000002", "Ip": "10.0.1.10" },
+                {
+                    "SubnetId": "subnet-00000000000000001",
+                    "Ip": router.address_in_subnet("subnet-00000000000000001", 10),
+                },
+                {
+                    "SubnetId": "subnet-00000000000000002",
+                    "Ip": router.address_in_subnet("subnet-00000000000000002", 10),
+                },
             ],
         }),
     )

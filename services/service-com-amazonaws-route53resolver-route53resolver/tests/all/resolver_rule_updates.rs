@@ -59,8 +59,14 @@ async fn inbound_endpoint(router: &Emulator, creator: &str) -> String {
             "Direction": "INBOUND",
             "SecurityGroupIds": ["sg-00000000000000002"],
             "IpAddresses": [
-                { "SubnetId": "subnet-00000000000000003", "Ip": "10.0.2.10" },
-                { "SubnetId": "subnet-00000000000000004", "Ip": "10.0.3.10" },
+                {
+                    "SubnetId": "subnet-00000000000000003",
+                    "Ip": router.address_in_subnet("subnet-00000000000000003", 10),
+                },
+                {
+                    "SubnetId": "subnet-00000000000000004",
+                    "Ip": router.address_in_subnet("subnet-00000000000000004", 10),
+                },
             ],
         }),
     )

@@ -186,15 +186,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // chooses an IP address for you from the available IPs in the specified
         // subnet", and `IpAddressResponse$SubnetId` reports "The ID of one subnet"
         // for every address an endpoint holds. A bare address names no subnet to
-        // place it in, so the member is required here.
-        let Some(subnet_id) = requested.subnet_id.clone() else {
+        // place it in, so the member is required here — a subnet id of nothing
+        // but blank space names one no more than an absent member does.
+        let subnet_id = requested
+            .subnet_id
+            .clone()
+            .filter(|subnet_id| !subnet_id.trim().is_empty());
+        let Some(subnet_id) = subnet_id else {
             return Err(
                 AssociateResolverEndpointIpAddressErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: "IpAddress must specify the SubnetId the IP address is in"
-                            .to_string(),
-                        field_name: Some("IpAddress.SubnetId".to_string()),
-                    },
+                    crate::state::endpoint_ip_subnet_id_empty(),
                 )
                 .into(),
             );
@@ -231,6 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 subnet_id: subnet_id.clone(),
                 vpc_id: None,
                 cidr_block: None,
+                ipv6_cidr_block: None,
                 availability_zone: None,
                 availability_zone_id: None,
             },
@@ -244,11 +246,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let mut store = state.lock();
+        // The endpoint answers on the address of an elastic network interface IN
+        // that subnet, so an address the request names has to be one the subnet
+        // spans and does not reserve. Refused before anything is written, so an
+        // address no interface of the subnet could carry is never attached and
+        // never listed.
+        if let Some(refusal) = crate::state::endpoint_address_subnet_range_refusal(
+            &placement,
+            requested.ip.as_deref(),
+            requested.ipv6.as_deref(),
+        ) {
+            return Err(
+                AssociateResolverEndpointIpAddressErrorModeled::InvalidRequestException(refusal)
+                    .into(),
+            );
+        }
 
-        // Everything this request is refused for is decided before a single member
-        // is written, so a refused associate leaves the endpoint exactly as it was.
-        let security_group_ids = {
+        // Everything this request is refused for is decided before a single
+        // member is written, so a refused associate leaves the endpoint exactly
+        // as it was. The lock is taken for these reads alone and RELEASED
+        // before the account's Amazon EC2 inventory is reached below, so this
+        // handler never holds two services' stores at once.
+        let (security_group_ids, ip_seq) = {
+            let mut store = state.lock();
             let Some(record) = store.resolver_endpoints.get(&input.resolver_endpoint_id) else {
                 return Err(
                     AssociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
@@ -258,17 +278,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 );
             };
 
-            if record
+            // An address is unique within the VPC the endpoint's interfaces sit
+            // in, so one the endpoint already holds cannot be added again: the
+            // refusal names the address that is in use and the subnet the
+            // request named it in.
+            if let Some(in_use) = record
                 .ip_addresses
                 .iter()
-                .any(|stored| stored.holds_same_address(requested))
+                .find_map(|stored| stored.address_already_held(requested))
             {
                 return Err(
                     AssociateResolverEndpointIpAddressErrorModeled::ResourceExistsException(
-                        crate::state::endpoint_ip_address_exists(
-                            &input.resolver_endpoint_id,
-                            &crate::state::describe_requested_ip_address(requested),
-                        ),
+                        crate::state::endpoint_ip_address_exists(&in_use, &subnet_id),
                     )
                     .into(),
                 );
@@ -286,13 +307,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The groups the endpoint controls access through are the groups of
             // every interface its addresses are held by, including the one this
             // call adds.
-            record.security_group_ids.clone()
+            let security_group_ids = record.security_group_ids.clone();
+            (security_group_ids, store.next_seq())
         };
 
         let now = ::std::time::Instant::now();
         let ready_at = now + crate::state::PROVISIONING_DELAY;
         let timestamp = crate::state::now_rfc3339();
-        let ip_seq = store.next_seq();
 
         // "If you specify a subnet ID, Resolver chooses an IP address for you
         // from the available IPs in the specified subnet": the address is taken
@@ -301,6 +322,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // placement a create makes for every address it places. An address the
         // request describes by its IPv6 address is one it HAS named, so no IPv4
         // address is chosen for it.
+        //
+        // Placed with NO store lock of this service held, exactly as the subnet
+        // resolution above is.
         let placed = if requested.ip.is_none() && requested.ipv6.is_some() {
             crate::state::PlacedAddress::default()
         } else {
@@ -314,8 +338,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
-        // The store is still locked, so the endpoint read above is still there; the
-        // modelled refusal is repeated rather than asserted, so no path can panic.
+        let added = crate::state::IpAddressRecord {
+            ip_id: crate::state::mint_ip_id(ip_seq),
+            subnet_id,
+            ip: placed.ip,
+            ipv6: requested.ipv6.clone(),
+            network_interface_id: placed.network_interface_id,
+            status: crate::state::IP_STATUS_CREATING.to_string(),
+            creation_time: timestamp.clone(),
+            modification_time: timestamp.clone(),
+            attached_at: ready_at,
+        };
+
+        // The address is attached under the lock again. The modelled refusals
+        // are REPEATED rather than asserted, so no path can panic and nothing a
+        // concurrent call changed in between is overwritten; the interface the
+        // placement took is given back when the addition is refused after all,
+        // so a refused request leaves no address of the account spent.
+        let mut store = state.lock();
+        let refusal = match store.resolver_endpoints.get(&input.resolver_endpoint_id) {
+            None => Some(
+                AssociateResolverEndpointIpAddressErrorModeled::ResourceNotFoundException(
+                    crate::state::resolver_endpoint_not_found(&input.resolver_endpoint_id),
+                ),
+            ),
+            Some(record)
+                if record.ip_addresses.len() >= crate::state::MAX_ENDPOINT_IP_ADDRESSES =>
+            {
+                Some(
+                    AssociateResolverEndpointIpAddressErrorModeled::LimitExceededException(
+                        crate::state::endpoint_ip_address_limit_exceeded(),
+                    ),
+                )
+            }
+            Some(record) => record
+                .ip_addresses
+                .iter()
+                .find_map(|stored| stored.address_already_held(requested))
+                .map(|in_use| {
+                    AssociateResolverEndpointIpAddressErrorModeled::ResourceExistsException(
+                        crate::state::endpoint_ip_address_exists(&in_use, &added.subnet_id),
+                    )
+                }),
+        };
+        if let Some(refusal) = refusal {
+            drop(store);
+            crate::state::release_endpoint_addresses(&*self.engine, [&added]);
+            return Err(refusal.into());
+        }
+
         let Some(record) = store
             .resolver_endpoints
             .get_mut(&input.resolver_endpoint_id)
@@ -328,18 +399,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        record.ip_addresses.push(crate::state::IpAddressRecord {
-            ip_id: crate::state::mint_ip_id(ip_seq),
-            subnet_id,
-            ip: placed.ip,
-            ipv6: requested.ipv6.clone(),
-            network_interface_id: placed.network_interface_id,
-            status: crate::state::IP_STATUS_CREATING.to_string(),
-            status_message: None,
-            creation_time: timestamp.clone(),
-            modification_time: timestamp.clone(),
-            attached_at: ready_at,
-        });
+        record.ip_addresses.push(added);
 
         // Attaching an address is a change to the endpoint, so it reports the
         // transient status until the clock owes the move back to `OPERATIONAL`.

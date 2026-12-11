@@ -46,8 +46,7 @@ async fn seed_endpoint(router: &Emulator, creator: &str, count: usize) -> String
     router.hold_subnets(&subnets);
     let ip_addresses: Vec<Value> = subnets
         .iter()
-        .enumerate()
-        .map(|(index, subnet)| json!({ "SubnetId": subnet, "Ip": format!("10.0.{index}.10") }))
+        .map(|subnet| json!({ "SubnetId": subnet, "Ip": router.address_in_subnet(subnet, 10) }))
         .collect();
     let created = ok(
         router,

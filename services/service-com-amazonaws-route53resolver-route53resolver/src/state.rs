@@ -56,6 +56,9 @@ use crate::ops::types::{
 mod auto_allowlist;
 pub mod dns_firewall;
 mod domain_imports;
+/// The IP addresses a Resolver endpoint answers on: the sentence each address's
+/// lifecycle step states, and which addresses a subnet of the account may hold.
+mod endpoint_ip_addresses;
 mod firewall_associations;
 mod firewall_rules;
 mod page_token_refusals;
@@ -84,6 +87,7 @@ pub mod vpc_dns_register;
 pub use auto_allowlist::*;
 pub use dns_firewall::*;
 pub use domain_imports::*;
+pub use endpoint_ip_addresses::*;
 pub use firewall_associations::*;
 pub use firewall_rules::*;
 pub use page_token_refusals::*;
@@ -1223,21 +1227,6 @@ pub fn describe_requested_ip_address(requested: &IpAddressUpdate) -> String {
     }
 }
 
-/// The `ResourceExistsException` `AssociateResolverEndpointIpAddress` answers
-/// for an address the endpoint already holds: "The resource that you tried to
-/// create already exists."
-pub fn endpoint_ip_address_exists(
-    resolver_endpoint_id: &str,
-    address: &str,
-) -> ResourceExistsException {
-    ResourceExistsException {
-        message: Some(format!(
-            "Resolver endpoint '{resolver_endpoint_id}' already has IP address {address}"
-        )),
-        resource_type: Some(RESOURCE_TYPE_ENDPOINT_IP_ADDRESS.to_string()),
-    }
-}
-
 /// The `LimitExceededException` `AssociateResolverEndpointIpAddress` answers for
 /// an endpoint that already holds [`MAX_ENDPOINT_IP_ADDRESSES`] addresses.
 pub fn endpoint_ip_address_limit_exceeded() -> LimitExceededException {
@@ -1386,6 +1375,10 @@ pub struct SubnetPlacement {
     pub subnet_id: String,
     pub vpc_id: Option<String>,
     pub cidr_block: Option<String>,
+    /// The IPv6 block the subnet holds, which an IPv6 address of that subnet
+    /// comes out of — `None` for a subnet that holds none, exactly as
+    /// [`Self::cidr_block`] is `None` for one that states no IPv4 block.
+    pub ipv6_cidr_block: Option<String>,
     pub availability_zone: Option<String>,
     pub availability_zone_id: Option<String>,
 }
@@ -1424,6 +1417,7 @@ pub fn subnet_placements<'a, Eng: Send + Sync + 'static>(
                 subnet_id: subnet_id.to_string(),
                 vpc_id: None,
                 cidr_block: None,
+                ipv6_cidr_block: None,
                 availability_zone: None,
                 availability_zone_id: None,
             })
@@ -1435,12 +1429,19 @@ pub fn subnet_placements<'a, Eng: Send + Sync + 'static>(
         let Some(subnet) = store.subnets.get(subnet_id) else {
             return Err(subnet_id.to_string());
         };
+        let vpc_id = subnet.vpc_id.clone();
+        let cidr_block = subnet.cidr_block.clone();
+        let availability_zone = subnet.availability_zone.clone();
+        let availability_zone_id = subnet.availability_zone_id.clone();
         placements.push(SubnetPlacement {
             subnet_id: subnet_id.to_string(),
-            vpc_id: subnet.vpc_id.clone(),
-            cidr_block: subnet.cidr_block.clone(),
-            availability_zone: subnet.availability_zone.clone(),
-            availability_zone_id: subnet.availability_zone_id.clone(),
+            vpc_id,
+            cidr_block,
+            // "You can only associate a single IPv6 CIDR block with your
+            // subnet", read through Amazon EC2's own accessor for it.
+            ipv6_cidr_block: store.subnet_ipv6_cidr_block(subnet_id),
+            availability_zone,
+            availability_zone_id,
         });
     }
     Ok(placements)
@@ -3251,7 +3252,6 @@ pub struct IpAddressRecord {
     /// The transient `IpAddressStatus` this IP reports until [`Self::attached_at`]
     /// falls due.
     pub status: String,
-    pub status_message: Option<String>,
     pub creation_time: String,
     pub modification_time: String,
     /// The instant at which the move to `ATTACHED` is owed.
@@ -3291,15 +3291,22 @@ impl IpAddressRecord {
         requested.subnet_id.is_some() && subnet_matches
     }
 
-    /// Whether this stored address IS the address an `IpAddressUpdate` carries,
-    /// which is what `AssociateResolverEndpointIpAddress` consults before adding
-    /// one: an IP address is unique within the VPC the endpoint is in, so one
-    /// the endpoint already holds cannot be added again. Unlike
-    /// [`Self::is_named_by`] the subnet alone decides nothing — an endpoint may
-    /// hold several addresses in one subnet.
-    pub fn holds_same_address(&self, requested: &IpAddressUpdate) -> bool {
-        (requested.ip.is_some() && self.ip == requested.ip)
-            || (requested.ipv6.is_some() && self.ipv6 == requested.ipv6)
+    /// WHICH address an `IpAddressUpdate` carries that this stored address
+    /// already holds, which is what `AssociateResolverEndpointIpAddress`
+    /// consults before adding one: an IP address is unique within the VPC the
+    /// endpoint is in, so one the endpoint already holds cannot be added again,
+    /// and the refusal names the address that is in use. `None` when this
+    /// address is not the one the request carries. Unlike [`Self::is_named_by`]
+    /// the subnet alone decides nothing — an endpoint may hold several addresses
+    /// in one subnet.
+    pub fn address_already_held(&self, requested: &IpAddressUpdate) -> Option<String> {
+        if requested.ip.is_some() && self.ip == requested.ip {
+            return self.ip.clone();
+        }
+        if requested.ipv6.is_some() && self.ipv6 == requested.ipv6 {
+            return self.ipv6.clone();
+        }
+        None
     }
 
     /// Project the record onto the modelled `IpAddressResponse`.
@@ -3310,7 +3317,10 @@ impl IpAddressRecord {
             ip: self.ip.clone(),
             ipv6: self.ipv6.clone(),
             status: Some(self.status_at(now).to_string()),
-            status_message: self.status_message.clone(),
+            // DERIVED from the status this very projection reports
+            // ([`endpoint_ip_address_status_message`]), so the step and its
+            // sentence cannot disagree.
+            status_message: endpoint_ip_address_status_message(self.status_at(now)),
             creation_time: Some(self.creation_time.clone()),
             modification_time: Some(self.modification_time.clone()),
         }

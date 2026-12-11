@@ -101,8 +101,8 @@ async fn outbound_endpoint(router: &Emulator, creator: &str) -> String {
             "Direction": "OUTBOUND",
             "SecurityGroupIds": ["sg-00000000000000001"],
             "IpAddresses": [
-                { "SubnetId": subnets[0], "Ip": "10.0.0.10" },
-                { "SubnetId": subnets[1], "Ip": "10.0.1.10" },
+                { "SubnetId": subnets[0], "Ip": router.address_in_subnet(&subnets[0], 10) },
+                { "SubnetId": subnets[1], "Ip": router.address_in_subnet(&subnets[1], 10) },
             ],
         }),
     )

@@ -180,8 +180,14 @@ async fn a_replayed_creator_request_id_is_refused_when_the_request_differs() {
                 "Direction": "OUTBOUND",
                 "SecurityGroupIds": ["sg-00000000000000001"],
                 "IpAddresses": [
-                    { "SubnetId": "subnet-replay-other-a", "Ip": "10.0.0.20" },
-                    { "SubnetId": "subnet-replay-other-b", "Ip": "10.0.1.20" },
+                    {
+                        "SubnetId": "subnet-replay-other-a",
+                        "Ip": router.address_in_subnet("subnet-replay-other-a", 20),
+                    },
+                    {
+                        "SubnetId": "subnet-replay-other-b",
+                        "Ip": router.address_in_subnet("subnet-replay-other-b", 20),
+                    },
                 ],
             }),
         )

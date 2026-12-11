@@ -200,6 +200,71 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // `UpdateIpAddresses` changes addresses ONE endpoint holds, and an
+        // endpoint holds at most [`crate::state::MAX_ENDPOINT_IP_ADDRESSES`] of
+        // them, so a longer list names addresses no endpoint could hold. The
+        // model puts no length on it, so the bound is enforced here — it is
+        // what caps the work one request can ask for, since every entry is
+        // looked up and judged — before the store is locked, so nothing is
+        // written.
+        let updates = input.update_ip_addresses.as_deref().unwrap_or_default();
+        if updates.len() > crate::state::MAX_ENDPOINT_IP_ADDRESSES {
+            return Err(UpdateResolverEndpointErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: format!(
+                        "UpdateIpAddresses accepts at most {} IP addresses, the most one Resolver \
+                         endpoint holds",
+                        crate::state::MAX_ENDPOINT_IP_ADDRESSES
+                    ),
+                    field_name: Some("UpdateIpAddresses".to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The new IPv6 address a request writes onto an address the endpoint
+        // already holds is still an address of an elastic network interface in
+        // that address's subnet, so it has to be one that subnet spans and does
+        // not reserve — the same rule the create and the single-address add
+        // apply to an address they place. The subnet is the stored one, since
+        // `UpdateIpAddresses` names the address by its `IpId` alone, so it is
+        // read under a lock taken for that read alone and RELEASED before the
+        // account's Amazon EC2 inventory is consulted, so this handler never
+        // holds two services' stores at once.
+        let named: Vec<(String, String)> = {
+            let store = state.lock();
+            store
+                .resolver_endpoints
+                .get(&input.resolver_endpoint_id)
+                .map(|record| {
+                    updates
+                        .iter()
+                        .filter_map(|update| {
+                            let stored = record
+                                .ip_addresses
+                                .iter()
+                                .find(|stored| stored.ip_id == update.ip_id)?;
+                            Some((stored.subnet_id.clone(), update.ipv6.clone()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        for (subnet_id, ipv6) in named {
+            // A subnet the account's inventory states no IPv6 block for is no
+            // range to judge the address against, so it is left unjudged rather
+            // than refused.
+            let Some(block) = crate::state::subnet_ipv6_block(&*self.engine, &subnet_id) else {
+                continue;
+            };
+            if !crate::state::address_is_placeable_in_block(&block, &ipv6) {
+                return Err(UpdateResolverEndpointErrorModeled::InvalidRequestException(
+                    crate::state::endpoint_ip_outside_subnet_range(&ipv6, &subnet_id),
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         let Some(record) = store
             .resolver_endpoints
