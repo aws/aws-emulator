@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             datapoints_to_alarm: input.datapoints_to_alarm,
             threshold: Some(input.threshold),
         })
-        .map_err(bad_request)?;
+        .map_err(request_refusal)?;
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
@@ -324,6 +324,19 @@ fn refused(
             )
             .into()
         }
+    }
+}
+
+/// Carry the shared rule set's refusal in the class it belongs to: a value
+/// outside a constraint the model declares as the request-validation refusal
+/// (400 `ValidationException`), and a rule of the service as this operation's
+/// own modelled 400.
+fn request_refusal(refusal: crate::state::RequestRefusal) -> CreateCloudWatchAlarmTemplateError {
+    match refusal {
+        crate::state::RequestRefusal::Validation(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
+        }
+        crate::state::RequestRefusal::Modelled(message) => bad_request(message),
     }
 }
 

@@ -298,16 +298,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse a member whose length is outside the bounds every caller-chosen string
-/// of this service is held to, with this operation's own modelled client error
-/// carrying the message the shared length rule
-/// ([`crate::state::bounded_length`]) states.
+/// of this service is held to.
+///
+/// Both members target bare `__string`, so the bound is this emulator's own
+/// convention rather than a modelled constraint ([`crate::state::chosen_length`]
+/// states why that keeps this operation's own modelled client error and this
+/// service's own wording).
 fn bounded(
     member: &str,
     value: Option<&str>,
     min: usize,
     max: usize,
 ) -> Result<(), PurchaseOfferingError> {
-    crate::state::bounded_length(member, value, min, max).map_err(bad_request)
+    crate::state::chosen_length(member, value, min, max).map_err(bad_request)
 }
 
 /// Refuse a count below the one the model's `__integerMin1` sets as its floor,

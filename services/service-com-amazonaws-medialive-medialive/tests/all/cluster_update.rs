@@ -31,7 +31,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::channel_lifecycle::wait_for_the_clock;
 use crate::support::resolved_network_ids;
-use crate::wire::{call, error_code, error_message, medialive, ACCOUNT};
+use crate::wire::{
+    call, chosen_length_message, error_code, error_message, medialive, ACCOUNT,
+};
 
 /// The cluster collection URI `CreateCluster` is bound to
 /// (`smithy_query(query="operation",operation="CreateCluster")`: POST
@@ -522,17 +524,15 @@ async fn an_update_is_held_to_the_bounds_a_create_is() {
         );
         // The message is built from the request, so its content IS the rule: it
         // names the member, the bound it broke and the length that broke it.
-        let message = error_message(&body);
-        for expected in [
-            "name".to_string(),
-            MAX_RESOURCE_NAME_LEN.to_string(),
-            length.to_string(),
-        ] {
-            assert!(
-                message.contains(&expected),
-                "case {case:?}: expected the message to carry {expected:?}, got {message:?}"
-            );
-        }
+        // `Name` targets bare `__string`, so the bound is this emulator's own
+        // and the sentence is this service's.
+        let expected = chosen_length_message("name", 1, MAX_RESOURCE_NAME_LEN, length);
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            error_message(&body)
+        );
         let read = described(&router, case, &id).await;
         assert_eq!(
             read["name"],

@@ -286,21 +286,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// Refuse a member whose length is outside the bounds its target shape names,
-/// with the operation's own modelled client error carrying the message the
-/// shared length rule ([`crate::state::bounded_length`]) states.
+/// Refuse a member whose length is outside the bounds its target shape names.
+///
+/// That bound is MODELLED, so a value outside it makes the request invalid
+/// rather than well formed and against a rule of the service: it is refused as
+/// request validation refuses one — 400 `ValidationException` carrying the
+/// clause the shared length rule ([`crate::state::bounded_length`]) states —
+/// and not with one of this operation's own modelled business errors.
 fn bounded(
     member: &str,
     value: Option<&str>,
     min: usize,
     max: usize,
 ) -> Result<(), CreateEventBridgeRuleTemplateGroupError> {
-    crate::state::bounded_length(member, value, min, max).map_err(|message| {
-        CreateEventBridgeRuleTemplateGroupErrorModeled::BadRequestException(BadRequestException {
-            message: Some(message),
-        })
-        .into()
-    })
+    crate::state::bounded_length(member, value, min, max)
+        .map_err(crate::scaffolded::Scaffolded::validation)
 }
 
 /// The engine this operation was built from is not the shared in-memory engine,

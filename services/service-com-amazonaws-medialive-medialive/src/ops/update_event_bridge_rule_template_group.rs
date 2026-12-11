@@ -151,9 +151,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine, ctx.parts()).ok_or_else(unavailable)?;
 
         // The bound `Description`'s target shape carries in its name
-        // (`__stringMin0Max1024`). The modelled constraint is refused before this
-        // handler runs where the model declares it; this check is what makes the
-        // bound hold either way, and names the member and the bound it broke.
+        // (`__stringMin0Max1024`). The model states that bound in the shape's
+        // name rather than as a `@length` trait, so no walk ahead of this
+        // handler can apply it; this check is what makes the modelled bound
+        // hold, and it refuses a value outside it the way request validation
+        // refuses one.
         bounded(
             "description",
             input.description.as_deref(),
@@ -215,21 +217,22 @@ fn not_found() -> UpdateEventBridgeRuleTemplateGroupError {
     .into()
 }
 
-/// Refuse a member whose length is outside the bounds its target shape names,
-/// with the operation's own modelled client error carrying the message the
-/// shared length rule ([`crate::state::bounded_length`]) states.
+/// Refuse a member whose length is outside the bounds its target shape names.
+///
+/// That bound is MODELLED, so a value outside it makes the request invalid
+/// rather than well formed and against a rule of the service: it is refused as
+/// request validation refuses one — 400 `ValidationException` carrying the
+/// clause the shared length rule ([`crate::state::bounded_length`]) states —
+/// and not with one of this operation's own modelled business errors, which a
+/// client reads as a judgement on a well-formed request.
 fn bounded(
     member: &str,
     value: Option<&str>,
     min: usize,
     max: usize,
 ) -> Result<(), UpdateEventBridgeRuleTemplateGroupError> {
-    crate::state::bounded_length(member, value, min, max).map_err(|message| {
-        UpdateEventBridgeRuleTemplateGroupErrorModeled::BadRequestException(BadRequestException {
-            message: Some(message),
-        })
-        .into()
-    })
+    crate::state::bounded_length(member, value, min, max)
+        .map_err(crate::scaffolded::Scaffolded::validation)
 }
 
 /// The engine this operation was built from is not the shared in-memory engine,

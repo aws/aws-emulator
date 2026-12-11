@@ -385,8 +385,9 @@ async fn an_update_outside_the_bounds_is_refused_and_writes_nothing() {
 
     let past_the_bound = "x".repeat(MAX_RESOURCE_NAME_LEN + 1);
     let cases = [
-        // `Name` targets bare `__string`, so these two are the handler's own
-        // refusal rather than the request boundary's.
+        // `Name` targets bare `__string`, so the bound is this emulator's own
+        // convention rather than a modelled constraint: these two are the
+        // handler's own refusal rather than the request boundary's.
         ("an empty name", json!({"name": ""}), "BadRequestException"),
         (
             "a name one character past the bound",

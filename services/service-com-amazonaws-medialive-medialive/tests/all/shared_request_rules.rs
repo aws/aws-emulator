@@ -10,9 +10,14 @@
 //! The rules pinned here:
 //!
 //! 1. One length rule for every operation that holds a caller-chosen string to
-//!    the bounds its target shape names: the refusal names the member, the
-//!    bound and the length that broke it, counted in CHARACTERS, and reads
-//!    identically whichever operation answered it.
+//!    the bounds its target shape names: the refusal is the protocol-level
+//!    request-validation one — 400 `ValidationException`, carrying the counted
+//!    clause that echoes the submitted value, names the member as the request
+//!    spells it and states the bound that broke — where the MODEL names that
+//!    bound, and the operation's own modelled 400 with this service's own
+//!    sentence where the bound is this emulator's convention on a member
+//!    targeting bare `__string`. Length is counted in CHARACTERS either way, and
+//!    the answer reads identically whichever operation applies the bound.
 //! 2. One settings rule for the cloudwatch alarm template: the create and the
 //!    update hold the same members of the same resource to the same closed enum
 //!    catalogs, the same numeric ranges and the same thresholds, and refuse a
@@ -38,7 +43,10 @@ use service_com_amazonaws_medialive_medialive::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, error_code, error_message, medialive};
+use crate::wire::{
+    call, chosen_length_message, error_code, error_message, medialive, too_long_message,
+    too_short_message, VALIDATION_EXCEPTION,
+};
 
 /// The collections these operations are bound to, from
 /// `smithy_query(query="operation", operation="<Operation>")`: POST
@@ -61,11 +69,24 @@ const RESERVATIONS: &str = "/prod/reservations";
 /// (`smithy_query(query="shape", shape="ClusterType")`: ON_PREMISES).
 const ON_PREMISES: &str = "ON_PREMISES";
 
+/// Which of the two classes a row's length bound belongs to, which is what
+/// decides how its refusal is classified and worded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Bound {
+    /// The member's target shape names the bound, so it is part of the request
+    /// contract and a value outside it is a request-validation failure.
+    Modelled,
+    /// The member targets bare `__string` and the bound is this emulator's own
+    /// convention, so a value outside it is refused by the operation itself.
+    Chosen,
+}
+
 /// Which operation a row drives the shared rule through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     CreateAlarmTemplate,
     UpdateAlarmTemplate,
+    CreateAlarmTemplateGroup,
     UpdateAlarmTemplateGroup,
     CreateRuleTemplateGroup,
     UpdateRuleTemplateGroup,
@@ -82,6 +103,7 @@ impl Op {
     fn served(self) -> u16 {
         match self {
             Self::CreateAlarmTemplate
+            | Self::CreateAlarmTemplateGroup
             | Self::CreateRuleTemplateGroup
             | Self::CreateCluster
             | Self::PurchaseOffering => 201,
@@ -253,6 +275,15 @@ async fn drive(op: Op, members: Value) -> (u16, Value) {
             let uri = format!("{ALARM_TEMPLATES}/{id}");
             call(&router, "PATCH", &uri, Some(members)).await
         }
+        Op::CreateAlarmTemplateGroup => {
+            // `Name` is required, so a row that is about another member still
+            // sends one; a row that IS about `Name` keeps the value it chose.
+            let body = match members.get("name") {
+                Some(_) => members,
+                None => with_member(members, "name", json!("under-test")),
+            };
+            call(&router, "POST", ALARM_TEMPLATE_GROUPS, Some(body)).await
+        }
         Op::UpdateAlarmTemplateGroup => {
             let id = alarm_template_group(&router).await;
             let uri = format!("{ALARM_TEMPLATE_GROUPS}/{id}");
@@ -311,6 +342,12 @@ async fn served(case: &str, op: Op, members: Value) {
 /// Assert `op` refused the request `members` asked for as the modelled 400,
 /// carrying exactly `message`.
 async fn refused(case: &str, op: Op, members: Value, message: &str) {
+    refused_as(case, op, members, "BadRequestException", message).await;
+}
+
+/// Assert `op` refused the request `members` asked for with HTTP 400, the error
+/// code `code` and exactly `message`.
+async fn refused_as(case: &str, op: Op, members: Value, code: &str, message: &str) {
     let (status, body) = drive(op, members).await;
     assert_eq!(
         status, 400,
@@ -318,8 +355,8 @@ async fn refused(case: &str, op: Op, members: Value, message: &str) {
     );
     assert_eq!(
         error_code(status, &body),
-        "BadRequestException",
-        "case {case:?}: expected the modelled client error, got {body}"
+        code,
+        "case {case:?}: expected the refusal to carry {code}, got {body}"
     );
     assert_eq!(
         error_message(&body),
@@ -330,105 +367,183 @@ async fn refused(case: &str, op: Op, members: Value, message: &str) {
 }
 
 /// Rule 1: a caller-chosen string is held to the length bounds its target shape
-/// names, counted in characters, and a string outside them is refused with the
-/// modelled 400 naming the member, the bound and the length that broke it —
-/// identically for every operation that holds a string to a bound, because it is
-/// one rule.
+/// names, counted in characters, and a string outside them is refused — the way
+/// request validation refuses a value outside a MODELLED constraint (HTTP 400
+/// `ValidationException`, carrying the counted clause that echoes the submitted
+/// value, names the member as the request spells it and states the bound it
+/// broke) for a member whose target shape declares that bound, and with the
+/// operation's own modelled 400 and this service's own sentence for a member
+/// whose target shape is a bare `__string`, where the bound is this emulator's
+/// own convention. Either way it reads identically for every operation that
+/// holds that member to that bound, because it is one rule.
 ///
 /// The rows span which OPERATION applies the rule (each of the operations that
 /// held its own copy of it), which MEMBER it is applied to (each member each one
-/// bounds), the length supplied (the published bound, one past it, and one below
-/// the floor where the floor is one) and whether the characters are one byte or
-/// two, because the rule counts characters rather than bytes.
+/// bounds), which of the two classes that member's bound belongs to, the length
+/// supplied (the published bound, one past it, and one below the floor where the
+/// floor is one) and whether the characters are one byte or two, because the
+/// rule counts characters rather than bytes.
 #[tokio::test]
 async fn one_length_rule_for_every_operation_that_bounds_a_string() {
-    // (the operation, the member it bounds, the floor, the ceiling)
-    let rows: [(Op, &str, usize, usize); 18] = [
+    // (the operation, the member it bounds, the floor, the ceiling, the class of
+    //  bound: `Modelled` where the member's target shape names it, `Chosen`
+    //  where the member targets bare `__string` and the bound is this
+    //  emulator's own)
+    let rows: [(Op, &str, usize, usize, Bound); 21] = [
         (
             Op::CreateAlarmTemplate,
             "name",
             1,
             MAX_RESOURCE_NAME_LEN,
+            Bound::Modelled,
         ),
         (
             Op::CreateAlarmTemplate,
             "description",
             0,
             MAX_RESOURCE_DESCRIPTION_LEN,
+            Bound::Modelled,
         ),
         (
             Op::CreateAlarmTemplate,
             "requestId",
             1,
             MAX_REQUEST_ID_LEN,
+            Bound::Modelled,
         ),
         (
             Op::CreateAlarmTemplate,
             "metricName",
             0,
             MAX_METRIC_NAME_LEN,
+            Bound::Modelled,
         ),
         (
             Op::UpdateAlarmTemplate,
             "name",
             1,
             MAX_RESOURCE_NAME_LEN,
+            Bound::Modelled,
         ),
         (
             Op::UpdateAlarmTemplate,
             "description",
             0,
             MAX_RESOURCE_DESCRIPTION_LEN,
+            Bound::Modelled,
         ),
         (
             Op::UpdateAlarmTemplate,
             "metricName",
             0,
             MAX_METRIC_NAME_LEN,
+            Bound::Modelled,
+        ),
+        (
+            Op::CreateAlarmTemplateGroup,
+            "name",
+            1,
+            MAX_RESOURCE_NAME_LEN,
+            Bound::Modelled,
+        ),
+        (
+            Op::CreateAlarmTemplateGroup,
+            "description",
+            0,
+            MAX_RESOURCE_DESCRIPTION_LEN,
+            Bound::Modelled,
+        ),
+        (
+            Op::CreateAlarmTemplateGroup,
+            "requestId",
+            1,
+            MAX_REQUEST_ID_LEN,
+            Bound::Modelled,
         ),
         (
             Op::UpdateAlarmTemplateGroup,
             "description",
             0,
             MAX_RESOURCE_DESCRIPTION_LEN,
+            Bound::Modelled,
         ),
         (
             Op::CreateRuleTemplateGroup,
             "name",
             1,
             MAX_RESOURCE_NAME_LEN,
+            Bound::Modelled,
         ),
         (
             Op::CreateRuleTemplateGroup,
             "description",
             0,
             MAX_RESOURCE_DESCRIPTION_LEN,
+            Bound::Modelled,
         ),
         (
             Op::CreateRuleTemplateGroup,
             "requestId",
             1,
             MAX_REQUEST_ID_LEN,
+            Bound::Modelled,
         ),
         (
             Op::UpdateRuleTemplateGroup,
             "description",
             0,
             MAX_RESOURCE_DESCRIPTION_LEN,
+            Bound::Modelled,
         ),
-        (Op::CreateCluster, "name", 1, MAX_RESOURCE_NAME_LEN),
-        (Op::CreateCluster, "requestId", 1, MAX_REQUEST_ID_LEN),
-        (Op::UpdateCluster, "name", 1, MAX_RESOURCE_NAME_LEN),
-        (Op::PurchaseOffering, "name", 1, MAX_RESOURCE_NAME_LEN),
-        (Op::PurchaseOffering, "requestId", 1, MAX_REQUEST_ID_LEN),
-        (Op::UpdateReservation, "name", 1, MAX_RESOURCE_NAME_LEN),
+        (
+            Op::CreateCluster,
+            "name",
+            1,
+            MAX_RESOURCE_NAME_LEN,
+            Bound::Chosen,
+        ),
+        (
+            Op::CreateCluster,
+            "requestId",
+            1,
+            MAX_REQUEST_ID_LEN,
+            Bound::Chosen,
+        ),
+        (
+            Op::UpdateCluster,
+            "name",
+            1,
+            MAX_RESOURCE_NAME_LEN,
+            Bound::Chosen,
+        ),
+        (
+            Op::PurchaseOffering,
+            "name",
+            1,
+            MAX_RESOURCE_NAME_LEN,
+            Bound::Chosen,
+        ),
+        (
+            Op::PurchaseOffering,
+            "requestId",
+            1,
+            MAX_REQUEST_ID_LEN,
+            Bound::Chosen,
+        ),
+        (
+            Op::UpdateReservation,
+            "name",
+            1,
+            MAX_RESOURCE_NAME_LEN,
+            Bound::Chosen,
+        ),
     ];
 
     // A one-byte character and a two-byte one, so a row at the bound proves the
     // rule counts characters: 255 two-byte characters are 510 bytes.
     let fills: [(&str, char); 2] = [("one-byte characters", 'c'), ("two-byte characters", 'é')];
 
-    for (op, member, min, max) in rows {
+    for (op, member, min, max, bound) in rows {
         for (fill_case, fill) in fills {
             let case = format!("{op:?} bounds {member} to {min}..={max}, {fill_case}");
 
@@ -439,14 +554,23 @@ async fn one_length_rule_for_every_operation_that_bounds_a_string() {
             )
             .await;
 
-            let past = max + 1;
-            refused(
+            let past = fill.to_string().repeat(max + 1);
+            let (code, message) = match bound {
+                Bound::Modelled => (
+                    VALIDATION_EXCEPTION,
+                    too_long_message(member, &past, max),
+                ),
+                Bound::Chosen => (
+                    "BadRequestException",
+                    chosen_length_message(member, min, max, max + 1),
+                ),
+            };
+            refused_as(
                 &format!("{case}: one past the ceiling"),
                 op,
-                one_member(member, json!(fill.to_string().repeat(past))),
-                &format!(
-                    "{member} must be between {min} and {max} characters long, but was {past}"
-                ),
+                one_member(member, json!(past.clone())),
+                code,
+                &message,
             )
             .await;
 
@@ -466,11 +590,19 @@ async fn one_length_rule_for_every_operation_that_bounds_a_string() {
                 one_member(member, json!(fill.to_string().repeat(min))),
             )
             .await;
-            refused(
+            let (code, message) = match bound {
+                Bound::Modelled => (VALIDATION_EXCEPTION, too_short_message(member, "", min)),
+                Bound::Chosen => (
+                    "BadRequestException",
+                    chosen_length_message(member, min, max, 0),
+                ),
+            };
+            refused_as(
                 &format!("{case}: below the floor"),
                 op,
                 one_member(member, json!("")),
-                &format!("{member} must be between {min} and {max} characters long, but was 0"),
+                code,
+                &message,
             )
             .await;
         }

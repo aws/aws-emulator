@@ -111,7 +111,8 @@ pub fn is_event_target_arn(arn: &str) -> bool {
 }
 
 /// The target ARNs a request's `EventTargets` asks a template to carry, in the
-/// order it listed them, or the message the list is refused with.
+/// order it listed them, or the message the list is refused with and the class
+/// that refusal belongs to.
 ///
 /// A template carries at most [`MAX_EVENT_BRIDGE_RULE_TEMPLATE_TARGETS`]
 /// targets (the count the model can report is `__integerMax5`), each one an ARN
@@ -123,19 +124,24 @@ pub fn is_event_target_arn(arn: &str) -> bool {
 /// (`CreateEventBridgeRuleTemplate` and `UpdateEventBridgeRuleTemplate`), which
 /// document the member identically, so the count ceiling, the per-ARN length
 /// bound, the ARN kinds and the refusal wording cannot drift apart between
-/// them; the handler's job is only to carry the message in its own modelled
-/// client error. The whole list is checked before the caller writes anything,
-/// so a refused request leaves the stored targets as they were rather than
-/// keeping a prefix of the ones it listed.
+/// them; the handler's job is only to carry the message in the refusal class it
+/// names ([`super::RequestRefusal`]). The whole list is checked before the
+/// caller writes anything, so a refused request leaves the stored targets as
+/// they were rather than keeping a prefix of the ones it listed.
+///
+/// An ARN outside the MODELLED length makes the request invalid, so it is
+/// refused as request validation refuses one; the count ceiling and the ARN
+/// kinds judge a well-formed request and are refused with the operation's own
+/// modelled error.
 pub fn event_targets_from_request(
     targets: &[crate::ops::types::EventBridgeRuleTemplateTarget],
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, super::RequestRefusal> {
     if targets.len() > MAX_EVENT_BRIDGE_RULE_TEMPLATE_TARGETS {
-        return Err(format!(
+        return Err(super::RequestRefusal::Modelled(format!(
             "eventTargets must carry at most {} targets, but carried {}",
             MAX_EVENT_BRIDGE_RULE_TEMPLATE_TARGETS,
             targets.len()
-        ));
+        )));
     }
     for target in targets {
         super::bounded_length(
@@ -143,12 +149,13 @@ pub fn event_targets_from_request(
             Some(target.arn.as_str()),
             1,
             MAX_EVENT_TARGET_ARN_LEN,
-        )?;
+        )
+        .map_err(super::RequestRefusal::Validation)?;
         if !is_event_target_arn(&target.arn) {
-            return Err(format!(
+            return Err(super::RequestRefusal::Modelled(format!(
                 "eventTargets.arn must be the ARN of an SNS topic or a CloudWatch log group, but was {}",
                 target.arn
-            ));
+            )));
         }
     }
     Ok(targets.iter().map(|target| target.arn.clone()).collect())

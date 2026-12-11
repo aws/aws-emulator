@@ -88,7 +88,7 @@ pub struct AlarmTemplateSettings<'a> {
 }
 
 /// Check the settings a request asks a cloudwatch alarm template to carry,
-/// answering the message the refusal carries.
+/// answering the message the refusal carries and the class it belongs to.
 ///
 /// ONE copy of that rule set for every operation that writes a template's
 /// settings (`CreateCloudWatchAlarmTemplate` and
@@ -96,9 +96,9 @@ pub struct AlarmTemplateSettings<'a> {
 /// resource and document them identically, so the length bounds, the closed
 /// enum sets, the numeric ranges, the finite threshold and the refusal wording
 /// cannot drift apart between them; the handler's job is only to carry the
-/// message in its own modelled client error. Every setting is checked before
-/// the caller writes anything, so a refused request leaves a stored template as
-/// it was.
+/// message in the refusal class it names ([`super::RequestRefusal`]). Every
+/// setting is checked before the caller writes anything, so a refused request
+/// leaves a stored template as it was.
 ///
 /// Each rule is the shared one the whole service states: the length bounds the
 /// members' target shapes name (`__stringMin1Max255PatternS` for `Name`,
@@ -106,18 +106,31 @@ pub struct AlarmTemplateSettings<'a> {
 /// `RequestId`, `__stringMax64` for `MetricName`), the four closed enum
 /// catalogs the model declares, and the ranges `__integerMin10Max86400`
 /// (`Period`) and `__integerMin1` (`EvaluationPeriods`, `DatapointsToAlarm`)
-/// name. The modelled constraints are refused before a handler runs where the
-/// model declares them; these checks are what makes the bounds hold either way.
-pub fn check_alarm_template_settings(settings: &AlarmTemplateSettings<'_>) -> Result<(), String> {
-    super::bounded_length("name", settings.name, 1, super::MAX_RESOURCE_NAME_LEN)?;
-    super::bounded_length(
+/// name. A value outside a MODELLED length makes the request invalid, so it is
+/// refused as request validation refuses one; every other rule here judges a
+/// well-formed request and is refused with the operation's own modelled error.
+pub fn check_alarm_template_settings(
+    settings: &AlarmTemplateSettings<'_>,
+) -> Result<(), super::RequestRefusal> {
+    /// The shared length rule, carried in the class its refusal belongs to.
+    fn length(
+        member: &str,
+        value: Option<&str>,
+        min: usize,
+        max: usize,
+    ) -> Result<(), super::RequestRefusal> {
+        super::bounded_length(member, value, min, max).map_err(super::RequestRefusal::Validation)
+    }
+
+    length("name", settings.name, 1, super::MAX_RESOURCE_NAME_LEN)?;
+    length(
         "description",
         settings.description,
         0,
         super::MAX_RESOURCE_DESCRIPTION_LEN,
     )?;
-    super::bounded_length("requestId", settings.request_id, 1, super::MAX_REQUEST_ID_LEN)?;
-    super::bounded_length("metricName", settings.metric_name, 0, MAX_METRIC_NAME_LEN)?;
+    length("requestId", settings.request_id, 1, super::MAX_REQUEST_ID_LEN)?;
+    length("metricName", settings.metric_name, 0, MAX_METRIC_NAME_LEN)?;
 
     // Each of the four enum members is a CLOSED set ("The comparison operator
     // used to compare the specified statistic and the threshold", "The
@@ -174,9 +187,9 @@ pub fn check_alarm_template_settings(settings: &AlarmTemplateSettings<'_>) -> Re
     // not a real number is no threshold to compare a statistic against.
     if let Some(threshold) = settings.threshold {
         if !threshold.is_finite() {
-            return Err(format!(
+            return Err(super::RequestRefusal::Modelled(format!(
                 "threshold must be a finite number, but was {threshold}"
-            ));
+            )));
         }
     }
 

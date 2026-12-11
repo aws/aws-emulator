@@ -227,7 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let event_targets = crate::state::event_targets_from_request(
             input.event_targets.as_deref().unwrap_or_default(),
         )
-        .map_err(bad_request)?;
+        .map_err(request_refusal)?;
 
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
@@ -330,16 +330,33 @@ fn refused(
     }
 }
 
-/// Refuse a member whose length is outside the bounds its target shape names,
-/// with the operation's own modelled client error carrying the message the
-/// shared length rule ([`crate::state::bounded_length`]) states.
+/// Refuse a member whose length is outside the bounds its target shape names.
+///
+/// That bound is MODELLED, so a value outside it makes the request invalid
+/// rather than well formed and against a rule of the service: it is refused as
+/// request validation refuses one — 400 `ValidationException` carrying the
+/// clause the shared length rule ([`crate::state::bounded_length`]) states —
+/// and not with one of this operation's own modelled business errors.
 fn bounded(
     member: &str,
     value: Option<&str>,
     min: usize,
     max: usize,
 ) -> Result<(), CreateEventBridgeRuleTemplateError> {
-    crate::state::bounded_length(member, value, min, max).map_err(bad_request)
+    crate::state::bounded_length(member, value, min, max)
+        .map_err(crate::scaffolded::Scaffolded::validation)
+}
+
+/// Carry a shared check's refusal in the class it belongs to: a value outside a
+/// constraint the model declares as the request-validation refusal, and a rule
+/// of the service as this operation's own modelled 400.
+fn request_refusal(refusal: crate::state::RequestRefusal) -> CreateEventBridgeRuleTemplateError {
+    match refusal {
+        crate::state::RequestRefusal::Validation(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
+        }
+        crate::state::RequestRefusal::Modelled(message) => bad_request(message),
+    }
 }
 
 /// This operation's modelled 400, for a request the model's own constraints do

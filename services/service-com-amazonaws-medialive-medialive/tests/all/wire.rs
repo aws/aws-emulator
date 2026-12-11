@@ -329,3 +329,50 @@ pub fn error_code(status: u16, body: &Value) -> String {
         .and_then(Value::as_str)
         .map_or_else(|| format!("<no __type, status {status}>"), ToString::to_string)
 }
+
+/// The error code a request that does not satisfy a constraint the model
+/// declares is refused with: the protocol-level request-validation failure,
+/// which is not one of the error shapes any operation of this service models.
+pub const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The whole message AWS's request validation refuses a value LONGER than a
+/// member's declared maximum with.
+///
+/// Spelled here once, as AWS words it, so the suites that drive that refusal
+/// through different operations cannot disagree about it; it travels with
+/// [`VALIDATION_EXCEPTION`] and HTTP 400.
+pub fn too_long_message(member: &str, value: &str, max: usize) -> String {
+    validation_error(
+        member,
+        value,
+        &format!("Member must have length less than or equal to {max}"),
+    )
+}
+
+/// The same message for a value SHORTER than a member's declared minimum.
+pub fn too_short_message(member: &str, value: &str, min: usize) -> String {
+    validation_error(
+        member,
+        value,
+        &format!("Member must have length greater than or equal to {min}"),
+    )
+}
+
+/// The message this service refuses a string outside a bound IT chose with — a
+/// member whose target shape is a bare `__string`, so no length is modelled for
+/// it: this service's own sentence, naming the member, the window and the length
+/// that broke it, carried in the operation's own modelled client error rather
+/// than in a constraint clause about a `@length` the model does not declare.
+pub fn chosen_length_message(member: &str, min: usize, max: usize, length: usize) -> String {
+    format!("{member} must be between {min} and {max} characters long, but was {length}")
+}
+
+/// The counted envelope over one clause: the value the request sent, echoed
+/// between the quotes, the member as the request spells it, and the requirement
+/// the value broke.
+fn validation_error(member: &str, value: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: {requirement}"
+    )
+}

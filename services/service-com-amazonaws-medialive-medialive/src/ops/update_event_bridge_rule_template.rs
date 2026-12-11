@@ -224,7 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // client error.
         let event_targets = match input.event_targets.as_deref() {
             Some(targets) => Some(
-                crate::state::event_targets_from_request(targets).map_err(bad_request)?,
+                crate::state::event_targets_from_request(targets).map_err(request_refusal)?,
             ),
             None => None,
         };
@@ -300,17 +300,35 @@ fn refused(
     }
 }
 
-/// Refuse a member whose length is outside the bounds its target shape names,
-/// with the operation's own modelled client error carrying the message the
-/// shared length rule ([`crate::state::bounded_length`]) states — the same rule
-/// the create applies, because these are the same members of the same resource.
+/// Refuse a member whose length is outside the bounds its target shape names.
+///
+/// That bound is MODELLED, so a value outside it makes the request invalid
+/// rather than well formed and against a rule of the service: it is refused as
+/// request validation refuses one — 400 `ValidationException` carrying the
+/// clause the shared length rule ([`crate::state::bounded_length`]) states —
+/// and not with one of this operation's own modelled business errors. The same
+/// rule the create applies, because these are the same members of the same
+/// resource.
 fn bounded(
     member: &str,
     value: Option<&str>,
     min: usize,
     max: usize,
 ) -> Result<(), UpdateEventBridgeRuleTemplateError> {
-    crate::state::bounded_length(member, value, min, max).map_err(bad_request)
+    crate::state::bounded_length(member, value, min, max)
+        .map_err(crate::scaffolded::Scaffolded::validation)
+}
+
+/// Carry a shared check's refusal in the class it belongs to: a value outside a
+/// constraint the model declares as the request-validation refusal, and a rule
+/// of the service as this operation's own modelled 400.
+fn request_refusal(refusal: crate::state::RequestRefusal) -> UpdateEventBridgeRuleTemplateError {
+    match refusal {
+        crate::state::RequestRefusal::Validation(message) => {
+            crate::scaffolded::Scaffolded::validation(message)
+        }
+        crate::state::RequestRefusal::Modelled(message) => bad_request(message),
+    }
 }
 
 /// This operation's modelled 400, for a request the model's own constraints do

@@ -18,7 +18,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::member;
-use crate::wire::{call, error_code, error_message, medialive, ACCOUNT, DEFAULT_REGION as REGION};
+use crate::wire::{
+    call, error_code, error_message, medialive, too_long_message, too_short_message, ACCOUNT,
+    DEFAULT_REGION as REGION, VALIDATION_EXCEPTION,
+};
 
 /// `CreateEventBridgeRuleTemplate`'s collection, and the one
 /// `GetEventBridgeRuleTemplate` and `UpdateEventBridgeRuleTemplate` address a
@@ -87,10 +90,15 @@ fn wrong_kind(arn: &str) -> String {
     )
 }
 
-/// The message a target ARN outside the length its target shape names is
-/// refused with, as a template over the length the request carried.
-fn wrong_length(characters: usize) -> String {
-    format!("eventTargets.arn must be between 1 and {MAX_TARGET_ARN} characters long, but was {characters}")
+/// The message a target ARN LONGER than the length its target shape names is
+/// refused with: the request-validation clause over the ARN the request sent.
+fn arn_too_long(arn: &str) -> String {
+    too_long_message("eventTargets.arn", arn, MAX_TARGET_ARN)
+}
+
+/// The same for an ARN below that shape's minimum length.
+fn arn_too_short(arn: &str) -> String {
+    too_short_message("eventTargets.arn", arn, 1)
 }
 
 /// What the rule says about one target list.
@@ -98,8 +106,31 @@ fn wrong_length(characters: usize) -> String {
 enum Expected {
     /// The list is stored, and reported back as the request listed it.
     Admitted,
-    /// The list is refused as a client error carrying exactly this message.
-    Refused(String),
+    /// The list is refused as a client error carrying exactly this code and
+    /// this message. A list outside a MODELLED bound is the protocol-level
+    /// request-validation refusal; a list against a rule of the service is the
+    /// operation's own modelled client error.
+    Refused {
+        code: &'static str,
+        message: String,
+    },
+}
+
+/// A list refused by a rule of the service: the operation's own modelled 400.
+fn modelled(message: String) -> Expected {
+    Expected::Refused {
+        code: "BadRequestException",
+        message,
+    }
+}
+
+/// A list refused for a value outside a bound the model declares: the
+/// request-validation refusal, which is no operation's modelled error.
+fn invalid(message: String) -> Expected {
+    Expected::Refused {
+        code: VALIDATION_EXCEPTION,
+        message,
+    }
 }
 
 /// One row of the table: a target list and what the rule says about it.
@@ -175,15 +206,15 @@ fn reported_targets(requested: &Value) -> Value {
 }
 
 /// Assert one refusal: the status, the code and the exact message.
-fn assert_refused(case: &str, status: u16, body: &Value, expected_message: &str) {
+fn assert_refused(case: &str, status: u16, body: &Value, code: &str, expected_message: &str) {
     assert_eq!(
         status, 400,
         "case {case:?}: expected status 400, got {status}: {body}"
     );
     assert_eq!(
         error_code(status, body),
-        "BadRequestException",
-        "case {case:?}: expected BadRequestException, got {body}"
+        code,
+        "case {case:?}: expected the refusal to carry {code}, got {body}"
     );
     assert_eq!(
         error_message(body),
@@ -197,8 +228,10 @@ fn assert_refused(case: &str, status: u16, body: &Value, expected_message: &str)
 /// the number of targets the model can count, each target ARN within the length
 /// its target shape names and naming one of the two resource kinds the member
 /// documents; a list outside that rule is refused as a client error with one
-/// message, and the rule is the member's, so it does not depend on which
-/// operation wrote it.
+/// message — the request-validation refusal for an ARN outside the MODELLED
+/// length, the operation's own modelled 400 for the rules the service states —
+/// and the rule is the member's, so it does not depend on which operation wrote
+/// it.
 ///
 /// The rows span what the rule generalises over: the COUNT (none, one, two,
 /// the ceiling, one past it, well past it), the ARN KIND (SNS topic, CloudWatch
@@ -258,17 +291,17 @@ async fn one_event_targets_rule_answers_the_create_and_the_update_alike() {
         Row {
             case: "one target past what the model counts",
             targets: sns_targets(MAX_TARGETS + 1),
-            expected: Expected::Refused(too_many(MAX_TARGETS + 1)),
+            expected: modelled(too_many(MAX_TARGETS + 1)),
         },
         Row {
             case: "well past what the model counts",
             targets: sns_targets(MAX_TARGETS * 2),
-            expected: Expected::Refused(too_many(MAX_TARGETS * 2)),
+            expected: modelled(too_many(MAX_TARGETS * 2)),
         },
         Row {
             case: "an S3 bucket, which is neither documented kind",
             targets: json!([{ "arn": s3_bucket.clone() }]),
-            expected: Expected::Refused(wrong_kind(&s3_bucket)),
+            expected: modelled(wrong_kind(&s3_bucket)),
         },
         Row {
             case: "an SNS topic followed by a Lambda function",
@@ -276,17 +309,17 @@ async fn one_event_targets_rule_answers_the_create_and_the_update_alike() {
                 { "arn": format!("arn:aws:sns:{REGION}:{ACCOUNT}:alerts") },
                 { "arn": lambda_function.clone() },
             ]),
-            expected: Expected::Refused(wrong_kind(&lambda_function)),
+            expected: modelled(wrong_kind(&lambda_function)),
         },
         Row {
             case: "a target ARN one past the length bound",
-            targets: json!([{ "arn": past_arn_bound }]),
-            expected: Expected::Refused(wrong_length(MAX_TARGET_ARN + 1)),
+            targets: json!([{ "arn": past_arn_bound.clone() }]),
+            expected: invalid(arn_too_long(&past_arn_bound)),
         },
         Row {
             case: "a target ARN below the minimum length",
             targets: json!([{ "arn": "" }]),
-            expected: Expected::Refused(wrong_length(0)),
+            expected: invalid(arn_too_short("")),
         },
     ];
 
@@ -354,17 +387,19 @@ async fn one_event_targets_rule_answers_the_create_and_the_update_alike() {
                     );
                 }
             }
-            Expected::Refused(message) => {
+            Expected::Refused { code, message } => {
                 assert_refused(
                     &format!("create with {case}"),
                     create_status,
                     &created,
+                    code,
                     &message,
                 );
                 assert_refused(
                     &format!("update with {case}"),
                     update_status,
                     &updated,
+                    code,
                     &message,
                 );
                 assert_eq!(

@@ -33,7 +33,9 @@ use service_com_amazonaws_medialive_medialive::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::resolved_network_ids;
-use crate::wire::{call, error_code, error_message, medialive, ACCOUNT};
+use crate::wire::{
+    call, chosen_length_message, error_code, error_message, medialive, ACCOUNT,
+};
 
 /// The cluster collection URI `CreateCluster` and `ListClusters` are bound to
 /// (`smithy_query(query="operation",operation="CreateCluster,ListClusters")`:
@@ -204,14 +206,17 @@ async fn create_cluster_holds_its_strings_to_the_lengths_the_store_keeps() {
             );
             // The message is built from the request, so its content IS the rule:
             // it names the member, the bound it broke and the length that broke
-            // it, each read off this request.
-            let message = error_message(&answer);
-            for expected in [member.to_string(), bound.to_string(), length.to_string()] {
-                assert!(
-                    message.contains(&expected),
-                    "case {case:?}: expected the message to carry {expected:?}, got {message:?}"
-                );
-            }
+            // it, each read off this request. The bound is this emulator's own —
+            // both members target bare `__string` — so the sentence is this
+            // service's rather than a constraint clause about a modelled
+            // `@length`.
+            let expected = chosen_length_message(member, 1, bound, length);
+            assert_eq!(
+                error_message(&answer),
+                expected,
+                "case {case:?}: expected {expected:?}, got {:?}",
+                error_message(&answer)
+            );
             // A refused create stores nothing.
             let ids = listed_ids(&router, case).await;
             assert!(

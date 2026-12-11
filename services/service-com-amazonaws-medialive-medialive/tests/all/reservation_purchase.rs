@@ -50,8 +50,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::percent_encoded;
 use crate::wire::{
-    call, call_in_region, error_code, error_message, medialive, medialive_with_engine, ACCOUNT,
-    DEFAULT_REGION,
+    call, call_in_region, chosen_length_message, error_code, error_message, medialive,
+    medialive_with_engine, ACCOUNT, DEFAULT_REGION,
 };
 
 /// The collection a purchase is addressed to
@@ -985,11 +985,12 @@ async fn the_caller_chosen_strings_and_the_store_are_bounded() {
         }
         // One character past either end is refused, and nothing is purchased.
         for (case, length) in [("empty", 0), ("one past the bound", bound + 1)] {
+            let value = "x".repeat(length);
             let (status, body) = purchase(
                 &router,
                 DEFAULT_REGION,
                 &offering_id,
-                json!({"count": 1, member: "x".repeat(length)}),
+                json!({"count": 1, member: value.clone()}),
             )
             .await;
             assert_eq!(
@@ -1006,9 +1007,14 @@ async fn the_caller_chosen_strings_and_the_store_are_bounded() {
                 body.get("reservation").is_none(),
                 "case {case:?} {member}: expected a refusal to purchase nothing, got {body}"
             );
-            assert!(
-                error_message(&body).contains(member),
-                "case {case:?} {member}: expected the refusal to name the member, got {body}"
+            // Both members target bare `__string`, so the bound is this
+            // emulator's own and the refusal states this service's own sentence.
+            let expected = chosen_length_message(member, 1, bound, length);
+            assert_eq!(
+                error_message(&body),
+                expected,
+                "case {case:?} {member}: expected {expected:?}, got {:?}",
+                error_message(&body)
             );
         }
     }

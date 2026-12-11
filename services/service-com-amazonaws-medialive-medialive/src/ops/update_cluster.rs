@@ -232,16 +232,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse a member whose length is outside the bounds every named MediaLive
-/// resource holds it to, with this operation's own modelled client error
-/// carrying the message the shared length rule
-/// ([`crate::state::bounded_length`]) states.
+/// resource holds it to.
+///
+/// `Name` targets bare `__string`, so the bound is this emulator's own
+/// convention rather than a modelled constraint ([`crate::state::chosen_length`]
+/// states why that keeps this operation's own modelled client error and this
+/// service's own wording).
 fn bounded(
     member: &str,
     value: Option<&str>,
     min: usize,
     max: usize,
 ) -> Result<(), UpdateClusterError> {
-    crate::state::bounded_length(member, value, min, max).map_err(|message| {
+    crate::state::chosen_length(member, value, min, max).map_err(|message| {
         UpdateClusterErrorModeled::BadRequestException(BadRequestException {
             message: Some(message),
         })

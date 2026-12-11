@@ -166,6 +166,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The bounds the input members' target shapes carry in their names
+        // (`__stringMin1Max255PatternS` for `Name`, `__stringMin0Max1024` for
+        // `Description`, `__stringMin1Max256PatternS` for `RequestId`). The
+        // model states them in the shapes' names rather than as `@length`
+        // traits, so no walk ahead of this handler can apply them; this check is
+        // what makes the modelled bounds hold, and it refuses a value outside
+        // one the way request validation refuses it — the same rule the update
+        // beside this create applies to the same members of the same resource.
+        bounded(
+            "name",
+            Some(input.name.as_str()),
+            1,
+            crate::state::MAX_RESOURCE_NAME_LEN,
+        )?;
+        bounded(
+            "description",
+            input.description.as_deref(),
+            0,
+            crate::state::MAX_RESOURCE_DESCRIPTION_LEN,
+        )?;
+        bounded(
+            "requestId",
+            input.request_id.as_deref(),
+            1,
+            crate::state::MAX_REQUEST_ID_LEN,
+        )?;
+
         // A group belongs to the region its creating request was signed for:
         // `Name` is unique "within the scope of a resource type in a specific
         // region", and the ARN this create mints names that region.
@@ -247,6 +274,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             stored
         ))
     }
+}
+
+/// Refuse a member whose length is outside the bounds its target shape names.
+///
+/// That bound is MODELLED, so a value outside it makes the request invalid
+/// rather than well formed and against a rule of the service: it is refused as
+/// request validation refuses one — 400 `ValidationException` carrying the
+/// clause the shared length rule ([`crate::state::bounded_length`]) states —
+/// and not with one of this operation's own modelled business errors.
+fn bounded(
+    member: &str,
+    value: Option<&str>,
+    min: usize,
+    max: usize,
+) -> Result<(), CreateCloudWatchAlarmTemplateGroupError> {
+    crate::state::bounded_length(member, value, min, max)
+        .map_err(crate::scaffolded::Scaffolded::validation)
 }
 
 /// The engine this operation was built from is not the shared in-memory engine,

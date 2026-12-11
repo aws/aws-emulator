@@ -1095,36 +1095,6 @@ pub const MAX_RESOURCE_DESCRIPTION_LEN: usize = 1024;
 /// target shape `__stringMin1Max256PatternS`.
 pub const MAX_REQUEST_ID_LEN: usize = 256;
 
-/// Check a string member against the length bounds its target shape names,
-/// answering the message that refusal carries: the member, the bound and the
-/// length that broke it.
-///
-/// ONE copy of that length rule and of its wording, so the operations that
-/// check the same member of the same resource against the same bound — a
-/// create and the update beside it — cannot drift into two readings of one
-/// constraint. Length is counted in characters, which is the unit a Smithy
-/// `@length` constraint counts in.
-///
-/// A member the request did not carry is `None` and asks for no change, so it
-/// breaks no bound.
-pub fn bounded_length(
-    member: &str,
-    value: Option<&str>,
-    min: usize,
-    max: usize,
-) -> Result<(), String> {
-    let Some(value) = value else {
-        return Ok(());
-    };
-    let len = value.chars().count();
-    if len >= min && len <= max {
-        return Ok(());
-    }
-    Err(format!(
-        "{member} must be between {min} and {max} characters long, but was {len}"
-    ))
-}
-
 /// Check a numeric member against the range its target shape names, answering
 /// the message that refusal carries: the member, the bound and the value that
 /// broke it.
@@ -4882,7 +4852,12 @@ mod networks;
 /// The SDI SOURCE slice: the SdiSource record, which inputs use one, and its
 /// projections.
 mod sdi_sources;
+/// The MODELLED-CONSTRAINT slice: the length bound a string member's target
+/// shape declares, how a value outside one is refused, and the class every
+/// refusal this service makes itself belongs to.
+mod modelled_length;
 
+pub use modelled_length::*;
 pub use networks::*;
 pub use sdi_sources::*;
 pub use signal_maps::*;
