@@ -36,6 +36,10 @@
 //! 7. A value this service resolves to no channel is ONE fault however it is spelled and
 //!    whatever else the same request got wrong: it is answered under the error the model
 //!    declares for it, so the class a caller meets never flips on an unrelated violation.
+//! 8. Every fault answered under ONE modelled shape states that shape's one documented
+//!    sentence, so the ownership fault and the external-id fault of
+//!    `ChannelInsufficientPermission` are worded alike and neither reports what this
+//!    emulator's registry holds for the channel.
 //!
 //! The client is this crate's one test harness, reached from the suite that owns it.
 
@@ -63,11 +67,13 @@ pub fn channel_not_found(reference: &str) -> String {
 const DUPLICATED_AUDIT_EVENT_ID: &str =
     "Two or more entries in the request have the same event ID.";
 
-/// The sentence `ChannelInsufficientPermission` carries for the fault the model documents
-/// the shape for (`smithy_query(query="shape",
-/// shape="ChannelInsufficientPermission")`) — a channel this service RESOLVED whose
-/// registered owner is another account.
-pub const CHANNEL_NOT_OWNED: &str =
+/// The sentence `ChannelInsufficientPermission` carries, as the model documents the shape
+/// (`smithy_query(query="shape", shape="ChannelInsufficientPermission")`).
+///
+/// The model documents ONE sentence for the shape, so it is what every fault answered
+/// under it states: a channel this service RESOLVED whose registered owner is another
+/// account, and an `externalId` the resolved channel's resource policy does not admit.
+pub const CHANNEL_INSUFFICIENT_PERMISSION: &str =
     "The caller's account ID must be the same as the channel owner's account ID.";
 
 /// A JSON audit event that passes per-event validation, so nothing but the channel
@@ -414,7 +420,7 @@ async fn a_channel_arn_of_another_account_is_not_one_of_the_services_modelled_re
         }
         // And states neither of the verdicts the SERVICE states about a channel it
         // resolved, neither of which this caller may observe.
-        for withheld in ["could not be found", CHANNEL_NOT_OWNED] {
+        for withheld in ["could not be found", CHANNEL_INSUFFICIENT_PERMISSION] {
             assert!(
                 !stated.contains(withheld),
                 "case {case:?}: the denial must not state {withheld:?}, got {stated:?}"
@@ -976,10 +982,33 @@ enum Attached {
     PolicyRequiringExternalId,
 }
 
+/// Seed the channel `arn` names with what `attached` says this emulator holds for it: the
+/// ONE path these tables register a row's channel by, so no two of them can differ in how
+/// a registration or the policy on it was written.
+fn seed_channel(harness: &Harness, arn: &str, attached: &Attached, case: &str) {
+    let channel = Channel::from_arn(arn, "Custom").expect("a channel ARN");
+    match attached {
+        Attached::NoChannel => {}
+        Attached::NoPolicy => harness.register(channel),
+        Attached::PolicyRequiringExternalId => {
+            harness.register(channel.requiring_external_id(REQUIRED_EXTERNAL_ID));
+        }
+        Attached::Policy(write) => {
+            harness.register(channel);
+            assert_eq!(
+                set_channel_resource_policy(&**harness.engine(), arn, Some(write(arn).as_str())),
+                Some(true),
+                "case {case:?}: the row's policy must be attached to its channel"
+            );
+        }
+    }
+}
+
 /// What the answer's prose member has to state.
 enum Stated {
-    /// The sentence the model documents for `ChannelInsufficientPermission`, verbatim.
-    TheOwnershipSentence,
+    /// The sentence the model documents for `ChannelInsufficientPermission`, verbatim —
+    /// which is what every fault answered under that shape states.
+    TheShapesSentence,
     /// IAM's refusal closed by the clause naming the document that could have allowed the
     /// call across the account boundary.
     NoResourcePolicyAllows,
@@ -1051,7 +1080,7 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
             external_id: None,
             status: 400,
             code: "ChannelInsufficientPermission",
-            message: Stated::TheOwnershipSentence,
+            message: Stated::TheShapesSentence,
         },
         CrossAccount {
             case: "a policy granting the ingest to the caller's own account",
@@ -1062,7 +1091,7 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
             external_id: None,
             status: 400,
             code: "ChannelInsufficientPermission",
-            message: Stated::TheOwnershipSentence,
+            message: Stated::TheShapesSentence,
         },
         CrossAccount {
             case: "a conditional grant, the request carrying the external id it names",
@@ -1073,7 +1102,7 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
             external_id: Some(REQUIRED_EXTERNAL_ID),
             status: 400,
             code: "ChannelInsufficientPermission",
-            message: Stated::TheOwnershipSentence,
+            message: Stated::TheShapesSentence,
         },
         CrossAccount {
             case: "the builder's own conditional grant, the request carrying that id",
@@ -1084,7 +1113,7 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
             external_id: Some(REQUIRED_EXTERNAL_ID),
             status: 400,
             code: "ChannelInsufficientPermission",
-            message: Stated::TheOwnershipSentence,
+            message: Stated::TheShapesSentence,
         },
         CrossAccount {
             case: "a conditional grant, the request carrying no external id",
@@ -1145,27 +1174,7 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
             engine::emulator_account_id(),
             "case {case:?}: the row must name an account that is not the caller's"
         );
-        let channel = Channel::from_arn(&arn, "Custom").expect("a channel ARN");
-        match row.attached {
-            Attached::NoChannel => {}
-            Attached::NoPolicy => harness.register(channel),
-            Attached::PolicyRequiringExternalId => {
-                harness.register(channel.requiring_external_id(REQUIRED_EXTERNAL_ID));
-            }
-            Attached::Policy(write) => {
-                harness.register(channel);
-                let attached = set_channel_resource_policy(
-                    &**harness.engine(),
-                    &arn,
-                    Some(write(&arn).as_str()),
-                );
-                assert_eq!(
-                    attached,
-                    Some(true),
-                    "case {case:?}: the row's policy must be attached to its channel"
-                );
-            }
-        }
+        seed_channel(&harness, &arn, &row.attached, case);
 
         let reply = harness
             .put(&arn, row.external_id, &[ev("evt-1", GOOD_EVENT)])
@@ -1181,11 +1190,11 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
         );
         let stated = message_of(&reply);
         match row.message {
-            Stated::TheOwnershipSentence => {
+            Stated::TheShapesSentence => {
                 assert_eq!(
-                    stated, CHANNEL_NOT_OWNED,
+                    stated, CHANNEL_INSUFFICIENT_PERMISSION,
                     "case {case:?}: expected the sentence the model documents \
-                     ({CHANNEL_NOT_OWNED:?}), got {stated:?}"
+                     ({CHANNEL_INSUFFICIENT_PERMISSION:?}), got {stated:?}"
                 );
                 // The modelled shapes of this service spell their prose member `message`;
                 // the authorization layer's unmodelled `AccessDeniedException` spells it
@@ -1216,7 +1225,7 @@ async fn a_cross_account_channel_its_own_policy_admits_is_the_services_modelled_
                 }
                 // Neither of the service's own verdicts about a channel it resolved is this
                 // caller's to observe.
-                for withheld in ["could not be found", CHANNEL_NOT_OWNED] {
+                for withheld in ["could not be found", CHANNEL_INSUFFICIENT_PERMISSION] {
                     assert!(
                         !stated.contains(withheld),
                         "case {case:?}: the denial must not state {withheld:?}, got \
@@ -1483,5 +1492,256 @@ async fn a_reference_that_names_no_channel_is_one_error_whatever_else_the_reques
         "every call above was refused, so the registered channel must hold nothing: got \
          {:?}",
         harness.ingest_log(&registered)
+    );
+}
+
+/// Who the ARN a row names belongs to.
+enum Owner {
+    /// The caller's own account, read off the emulator rather than written out.
+    Caller,
+    /// Another account, named by its id.
+    Foreign(&'static str),
+}
+
+/// One request the modelled `ChannelInsufficientPermission` refuses: the channel it names,
+/// who owns that channel, the policy attached to it, and the external id the request
+/// presents.
+struct Insufficient {
+    case: &'static str,
+    owner: Owner,
+    region: &'static str,
+    channel_id: &'static str,
+    attached: Attached,
+    external_id: Option<&'static str>,
+}
+
+/// THE RULE: a fault answered under one of this operation's modelled error shapes states
+/// the message the model documents for THAT SHAPE — one sentence per shape, stated verbatim
+/// where its wording leaves no slot for a caller value — so both faults
+/// `ChannelInsufficientPermission` carries (a channel another account owns, and an
+/// `externalId` the resolved channel's resource policy does not admit) are worded alike,
+/// and neither answer reports which of them this emulator's registry decided.
+///
+/// The rows differ along what the rule generalises over: which of the two faults the
+/// request carries, which account and Region the ARN names, whether the channel's policy
+/// was attached by the state API's own builder or written statement by statement, and how
+/// the external id the request presents differs from the one that policy admits (absent,
+/// another value, the same value in another case, a prefix of it, one carrying a suffix).
+/// Each answer is asserted against the documented sentence AND against the answer the other
+/// rows took, so a sentence stated for only one of the two faults shows up as two rows
+/// answering one shape differently.
+#[tokio::test]
+async fn every_fault_of_the_insufficient_permission_shape_states_the_models_sentence() {
+    let rows: Vec<Insufficient> = vec![
+        // The ownership fault: a channel registered to another account, reached by the
+        // service only because the policy attached to that channel grants this caller the
+        // ingest.
+        Insufficient {
+            case: "another account's channel, its policy granting every principal",
+            owner: Owner::Foreign("111122223333"),
+            region: REGION,
+            channel_id: "1c2d3e4f-5061-7283-94a5-b6c7d8e9fa0b",
+            attached: Attached::Policy(grant_to_everyone),
+            external_id: None,
+        },
+        Insufficient {
+            case: "another account and Region, its policy granting the caller's account",
+            owner: Owner::Foreign("444455556666"),
+            region: "ap-southeast-2",
+            channel_id: "2d3e4f50-6172-8394-a5b6-c7d8e9fa0b1c",
+            attached: Attached::Policy(grant_to_the_callers_account),
+            external_id: None,
+        },
+        Insufficient {
+            case: "another account's channel, its conditional policy and the id it names",
+            owner: Owner::Foreign("111122223333"),
+            region: REGION,
+            channel_id: "3e4f5061-7283-94a5-b6c7-d8e9fa0b1c2d",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: Some(REQUIRED_EXTERNAL_ID),
+        },
+        // The external-id fault: the caller's OWN channel, whose policy conditions the
+        // ingest on an external id the request does not present.
+        Insufficient {
+            case: "the caller's channel, its conditional policy, no external id",
+            owner: Owner::Caller,
+            region: REGION,
+            channel_id: "4f506172-8394-a5b6-c7d8-e9fa0b1c2d3e",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: None,
+        },
+        Insufficient {
+            case: "the caller's channel, another external id",
+            owner: Owner::Caller,
+            region: REGION,
+            channel_id: "50617283-94a5-b6c7-d8e9-fa0b1c2d3e4f",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: Some("another-passphrase"),
+        },
+        Insufficient {
+            case: "the caller's channel, the required value in another case",
+            owner: Owner::Caller,
+            region: REGION,
+            channel_id: "617283a4-b5c6-d7e8-f90a-1b2c3d4e5f60",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: Some("A-PASSPHRASE"),
+        },
+        Insufficient {
+            case: "the caller's channel, a prefix of the required value",
+            owner: Owner::Caller,
+            region: REGION,
+            channel_id: "7283a4b5-c6d7-e8f9-0a1b-2c3d4e5f6071",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: Some("a-pass"),
+        },
+        Insufficient {
+            case: "the caller's channel, the required value carrying a suffix",
+            owner: Owner::Caller,
+            region: REGION,
+            channel_id: "83a4b5c6-d7e8-f90a-1b2c-3d4e5f607182",
+            attached: Attached::PolicyRequiringExternalId,
+            external_id: Some("a-passphrase-2"),
+        },
+        Insufficient {
+            case: "the caller's channel, a hand-written conditional grant, no external id",
+            owner: Owner::Caller,
+            region: REGION,
+            channel_id: "a4b5c6d7-e8f9-0a1b-2c3d-4e5f60718293",
+            attached: Attached::Policy(grant_under_an_external_id),
+            external_id: None,
+        },
+        Insufficient {
+            case: "the caller's channel in another Region, a hand-written grant, another id",
+            owner: Owner::Caller,
+            region: "eu-west-3",
+            channel_id: "b5c6d7e8-f90a-1b2c-3d4e-5f6071829304",
+            attached: Attached::Policy(grant_under_an_external_id),
+            external_id: Some("wrong-passphrase"),
+        },
+    ];
+
+    let mut answers: Vec<(&str, WireAnswer)> = Vec::new();
+    for row in &rows {
+        let case = row.case;
+        // A fresh engine per row: no row can pass on another's write.
+        let harness = Harness::new();
+        let account: &str = match row.owner {
+            Owner::Caller => engine::emulator_account_id(),
+            Owner::Foreign(id) => {
+                assert_ne!(
+                    id,
+                    engine::emulator_account_id(),
+                    "case {case:?}: an ownership row must name an account that is not the \
+                     caller's"
+                );
+                id
+            }
+        };
+        let arn = format!(
+            "arn:aws:cloudtrail:{}:{account}:channel/{}",
+            row.region, row.channel_id
+        );
+        seed_channel(&harness, &arn, &row.attached, case);
+
+        let reply = harness
+            .put(&arn, row.external_id, &[ev("evt-1", GOOD_EVENT)])
+            .await;
+        assert_eq!(
+            (reply.status, reply.error_code().as_str()),
+            (MODELLED_ERROR_STATUS, "ChannelInsufficientPermission"),
+            "case {case:?}: expected the modelled ({MODELLED_ERROR_STATUS}, \
+             \"ChannelInsufficientPermission\"), got {} with body {}",
+            reply.status,
+            reply.body
+        );
+        // The modelled shapes of this service state their prose in `message`; the
+        // authorization layer's unmodelled refusal spells it `Message`.
+        assert!(
+            reply.body.get("message").is_some(),
+            "case {case:?}: the modelled shape states its sentence in `message`, got body {}",
+            reply.body
+        );
+        let stated = message_of(&reply);
+        assert_eq!(
+            stated, CHANNEL_INSUFFICIENT_PERMISSION,
+            "case {case:?}: expected the sentence the model documents for the shape \
+             ({CHANNEL_INSUFFICIENT_PERMISSION:?}), got {stated:?}"
+        );
+        // That sentence has no slot for a caller value, and none for a fact of this
+        // emulator's registry either: neither the reference, the account holding the
+        // registration, the external id the request presented nor the one its policy
+        // admits may appear in it.
+        for withheld in [arn.as_str(), account, REQUIRED_EXTERNAL_ID]
+            .into_iter()
+            .chain(row.external_id)
+        {
+            assert!(
+                !stated.contains(withheld),
+                "case {case:?}: the message must not state {withheld:?}, got {stated:?}"
+            );
+        }
+        // Nor may it report that the registration carries a policy conditioning the
+        // ingest on an external id, which is what tells the two faults apart.
+        for disclosed in ["externalId", "external ID", "resource policy"] {
+            assert!(
+                !stated.contains(disclosed),
+                "case {case:?}: the message must not report {disclosed:?}, got {stated:?}"
+            );
+        }
+        assert!(
+            harness.ingest_log(&arn).is_empty(),
+            "case {case:?}: a refused call must persist nothing, got {:?}",
+            harness.ingest_log(&arn)
+        );
+        answers.push((
+            case,
+            WireAnswer {
+                status: reply.status,
+                code: reply.error_code(),
+                message: stated,
+            },
+        ));
+    }
+
+    // Every row carried the same answer, so the rows are compared to one another and not
+    // only to the expectation each was asserted against: the fault that reached the shape
+    // changes nothing a caller can read.
+    let (first_case, first_answer) = answers
+        .first()
+        .cloned()
+        .expect("the table drove at least one request");
+    for (case, answered) in &answers[1..] {
+        assert_eq!(
+            *answered, first_answer,
+            "case {case:?}: expected the answer case {first_case:?} took ({first_answer:?}), \
+             got {answered:?}"
+        );
+    }
+
+    // The control, holding everything but the external id fixed: the caller's own channel
+    // under the same conditional policy, with the id that policy admits, is SERVED and
+    // holds what it accepted — so the refusals above are keyed on the external id the
+    // request carried and not on the channel carrying a policy at all.
+    let harness = Harness::new();
+    let guarded = channel_arn("c6d7e8f9-0a1b-2c3d-4e5f-607182930415");
+    harness.register(
+        Channel::from_arn(&guarded, "Custom")
+            .expect("a channel ARN")
+            .requiring_external_id(REQUIRED_EXTERNAL_ID),
+    );
+    let reply = harness
+        .put(&guarded, Some(REQUIRED_EXTERNAL_ID), &[ev("evt-1", GOOD_EVENT)])
+        .await;
+    assert_eq!(
+        reply.status, 200,
+        "case \"the external id the policy admits\": expected HTTP 200, got {} with body {}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        harness.ingest_log(&guarded).len(),
+        1,
+        "case \"the external id the policy admits\": the accepted event must be in the \
+         ingest log, got {:?}",
+        harness.ingest_log(&guarded)
     );
 }

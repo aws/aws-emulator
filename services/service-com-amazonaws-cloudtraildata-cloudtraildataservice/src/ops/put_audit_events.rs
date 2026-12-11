@@ -28,7 +28,12 @@
 //! Each refusal states the message the service words for its class: the sentence the
 //! model documents for the error shape, which carries no caller value where that wording
 //! leaves no slot for one (`InvalidChannelARN`) and names the channel the request asked
-//! about where it does (`ChannelNotFound`). A refusal this service's model declares a
+//! about where it does (`ChannelNotFound`). The class is the SHAPE, not the fault that
+//! reached it: every fault answered under one shape states that shape's one documented
+//! sentence, so the two faults carried by `ChannelInsufficientPermission` — a channel
+//! another account owns, and an `externalId` the channel's resource policy does not admit
+//! — are worded alike and neither tells the caller which of them the registry decided. A
+//! refusal this service's model declares a
 //! shape for travels as that shape, under the status the model gives it; the
 //! identity-based denial the gate in front of this operation takes is the only answer here
 //! that does not, and it carries neither `successful` nor `failed`.
@@ -173,10 +178,12 @@ fn channel_not_found_message(reference: &str) -> String {
     format!("The channel {reference} could not be found.")
 }
 
-/// The message of `ChannelInsufficientPermission` for a channel the caller's account
-/// does not own, as the model documents the shape: "The caller's account ID must be the
-/// same as the channel owner's account ID."
-const CHANNEL_NOT_OWNED_MESSAGE: &str =
+/// The message of `ChannelInsufficientPermission`, as the model documents the shape: "The
+/// caller's account ID must be the same as the channel owner's account ID."
+///
+/// The model documents ONE sentence for the shape, so it is the message of every fault
+/// this operation answers under it, whichever of them the request carried.
+const CHANNEL_INSUFFICIENT_PERMISSION_MESSAGE: &str =
     "The caller's account ID must be the same as the channel owner's account ID.";
 
 /// The message of `DuplicatedAuditEventId`, as the model documents the shape: "Two or
@@ -236,21 +243,28 @@ pub(crate) const OPERATION_NAME: &str = "PutAuditEvents";
 /// access record and the answer cannot disagree about it.
 pub const CHANNEL_INSUFFICIENT_PERMISSION_CODE: &str = "ChannelInsufficientPermission";
 
-/// The refusal of a channel whose REGISTERED owner is not the caller's account, as the
-/// model declares it: `ChannelInsufficientPermission` (HTTP 400) carrying the sentence the
-/// model documents for the shape.
+/// The refusal of a call the channel's registration does not admit, as the model declares
+/// it: `ChannelInsufficientPermission` (HTTP 400) carrying the sentence the model
+/// documents for the shape.
 ///
-/// The ONE place that fault is answered. It is the fault of a channel this service
-/// RESOLVED whose registration another account holds — whatever reference reached it: one
-/// that names no account of its own (a bare channel id), and one NAMING another account
-/// whose attached resource policy allowed the call across that boundary, which is the only
-/// grant that can (see [`crate::service::authorization`]). A reference naming another
-/// account that no such policy allows is refused by the gate in front of this operation,
-/// before the channel is resolved. The sentence has no slot for a caller value, so it
-/// discloses nothing about what the registry holds.
-fn channel_not_owned() -> PutAuditEventsError {
+/// The ONE place this operation answers that shape, for BOTH faults it covers:
+///
+/// * a channel this service RESOLVED whose registration another account holds — whatever
+///   reference reached it: one that names no account of its own (a bare channel id), and
+///   one NAMING another account whose attached resource policy allowed the call across
+///   that boundary, which is the only grant that can (see
+///   [`crate::service::authorization`]). A reference naming another account that no such
+///   policy allows is refused by the gate in front of this operation, before the channel
+///   is resolved;
+/// * a request whose `externalId` the resolved channel's resource policy does not admit.
+///
+/// The sentence has no slot for a caller value, so it discloses nothing about what the
+/// registry holds — neither the account a registration is held by nor whether its policy
+/// conditions the ingest on an external id — and the two faults are indistinguishable in
+/// the prose a caller reads.
+fn channel_insufficient_permission() -> PutAuditEventsError {
     PutAuditEventsErrorModeled::ChannelInsufficientPermission(ChannelInsufficientPermission {
-        message: Some(CHANNEL_NOT_OWNED_MESSAGE.to_string()),
+        message: Some(CHANNEL_INSUFFICIENT_PERMISSION_MESSAGE.to_string()),
     })
     .into()
 }
@@ -708,12 +722,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CHANNEL_INSUFFICIENT_PERMISSION_CODE,
                 "the registered channel is owned by another account",
             );
-            return Err(channel_not_owned());
+            return Err(channel_insufficient_permission());
         }
 
         // `externalId` is "conditionally required when the channel's resource policy
-        // includes an external ID": absent or different is insufficient permission. A
-        // channel whose policy includes none ignores whatever the request supplies.
+        // includes an external ID": absent or different is insufficient permission on the
+        // channel — the same modelled shape, stated through the one place this operation
+        // words it, so the answer carries the sentence the model documents for that shape
+        // and reports nothing of what the channel's registration holds. A channel whose
+        // policy includes none ignores whatever the request supplies.
         if !channel.accepts_external_id(input.external_id.as_deref()) {
             record_access(
                 ctx,
@@ -721,18 +738,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 CHANNEL_INSUFFICIENT_PERMISSION_CODE,
                 "externalId is absent or does not match the channel's resource policy",
             );
-            return Err(
-                PutAuditEventsErrorModeled::ChannelInsufficientPermission(
-                    ChannelInsufficientPermission {
-                        message: Some(
-                            "The externalId does not match the external ID in the channel's \
-                             resource policy."
-                                .to_string(),
-                        ),
-                    },
-                )
-                .into(),
-            );
+            return Err(channel_insufficient_permission());
         }
 
         // A repeated event id fails the WHOLE request — checked before anything is

@@ -32,12 +32,15 @@ use crate::cloudtrail_lake_custom_event_ingestion::{
     on_a_router, put_audit_events, ACCOUNT_ID,
 };
 
-/// The sentence the data plane refuses an `externalId` that does not satisfy the
-/// channel's resource policy with, and the error code it carries.
+/// The error code and the sentence the data plane refuses an `externalId` that does not
+/// satisfy the channel's resource policy with.
 const INSUFFICIENT_PERMISSION_CODE: &str = "ChannelInsufficientPermission";
-/// See [`INSUFFICIENT_PERMISSION_CODE`].
+/// The sentence the data plane's model documents for [`INSUFFICIENT_PERMISSION_CODE`]
+/// (`smithy_query(query="shape", shape="ChannelInsufficientPermission")`), which is what
+/// every fault answered under that shape states: the model documents ONE sentence for it,
+/// so the external-id refusal and the ownership refusal are worded alike.
 const INSUFFICIENT_PERMISSION_MESSAGE: &str =
-    "The externalId does not match the external ID in the channel's resource policy.";
+    "The caller's account ID must be the same as the channel owner's account ID.";
 
 /// The action a channel's resource policy grants: `PutAuditEvents` is the call a custom
 /// integration ingests onto a channel with, and the one the policy's external-id
@@ -173,9 +176,19 @@ async fn expect_ingest(
         let stated = message_of(&reply);
         assert_eq!(
             stated, INSUFFICIENT_PERMISSION_MESSAGE,
-            "case {case:?} with externalId {external_id:?}: expected the sentence this refusal \
-             carries ({INSUFFICIENT_PERMISSION_MESSAGE:?}), got {stated:?}"
+            "case {case:?} with externalId {external_id:?}: expected the sentence the model \
+             documents for this shape ({INSUFFICIENT_PERMISSION_MESSAGE:?}), got {stated:?}"
         );
+        // That sentence has no slot for a caller value, so the refusal reports neither the
+        // value the request presented nor the fact that the channel's policy conditions the
+        // ingest on one.
+        for withheld in external_id.into_iter().chain(["resource policy", "external ID"]) {
+            assert!(
+                !stated.contains(withheld),
+                "case {case:?} with externalId {external_id:?}: the refusal must not state \
+                 {withheld:?}, got {stated:?}"
+            );
+        }
     }
 }
 

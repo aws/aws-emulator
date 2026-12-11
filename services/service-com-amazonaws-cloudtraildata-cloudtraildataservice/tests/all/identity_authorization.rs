@@ -45,7 +45,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
 use service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts;
 
-use crate::channel_arn_refusals::{channel_not_found, message_of, CHANNEL_NOT_OWNED};
+use crate::channel_arn_refusals::{
+    channel_not_found, message_of, CHANNEL_INSUFFICIENT_PERMISSION,
+};
 use crate::put_audit_events::{channel_arn, ev, Harness, Reply, DEFAULT_ACCESS_KEY_ID, REGION};
 use service_com_amazonaws_cloudtraildata_cloudtraildataservice::state::Channel;
 
@@ -1249,7 +1251,7 @@ async fn a_channel_arn_of_another_account_is_denied_whatever_this_accounts_polic
             // The service's own verdicts about a channel it resolved: neither is this
             // caller's to observe.
             channel_not_found(&arn),
-            CHANNEL_NOT_OWNED.to_string(),
+            CHANNEL_INSUFFICIENT_PERMISSION.to_string(),
         ] {
             assert!(
                 !stated.contains(&withheld),
