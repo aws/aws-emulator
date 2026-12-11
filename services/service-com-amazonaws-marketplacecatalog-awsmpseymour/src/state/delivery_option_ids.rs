@@ -108,12 +108,18 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     ///   `DescribeAssessment` reports by — kept beside the entities because the
     ///   assessment store is bounded ([`ASSESSMENT_QUOTA`]) independently of
     ///   them;
-    /// * a change set still in flight, whose changes submitted ids of their
-    ///   own, which the entities they write will carry when the clock applies
-    ///   them — the same reservation [`Self::mint_entity_id`] skips through
-    ///   [`Self::locking_change_set`], so two runs in flight never name one
-    ///   option either.
-    pub fn delivery_option_ids_in_use(&self) -> HashSet<String> {
+    /// * a change set whose changes have not been written yet, whose changes
+    ///   submitted ids of their own, which the entities they write will carry
+    ///   when the clock applies them — the same reservation
+    ///   [`Self::mint_entity_id`] skips through [`Self::locking_change_set`], so
+    ///   two runs in flight never name one option either.
+    ///
+    /// That last group is every run still in flight PLUS the run named by
+    /// `applying`, the one whose changes are being written right this moment:
+    /// its record is no longer in flight by then, yet the changes the write has
+    /// not reached yet still submit ids of their own, so the ids they named are
+    /// as much in play as any other run's.
+    pub fn delivery_option_ids_in_use(&self, applying: Option<&str>) -> HashSet<String> {
         let mut in_use: HashSet<String> = HashSet::new();
         for entity in self.entities.values() {
             in_use.extend(delivery_option_ids(&entity.details));
@@ -123,7 +129,11 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
                 .values()
                 .filter_map(|record| record.delivery_option_id.clone()),
         );
-        for record in self.change_sets.values().filter(|held| held.is_running()) {
+        for record in self
+            .change_sets
+            .values()
+            .filter(|held| held.is_running() || Some(held.id.as_str()) == applying)
+        {
             for change in &record.changes {
                 if let Some(details) = change.details_value() {
                     in_use.extend(delivery_option_ids(&details));

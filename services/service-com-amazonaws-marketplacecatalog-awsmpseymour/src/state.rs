@@ -2671,7 +2671,7 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
             // A delivery option this change submitted without an id is given
             // one BEFORE the entity is written, so the entity carries the same
             // id the assessment of that option reports.
-            let options = self.identify_delivery_options(details.as_mut());
+            let options = self.identify_delivery_options(details.as_mut(), &change_set_id);
             {
                 let entry = self.entities.entry(entity_id.clone()).or_insert_with(|| {
                     EntityRecord {
@@ -2739,14 +2739,21 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// ADOPTED by is one the members reporting it can hold, since the change
     /// set is failed against their contract before it is applied
     /// ([`delivery_option_id_defects`]), and an option carrying no id there
-    /// ([`submitted_delivery_option_id`]) is given one here.
+    /// ([`submitted_delivery_option_id`]) is given one here. `change_set_id`
+    /// names the run these changes belong to, whose own submitted ids are in
+    /// play while it is written ([`Self::delivery_option_ids_in_use`]), so no
+    /// id assigned here is one a LATER change of the same run named.
     ///
     /// The list is bounded at [`MAX_DELIVERY_OPTIONS_PER_CHANGE`], which
     /// `StartChangeSet` refuses a change past, so the work here and the number
     /// of assessments it leads to are bounded by that constant and not by the
     /// width of the submitted document. The bound is re-applied here so it
     /// dominates the records written below whatever reaches the store.
-    fn identify_delivery_options(&mut self, details: Option<&mut Value>) -> Vec<Value> {
+    fn identify_delivery_options(
+        &mut self,
+        details: Option<&mut Value>,
+        change_set_id: &str,
+    ) -> Vec<Value> {
         let Some(Value::Array(options)) =
             details.and_then(|held| held.get_mut(DELIVERY_OPTIONS_DETAIL_MEMBER))
         else {
@@ -2757,8 +2764,10 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         );
         // Every id this catalog already has in play, which no id assigned below
         // may be — read once, then grown with each id this change settles, so
-        // the options of one change never collide with each other either.
-        let mut in_use = self.delivery_option_ids_in_use();
+        // the options of one change never collide with each other either. The
+        // run being applied is named, so the ids the changes of it this
+        // application has not reached yet submitted are in play as well.
+        let mut in_use = self.delivery_option_ids_in_use(Some(change_set_id));
         for option in options.iter_mut().take(MAX_DELIVERY_OPTIONS_PER_CHANGE) {
             if !option.is_object() {
                 continue;

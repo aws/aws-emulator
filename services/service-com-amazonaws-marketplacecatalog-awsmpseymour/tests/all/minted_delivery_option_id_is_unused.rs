@@ -171,10 +171,58 @@ async fn start_product(router: &MultiServiceRouter, options: Vec<Value>) -> Stri
     started.text("/ChangeSetId")
 }
 
+/// One change of a change set: the intention it carries, the entity it names (none for a
+/// change that creates an entity of its own), the `ChangeName` another change can point
+/// at, and the delivery options it submits.
+fn delivery_change(
+    change_type: &str,
+    identifier: Option<&str>,
+    change_name: Option<&str>,
+    options: Vec<Value>,
+) -> Value {
+    let mut entity = json!({"Type": "AmiProduct@1.0"});
+    if let Some(identifier) = identifier {
+        entity["Identifier"] = json!(identifier);
+    }
+    let mut change = json!({
+        "ChangeType": change_type,
+        "Entity": entity,
+        "DetailsDocument": version_with(options),
+    });
+    if let Some(change_name) = change_name {
+        change["ChangeName"] = json!(change_name);
+    }
+    change
+}
+
+/// Start an `APPLY` change set carrying `changes`, and answer its id without waiting for
+/// it.
+async fn start_changes(router: &MultiServiceRouter, changes: Vec<Value>) -> String {
+    let started = call(
+        router,
+        "POST",
+        "/StartChangeSet",
+        Some(json!({"Catalog": CATALOG, "ChangeSet": changes})),
+    )
+    .await;
+    assert_eq!(
+        started.status, 200,
+        "starting the change set must be accepted, got {} with {:?}",
+        started.status, started.body
+    );
+    started.text("/ChangeSetId")
+}
+
 /// Wait until change set `change_set_id` has succeeded, and answer the id of the entity
-/// it created. The wait is for the CONDITION — the status the service reports — under a
-/// deadline generous enough for a loaded host.
+/// it created.
 async fn succeeded_entity(router: &MultiServiceRouter, change_set_id: &str) -> String {
+    succeeded_entity_ids(router, change_set_id).await[0].clone()
+}
+
+/// Wait until change set `change_set_id` has succeeded, and answer the ids of the entities
+/// it acted on, in submission order — its `EntityIdList`. The wait is for the CONDITION —
+/// the status the service reports — under a deadline generous enough for a loaded host.
+async fn succeeded_entity_ids(router: &MultiServiceRouter, change_set_id: &str) -> Vec<String> {
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
         let listed = call(
@@ -196,16 +244,19 @@ async fn succeeded_entity(router: &MultiServiceRouter, change_set_id: &str) -> S
             });
         let status = summary["Status"].as_str().unwrap_or_default().to_string();
         if status == "SUCCEEDED" {
-            let entity_id = summary["EntityIdList"][0]
-                .as_str()
+            let entity_ids: Vec<String> = summary["EntityIdList"]
+                .as_array()
+                .cloned()
                 .unwrap_or_default()
-                .to_string();
+                .iter()
+                .map(|id| id.as_str().unwrap_or_default().to_string())
+                .collect();
             assert!(
-                !entity_id.is_empty(),
-                "the change set {change_set_id} must name the entity it created, \
+                !entity_ids.is_empty() && entity_ids.iter().all(|id| !id.is_empty()),
+                "the change set {change_set_id} must name the entities it acted on, \
                  got {summary:?}"
             );
-            return entity_id;
+            return entity_ids;
         }
         assert!(
             status != "FAILED" && Instant::now() < deadline,
@@ -491,4 +542,133 @@ async fn two_runs_in_flight_never_name_one_delivery_option() {
             .map(|id| (id.clone(), assigning_entity.clone())),
     );
     assert_each_id_names_one_option(&router, "two runs in flight at once", &in_play).await;
+}
+
+/// The ids submitted by a change of the change set BEING APPLIED are in play too: a change
+/// of a run is assigned no id a change of that same run submitted, whether the two changes
+/// reach one entity or two, so every option of the catalog keeps an id of its own and no
+/// option already applied is overwritten by a later change of the run.
+///
+/// The rows differ along what the rule generalises over: how far past the counter the later
+/// change's ids lie, how many consecutive candidates they block, how many options the
+/// earlier change leaves for the catalog to name, and whether both changes act on the same
+/// entity (through a `$<ChangeName>.Entity.Identifier` reference) or each on its own.
+#[tokio::test]
+async fn an_assigned_id_is_never_one_a_later_change_of_the_same_run_submitted() {
+    // The reference form `Entity$Identifier` publishes for naming the entity of another
+    // change of the same request, pointing at the `ChangeName` the first change carries.
+    const EARLIER: &str = "a";
+    let reference = format!("${EARLIER}.Entity.Identifier");
+
+    // (case, the ids the LATER change submits as steps past the counter, how many options
+    //  the EARLIER change leaves the catalog to name, whether both changes act on one
+    //  entity)
+    let rows: &[(&str, &[u64], usize, bool)] = &[
+        ("the very next id, on an entity of its own", &[1], 1, false),
+        ("a run of two ids ahead, on an entity of its own", &[1, 2], 2, false),
+        (
+            "an id two ahead leaving the one between free, on an entity of its own",
+            &[2],
+            1,
+            false,
+        ),
+        ("the very next id, on the earlier change's entity", &[1], 1, true),
+        (
+            "a run of three ids ahead, on the earlier change's entity",
+            &[1, 2, 3],
+            2,
+            true,
+        ),
+        (
+            "an id far ahead of the counter, on the earlier change's entity",
+            &[7],
+            3,
+            true,
+        ),
+    ];
+
+    for (case, ahead, to_assign, one_entity) in rows {
+        let router = emulator();
+
+        // One option named by the catalog, so the spelling and the position of the counter
+        // are READ from what the catalog answered rather than written out here.
+        let seed_entity = created_product(&router, vec![ami_option(None)]).await;
+        let seed_ids = carried_option_ids(&router, &seed_entity).await;
+        let seed_id = seed_ids.first().cloned().unwrap_or_else(|| {
+            panic!("case {case:?}: the first entity carries one option, got {seed_ids:?}")
+        });
+        let submitted: Vec<String> = ahead
+            .iter()
+            .map(|step| next_assigned(&seed_id, *step))
+            .collect();
+
+        // ONE change set: its first change leaves its options for the catalog to name, and
+        // its second submits ids the counter is about to reach.
+        let change_set_id = start_changes(
+            &router,
+            vec![
+                delivery_change(
+                    "AddDeliveryOptions",
+                    None,
+                    Some(EARLIER),
+                    (0..*to_assign).map(|_| ami_option(None)).collect(),
+                ),
+                delivery_change(
+                    "UpdateDeliveryOptions",
+                    one_entity.then_some(reference.as_str()),
+                    None,
+                    submitted
+                        .iter()
+                        .map(|id| ami_option(Some(id.as_str())))
+                        .collect(),
+                ),
+            ],
+        )
+        .await;
+        let entities = succeeded_entity_ids(&router, &change_set_id).await;
+        let expected_entities = if *one_entity { 1 } else { 2 };
+        assert_eq!(
+            entities.len(),
+            expected_entities,
+            "case {case:?}: the change set must act on {expected_entities} entities, \
+             got {entities:?}"
+        );
+
+        // What the catalog ended up holding: every option of the run, beside the entity
+        // carrying it. An option whose id is none of the submitted ones is one the catalog
+        // named.
+        let mut in_play: Vec<(String, String)> = vec![(seed_id.clone(), seed_entity.clone())];
+        let mut assigned: Vec<String> = Vec::new();
+        for entity_id in &entities {
+            for option_id in carried_option_ids(&router, entity_id).await {
+                if !submitted.contains(&option_id) {
+                    assigned.push(option_id.clone());
+                }
+                in_play.push((option_id, entity_id.clone()));
+            }
+        }
+        assert_eq!(
+            assigned.len(),
+            *to_assign,
+            "case {case:?}: every option the earlier change left to name must still be \
+             carried under an id of its own, none of the submitted ids {submitted:?}, \
+             got {in_play:?}"
+        );
+        for id in &assigned {
+            assert!(
+                !id.is_empty() && id != &seed_id && !submitted.contains(id),
+                "case {case:?}: the assigned id {id:?} is none of the ids the run had in \
+                 play ({seed_id:?}, {submitted:?})"
+            );
+        }
+        for id in &submitted {
+            assert!(
+                in_play.iter().any(|(held, _)| held == id),
+                "case {case:?}: an option submitted with the id {id:?} keeps it, \
+                 got {in_play:?}"
+            );
+        }
+
+        assert_each_id_names_one_option(&router, case, &in_play).await;
+    }
 }
