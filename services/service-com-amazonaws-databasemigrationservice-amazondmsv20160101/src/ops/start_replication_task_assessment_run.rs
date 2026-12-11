@@ -352,6 +352,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // A run PERFORMS individual assessments, and the ones it performs are the ones the
+        // request SELECTS: "space-separated list of names for specific individual assessments
+        // that you want to include ... these names come from the default list of individual
+        // assessments that DMS supports for the associated migration task" (`IncludeOnly`
+        // doc), the list `DescribeApplicableIndividualAssessments` publishes, which `Exclude`
+        // narrows. A selection that resolves to NO individual assessment is refused as the
+        // parameter problem it is rather than started as a run whose assessment count nothing
+        // stands behind — the verdict AWS gives a task it finds no applicable assessment for.
+        // This emulator holds no default list for a task (that operation is still a scaffold),
+        // so the selection is what `IncludeOnly` names and nothing else; once that operation
+        // publishes a task's applicable assessments, the selection resolves through it and
+        // only a task with none of its own is refused here.
+        if include_only.is_empty() {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                crate::state::no_individual_assessments_message(&input.replication_task_arn),
+            ));
+        }
+
         // "Unique name to identify the assessment run" (`AssessmentRunName` doc): a second
         // run of the same name for the same task is a resource that already exists.
         if let Some(existing) =
@@ -387,12 +405,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ASSESSMENT_RUN_RESOURCE_TYPE,
             &resource_id,
         );
-        // The individual assessments the run performs are the ones the request SELECTS BY
-        // NAME. `Exclude`, and a request that names neither list, select the DEFAULT list
-        // of individual assessments DMS supports for the task — the list
-        // `DescribeApplicableIndividualAssessments` publishes, which this emulator does
-        // not hold while that operation is still a scaffold — so such a run performs none
-        // it can name rather than a count nothing stands behind.
+        // The individual assessments the run performs are the ones the request SELECTED by
+        // name, which the guard above has already established is not an empty set: each is
+        // minted as a record of its own, under its own ARN, so the run reports the
+        // assessments it was given and nothing it cannot name.
         let individual_assessments: Vec<crate::state::IndividualAssessmentRecord> = include_only
             .iter()
             .map(|name| {

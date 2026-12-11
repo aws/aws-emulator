@@ -254,15 +254,31 @@ pub fn result_bucket_not_found_message(bucket: &str) -> String {
 /// location the request points it at.
 ///
 /// Recorded behaviour: the verdict is about the WRITE of the results as the service access
-/// role, so the sentence opens with that role, quoted, and names the object-store action it
-/// could not perform and the bucket it could not perform it on. Both variable parts come
-/// from the request — the role from `ServiceAccessRoleArn`, the bucket from
-/// `ResultLocationBucket` — and nothing of what made the write fail (an absent encryption
-/// key) appears beyond that: what the caller is told is which role could not store results
-/// where. A bucket that is not there at all is not this verdict but
-/// [`result_bucket_not_found_message`].
+/// role, so the sentence opens with that role, quoted, states that the role lacks the
+/// permission for the object-store call the write needs, and names the bucket it could not
+/// be made on. The fixed text is "Role '" … "' does not have permission to call PutObject
+/// on bucket '" … "'". Both variable parts come from the request — the role from
+/// `ServiceAccessRoleArn`, the bucket from `ResultLocationBucket` — and nothing of what
+/// made the write fail (an absent encryption key) appears beyond that: what the caller is
+/// told is which role could not store results where. A bucket that is not there at all is
+/// not this verdict but [`result_bucket_not_found_message`].
 pub fn result_location_inaccessible_message(role_arn: &str, bucket: &str) -> String {
-    format!("Role '{role_arn}' is not authorized to perform PutObject on the bucket '{bucket}'")
+    format!("Role '{role_arn}' does not have permission to call PutObject on bucket '{bucket}'")
+}
+
+/// What DMS answers a start whose individual assessments resolve to NONE.
+///
+/// A premigration assessment run exists to perform individual assessments, so a request that
+/// would perform none is refused rather than started. The sentence is fixed text — "No
+/// individual premigration assessments found for the replication task with ARN " and the
+/// terminating period — around the one variable part, the `ReplicationTaskArn` the request
+/// carried, exactly as carried: the verdict is about what the TASK has to assess, not about
+/// the lists the request named.
+pub fn no_individual_assessments_message(task_arn: &str) -> String {
+    format!(
+        "No individual premigration assessments found for the replication task with ARN \
+         {task_arn}."
+    )
 }
 
 impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {

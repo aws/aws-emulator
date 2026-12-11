@@ -75,12 +75,12 @@ pub use arn_members::{
     REPLICATION_TASK_ARN_MEMBER,
 };
 pub use assessment_runs::{
-    assessment_run_name_in_use_message, result_bucket_not_found_message,
-    result_location_inaccessible_message, AssessmentRunRecord, IndividualAssessmentRecord,
-    ASSESSABLE_TASK_STATUSES, ASSESSMENT_RUN_RESOURCE_TYPE, ASSESSMENT_RUN_STARTING,
-    ASSESSMENT_RUN_WARNING, INDIVIDUAL_ASSESSMENT_PENDING, INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE,
-    INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS, RESULT_ENCRYPTION_MODES,
-    RESULT_ENCRYPTION_SSE_KMS,
+    assessment_run_name_in_use_message, no_individual_assessments_message,
+    result_bucket_not_found_message, result_location_inaccessible_message, AssessmentRunRecord,
+    IndividualAssessmentRecord, ASSESSABLE_TASK_STATUSES, ASSESSMENT_RUN_RESOURCE_TYPE,
+    ASSESSMENT_RUN_STARTING, ASSESSMENT_RUN_WARNING, INDIVIDUAL_ASSESSMENT_PENDING,
+    INDIVIDUAL_ASSESSMENT_RESOURCE_TYPE, INDIVIDUAL_ASSESSMENT_SKIPPED, MAX_ASSESSMENT_RUNS,
+    RESULT_ENCRYPTION_MODES, RESULT_ENCRYPTION_SSE_KMS,
 };
 pub use data_migrations::{
     data_migration_name_in_use_message, DataMigrationRecord, DATA_MIGRATION_NAME_MAX_LEN,

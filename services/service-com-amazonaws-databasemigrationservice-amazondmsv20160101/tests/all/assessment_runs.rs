@@ -40,7 +40,10 @@
 //!   DMS's access probe, an empty object under one fixed key at the root of the location's
 //!   bucket — so the bucket then holds that object and Amazon S3's own listing and read
 //!   report it like any other, whatever the start goes on to answer, while a start refused
-//!   before the location is reached leaves the bucket holding nothing.
+//!   before the location is reached leaves the bucket holding nothing;
+//! * the START performs the individual assessments the request SELECTS, and a selection that
+//!   resolves to none leaves it nothing to assess, so it is refused as the parameter problem
+//!   it is and records no run.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +86,11 @@ const POLL_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long a case sleeps between two readings while polling.
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// The individual assessments a start that must be SERVED names through `IncludeOnly`. A run
+/// performs the individual assessments the request selects, so a start that selects none has
+/// nothing to perform and is refused instead of started.
+const SELECTED_ASSESSMENTS: [&str; 2] = ["validate-source-schema", "validate-target-storage"];
 
 /// This service mounted beside the owners of everything an assessment run resolves — Amazon
 /// S3 (the result bucket), KMS (the result encryption key) and IAM (the service access
@@ -198,6 +206,12 @@ impl Harness {
 
     /// An IAM role of this account whose trust policy admits DMS, as IAM answered for it.
     async fn role(&self, name: &str) -> String {
+        self.role_at("/", name).await
+    }
+
+    /// The same role created under an explicit IAM `path`, which the ARN IAM answers with
+    /// carries — so a suite can vary the ARN a request hands DMS.
+    async fn role_at(&self, path: &str, name: &str) -> String {
         let iam = ::aws_sdk_iam::Client::from_conf(
             ::aws_sdk_iam::Config::builder()
                 .behavior_version(::aws_sdk_iam::config::BehaviorVersion::latest())
@@ -217,7 +231,7 @@ impl Harness {
         );
         iam.create_role()
             .role_name(name)
-            .path("/")
+            .path(path)
             .assume_role_policy_document(
                 json!({
                     "Version": "2012-10-17",
@@ -503,6 +517,7 @@ async fn the_result_location_decides_whether_an_assessment_run_starts() {
             "ServiceAccessRoleArn": role,
             "ResultLocationBucket": bucket,
             "AssessmentRunName": name,
+            "IncludeOnly": SELECTED_ASSESSMENTS,
         });
         if let Some(folder) = row.folder {
             request["ResultLocationFolder"] = json!(folder);
@@ -575,10 +590,7 @@ async fn the_result_location_decides_whether_an_assessment_run_starts() {
             let (expected_code, expected_message) = if row.bucket_is_held {
                 (
                     S3_ACCESS_DENIED,
-                    format!(
-                        "Role '{role}' is not authorized to perform PutObject on the bucket \
-                         '{bucket}'"
-                    ),
+                    put_object_denial(&role, &bucket),
                 )
             } else {
                 (S3_RESOURCE_NOT_FOUND, format!("Bucket '{bucket}' not found"))
@@ -604,6 +616,268 @@ async fn the_result_location_decides_whether_an_assessment_run_starts() {
             );
         }
     }
+}
+
+/// AWS's sentence for a result location whose results the service access role could not be
+/// made to write: fixed text — "Role '", "' does not have permission to call PutObject on
+/// bucket '", "'" — around the two variable parts the request carried, the service access
+/// role ARN verbatim and the result bucket's name. The bucket is named WITHOUT an article,
+/// and nothing of what made the write fail appears in it.
+fn put_object_denial(role_arn: &str, bucket: &str) -> String {
+    format!("Role '{role_arn}' does not have permission to call PutObject on bucket '{bucket}'")
+}
+
+/// One request the PutObject denial is worded for. The rows vary the sentence's two
+/// variable parts — the shape of the role ARN the request hands DMS and the name of the
+/// bucket it points DMS at — and the members that do NOT reach the sentence: the folder
+/// within the bucket and which key the unusable encryption names.
+struct DenialRow {
+    /// What this row varies.
+    case: &'static str,
+    /// The IAM path the role is created under, which its ARN carries.
+    role_path: &'static str,
+    /// The role's name, the last part of its ARN.
+    role_name: &'static str,
+    /// The bucket the results would be written to, which Amazon S3 holds.
+    bucket: &'static str,
+    /// The folder within that bucket, when the row names one.
+    folder: Option<&'static str>,
+    /// The key id the request's `ResultKmsKeyArn` names, which KMS holds nothing under.
+    absent_key_id: &'static str,
+}
+
+/// Every request the one sentence is asserted over.
+fn denial_rows() -> Vec<DenialRow> {
+    vec![
+        DenialRow {
+            case: "a role at the account root and a dashed bucket name",
+            role_path: "/",
+            role_name: "dms-assessment-results-role",
+            bucket: "dms-assessment-results-one",
+            folder: None,
+            absent_key_id: "0000aaaa-11bb-22cc-33dd-444444eeeeee",
+        },
+        DenialRow {
+            case: "a role under an IAM path, so its ARN carries that path",
+            role_path: "/service-role/dms/",
+            role_name: "AssessmentWriter",
+            bucket: "dms.assessment.results.two",
+            folder: Some("assessments"),
+            absent_key_id: "ffffffff-eeee-dddd-cccc-bbbbbbbbaaaa",
+        },
+        DenialRow {
+            case: "a long role name and a numeric bucket name, with a nested folder",
+            role_path: "/",
+            role_name: "sim-premigration-assessment-results-writer-0123456789",
+            bucket: "3-dms-assessment-results",
+            folder: Some("assessments/nested/deeper"),
+            absent_key_id: "12345678-90ab-cdef-1234-567890abcdef",
+        },
+    ]
+}
+
+#[tokio::test]
+async fn the_put_object_denial_names_the_role_and_the_bucket_the_request_carried() {
+    let harness = Harness::new();
+    let task = harness.task("setup", "denied-results-task", "full-load").await;
+
+    for (index, row) in denial_rows().into_iter().enumerate() {
+        let role = harness.role_at(row.role_path, row.role_name).await;
+        let bucket = harness.bucket(row.case, row.bucket).await;
+        let name = format!("denied-run-{index}");
+        let mut request = json!({
+            "ReplicationTaskArn": task,
+            "ServiceAccessRoleArn": role,
+            "ResultLocationBucket": bucket,
+            "AssessmentRunName": name,
+            // SSE-KMS under a key KMS holds nothing under, so the write of the results into
+            // the location cannot be made at all.
+            "ResultEncryptionMode": "SSE_KMS",
+            "ResultKmsKeyArn": format!("arn:aws:kms:{REGION}:{ACCOUNT}:key/{}", row.absent_key_id),
+            // Individual assessments to perform, so what refuses the start is the result
+            // location and nothing about the selection.
+            "IncludeOnly": SELECTED_ASSESSMENTS,
+        });
+        if let Some(folder) = row.folder {
+            request["ResultLocationFolder"] = json!(folder);
+        }
+
+        let (status, response) = harness
+            .dms("StartReplicationTaskAssessmentRun", &request)
+            .await;
+        let code = error_code(&response);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, S3_ACCESS_DENIED),
+            "case {:?}: expected the start to be refused with {S3_ACCESS_DENIED}, got \
+             {status} {response}",
+            row.case
+        );
+        let message = text(&response, "/message");
+        assert_eq!(
+            message,
+            put_object_denial(&role, &bucket),
+            "case {:?}: expected the PutObject denial naming the role and the bucket, got \
+             {message:?}",
+            row.case
+        );
+        // The role ARN travels into the sentence exactly as the request carried it, path
+        // and all, and the bucket's name is the one the request named.
+        assert!(
+            message.contains(&format!("Role '{role}'")) && message.ends_with(&format!("bucket '{bucket}'")),
+            "case {:?}: expected the request's own role ARN and bucket in the sentence, got \
+             {message:?}",
+            row.case
+        );
+        let held: Vec<String> = harness
+            .runs_of_task(row.case, &task)
+            .await
+            .iter()
+            .map(|run| text(run, "/AssessmentRunName"))
+            .collect();
+        assert!(
+            !held.contains(&name),
+            "case {:?}: a refused start must persist nothing, the account holds {held:?}",
+            row.case
+        );
+    }
+}
+
+/// AWS's sentence for a start whose individual assessments resolve to none: fixed text — "No
+/// individual premigration assessments found for the replication task with ARN " and the
+/// terminating period — around the one variable part, the `ReplicationTaskArn` the request
+/// carried.
+fn no_individual_assessments(task_arn: &str) -> String {
+    format!(
+        "No individual premigration assessments found for the replication task with ARN \
+         {task_arn}."
+    )
+}
+
+/// How one row names the individual assessments its start would perform.
+struct SelectionRow {
+    /// What this row varies.
+    case: &'static str,
+    /// The `IncludeOnly` list the request carries, when it carries that member at all.
+    include_only: Option<Vec<&'static str>>,
+    /// The `Exclude` list the request carries, when it carries that member at all.
+    exclude: Option<Vec<&'static str>>,
+}
+
+/// Every way a start can end up with no individual assessment to perform: naming neither
+/// list, naming an empty one, and narrowing the default list — which this emulator holds
+/// none of — with `Exclude`.
+fn selection_rows() -> Vec<SelectionRow> {
+    vec![
+        SelectionRow {
+            case: "neither list named",
+            include_only: None,
+            exclude: None,
+        },
+        SelectionRow {
+            case: "an IncludeOnly naming nothing",
+            include_only: Some(Vec::new()),
+            exclude: None,
+        },
+        SelectionRow {
+            case: "an Exclude naming one assessment",
+            include_only: None,
+            exclude: Some(vec!["validate-source-schema"]),
+        },
+        SelectionRow {
+            case: "an Exclude naming several assessments",
+            include_only: None,
+            exclude: Some(vec![
+                "validate-source-schema",
+                "validate-target-storage",
+                "validate-table-mappings",
+            ]),
+        },
+        SelectionRow {
+            case: "an Exclude naming nothing",
+            include_only: None,
+            exclude: Some(Vec::new()),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_start_with_no_individual_assessment_to_perform_is_refused() {
+    let harness = Harness::new();
+    let role = harness.role("dms-premigration-assessment").await;
+    let bucket = harness.bucket("setup", "dms-assessment-selection").await;
+    let task = harness.task("setup", "selected-task", "full-load").await;
+
+    for (index, row) in selection_rows().into_iter().enumerate() {
+        let name = format!("selection-run-{index}");
+        let mut request = json!({
+            "ReplicationTaskArn": task,
+            "ServiceAccessRoleArn": role,
+            "ResultLocationBucket": bucket,
+            "AssessmentRunName": name,
+        });
+        if let Some(include_only) = &row.include_only {
+            request["IncludeOnly"] = json!(include_only);
+        }
+        if let Some(exclude) = &row.exclude {
+            request["Exclude"] = json!(exclude);
+        }
+
+        let (status, response) = harness
+            .dms("StartReplicationTaskAssessmentRun", &request)
+            .await;
+        let code = error_code(&response);
+        assert_eq!(
+            (status, code.as_str()),
+            (400, "InvalidParameterValueException"),
+            "case {:?}: expected a start with nothing to assess to be refused, got {status} \
+             {response}",
+            row.case
+        );
+        let message = text(&response, "/message");
+        assert_eq!(
+            message,
+            no_individual_assessments(&task),
+            "case {:?}: expected the sentence naming the task with nothing to assess, got \
+             {message:?}",
+            row.case
+        );
+        let held: Vec<String> = harness
+            .runs_of_task(row.case, &task)
+            .await
+            .iter()
+            .map(|run| text(run, "/AssessmentRunName"))
+            .collect();
+        assert!(
+            !held.contains(&name),
+            "case {:?}: a refused start must persist nothing, the account holds {held:?}",
+            row.case
+        );
+    }
+
+    // The SAME request that names individual assessments to perform is served, so what the
+    // rows are refused for is the empty selection and nothing else about them.
+    let case = "an IncludeOnly naming two assessments";
+    let started = harness
+        .dms_ok(
+            case,
+            "StartReplicationTaskAssessmentRun",
+            &json!({
+                "ReplicationTaskArn": task,
+                "ServiceAccessRoleArn": role,
+                "ResultLocationBucket": bucket,
+                "AssessmentRunName": "selected-run",
+                "IncludeOnly": SELECTED_ASSESSMENTS,
+            }),
+        )
+        .await;
+    assert_eq!(
+        started.pointer(
+            "/ReplicationTaskAssessmentRun/AssessmentProgress/IndividualAssessmentCount"
+        ),
+        Some(&json!(SELECTED_ASSESSMENTS.len())),
+        "case {case:?}: expected the run to report the assessments it was given, got {started}"
+    );
 }
 
 #[tokio::test]
@@ -729,6 +1003,7 @@ async fn a_started_assessment_run_is_read_back_and_completes_on_the_clock() {
                 "ServiceAccessRoleArn": role,
                 "ResultLocationBucket": bucket,
                 "AssessmentRunName": "second-run",
+                "IncludeOnly": SELECTED_ASSESSMENTS,
             }),
         )
         .await;
@@ -770,6 +1045,7 @@ async fn a_start_that_cannot_be_served_is_refused_and_persists_nothing() {
                 "ServiceAccessRoleArn": role,
                 "ResultLocationBucket": bucket,
                 "AssessmentRunName": "taken-name",
+                "IncludeOnly": SELECTED_ASSESSMENTS,
             }),
         )
         .await;
@@ -844,6 +1120,7 @@ async fn a_start_that_cannot_be_served_is_refused_and_persists_nothing() {
                 "ServiceAccessRoleArn": role,
                 "ResultLocationBucket": bucket,
                 "AssessmentRunName": "taken-name",
+                "IncludeOnly": SELECTED_ASSESSMENTS,
             }),
             "ResourceAlreadyExistsFault",
         ),
@@ -926,6 +1203,7 @@ async fn a_filter_that_selects_nothing_is_refused() {
                 "ServiceAccessRoleArn": role,
                 "ResultLocationBucket": bucket,
                 "AssessmentRunName": "only-run",
+                "IncludeOnly": SELECTED_ASSESSMENTS,
             }),
         )
         .await;
@@ -1180,6 +1458,7 @@ async fn the_start_resolves_the_role_before_what_it_would_reach_as_that_role() {
             "ServiceAccessRoleArn": row.role,
             "ResultLocationBucket": row.bucket,
             "AssessmentRunName": name,
+            "IncludeOnly": SELECTED_ASSESSMENTS,
         });
         if row.absent_key {
             request["ResultEncryptionMode"] = json!("SSE_KMS");
@@ -1327,6 +1606,7 @@ async fn the_result_location_is_probed_by_writing_an_object_the_bucket_then_hold
                 "ServiceAccessRoleArn": role,
                 "ResultLocationBucket": bucket,
                 "AssessmentRunName": format!("probe-{index}-{attempt}"),
+                "IncludeOnly": SELECTED_ASSESSMENTS,
             });
             if let Some(folder) = row.folder {
                 request["ResultLocationFolder"] = json!(folder);
