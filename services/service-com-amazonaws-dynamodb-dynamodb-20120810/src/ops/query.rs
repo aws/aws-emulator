@@ -1848,6 +1848,7 @@ fn key_comparisons(input: &QueryInput) -> Result<Vec<Comparison>, crate::state::
             expression,
             input.expression_attribute_names.as_ref(),
             input.expression_attribute_values.as_ref(),
+            invalid_key_condition_operator,
         ),
         (None, Some(conditions)) => conditions
             .iter()
@@ -1998,7 +1999,10 @@ enum Token {
 /// done on it: "Maximum length of any expression string is 4 KB" ("Service, Account,
 /// and Table Quotas"), and a token count ceiling bounds the token vector a 4 KB
 /// expression can produce. Both refusals are the ordinary `ValidationException`.
-fn tokenize(expression: &str) -> Result<Vec<Token>, crate::state::RequestError> {
+fn tokenize(
+    expression: &str,
+    invalid_operator: InvalidOperatorWording,
+) -> Result<Vec<Token>, crate::state::RequestError> {
     if expression.len() > MAX_EXPRESSION_BYTES {
         // The same refusal every expression member of this service gives, rendered
         // once in `crate::state` so the envelope cannot drift between them.
@@ -2051,7 +2055,7 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, crate::state::RequestError> 
                 // OPERATOR rather than as a lexical error is what tells the caller
                 // which half of the expression to fix.
                 if character == '<' && bytes.get(at + 1) == Some(&'>') {
-                    return Err(invalid_key_condition_operator());
+                    return Err(invalid_operator(NOT_EQUAL_OPERATOR));
                 }
                 let followed_by_equals = bytes.get(at + 1) == Some(&'=');
                 let operator = match (character, followed_by_equals) {
@@ -2114,8 +2118,10 @@ fn tokenize(expression: &str) -> Result<Vec<Token>, crate::state::RequestError> 
                 {
                     // A word the expression language uses as an operator and a key
                     // condition does not take is refused as an unsupported OPERATOR
-                    // rather than read as an attribute name.
-                    return Err(invalid_key_condition_operator());
+                    // rather than read as an attribute name — naming the operator as the
+                    // expression spelled it, which is what a surface that reports it can
+                    // state.
+                    return Err(invalid_operator(&text));
                 } else {
                     tokens.push(Token::Name(text));
                 }
@@ -2176,6 +2182,12 @@ fn token_text(token: &Token) -> String {
 fn is_identifier_char(character: char) -> bool {
     crate::state::is_expression_word_char(character)
 }
+
+/// The inequality a DynamoDB expression writes, which a KEY condition does not take: the
+/// comparisons it states are `= < <= > >=`, `BETWEEN` and `begins_with`
+/// (`Query$KeyConditionExpression`, which lists exactly those). Named here because it is
+/// the operator a refusal of it reports, exactly as the expression spelled it.
+const NOT_EQUAL_OPERATOR: &str = "<>";
 
 /// The operator words a DynamoDB expression has that a KEY condition does not take.
 ///
@@ -2284,13 +2296,26 @@ fn nested_operation_key_condition() -> crate::state::RequestError {
     )
 }
 
-/// The refusal for a comparison a key condition does not take.
+/// How the SURFACE a key condition arrived through words a refusal of an operator the
+/// member's grammar does not take, over the operator token the expression wrote.
+///
+/// The GRAMMAR is the member's own wherever the member is stated — a filtered export's
+/// criteria "use the same syntax as KeyConditionExpression in Query"
+/// (`FilterSpecification$KeyConditionExpression`), which is why one parser reads both — but
+/// the SENTENCE a refusal is stated in belongs to the surface that states it, like every
+/// other refusal of this service. So the parse is handed the wording rather than spelling
+/// one: a READ names the member's rule and nothing of the operator
+/// ([`invalid_key_condition_operator`]), while a filtered export names the operator it
+/// refused (`crate::state::StatedExportFilter`).
+pub(crate) type InvalidOperatorWording = fn(&str) -> crate::state::RequestError;
+
+/// The refusal a READ states for a comparison a key condition does not take.
 ///
 /// AWS's text for this condition is FIXED: it names the member and that the operator is
 /// not one the member accepts, and nothing of which operator it was — so a client
 /// matching the sentence recognises the condition whichever unsupported operator it
-/// sent.
-fn invalid_key_condition_operator() -> crate::state::RequestError {
+/// sent, and the operator this wording is handed is not interpolated.
+fn invalid_key_condition_operator(_operator: &str) -> crate::state::RequestError {
     crate::state::RequestError::Validation(
         "Invalid KeyConditionExpression: Invalid operator used in KeyConditionExpression"
             .to_string(),
@@ -2339,13 +2364,14 @@ pub(crate) fn parse_key_condition_expression(
     expression: &str,
     names: Option<&std::collections::HashMap<String, String>>,
     values: Option<&std::collections::HashMap<String, AttributeValue>>,
+    invalid_operator: InvalidOperatorWording,
 ) -> Result<Vec<Comparison>, crate::state::RequestError> {
     // A key of either substitution table that is no substitution TOKEN defines nothing
     // this condition could dereference, and a table sent EMPTY defines nothing at all, so
     // both facts about the table are settled before the condition that would dereference
     // one is read ([`crate::state::Substitutions::check_tables_as_sent`]).
     crate::state::Substitutions::new(names, values).check_tables_as_sent(&[KEY_CONDITION_MEMBER])?;
-    let tokens = tokenize(expression)?;
+    let tokens = tokenize(expression, invalid_operator)?;
     let mut parser = Parser {
         tokens: &tokens,
         at: 0,

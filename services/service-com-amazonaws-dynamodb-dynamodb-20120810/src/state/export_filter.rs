@@ -12,7 +12,10 @@
 //!   syntax as `KeyConditionExpression` in `Query`" (`FilterSpecification$KeyConditionExpression`),
 //!   so it is read by the one parser this crate has for that member
 //!   ([`crate::ops::query::parse_key_condition_expression`]) and bound to the table's own key
-//!   schema by the one resolution that binds it ([`crate::ops::query::KeyCondition`]);
+//!   schema by the one resolution that binds it ([`crate::ops::query::KeyCondition`]) — in
+//!   the sentence THIS surface refuses an operator that grammar does not take in
+//!   ([`invalid_key_condition_operator`]), since the grammar is shared and the wording of a
+//!   refusal follows the surface that states it;
 //! * `FilterExpression` "uses the same syntax as `FilterExpression` in `Query` and `Scan`"
 //!   (`$FilterExpression`), so it is the filter both of those reads state
 //!   ([`ReadFilter`]) — and the same RULE holds over it, "when you provide [a
@@ -169,6 +172,35 @@ fn filter_key_attribute_refusal(key: &str) -> RequestError {
     ))
 }
 
+/// The clause a filtered export refuses a `KeyConditionExpression` written with an operator
+/// the member's grammar does not take with, which ENDS in that operator.
+///
+/// A key condition's whole vocabulary is `AND`, the comparisons `= < <= > >=`, `BETWEEN` and
+/// `begins_with` — the criteria "use the same syntax as `KeyConditionExpression` in `Query`"
+/// (`FilterSpecification$KeyConditionExpression`), whose own doc lists exactly those forms —
+/// so a criterion written with any other operator names a comparison this member has no form
+/// for, and an export selects by ONE such condition rather than by a disjunction of them.
+///
+/// The RULE is the one the reads of this service keep over the same member, but the SENTENCE
+/// is this surface's own: it names the member, says the operator is not a comparison a key
+/// condition takes, and — appended by [`invalid_key_condition_operator`] — the operator the
+/// expression wrote, which is the one part of the diagnosis a caller of a multi-clause filter
+/// cannot recover for itself. A READ states the same rule in its own fixed sentence, which
+/// names no operator (`crate::ops::query` words that one).
+const KEY_CONDITION_OPERATOR_CLAUSE: &str =
+    "Invalid KeyConditionExpression: Invalid comparison operator for a key condition: ";
+
+/// How a filtered export refuses a `KeyConditionExpression` that states `operator`: this
+/// surface's own clause for the defect ([`KEY_CONDITION_OPERATOR_CLAUSE`]), stated under the
+/// opening this surface states its own request refusals with ([`INVALID_REQUEST_PREFIX`]) and
+/// ending in the operator token as the expression spelled it, so the caller is told WHICH
+/// operator of a multi-clause filter was refused.
+fn invalid_key_condition_operator(operator: &str) -> RequestError {
+    RequestError::Validation(format!(
+        "{INVALID_REQUEST_PREFIX}{KEY_CONDITION_OPERATOR_CLAUSE}{operator}"
+    ))
+}
+
 /// How this surface refuses an entry of the expression attribute map that is too long.
 ///
 /// AWS's own sentence for that defect ([`SUBSTITUTION_KEY_TOO_LONG_CLAUSE`]), stated under the
@@ -308,8 +340,16 @@ impl StatedExportFilter {
             Substitutions::new(names, values),
         )?;
         let comparisons = match stated.key_condition_expression.as_deref() {
+            // The one parser this crate has for the member, handed the sentence THIS
+            // surface refuses an operator the member does not take in
+            // ([`invalid_key_condition_operator`]) — the grammar is the member's own
+            // wherever it is stated, while the wording of a refusal follows the surface
+            // that states it.
             Some(expression) => Some(crate::ops::query::parse_key_condition_expression(
-                expression, names, values,
+                expression,
+                names,
+                values,
+                invalid_key_condition_operator,
             )?),
             None => None,
         };
