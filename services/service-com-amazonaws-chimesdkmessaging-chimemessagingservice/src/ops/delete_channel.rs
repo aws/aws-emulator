@@ -3,8 +3,14 @@
 //! @op DeleteChannel
 //!
 //! REMOVES the stored channel and, with it, every message sent to it, so the next
-//! `DescribeChannel` / `GetChannelMessage` / `ListChannelMessages` answers 404 and
-//! `ListChannels` no longer lists it.
+//! `DescribeChannel` / `GetChannelMessage` / `ListChannelMessages` is refused the modelled
+//! `ForbiddenException` — a channel this service cannot resolve for the caller is an access
+//! decision, never an absent resource — and `ListChannels` no longer lists it.
+//!
+//! The deletion is a write to the channel's own configuration taken to its end, so the
+//! `x-amz-chime-bearer` must MODERATE the channel or ADMINISTER its app instance, as it
+//! must for every other write to the channel's configuration; any other caller is refused
+//! the modelled `ForbiddenException` and the channel keeps everything it holds.
 //!
 //! ## Shape of an operation
 //!
@@ -188,6 +194,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: Some("the Chime tag directory is unavailable".to_string()),
             })
         })?;
+        // Destroying the channel is an action the channel's MODERATORS hold, and so does an
+        // administrator of the app instance the channel belongs to. An `AppInstanceAdmin` is
+        // the Chime SDK Identity service's resource, so the role is read from the family's
+        // shared directory rather than from a copy of this service's own. Resolved before
+        // the store is locked, so the lock order (this service's store first, the shared
+        // directory second) cannot invert.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            DeleteChannelErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
 
         // Every ARN this request carries must name the KIND of resource its member
         // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
@@ -206,9 +224,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot reach, which is the modelled `ForbiddenException` — the only terminal
         // client error this operation declares for a channel it will not delete. The gate
         // is the crate's one channel-resolution call, so the refusal cannot drift.
-        store
+        let channel = store
             .resolve_channel(&input.channel_arn)
             .map_err(forbidden)?;
+        // Deleting the channel is the channel's own configuration taken to its end, so it
+        // is a moderator's action exactly as renaming it (`UpdateChannel`), setting its
+        // expiry or lifting one of its bans is — and an administrator of the channel's app
+        // instance holds every such action over the channels of the instance it
+        // administers. Any other bearer — a plain member, a banned member, an identity with
+        // no role on the channel, an identity of another app instance — is refused the
+        // modelled 403, and the channel and its messages stay exactly as they were.
+        let administers = admin_directory
+            .lock()
+            .administers(&channel.app_instance_arn, &input.chime_bearer);
+        if !administers && !channel.is_moderator(&input.chime_bearer) {
+            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        }
         // The channel owns its messages, so removing the record removes them with it.
         // The `CreateChannel` idempotency records are deliberately left alone: each one
         // is the recorded outcome of a request, not a property of the live channel, so a

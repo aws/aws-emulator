@@ -288,7 +288,11 @@ async fn created(router: &MultiServiceRouter, case: &str, subject: Subject, id: 
         // `x-amz-chime-bearer` header.
         Subject::Channel | Subject::ChannelFlow => {
             let instance_arn = app_instance(router, case, id).await;
-            let bearer = format!("{instance_arn}/user/caller-{id}");
+            // Each row has its own app instance, so ONE identity name per instance is
+            // enough — and it is the name [`bearer_of`] rebuilds, so the row's channel is
+            // deleted by the identity that created it, which is the role Chime SDK
+            // Messaging reserves a channel's deletion for.
+            let bearer = format!("{instance_arn}/user/caller");
             let (path, request, answer) = if subject == Subject::ChannelFlow {
                 (
                     "/channel-flows",
@@ -518,9 +522,10 @@ async fn deleted(router: &MultiServiceRouter, case: &str, subject: Subject, arn:
     );
 }
 
-/// The `x-amz-chime-bearer` identity for a request addressed to a channel: an identity under
-/// the channel's OWN app instance, which is the kind that header's member is documented to
-/// name.
+/// The `x-amz-chime-bearer` identity for a request addressed to a channel: the identity under
+/// the channel's OWN app instance that CREATED it — its first moderator, and so the role Chime
+/// SDK Messaging reserves a channel's deletion for. The name is the one the create above used,
+/// rebuilt from the channel's ARN.
 fn bearer_of(case: &str, channel_arn: &str) -> String {
     let (instance, _channel_id) = channel_arn
         .split_once("/channel/")
