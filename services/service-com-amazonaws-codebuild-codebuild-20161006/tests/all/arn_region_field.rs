@@ -90,9 +90,11 @@ struct ArnOperation {
 /// Every operation of this service whose only resource identifier is an ARN, with a
 /// request that is well formed apart from the ARN under test.
 ///
-/// `BatchGetReportGroups` and the other batch reads that answer a value they hold nothing
-/// for in their not-found half are NOT here: they state no ARN refusal at all, so no
-/// field of their input is ever named.
+/// The batch reads that answer a value they hold nothing for in their not-found half are here
+/// only where the value they take IS an ARN of one resource kind: `BatchGetReports` and
+/// `BatchGetReportGroups` address a report and a report group by ARN alone, so they read the
+/// ARN's fields like every other ARN-addressed operation. `BatchGetProjects`, whose member
+/// takes a name OR an ARN, is not one of them.
 fn arn_operations() -> Vec<ArnOperation> {
     vec![
         ArnOperation {
@@ -119,8 +121,15 @@ fn arn_operations() -> Vec<ArnOperation> {
         },
         ArnOperation {
             name: "BatchGetReports",
-            resource: "report/held-group:0abc1234",
+            // A report id in the UUID form every run this service mints carries, so the
+            // region field is the only part of the value at fault.
+            resource: "report/held-group:3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11",
             request: |arn| json!({"reportArns": [arn]}),
+        },
+        ArnOperation {
+            name: "BatchGetReportGroups",
+            resource: "report-group/held-group",
+            request: |arn| json!({"reportGroupArns": [arn]}),
         },
         ArnOperation {
             name: "DeleteFleet",

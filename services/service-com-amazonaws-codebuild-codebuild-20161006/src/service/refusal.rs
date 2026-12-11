@@ -113,16 +113,17 @@ fn codebuild_sentence(violation: &Violation, input: Option<&'static Schema>) -> 
             .map(|submitted| invalid_sort_key_message(&path, submitted)),
         // An input list of resource identifiers the request left EMPTY, or omitted
         // altogether: both are a request that names nothing to act on, which CodeBuild
-        // states in one sentence naming the KIND of identifier the list holds. A project
-        // NAME that is itself empty is the sibling rule: an identifier of no resource.
+        // states in one sentence naming the KIND of identifier the list holds. A value a
+        // member's OWN rule refuses is the sibling: the service judges that member's value
+        // itself, so it states that rule's sentence rather than the length envelope.
         ViolationKind::MissingRequiredMember | ViolationKind::MinLength(_) => {
             empty_identifier_list_sentence(violation, &path, input)
-                .or_else(|| empty_project_name_sentence(violation, &path, input))
                 .map(str::to_string)
+                .or_else(|| service_judged_member_sentence(violation, &path, input))
         }
         // An input list of resource identifiers longer than the model lets a request
         // carry.
-        ViolationKind::MaxLength(max) if IDENTIFIER_LIST_PATHS.contains(&path.as_str()) => {
+        ViolationKind::MaxLength(max) if states_resource_list_length(&path, input) => {
             collection_size(violation).map(|size| {
                 format!(
                     "The maximum length of input resource list is {max} but input list \
@@ -287,6 +288,19 @@ fn max_length_of(member: &Schema) -> Option<i64> {
 /// from.
 const NAME_MEMBER: &str = "name";
 
+/// The name the model gives the member that carries the ARN of the resource an operation acts
+/// on, on every operation of this service that addresses one by ARN alone (`DeleteReport`,
+/// `DeleteReportGroup`, `UpdateReportGroup`, `DeleteFleet`, `DeleteSourceCredentials`) — so an
+/// entry keyed to it names the input shape as well, since the resource kind differs per
+/// operation.
+const ARN_MEMBER: &str = "arn";
+
+/// The name the model gives the member that carries the ID of the ONE build or batch build an
+/// operation acts on (`StopBuild`, `RetryBuild`, `StopBuildBatch`, `DeleteBuildBatch`,
+/// `RetryBuildBatch`) — keyed with the input shape for the same reason [`ARN_MEMBER`] is: the
+/// kind of work the id names differs per operation.
+const ID_MEMBER: &str = "id";
+
 /// What CodeBuild states as the reason a request addressing ONE project carries no project
 /// identifier, carried by the modelled `InvalidInputException`.
 ///
@@ -368,53 +382,141 @@ const EMPTY_IDENTIFIER_LIST_SENTENCES: [(&str, &str, &str); 3] = [
 /// that take one (`BatchGetBuilds` and `BatchDeleteBuilds`, each targeting `BuildIds`).
 const BUILD_ID_LIST_MEMBER: &str = "ids";
 
-/// What CodeBuild states as the reason a value handed to it where a project NAME belongs is
-/// empty, carried by the modelled `InvalidInputException`.
-///
-/// Fixed text that names the KIND of value that was empty rather than the member path or the
-/// bound it broke, so the sentence is the same wherever a request carries an empty project
-/// name. Recorded behaviour — the model states no message for the error.
-const EMPTY_PROJECT_NAME_MESSAGE: &str = "Project name cannot be empty";
+/// One member of this service's inputs whose VALUE the service judges itself: the input shape
+/// the member belongs to where its name alone does not say what the value is, the validation
+/// path of the member, and the rule that judges a value arriving on it.
+type ServiceJudgedMember = (Option<&'static str>, &'static str, fn(&str) -> Option<String>);
 
-/// The members of this service's inputs that carry a project NAME inside a LIST, keyed as
-/// [`EMPTY_IDENTIFIER_LIST_SENTENCES`] is: the input shape and the validation path of the
-/// member, which for a list's element is the list member followed by the collection step
-/// (`names.member`).
+/// The members whose value this service decides on, with the rule that decides it.
 ///
-/// One entry, because `ProjectNames` is the one list of this service's inputs that holds
-/// project names; the sibling `FleetNames` holds fleet names, and the element sentence for
-/// those is not recorded, so an empty fleet name keeps the shared constraint envelope. The
-/// single-project identifier member needs no entry: every operation that addresses ONE
-/// project by a plain-string identifier names it [`PROJECT_IDENTIFIER_PATH`], which names a
-/// project name on every input that declares it.
-const PROJECT_NAME_LIST_MEMBERS: [(&str, &str); 1] = [("BatchGetProjectsInput", "names.member")];
+/// Each of these members is typed so that the MODEL constrains only how long the value may be
+/// — `NonEmptyString` and the lists of it — while what the value may BE is the service's rule
+/// (`crate::state`). The two layers then see the same member: the constraint walk refuses the
+/// empty string before any handler runs, and the handler refuses every other value the rule
+/// rejects. Stated here so that ONE value gets ONE sentence whichever layer sees it first: a
+/// caller that sent an empty report ARN is told its report ARN is invalid, as it is told for
+/// every other value that is no report ARN, rather than being pointed at a length bound whose
+/// repair (padding the value) would not make it valid.
+///
+/// An entry's input shape is `None` where the member's name identifies the value on every
+/// input of this service that declares it, and `Some(shape)` where it does not: `name` carries
+/// a project's name on the project operations and a fleet's or a report group's elsewhere, and
+/// `names` is a list of project names on one operation and of fleet names on another
+/// (`super::served_operation` says how the input in hand is known). Where the MODEL itself
+/// constrains the value instead — `CreateProjectInput$name` targets `ProjectName`, which
+/// carries the `@pattern` and the `@length` — the walk's own refusal stands, worded by the
+/// rules keyed to those traits.
+const SERVICE_JUDGED_MEMBERS: [ServiceJudgedMember; 17] = [
+    (None, "reportArns.member", crate::state::report_arn_violation),
+    (
+        Some("BatchGetBuildBatchesInput"),
+        "ids.member",
+        crate::state::build_batch_id_violation,
+    ),
+    (
+        Some("DeleteBuildBatchInput"),
+        ID_MEMBER,
+        crate::state::build_batch_id_violation,
+    ),
+    (
+        Some("StopBuildBatchInput"),
+        ID_MEMBER,
+        crate::state::build_batch_id_violation,
+    ),
+    (
+        Some("RetryBuildBatchInput"),
+        ID_MEMBER,
+        crate::state::build_batch_id_violation,
+    ),
+    (
+        Some("DeleteReportInput"),
+        ARN_MEMBER,
+        crate::state::report_arn_violation,
+    ),
+    (
+        None,
+        "reportGroupArns.member",
+        crate::state::report_group_arn_violation,
+    ),
+    (
+        None,
+        "reportGroupArn",
+        crate::state::report_group_arn_violation,
+    ),
+    (
+        Some("DeleteReportGroupInput"),
+        ARN_MEMBER,
+        crate::state::report_group_arn_violation,
+    ),
+    (
+        Some("UpdateReportGroupInput"),
+        ARN_MEMBER,
+        crate::state::report_group_arn_violation,
+    ),
+    (
+        None,
+        "buildBatchConfig.restrictions.computeTypesAllowed.member",
+        crate::state::batch_compute_type_violation,
+    ),
+    (
+        None,
+        "buildBatchConfigOverride.restrictions.computeTypesAllowed.member",
+        crate::state::batch_compute_type_violation,
+    ),
+    (None, "serviceRole", crate::state::service_role_violation),
+    (
+        None,
+        PROJECT_IDENTIFIER_PATH,
+        crate::state::project_name_violation,
+    ),
+    (
+        Some("BatchGetProjectsInput"),
+        "names.member",
+        crate::state::project_name_violation,
+    ),
+    (
+        Some("DeleteProjectInput"),
+        NAME_MEMBER,
+        crate::state::project_name_violation,
+    ),
+    (
+        Some("UpdateProjectInput"),
+        NAME_MEMBER,
+        crate::state::project_name_violation,
+    ),
+];
 
-/// The sentence CodeBuild states for a project NAME the request carried as the empty string.
+/// The sentence the rule of the member at `path` states for the value `violation` carries,
+/// when that member is one this service judges the value of itself.
 ///
-/// `None` for every other violation, which keeps the shared constraint envelope: a value that
-/// is short rather than empty, a COLLECTION (whose rendered value is its element count, which
-/// is the sibling rule above), a member that carries no project name, and the project's own
-/// name on the operations that create or change one — `CreateProject$name` carries the model's
-/// own `@pattern` and `@length(min: 2)`, whose refusals are stated by the rules keyed to those
-/// traits, and nothing records this sentence for them.
-fn empty_project_name_sentence(
+/// Only the EMPTY value is stated here, because the empty value is the whole of what the
+/// model's own bound on these members refuses: they are typed `NonEmptyString`, so a value
+/// the constraint walk brings this far is the empty string and every other value reaches the
+/// handler, where the same rule judges it. A member the model constrains FURTHER — the
+/// `projectName` the webhook operations carry targets `ProjectName`, whose `@pattern` and
+/// `@length(min: 2)` refuse values that are not empty at all — keeps the wording of the rule
+/// that was broken, stated by the rules keyed to those traits.
+///
+/// `None` for every other violation, which keeps the shared constraint envelope: a member no
+/// rule of this service judges, a member of another input, a value the rule accepts — and,
+/// outside a served request, a violation at a path keyed to an input, since which input the
+/// path names is then unknown.
+fn service_judged_member_sentence(
     violation: &Violation,
     path: &str,
     input: Option<&'static Schema>,
-) -> Option<&'static str> {
-    if !matches!(violation.kind, ViolationKind::MinLength(_))
-        || violation.value.as_deref() != Some("")
-    {
+) -> Option<String> {
+    let submitted = violation.value.as_deref()?;
+    if !submitted.is_empty() {
         return None;
     }
-    if path == PROJECT_IDENTIFIER_PATH {
-        return Some(EMPTY_PROJECT_NAME_MESSAGE);
-    }
-    let shape = input?.shape_id().shape_name();
-    PROJECT_NAME_LIST_MEMBERS
+    let shape = input.map(|input| input.shape_id().shape_name());
+    SERVICE_JUDGED_MEMBERS
         .iter()
-        .any(|(input_shape, member)| *input_shape == shape && *member == path)
-        .then_some(EMPTY_PROJECT_NAME_MESSAGE)
+        .filter(|(input_shape, member, _)| {
+            *member == path && input_shape.is_none_or(|keyed| Some(keyed) == shape)
+        })
+        .find_map(|(_, _, rule)| rule(submitted))
 }
 
 /// The sentence CodeBuild states for the identifier list at `path` of the input being
@@ -488,6 +590,34 @@ const SORT_KEY_PATH: &str = "sortBy";
 /// envelope.
 const IDENTIFIER_LIST_PATHS: [&str; 4] =
     ["ids", "names", "reportGroupArns", "reportArns"];
+
+/// The identifier lists CodeBuild refuses past their maximum with the shared constraint
+/// envelope rather than with the sentence above, keyed as [`EMPTY_IDENTIFIER_LIST_SENTENCES`]
+/// is: the input shape and the member that carries the list.
+///
+/// One entry, for the same reason the command-execution ids are left out of
+/// [`IDENTIFIER_LIST_PATHS`] altogether: recorded behaviour refuses a list of BATCH BUILD ids
+/// past its maximum by naming the member, quoting the list the request sent and stating the
+/// model's bound — the envelope — while the sibling list of BUILD ids, carried under the same
+/// member name, gets the sentence. The two can only be told apart by the operation, so this
+/// is keyed to the input.
+const ENVELOPED_IDENTIFIER_LISTS: [(&str, &str); 1] = [("BatchGetBuildBatchesInput", "ids")];
+
+/// Whether an over-long list at `path` of the input being served is one CodeBuild states its
+/// own "input resource list" sentence for.
+///
+/// The two halves of the rule: the member carries a list of resource identifiers at all
+/// ([`IDENTIFIER_LIST_PATHS`]), and that list is not one of the few refused with the shared
+/// envelope instead ([`ENVELOPED_IDENTIFIER_LISTS`]).
+fn states_resource_list_length(path: &str, input: Option<&'static Schema>) -> bool {
+    if !IDENTIFIER_LIST_PATHS.contains(&path) {
+        return false;
+    }
+    let shape = input.map(|input| input.shape_id().shape_name());
+    !ENVELOPED_IDENTIFIER_LISTS
+        .iter()
+        .any(|(input_shape, member)| Some(*input_shape) == shape && *member == path)
+}
 
 /// `true` when `violation` is a value outside the model's `SortOrderType` value set.
 ///
@@ -793,34 +923,45 @@ mod tests {
         }
     }
 
-    /// RULE: every list whose ELEMENT carries a project name is a list the model declares on
-    /// that input — so an entry cannot claim the empty-name sentence for a member that is not
-    /// a list of this service's inputs.
+    /// RULE: every member this service judges the value of itself is a member the MODEL
+    /// declares on the input the entry keys it to — so an entry cannot claim a rule's sentence
+    /// for a member no input of this service has — and the rule it is judged by refuses the
+    /// empty string, which is the value the constraint walk brings here.
     #[test]
-    fn every_project_name_list_member_is_a_list_of_that_input() {
-        for (shape, path) in PROJECT_NAME_LIST_MEMBERS {
-            let element_step = format!(".{COLLECTION_STEP}");
-            let list = path.strip_suffix(&element_step).unwrap_or_else(|| {
-                panic!("case {shape}/{path}: expected the path of a list's element")
-            });
-            let input = super::super::INPUT_SCHEMAS
+    fn every_service_judged_member_is_one_the_model_declares() {
+        for (input_shape, path, rule) in SERVICE_JUDGED_MEMBERS {
+            // The member the path names, with each collection step dropped: the model knows a
+            // list's element as the list member, and a nested member as its own name.
+            let member_name = path
+                .split('.')
+                .rfind(|segment| *segment != COLLECTION_STEP)
+                .unwrap_or(path);
+            let inputs: Vec<&'static Schema> = super::super::INPUT_SCHEMAS
                 .iter()
                 .copied()
-                .find(|input| input.shape_id().shape_name() == shape)
-                .unwrap_or_else(|| panic!("case {shape}: this service validates no such input"));
-            let member = input
-                .members()
-                .iter()
-                .copied()
-                .find(|member| member.member_name() == Some(list))
-                .unwrap_or_else(|| {
-                    panic!("case {shape}${list}: the input declares no such member")
-                });
-            assert_eq!(
-                member.shape_type(),
-                ShapeType::List,
-                "case {shape}${list}: expected a list, got {:?}",
-                member.shape_type()
+                .filter(|input| input_shape.is_none_or(|shape| input.shape_id().shape_name() == shape))
+                .collect();
+            assert!(
+                !inputs.is_empty(),
+                "case {input_shape:?}/{path}: this service validates no such input"
+            );
+            // The member is declared somewhere in the closure of one of those inputs. A
+            // top-level member is on the input itself; a nested one (a batch restriction's
+            // compute types) is reached through the member that carries the structure, which
+            // codegen emits without its target's own members — so the TOP segment is what can
+            // be asserted here.
+            let top = path.split('.').next().unwrap_or(path);
+            assert!(
+                inputs.iter().any(|input| input
+                    .members()
+                    .iter()
+                    .any(|member| member.member_name() == Some(top))),
+                "case {input_shape:?}/{path}: no input declares the member {top:?}"
+            );
+            assert!(
+                rule("").is_some(),
+                "case {input_shape:?}/{path}: the rule judging {member_name:?} must refuse the \
+                 empty value, which is what the constraint walk brings here"
             );
         }
     }

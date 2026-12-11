@@ -135,6 +135,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // `name` takes the project's name as a plain string (`NonEmptyString`), so the floor
+        // the model gives a project name is the service's to apply: a value shorter than it
+        // names no project this account could ever have created, so the call is refused
+        // before the store is touched rather than reported as the success a delete of an
+        // absent project is — which is what tells a client to repair the value. The rule is
+        // the one every project-addressing operation applies
+        // (`crate::state::project_name_violation`).
+        if let Some(message) = crate::state::project_name_violation(&input.name) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(DeleteProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Deleting a project that is not there is a success: the operation models no
         // not-found error at all. AWS: "Deletes a build project. When you delete a
         // project, its builds are not deleted." — so the build records, their ids per

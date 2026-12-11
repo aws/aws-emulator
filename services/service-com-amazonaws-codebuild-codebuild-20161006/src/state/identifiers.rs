@@ -80,47 +80,6 @@ pub const INVALID_PROJECT_NAME_MESSAGE: &str =
     "Invalid characters in project name. Only alphanumeric characters, dash, and \
      underscore are supported";
 
-/// Why `identifier` cannot name a build project on the BATCH READ of projects, as the
-/// message the modelled `InvalidInputException` carries — or `None` when it can.
-///
-/// `BatchGetProjectsInput$names` takes "the names or ARNs of the build projects", so an
-/// identifier names a project through one of two things: this service's own project ARN,
-/// which names it through the ARN's RESOURCE NAME, or a project NAME itself. Either way
-/// the name has to be written with the characters a project name is written with
-/// ([`is_supported_name_character`]) — the ARN's own punctuation is not part of the name
-/// it carries, and a name that cannot be written as one is no more a project name for
-/// arriving inside an ARN. A name carrying anything else is no project name, so there is
-/// nothing to look up and the request is refused rather than answered with a not-found
-/// entry that would read as "this account holds no such project".
-///
-/// A value that is an ARN of something ELSE — another service, another resource kind of
-/// this one, a project ARN carrying no resource name — names a project through no ARN, so
-/// it is the NAME it is, punctuation and all, and an ARN's separators are not characters a
-/// project name is written with. That is the reading `super::ProjectReference` already
-/// takes of such a value (it resolves on the value itself), so the two agree on what the
-/// name is; this rule decides whether that name can be one at all.
-///
-/// The BATCH READ is the one project-addressing operation that applies this, because it
-/// is the one whose refusal is recorded; the operations that RESOLVE a project by name to
-/// act on it (`StartBuild`, `UpdateProject`, the webhook operations) keep their own
-/// recorded answer for a name this account holds nothing under. Where the MODEL constrains
-/// the member instead — `CreateProject$name` targets `ProjectName`, which carries the
-/// `@pattern` — the boundary validator refuses the name before any handler runs and
-/// `crate::service` words that refusal with [`INVALID_PROJECT_NAME_MESSAGE`], so one
-/// unwritable name is refused with one sentence either way.
-///
-/// The CHARACTER SET is the whole of the rule stated here, for the reason
-/// [`fleet_identifier_violation`] states for the other resource kind: it is the whole of
-/// what CodeBuild's recorded sentence for this refusal states
-/// ([`INVALID_PROJECT_NAME_MESSAGE`]). `ProjectName`'s other two clauses — its 2..=150
-/// length and its leading character — are not refused here: a name that satisfies the
-/// character set but not those simply names no project this account holds, which is the
-/// store's answer.
-pub fn project_identifier_violation(identifier: &str) -> Option<&'static str> {
-    let name = project_name_from_arn(identifier).unwrap_or(identifier);
-    (!name.chars().all(is_supported_name_character)).then_some(INVALID_PROJECT_NAME_MESSAGE)
-}
-
 /// What CodeBuild states as the reason a value handed to a sandbox-addressing operation
 /// cannot be a sandbox id, carried by the modelled `InvalidInputException`.
 ///
@@ -298,3 +257,264 @@ pub const BUILD_IDENTIFIER_REQUIRED_MESSAGE: &str = "Build ID or ARN is required
 /// `BuildBatch`, the shape's own name, which is how [`INVALID_BUILD_BATCH_ID_MESSAGE`] and
 /// the absent-batch sentences name it.
 pub const BUILD_BATCH_IDENTIFIER_REQUIRED_MESSAGE: &str = "BuildBatch ID or ARN is required";
+
+/// What CodeBuild states as the reason a BATCH READ of batch builds names nothing to report
+/// on, carried by the modelled `InvalidInputException`.
+///
+/// Fixed text naming the KIND of list the request left empty rather than the member it
+/// arrived on, the sibling of the sentences this service states for the other batch reads
+/// whose list is empty (`crate::service` words those, for the lists the MODEL bounds below
+/// at one). This one is the service's because the model does NOT bound it: `BuildBatchIds` is
+/// `@length(min: 0, max: 100)`, so a request carrying `[]` passes the constraint walk and
+/// reaches the handler — where it is refused rather than answered with an empty result a
+/// caller would have to interpret. Recorded behaviour — the model states no message for the
+/// error.
+pub const EMPTY_BUILD_BATCH_ID_LIST_MESSAGE: &str =
+    "The input build batch ID list cannot be empty.";
+
+/// What CodeBuild states as the reason a value handed to it where a BATCH BUILD's id belongs
+/// is empty, carried by the modelled `InvalidInputException`.
+///
+/// Fixed text that names the KIND of value that was empty rather than the member path or the
+/// bound it broke, the sibling of [`EMPTY_PROJECT_NAME_MESSAGE`] for the other resource this
+/// service addresses by a plain-string id — and it names the resource the way every other
+/// sentence of this service names it (`BuildBatch`, the shape's own name, as
+/// [`INVALID_BUILD_BATCH_ID_MESSAGE`] and [`BUILD_BATCH_IDENTIFIER_REQUIRED_MESSAGE`] do).
+/// Recorded behaviour — the model states no message for the error.
+pub const EMPTY_BUILD_BATCH_ID_MESSAGE: &str = "BuildBatch ID cannot be empty";
+
+/// Why `id` cannot be a batch build's identifier, as the message the modelled
+/// `InvalidInputException` carries — or `None` when it can.
+///
+/// The EMPTY value is the whole of the rule stated here, because a batch build is addressed
+/// by its id OR its ARN and whether a non-empty value is one is a question each operation
+/// answers for itself: the operations that act on ONE batch build hold it to the form
+/// ([`build_batch_identifier_violation`]), while the batch READ of batch builds reports an id
+/// it cannot resolve in its not-found half, which is what a caller diffing what it asked for
+/// against what came back reads. An empty value is neither: it addresses no batch build in
+/// any form, so it is refused wherever a request carries one.
+pub fn build_batch_id_violation(id: &str) -> Option<String> {
+    id.is_empty()
+        .then(|| EMPTY_BUILD_BATCH_ID_MESSAGE.to_string())
+}
+
+/// What CodeBuild states as the reason a value handed to it where a project NAME belongs is
+/// empty, carried by the modelled `InvalidInputException`.
+///
+/// Fixed text that names the KIND of value that was empty rather than the member path or the
+/// bound it broke, so the sentence is the same wherever a request carries an empty project
+/// name. Recorded behaviour — the model states no message for the error.
+pub const EMPTY_PROJECT_NAME_MESSAGE: &str = "Project name cannot be empty";
+
+/// The shortest a project NAME may be, from the MODEL's own `@length` on the member that
+/// carries one where the model constrains it: `CreateProjectInput$name` targets
+/// `ProjectName`, `@length(min: 2, max: 150)`
+/// (`smithy_query(query="shape",shape="ProjectName")`).
+///
+/// Read from the schema rather than written here, so the floor this service holds every
+/// project name to is the one the model states for the name a project is CREATED under — a
+/// name shorter than it is a name no project of this account could ever have been created
+/// with. A model that stated no minimum would leave the floor at zero, refusing nothing.
+fn project_name_min_length() -> usize {
+    static MIN: ::std::sync::LazyLock<usize> = ::std::sync::LazyLock::new(|| {
+        crate::ops::types::CREATE_PROJECT_INPUT_SCHEMA
+            .members()
+            .iter()
+            .find(|member| member.member_name() == Some("name"))
+            .and_then(|member| member.traits())
+            .and_then(|traits| {
+                traits.get(&::aws_smithy_schema_server::constraints::LengthTrait::TRAIT_ID)
+            })
+            .and_then(|carried| {
+                carried
+                    .as_any()
+                    .downcast_ref::<::aws_smithy_schema_server::constraints::LengthTrait>()
+                    .copied()
+            })
+            .and_then(|length| length.min)
+            .and_then(|min| usize::try_from(min).ok())
+            .unwrap_or(0)
+    });
+    *MIN
+}
+
+/// What CodeBuild states as the reason a value is too short to be a project name, carried by
+/// the modelled `InvalidInputException`.
+///
+/// The sentence states the FLOOR and nothing of the request — neither the rejected value nor
+/// the member it arrived on — so every too-short name is refused with the same words; the
+/// number in it is the model's own ([`project_name_min_length`]) rather than a figure written
+/// into the text. Recorded behaviour — the model states no message for the error.
+pub fn project_name_too_short_message() -> String {
+    format!(
+        "Project name length cannot be less than {} characters",
+        project_name_min_length()
+    )
+}
+
+/// Why the project NAME `identifier` carries cannot be one, as the message the modelled
+/// `InvalidInputException` carries — or `None` when it can.
+///
+/// The ONE project-name rule of this service, applied wherever a request names a project
+/// through a member the model types as a plain string, and applied BEFORE any lookup: a value
+/// that cannot be a project name names no project this account could hold, so the request is
+/// bad input rather than a project that merely is not there — which is what tells a client to
+/// repair the value instead of creating the resource. Its clauses are asked in the order a
+/// name is read, each with the sentence CodeBuild states for it:
+///
+/// 1. an EMPTY value is no name at all ([`EMPTY_PROJECT_NAME_MESSAGE`]);
+/// 2. a name the model's `@pattern` for a project name says is written with characters a
+///    project name is not — a character outside the set it allows
+///    ([`is_supported_name_character`]), or a leading character outside the narrower set it
+///    allows FIRST (`^[A-Za-z0-9]`, alphanumerics only: a name may carry a dash or an
+///    underscore but may not begin with one) — is no project name
+///    ([`INVALID_PROJECT_NAME_MESSAGE`]), the clause CodeBuild words by naming the
+///    characters that are supported;
+/// 3. a name shorter than the floor the model gives `ProjectName` ([`project_name_min_length`])
+///    is a name no project could have been created under
+///    ([`project_name_too_short_message`]).
+///
+/// The name is the one the identifier CARRIES: a project ARN of this service names its
+/// project through the ARN's resource name ([`project_name_from_arn`]), the reading
+/// [`super::ProjectReference`] takes of such a value, so one name is judged alike in either
+/// form. A value that is an ARN of something ELSE — another service, another resource kind of
+/// this one, a project ARN carrying no resource name — names a project through no ARN, so it
+/// is the NAME it is, punctuation and all, and an ARN's separators are not characters a
+/// project name is written with.
+///
+/// `ProjectName`'s remaining clause — its maximum length — is not refused here: a name that
+/// satisfies the three clauses above but is longer than that maximum simply names no project
+/// this account holds, which is the store's answer, and nothing records CodeBuild stating a
+/// sentence of its own for it. Where the MODEL constrains the member itself
+/// (`CreateProjectInput$name` and the webhook operations' `projectName` target `ProjectName`,
+/// which carries the `@pattern` and the `@length`) the constraint walk refuses the name before
+/// any handler runs and `crate::service` words that refusal — with
+/// [`INVALID_PROJECT_NAME_MESSAGE`] for the character clause, so one unwritable name is
+/// refused with one sentence either way.
+pub fn project_name_violation(identifier: &str) -> Option<String> {
+    let name = project_name_from_arn(identifier).unwrap_or(identifier);
+    if name.is_empty() {
+        return Some(EMPTY_PROJECT_NAME_MESSAGE.to_string());
+    }
+    let written_as_a_name = name.chars().all(is_supported_name_character)
+        && name
+            .chars()
+            .next()
+            .is_some_and(|leading| leading.is_ascii_alphanumeric());
+    if !written_as_a_name {
+        return Some(INVALID_PROJECT_NAME_MESSAGE.to_string());
+    }
+    (name.chars().count() < project_name_min_length()).then(project_name_too_short_message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: the floor a project name is held to is the MODEL's own minimum for the name a
+    /// project is created under, and the sentence states that number.
+    #[test]
+    fn the_project_name_floor_is_the_models_own_minimum() {
+        assert_eq!(
+            project_name_min_length(),
+            2,
+            "expected the @length(min: 2) the model puts on ProjectName, got {}",
+            project_name_min_length()
+        );
+        assert_eq!(
+            project_name_too_short_message(),
+            "Project name length cannot be less than 2 characters",
+            "expected CodeBuild's too-short sentence, got {:?}",
+            project_name_too_short_message()
+        );
+    }
+
+    /// RULE: a value naming a project is judged by the one project-name rule, clause by
+    /// clause: the empty value, then the characters a name is written with, then the floor the
+    /// model gives the name — and a name that satisfies all three is a name a project could
+    /// hold, whatever else the store says about it.
+    ///
+    /// The rows span the class: both ends of the floor, each in bare-name and in ARN form, the
+    /// empty value and every way a name can carry a character a project name may not, and
+    /// names far longer than a project name may be (another clause's question, not this
+    /// rule's).
+    #[test]
+    fn a_project_name_is_judged_clause_by_clause() {
+        let region = "us-west-2";
+        let too_short = [
+            ("one character", "a".to_string()),
+            ("one digit", "9".to_string()),
+            (
+                "one character in ARN form",
+                crate::state::project_arn(region, "a"),
+            ),
+        ];
+        for (case, identifier) in too_short {
+            assert_eq!(
+                project_name_violation(&identifier).as_deref(),
+                Some(project_name_too_short_message().as_str()),
+                "case {case:?}: expected the too-short sentence, got {:?}",
+                project_name_violation(&identifier)
+            );
+        }
+
+        assert_eq!(
+            project_name_violation("").as_deref(),
+            Some(EMPTY_PROJECT_NAME_MESSAGE),
+            "case \"the empty value\": expected the empty-name sentence, got {:?}",
+            project_name_violation("")
+        );
+
+        // A value carrying a character a project name may not: a dot, a separator, a space,
+        // an ARN whose resource name is empty — which is no project ARN at all, so the value
+        // is the name it is, ARN separators and all — and a name BEGINNING with a character
+        // that may only follow one (the pattern's leading clause).
+        let unwritable = [
+            ("a dot", "a.b".to_string()),
+            ("a one-character name with a dot", "a.".to_string()),
+            ("a slash", "a/b".to_string()),
+            ("a space", "not a name".to_string()),
+            ("a tab alone", "\t".to_string()),
+            ("a leading dash", "-z".to_string()),
+            ("a leading underscore", "_leading".to_string()),
+            ("a dash alone", "-".to_string()),
+            (
+                "a leading dash in ARN form",
+                crate::state::project_arn(region, "-z"),
+            ),
+            (
+                "an ARN carrying no resource name",
+                crate::state::project_arn(region, ""),
+            ),
+        ];
+        for (case, identifier) in unwritable {
+            assert_eq!(
+                project_name_violation(&identifier).as_deref(),
+                Some(INVALID_PROJECT_NAME_MESSAGE),
+                "case {case:?}: expected the character sentence, got {:?}",
+                project_name_violation(&identifier)
+            );
+        }
+
+        let names = [
+            ("at the floor", "ab".to_string()),
+            (
+                "at the floor in ARN form",
+                crate::state::project_arn(region, "ab"),
+            ),
+            ("a usual name", "held-project".to_string()),
+            ("dashes and underscores", "a-_0".to_string()),
+            ("a leading digit", "9z".to_string()),
+            ("a trailing dash", "a-".to_string()),
+            ("longer than a project name may be", "p".repeat(300)),
+        ];
+        for (case, identifier) in names {
+            assert_eq!(
+                project_name_violation(&identifier),
+                None,
+                "case {case:?}: the rule must pass this value, got {:?}",
+                project_name_violation(&identifier)
+            );
+        }
+    }
+}

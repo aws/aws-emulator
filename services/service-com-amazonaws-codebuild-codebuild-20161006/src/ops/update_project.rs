@@ -212,6 +212,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let name = input.name.clone();
         let arn = crate::state::project_arn(&region, &name);
 
+        // `name` takes the project's name as a plain string (`NonEmptyString`), so the
+        // floor the model gives a project name is the service's to apply, and it is
+        // applied before the lookup below: a value shorter than it names no project this
+        // account could ever have created, so the request is bad input rather than a
+        // missing resource. The rule is the one every project-addressing operation applies
+        // (`crate::state::project_name_violation`).
+        if let Some(message) = crate::state::project_name_violation(&name) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // A project RUNS AS the service role it carries, so a request that REPLACES that
+        // role has to name one CodeBuild could assume: `serviceRole` is "The replacement ARN
+        // of the IAM role that enables CodeBuild to interact with dependent Amazon Web
+        // Services services on behalf of the Amazon Web Services account", so the value is
+        // judged by the one rule this service states for such a value
+        // (`crate::state::service_role_violation`) before the stored project is touched. A
+        // request that replaces nothing keeps the role the project was stored with, which was
+        // judged when it was stored.
+        if let Some(message) = input
+            .service_role
+            .as_deref()
+            .and_then(crate::state::service_role_violation)
+        {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(UpdateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let mut guard = state.lock();
         let Some(stored) = guard.projects.get(&name).cloned() else {
             // Each refusal is audited like the successful write, and the lock is

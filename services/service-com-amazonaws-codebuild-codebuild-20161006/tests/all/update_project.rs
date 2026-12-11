@@ -411,12 +411,16 @@ async fn updating_a_project_that_is_not_there_is_refused_and_stores_nothing() {
     );
 
     // (case, the name to update)
+    //
+    // Every row is a name a project COULD have been created under — a name shorter than the
+    // floor `ProjectName` states is refused as bad input before any lookup
+    // (`semantic_input_refusals`), which is a different class and a different remediation.
     let cases: Vec<(&str, &str)> = vec![
         ("a name never created", "absent-proj"),
         ("a name that was deleted", "doomed-proj"),
         ("a name differing only in case", "PRESENT-PROJ"),
         ("a name differing by a suffix", "present-proj-2"),
-        ("a single-character name", "x"),
+        ("a name differing by a prefix", "my-present-proj"),
     ];
 
     for (case, name) in cases {

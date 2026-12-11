@@ -10,15 +10,20 @@
 //! projects"). An identifier that IS an ARN is therefore PARSED rather than taken for a
 //! name, and its fields decide the answer before any lookup runs:
 //!
-//! 1. a value that is no project ARN of this service is the project NAME itself;
-//! 2. a project ARN whose region field cannot be a Region name is refused on that field,
+//! 1. a value whose project NAME cannot be one at all is refused before anything else, by
+//!    the one project-name rule of this service ([`super::project_name_violation`]): a
+//!    project ARN names its project through the ARN's resource name, and any other value is
+//!    the name it is, so a value that could never name a project names none in any Region or
+//!    account;
+//! 2. a value that is no project ARN of this service is the project NAME itself;
+//! 3. a project ARN whose region field cannot be a Region name is refused on that field,
 //!    by the one rule every ARN-addressed operation of this service reads an ARN's fields
 //!    with ([`super::arn_region_violation`]);
-//! 3. a project ARN naming a Region OTHER than the one the request is signed for is an
+//! 4. a project ARN naming a Region OTHER than the one the request is signed for is an
 //!    input error: a project is a regional resource, so an ARN of another Region names no
 //!    project this endpoint can answer about and the value has to be repaired
 //!    ([`INVALID_PROJECT_ARN_REGION_MESSAGE`]);
-//! 4. a project ARN naming an account other than the one this emulator serves is a
+//! 5. a project ARN naming an account other than the one this emulator serves is a
 //!    question about ANOTHER account's project. A project of another account is readable
 //!    only where that project's own resource-based policy grants this account the action
 //!    ("To get information about a project shared with your Amazon Web Services account,
@@ -26,7 +31,7 @@
 //!    attaching account holds (`crate::ops::put_resource_policy`), so no ARN of another
 //!    account carries one here and the call is an authorization failure rather than a
 //!    not-found result;
-//! 5. anything else resolves on the ARN's RESOURCE NAME, which is what the project store
+//! 6. anything else resolves on the ARN's RESOURCE NAME, which is what the project store
 //!    is keyed by — so the ARN every other API hands back resolves exactly as the bare
 //!    name does.
 //!
@@ -53,8 +58,11 @@ pub const INVALID_PROJECT_ARN_REGION_MESSAGE: &str =
 /// read in order, so the variant is the FIRST question the value fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProjectArnRefusal<'a> {
-    /// A field of the ARN is not well formed — the sentence naming that field and quoting
-    /// its value, as [`super::arn_region_violation`] words it. An input error.
+    /// The value cannot name a project at all — a field of the ARN that is not well formed,
+    /// the sentence naming that field and quoting its value as
+    /// [`super::arn_region_violation`] words it, or a project NAME the service holds no
+    /// project under any form of ([`super::project_name_violation`]). An input error,
+    /// carrying the sentence the rule that refused it states.
     Malformed(String),
     /// The ARN's region field is a Region name, but not the Region the request was signed
     /// for. An input error, stated in [`INVALID_PROJECT_ARN_REGION_MESSAGE`].
@@ -86,6 +94,15 @@ impl<'a> ProjectReference<'a> {
         identifier: &'a str,
         caller_region: &str,
     ) -> Result<Self, ProjectArnRefusal<'a>> {
+        // The NAME the identifier carries has to be one a project could be created under at
+        // all: the floor the model gives `ProjectName` holds wherever a request names a
+        // project, in either form ([`super::project_name_violation`]). Asked first, because
+        // it is a question about the name itself rather than about the ARN's fields, and a
+        // name no project of this account could have been created with names no project to
+        // look up — in any Region and any account.
+        if let Some(message) = super::project_name_violation(identifier) {
+            return Err(ProjectArnRefusal::Malformed(message));
+        }
         let Some(name) = project_name_from_arn(identifier) else {
             // No project ARN of this service: the value is the name itself. A name that
             // cannot be written as one is a different question, asked by
@@ -155,33 +172,23 @@ mod tests {
         )
     }
 
-    /// RULE: a value that is no project ARN of this service is the project name itself,
-    /// and the ARN it is quoted by is the one that name resolves to in the signed Region —
-    /// unless the value is already an ARN, which is quoted as sent.
+    /// RULE: a value that is no project ARN of this service is the project name itself, and
+    /// the ARN it is quoted by is the one that name resolves to in the signed Region.
     #[test]
     fn a_value_that_is_no_project_arn_is_the_name() {
-        // The forms a project identifier takes that are not a project ARN of this
-        // service: a bare name, an ARN of another resource kind of this service, an ARN
-        // of another service, and a value with fewer than an ARN's six fields.
+        // The forms a project identifier takes that are not a project ARN of this service:
+        // every one of them a NAME, since a value whose name could not be one is refused
+        // before it is read (`an_unnameable_value_is_refused_before_the_arn_fields`).
         let rows = [
-            ("a bare name", "held-project", false),
+            ("a bare name", "held-project"),
+            ("a name of dashes and underscores", "a-_0"),
+            ("a name at the floor", "ab"),
             (
-                "an ARN of another resource kind",
-                "arn:aws:codebuild:us-west-2:000000000000:report-group/held-project",
-                true,
-            ),
-            (
-                "an ARN of another service",
-                "arn:aws:codepipeline:us-west-2:000000000000:held-project",
-                true,
-            ),
-            (
-                "a value with too few fields",
-                "arn:aws:codebuild:us-west-2",
-                false,
+                "a name longer than a project name may be",
+                "pppppppppppppppppppp",
             ),
         ];
-        for (case, identifier, is_an_arn) in rows {
+        for (case, identifier) in rows {
             let reference = ProjectReference::parse(identifier, REGION)
                 .unwrap_or_else(|refusal| panic!("case {case:?}: expected a name, got {refusal:?}"));
             assert_eq!(
@@ -196,11 +203,7 @@ mod tests {
                 "case {case:?}: expected the value reported back as sent, got {:?}",
                 reference.identifier()
             );
-            let expected = if is_an_arn {
-                identifier.to_string()
-            } else {
-                arn_in(REGION, identifier)
-            };
+            let expected = arn_in(REGION, identifier);
             assert_eq!(
                 reference.arn(REGION),
                 expected,
@@ -208,6 +211,52 @@ mod tests {
                 reference.arn(REGION)
             );
         }
+    }
+
+    /// RULE: the project NAME a value carries is judged BEFORE the ARN's fields, so a value
+    /// that could never name a project is refused with the sentence that rule states rather
+    /// than read as an identifier of anything.
+    ///
+    /// The rows span the class: an ARN of another resource kind of this service and of another
+    /// service (whose separators are not characters a project name is written with), a value
+    /// with fewer than an ARN's fields, a name carrying a space, and a project ARN whose
+    /// resource name is shorter than a project name may be.
+    #[test]
+    fn an_unnameable_value_is_refused_before_the_arn_fields() {
+        let unwritable = [
+            (
+                "an ARN of another resource kind",
+                "arn:aws:codebuild:us-west-2:000000000000:report-group/held-project".to_string(),
+            ),
+            (
+                "an ARN of another service",
+                "arn:aws:codepipeline:us-west-2:000000000000:held-project".to_string(),
+            ),
+            (
+                "a value with too few fields",
+                "arn:aws:codebuild:us-west-2".to_string(),
+            ),
+            ("a name carrying a space", "not a name".to_string()),
+        ];
+        for (case, identifier) in unwritable {
+            assert_eq!(
+                ProjectReference::parse(&identifier, REGION),
+                Err(ProjectArnRefusal::Malformed(
+                    super::super::INVALID_PROJECT_NAME_MESSAGE.to_string()
+                )),
+                "case {case:?}: expected the character refusal"
+            );
+        }
+
+        let under_the_floor = arn_in(REGION, "a");
+        assert_eq!(
+            ProjectReference::parse(&under_the_floor, REGION),
+            Err(ProjectArnRefusal::Malformed(
+                super::super::project_name_too_short_message()
+            )),
+            "case \"a project ARN whose resource name is one character\": expected the \
+             too-short refusal"
+        );
     }
 
     /// RULE: a project ARN of the caller's own Region and account resolves on its resource

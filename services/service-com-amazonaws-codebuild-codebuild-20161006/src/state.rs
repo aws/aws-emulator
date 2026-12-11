@@ -56,6 +56,8 @@ mod artifacts;
 mod artifact_upload;
 /// How a batch build fans out into builds: the plan, its pacing, and one group's build.
 mod batch_fan_out;
+/// What a batch build's restrictions may name: the compute types this service has.
+mod batch_restrictions;
 /// Which builds the `batch` section of a buildspec declares a batch build is made of.
 mod batchspec;
 /// The cache one project carries from one of its builds into the next.
@@ -97,6 +99,8 @@ mod identifiers;
 /// What a project identifier names: a project NAME, or an ARN whose fields are read
 /// before anything is looked up.
 mod project_reference;
+/// What a report ARN and a report group ARN a request hands over may be.
+mod report_references;
 /// The FORM a resource policy is held in, and so the form every read of one reports.
 mod resource_policy_document;
 /// The runtimes a build environment has, and the ones a build's buildspec installs.
@@ -116,6 +120,7 @@ pub use arn_fields::*;
 pub use artifact_upload::*;
 pub use artifacts::*;
 pub use batch_fan_out::*;
+pub use batch_restrictions::*;
 pub use batchspec::*;
 pub use build_cache::*;
 pub use build_concurrency::*;
@@ -132,6 +137,7 @@ pub use build_tools::{BuildPrograms, BuildTools};
 pub use buildspec::*;
 pub use identifiers::*;
 pub use project_reference::*;
+pub use report_references::*;
 pub use resource_policy_document::*;
 pub use runtime_versions::*;
 pub use sandbox_shell::{CommandOutcome, SandboxShell};
@@ -4586,15 +4592,27 @@ pub const BATCH_TIMEOUT_MAX_MINUTES: i32 = 2160;
 /// Why `config` cannot be a batch build configuration, as the message the modelled
 /// `InvalidInputException` carries — or `None` when it can.
 ///
-/// The one rule here is the timeout window [`BATCH_TIMEOUT_MIN_MINUTES`] describes: a
-/// `timeoutInMins` outside it is a malformed request, so it is refused wherever a
-/// `ProjectBuildBatchConfig` is ACCEPTED — the `buildBatchConfig` of `CreateProject` and
-/// `UpdateProject`, and the `buildBatchConfigOverride` of `StartBuildBatch` — rather
-/// than persisted as a timeout no batch build could ever be held to. A config that
-/// states no timeout at all is accepted: the member is optional.
+/// Two rules, both refused wherever a `ProjectBuildBatchConfig` is ACCEPTED — the
+/// `buildBatchConfig` of `CreateProject` and `UpdateProject`, and the
+/// `buildBatchConfigOverride` of `StartBuildBatch` — rather than persisted as a
+/// configuration no batch build could ever run under:
+///
+/// * the timeout window [`BATCH_TIMEOUT_MIN_MINUTES`] describes: a `timeoutInMins` outside
+///   it is a malformed request. A config that states no timeout at all is accepted: the
+///   member is optional;
+/// * the compute types the configuration RESTRICTS the batch to
+///   ([`batch_restrictions_violation`]): the model types them as plain strings, so a value
+///   that is no compute type of this service is refused here.
 pub fn build_batch_config_violation(
     config: &crate::ops::types::ProjectBuildBatchConfig,
 ) -> Option<String> {
+    if let Some(stated) = config
+        .restrictions
+        .as_ref()
+        .and_then(batch_restrictions_violation)
+    {
+        return Some(stated);
+    }
     let minutes = config.timeout_in_mins?;
     (!(BATCH_TIMEOUT_MIN_MINUTES..=BATCH_TIMEOUT_MAX_MINUTES).contains(&minutes)).then(|| {
         // CodeBuild states the rule, naming the member at fault and the window it is
@@ -4801,3 +4819,48 @@ pub const UNASSUMABLE_SERVICE_ROLE_MESSAGE: &str =
     "CodeBuild is not authorized to perform: sts:AssumeRole on service role. Please verify \
      that: 1) The provided service role exists, 2) The role name is case-sensitive and \
      matches exactly, and 3) The role has the necessary trust policy configured.";
+
+/// What CodeBuild states as the reason a request states no service role for a project to run
+/// as, carried by the modelled `InvalidInputException`.
+///
+/// Fixed text that names the KIND of value that was empty and nothing of the request, the
+/// sibling of the sentence this service states for an empty project name
+/// ([`EMPTY_PROJECT_NAME_MESSAGE`]): a role is what a build RUNS AS, so a request that states
+/// one but leaves it empty names no role rather than breaking a length bound, and a client
+/// told to lengthen the value would learn nothing. Recorded behaviour — the model states no
+/// message for the error.
+pub const EMPTY_SERVICE_ROLE_MESSAGE: &str = "Service role cannot be empty";
+
+/// Why `role` cannot be the service role a run of this service is performed under, as the
+/// message the modelled `InvalidInputException` carries — or `None` when it can be.
+///
+/// The question a value ALONE can answer, in the order the value is read:
+///
+/// 1. a value that is empty names no role at all ([`EMPTY_SERVICE_ROLE_MESSAGE`]);
+/// 2. a value that is not an IAM ROLE ARN at all (`service_common::arn::IAM_ROLE`, the
+///    workspace's one statement of that requirement) names no role this service could ever
+///    assume — `serviceRole` is "The ARN of the IAM role that enables CodeBuild to interact
+///    with dependent Amazon Web Services services on behalf of the Amazon Web Services
+///    account" — so it is refused with the sentence CodeBuild states for a role it cannot
+///    assume ([`UNASSUMABLE_SERVICE_ROLE_MESSAGE`]), which is the same answer a role that does
+///    not exist gets.
+///
+/// WHICH role a well-formed value names, and whether that role's trust policy admits this
+/// service, is a question for IAM itself and is asked beside this one by the operations that
+/// would store or start a run under the role
+/// (`service_common::iam_role::role_is_unassumable`, which stays silent on everything IAM did
+/// not answer — a role ARN of another account included, since another account's IAM is not
+/// this emulator's to ask). So a value this rule admits is still only as refused as what IAM
+/// answered about it.
+///
+/// The member this is the rule for is the one documented as the ARN of a project's own role:
+/// `CreateProject$serviceRole` and `UpdateProject$serviceRole`. A `serviceRoleOverride` is
+/// documented as "The name of a service role for this build", so a bare name is a legal value
+/// there and the ARN reading is not applied to it.
+pub fn service_role_violation(role: &str) -> Option<String> {
+    if role.is_empty() {
+        return Some(EMPTY_SERVICE_ROLE_MESSAGE.to_string());
+    }
+    (!::service_common::arn::IAM_ROLE.admits(role))
+        .then(|| UNASSUMABLE_SERVICE_ROLE_MESSAGE.to_string())
+}

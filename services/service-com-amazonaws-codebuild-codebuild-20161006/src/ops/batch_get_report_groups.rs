@@ -138,6 +138,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let _ = ctx;
 
+        // Every member of `reportGroupArns` is typed `NonEmptyString`, so any non-empty text
+        // reaches this handler. A report group is addressed by its ARN and by nothing else
+        // ("the ARNs that identify the report groups to return"), so a value that is not one
+        // identifies no report group in any account or Region: the whole call is refused with
+        // the operation's own input error rather than answered as a report group that merely
+        // is not held, which is what `reportGroupsNotFound` means. The rule is the one
+        // reading of such a value this service has
+        // (`crate::state::report_group_arn_violation`), and it is applied before the store's
+        // lock is taken.
+        // The ARN's own FIELDS are read first, and in order: a region field that cannot be a
+        // Region is the first one at fault, so it is what the refusal names (see
+        // `crate::state::arn_region_violation`) and the resource behind it is never read. The
+        // FIRST value in the request at fault is the one the refusal is about, because one
+        // malformed value refuses the request: the answer is positional, so a caller could
+        // not be told which half a value it cannot even address belongs in.
+        let region_at_fault = input
+            .report_group_arns
+            .iter()
+            .find_map(|arn| crate::state::arn_region_violation(arn));
+        if let Some(message) = region_at_fault {
+            return Err(BatchGetReportGroupsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        if let Some(message) = input
+            .report_group_arns
+            .iter()
+            .find_map(|arn| crate::state::report_group_arn_violation(arn))
+        {
+            return Err(BatchGetReportGroupsErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // A read: it reports what CreateReportGroup stored, in the order the request
         // named the ARNs, and splits the ARNs it does not hold into
         // `reportGroupsNotFound`.

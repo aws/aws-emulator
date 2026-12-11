@@ -134,6 +134,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = crate::state::now_millis();
+        // `projectName` takes the project's name as a plain string (`NonEmptyString`), so
+        // the floor the model gives a project name is the service's to apply — and it is
+        // applied BEFORE the lookup below: a value shorter than it names no project this
+        // account could ever have created, so the request is bad input rather than a
+        // missing resource, which is the difference between telling a client to repair the
+        // value and telling it to create the project. The rule is the one every
+        // project-addressing operation applies (`crate::state::project_name_violation`).
+        if let Some(message) = crate::state::project_name_violation(&input.project_name) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                None,
+            );
+            return Err(InvalidateProjectCacheErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let mut guard = state.lock();
         // A cache belongs to a project, so the project is this call's one precondition:
         // a name this account holds no project under addresses no cache to reset, which

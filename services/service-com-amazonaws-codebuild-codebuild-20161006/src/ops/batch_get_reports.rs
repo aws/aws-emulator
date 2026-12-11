@@ -155,6 +155,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::arn_region_violation`) and the resource behind it is never read.
         // The first value in the request at fault is the one the refusal is about, for
         // the reason one malformed value refuses the whole batch below.
+        // The value is judged by the one reading of a report ARN this service has
+        // (`crate::state::report_arn_violation`): the ARN itself, and then the report ID
+        // it carries, which is the UUID a report run of this service is identified by.
         let region_at_fault = input
             .report_arns
             .iter()
@@ -168,14 +171,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        if input
+        if let Some(message) = input
             .report_arns
             .iter()
-            .any(|arn| crate::state::report_ids_from_arn(arn).is_none())
+            .find_map(|arn| crate::state::report_arn_violation(arn))
         {
             return Err(BatchGetReportsErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::INVALID_REPORT_ARN_MESSAGE.to_string()),
+                    message: Some(message),
                 },
             )
             .into());

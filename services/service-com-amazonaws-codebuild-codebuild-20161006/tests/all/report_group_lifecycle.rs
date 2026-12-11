@@ -561,6 +561,11 @@ async fn batch_get_report_groups_splits_held_arns_from_the_rest() {
     // ARNs that must NOT resolve, each wrong in one way. The lookup compares the
     // STORED arn, so a name that exists under a different region, account or resource
     // type is still not this account's report group.
+    //
+    // Every row IS a report group ARN of this service: a value that is no report group ARN
+    // at all (a bare name, an ARN of another resource kind) addresses no report group and is
+    // refused as bad input before the lookup, which `semantic_input_refusals` pins — a
+    // different class from an ARN this account simply holds nothing under.
     let absent: Vec<(&str, String)> = vec![
         (
             "a name nothing was created under",
@@ -577,11 +582,6 @@ async fn batch_get_report_groups_splits_held_arns_from_the_rest() {
             "the right name in another account",
             "arn:aws:codebuild:us-west-2:111122223333:report-group/held-0".to_string(),
         ),
-        (
-            "the right name under another resource type",
-            expected_arn("project/held-0"),
-        ),
-        ("a bare name rather than an ARN", "held-0".to_string()),
     ];
 
     for (case, arn) in &absent {

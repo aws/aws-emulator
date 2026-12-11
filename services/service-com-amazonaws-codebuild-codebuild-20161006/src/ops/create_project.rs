@@ -306,9 +306,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // enables CodeBuild to interact with dependent Amazon Web Services services on
         // behalf of the Amazon Web Services account", and a project stored with a role
         // this account does not hold, or one whose trust policy does not admit this
-        // service, could never run a build. The question is asked of IAM itself (the
-        // shared reading in `service_common::iam_role`), while no state of this service
-        // is held, and before anything is persisted.
+        // service, could never run a build. The VALUE is judged first — a value that is
+        // not an IAM role ARN of this account names no role to ask about, the rule
+        // `crate::state::service_role_violation` states — and then the question is asked of
+        // IAM itself (the shared reading in `service_common::iam_role`), while no state of
+        // this service is held, and before anything is persisted.
+        if let Some(message) = crate::state::service_role_violation(&input.service_role) {
+            crate::state::audit(
+                Self::NAME,
+                ctx.parts(),
+                crate::state::AuditOutcome::ValidationRefused,
+                Some(&arn),
+            );
+            return Err(CreateProjectErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         if service_common::iam_role::role_is_unassumable(
             ctx,
             &region,

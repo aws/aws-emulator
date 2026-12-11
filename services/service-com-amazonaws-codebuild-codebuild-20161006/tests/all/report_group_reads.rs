@@ -127,9 +127,13 @@ async fn a_read_reports_the_stored_record_verbatim() {
 }
 
 /// RULE: an ARN names a report group only when it is EXACTLY the one a stored record
-/// carries, so a value differing in any ARN field — partition, region, account,
-/// resource type — or in the case of the name resolves to nothing and is reported in
-/// `reportGroupsNotFound`, never refused and never resolved to a near neighbour.
+/// carries, so a value differing in any ARN field — partition, region, account — or in the
+/// case of the name resolves to nothing and is reported in `reportGroupsNotFound`, never
+/// refused and never resolved to a near neighbour.
+///
+/// Every row IS a report group ARN of this service: a value that addresses no report group at
+/// all — a bare name, an ARN of another resource kind — is refused as bad input before the
+/// lookup, which `semantic_input_refusals` pins.
 #[tokio::test]
 async fn only_the_exact_stored_arn_resolves() {
     let engine = engine_holding("held-group");
@@ -155,11 +159,6 @@ async fn only_the_exact_stored_arn_resolves() {
             false,
         ),
         (
-            "another resource type of this service",
-            format!("arn:aws:codebuild:{REGION}:{account}:project/held-group"),
-            false,
-        ),
-        (
             "the name in another case",
             report_group_arn("Held-Group"),
             false,
@@ -170,16 +169,10 @@ async fn only_the_exact_stored_arn_resolves() {
             false,
         ),
         (
-            "the resource type with no name after it",
-            format!("arn:aws:codebuild:{REGION}:{account}:report-group/"),
-            false,
-        ),
-        (
             "a nested resource path",
             format!("arn:aws:codebuild:{REGION}:{account}:report-group/held-group/extra"),
             false,
         ),
-        ("a bare name rather than an ARN", "held-group".to_string(), false),
     ];
 
     for (case, arn, held) in &rows {

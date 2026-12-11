@@ -38,6 +38,14 @@ const SEEDED_CREATED_MILLIS: i64 = 1_700_000_000_000;
 /// "A report expires 30 days after it is created."
 const SEEDED_EXPIRED_MILLIS: i64 = SEEDED_CREATED_MILLIS + 30 * 24 * 60 * 60 * 1_000;
 
+/// The ids the seeded runs carry, in the UUID form every report run this service mints is
+/// identified by (`state::report_uuid`) — which is also the form a report ARN handed to a
+/// read has to carry, so these are ids CodeBuild could really have produced.
+const TEST_REPORT_ID: &str = "a1b2c3d4-1111-4111-8111-111111111111";
+const COVERAGE_REPORT_ID: &str = "e5f6a7b8-2222-4222-8222-222222222222";
+const HELD_REPORT_ID: &str = "0abc1234-3333-4333-8333-333333333333";
+const OTHER_REPORT_ID: &str = "0abc9999-4444-4444-8444-444444444444";
+
 /// Read the reports `arns` address, asserting the call succeeded.
 async fn batch_get(router: &MultiServiceRouter, arns: &[String]) -> Value {
     let (status, body) = call(router, "BatchGetReports", json!({ "reportArns": arns })).await;
@@ -130,8 +138,13 @@ fn engine_holding(reports: Vec<Report>) -> Arc<engine::InMemoryEngine> {
 /// the ARN rather than guessed at its first separator.
 #[tokio::test]
 async fn a_read_reports_the_stored_report_verbatim() {
-    let test = seeded_report("unit-tests", "a1b2c3d4", "TEST", "SUCCEEDED");
-    let coverage = seeded_report("suite:coverage", "e5f6a7b8", "CODE_COVERAGE", "INCOMPLETE");
+    let test = seeded_report("unit-tests", TEST_REPORT_ID, "TEST", "SUCCEEDED");
+    let coverage = seeded_report(
+        "suite:coverage",
+        COVERAGE_REPORT_ID,
+        "CODE_COVERAGE",
+        "INCOMPLETE",
+    );
     let engine = engine_holding(vec![test.clone(), coverage.clone()]);
     let router = emulator_on(Arc::clone(&engine));
 
@@ -150,7 +163,7 @@ async fn a_read_reports_the_stored_report_verbatim() {
                 "type": "CODE_COVERAGE",
                 "name": "suite:coverage",
                 "reportGroupArn": state::report_group_arn(REGION, "suite:coverage"),
-                "executionId": state::build_arn(REGION, "suite:coverage:e5f6a7b8"),
+                "executionId": state::build_arn(REGION, &format!("suite:coverage:{COVERAGE_REPORT_ID}")),
                 "status": "INCOMPLETE",
                 "created": SEEDED_CREATED_MILLIS / 1_000,
                 "expired": SEEDED_EXPIRED_MILLIS / 1_000,
@@ -169,7 +182,7 @@ async fn a_read_reports_the_stored_report_verbatim() {
                 "type": "TEST",
                 "name": "unit-tests",
                 "reportGroupArn": state::report_group_arn(REGION, "unit-tests"),
-                "executionId": state::build_arn(REGION, "unit-tests:a1b2c3d4"),
+                "executionId": state::build_arn(REGION, &format!("unit-tests:{TEST_REPORT_ID}")),
                 "status": "SUCCEEDED",
                 "created": SEEDED_CREATED_MILLIS / 1_000,
                 "expired": SEEDED_EXPIRED_MILLIS / 1_000,
@@ -209,14 +222,17 @@ async fn a_read_reports_the_stored_report_verbatim() {
 async fn every_modelled_type_and_status_is_reported_as_stored() {
     let mut seeded: Vec<Report> = Vec::new();
     for report_type in REPORT_TYPE_VALUES {
-        for status in REPORT_STATUS_TYPE_VALUES {
+        for (sequence, status) in REPORT_STATUS_TYPE_VALUES.iter().enumerate() {
             let group = format!("catalogue-{}", report_type.to_lowercase());
-            seeded.push(seeded_report(
+            // The id comes from the service's own minter, so every row asks about an id of
+            // the form a run this service produced carries.
+            let report_id = state::report_uuid(
+                &format!("{group}:0001"),
                 &group,
-                &status.to_lowercase(),
-                report_type,
-                status,
-            ));
+                sequence as i64,
+                SEEDED_CREATED_MILLIS,
+            );
+            seeded.push(seeded_report(&group, &report_id, report_type, status));
         }
     }
     let router = emulator_on(engine_holding(seeded.clone()));
@@ -258,7 +274,7 @@ async fn every_modelled_type_and_status_is_reported_as_stored() {
 /// reported in `reportsNotFound`, never refused and never resolved to a near neighbour.
 #[tokio::test]
 async fn only_the_exact_stored_report_arn_resolves() {
-    let held = seeded_report("held-group", "0abc1234", "TEST", "SUCCEEDED");
+    let held = seeded_report("held-group", HELD_REPORT_ID, "TEST", "SUCCEEDED");
     let held_arn = held.arn.clone().expect("an ARN");
     let router = emulator_on(engine_holding(vec![held]));
     let account = engine::EMULATOR_ACCOUNT_ID;
@@ -268,37 +284,37 @@ async fn only_the_exact_stored_report_arn_resolves() {
         ("the stored ARN itself", held_arn.clone(), true),
         (
             "another partition",
-            format!("arn:aws-cn:codebuild:{REGION}:{account}:report/held-group:0abc1234"),
+            format!("arn:aws-cn:codebuild:{REGION}:{account}:report/held-group:{HELD_REPORT_ID}"),
             false,
         ),
         (
             "another region",
-            format!("arn:aws:codebuild:eu-west-1:{account}:report/held-group:0abc1234"),
+            format!("arn:aws:codebuild:eu-west-1:{account}:report/held-group:{HELD_REPORT_ID}"),
             false,
         ),
         (
             "another account",
-            format!("arn:aws:codebuild:{REGION}:111122223333:report/held-group:0abc1234"),
+            format!("arn:aws:codebuild:{REGION}:111122223333:report/held-group:{HELD_REPORT_ID}"),
             false,
         ),
         (
             "another report group",
-            state::report_arn(REGION, "other-group", "0abc1234"),
+            state::report_arn(REGION, "other-group", HELD_REPORT_ID),
             false,
         ),
         (
             "another report id of the held group",
-            state::report_arn(REGION, "held-group", "0abc9999"),
+            state::report_arn(REGION, "held-group", OTHER_REPORT_ID),
             false,
         ),
         (
             "the report group in another case",
-            state::report_arn(REGION, "Held-Group", "0abc1234"),
+            state::report_arn(REGION, "Held-Group", HELD_REPORT_ID),
             false,
         ),
         (
             "the report id in another case",
-            state::report_arn(REGION, "held-group", "0ABC1234"),
+            state::report_arn(REGION, "held-group", &HELD_REPORT_ID.to_uppercase()),
             false,
         ),
     ];
@@ -382,7 +398,7 @@ async fn only_the_exact_stored_report_arn_resolves() {
 /// of its resource, and a truncated ARN.
 #[tokio::test]
 async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
-    let held = seeded_report("held-group", "0abc1234", "TEST", "SUCCEEDED");
+    let held = seeded_report("held-group", HELD_REPORT_ID, "TEST", "SUCCEEDED");
     let held_arn = held.arn.clone().expect("an ARN");
     let engine = engine_holding(vec![held]);
     let router = emulator_on(Arc::clone(&engine));
@@ -393,7 +409,7 @@ async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
         ("a bare report group name", "held-group".to_string()),
         (
             "a report group name and id, unqualified",
-            "held-group:0abc1234".to_string(),
+            format!("held-group:{HELD_REPORT_ID}"),
         ),
         (
             "the report group's own ARN",
@@ -405,11 +421,13 @@ async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
         ),
         (
             "a build ARN of this service",
-            state::build_arn(REGION, "held-group:0abc1234"),
+            state::build_arn(REGION, &format!("held-group:{HELD_REPORT_ID}")),
         ),
         (
             "another service's ARN",
-            format!("arn:aws:codepipeline:{REGION}:{account}:report/held-group:0abc1234"),
+            format!(
+                "arn:aws:codepipeline:{REGION}:{account}:report/held-group:{HELD_REPORT_ID}"
+            ),
         ),
         (
             "a report resource with no id",
@@ -421,7 +439,7 @@ async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
         ),
         (
             "a report resource with an empty group",
-            format!("arn:aws:codebuild:{REGION}:{account}:report/:0abc1234"),
+            format!("arn:aws:codebuild:{REGION}:{account}:report/:{HELD_REPORT_ID}"),
         ),
         (
             "a report resource with nothing after the type",
@@ -429,7 +447,7 @@ async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
         ),
         (
             "an empty partition",
-            format!("arn::codebuild:{REGION}:{account}:report/held-group:0abc1234"),
+            format!("arn::codebuild:{REGION}:{account}:report/held-group:{HELD_REPORT_ID}"),
         ),
         (
             "a truncated ARN",
@@ -437,7 +455,7 @@ async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
         ),
         (
             "the resource segment alone",
-            "report/held-group:0abc1234".to_string(),
+            format!("report/held-group:{HELD_REPORT_ID}"),
         ),
     ];
 
@@ -495,8 +513,8 @@ async fn a_value_that_is_not_a_report_arn_is_refused_in_codebuilds_own_words() {
 async fn an_empty_store_reports_every_arn_as_not_found() {
     let router = emulator();
     let arns = [
-        state::report_arn(REGION, "absent-group", "0abc1234"),
-        state::report_arn(REGION, "absent-group", "5def6789"),
+        state::report_arn(REGION, "absent-group", HELD_REPORT_ID),
+        state::report_arn(REGION, "absent-group", OTHER_REPORT_ID),
     ];
 
     let read = batch_get(&router, &arns).await;

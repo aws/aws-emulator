@@ -93,7 +93,9 @@ async fn an_empty_build_id_list_is_refused_in_codebuilds_own_words() {
 ///
 /// The rows span the two list members the model bounds at 100 (`BuildIds` and
 /// `ProjectNames`, `smithy_query(query="shape",shape="BuildIds,ProjectNames")`), the
-/// operations that take them, the published bound itself and sizes past it.
+/// operations that take them, the published bound itself and sizes past it. The list of BATCH
+/// BUILD ids is NOT among them: recorded behaviour refuses that one with the shared
+/// constraint envelope, which the test below pins.
 #[tokio::test]
 async fn an_over_long_input_resource_list_states_the_limit_and_the_size_received() {
     let router = emulator();
@@ -102,11 +104,10 @@ async fn an_over_long_input_resource_list_states_the_limit_and_the_size_received
     const LIST_MAXIMUM: usize = 100;
 
     // (operation, the member that carries the list, whether its entries are build ids)
-    let lists: [(&str, &str, bool); 4] = [
+    let lists: [(&str, &str, bool); 3] = [
         ("BatchGetBuilds", "ids", true),
         ("BatchDeleteBuilds", "ids", true),
         ("BatchGetProjects", "names", false),
-        ("BatchGetBuildBatches", "ids", true),
     ];
 
     for (operation, member, holds_build_ids) in lists {
@@ -151,6 +152,64 @@ fn list_request(member: &str, entries: &[String]) -> Value {
         members.insert(member.to_string(), json!(entries));
     }
     body
+}
+
+/// RULE: the list of BATCH BUILD ids is the identifier list CodeBuild refuses past its
+/// maximum with the shared constraint envelope instead — naming the member, quoting the list
+/// the request sent and stating the model's own bound — so the sentence a client reads is
+/// decided by the list it sent and not by the member name it shares with the list of build
+/// ids.
+#[tokio::test]
+async fn an_over_long_batch_build_id_list_states_the_shared_constraint_envelope() {
+    let router = emulator();
+
+    /// The `@length` maximum the model puts on `BuildBatchIds`
+    /// (`smithy_query(query="shape",shape="BuildBatchIds")`).
+    const LIST_MAXIMUM: usize = 100;
+
+    // At the bound, the list is accepted: the refusal is about being PAST it.
+    let at_bound: Vec<String> = (0..LIST_MAXIMUM).map(|nth| absent_build_id("over", nth)).collect();
+    let (status, answer) = call(
+        &router,
+        "BatchGetBuildBatches",
+        list_request("ids", &at_bound),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "BatchGetBuildBatches with {LIST_MAXIMUM} entries: the published bound must be \
+         accepted, got {status} with {answer}"
+    );
+
+    for size in [LIST_MAXIMUM + 1, LIST_MAXIMUM + 50] {
+        let over: Vec<String> = (0..size).map(|nth| absent_build_id("over", nth)).collect();
+        let case = format!("BatchGetBuildBatches with {size} entries");
+        let stated = refusal(
+            &router,
+            &case,
+            "BatchGetBuildBatches",
+            list_request("ids", &over),
+        )
+        .await;
+        assert!(
+            stated.starts_with("1 validation error detected: Value '["),
+            "case {case:?}: expected the envelope quoting the list the request sent, got \
+             {stated:?}"
+        );
+        assert!(
+            stated.ends_with(&format!(
+                "at 'ids' failed to satisfy constraint: Member must have length less than or \
+                 equal to {LIST_MAXIMUM}"
+            )),
+            "case {case:?}: expected the envelope naming the member and the model's bound, got \
+             {stated:?}"
+        );
+        assert!(
+            !stated.contains("input resource list"),
+            "case {case:?}: this list is not refused with the resource-list sentence, got \
+             {stated:?}"
+        );
+    }
 }
 
 /// The sentence CodeBuild states for a value outside the window of the wait a build

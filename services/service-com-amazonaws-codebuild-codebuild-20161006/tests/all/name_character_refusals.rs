@@ -250,10 +250,10 @@ async fn batch_get_projects_refuses_a_name_that_is_not_a_project_name() {
     // The opposite class: values that CAN name a project — including the ARN form the
     // member documents, whose own separators are not project-name characters because the
     // name it carries is its resource name — stay answered from the store, reported under
-    // `projectsNotFound` exactly as sent.
+    // `projectsNotFound` exactly as sent. A name shorter than `ProjectName`'s floor is NOT
+    // one of them: it is refused for its length, which `semantic_input_refusals` pins.
     let accepted = [
         ("a name nothing was created under", "no-such-project".to_string()),
-        ("a one-character name", "a".to_string()),
         ("a name of dashes and underscores", "a-_0".to_string()),
         (
             "a name longer than a project name may be",

@@ -136,6 +136,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "BatchGetBuildBatches (this engine carries no CodeBuild state)",
             ));
         };
+        // A batch read reports on the batch builds the request NAMES, so a request that
+        // names none asks about nothing: it is refused with the operation's own input error
+        // rather than answered with an empty result a caller would have to interpret. The
+        // model permits the empty list — `BuildBatchIds` is `@length(min: 0, max: 100)`, so
+        // the constraint walk passes `[]` — which is why the rule is the service's, stated
+        // in the words CodeBuild gives this kind of identifier list
+        // (`crate::state::EMPTY_BUILD_BATCH_ID_LIST_MESSAGE`). Decided from the request
+        // alone, so it is answered before the clock's owed runs and before the store's lock
+        // is taken.
+        if input.ids.is_empty() {
+            return Err(BatchGetBuildBatchesErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::EMPTY_BUILD_BATCH_ID_LIST_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let now = crate::state::now_millis();
         // The builds of a batch are what its own status is decided from, so the runs the

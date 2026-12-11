@@ -182,11 +182,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that is not a report ARN of this service addresses no report at all — there is no
         // account, region or store in which it could name one — so the call is refused with
         // the operation's own input error rather than reported as a report that merely is
-        // not held, which is what the not-found error below means.
-        if crate::state::report_ids_from_arn(&input.report_arn).is_none() {
+        // not held, which is what the not-found error below means. The value is judged by
+        // the one reading of a report ARN this service has
+        // (`crate::state::report_arn_violation`), the same one
+        // `crate::ops::batch_get_reports` applies: the ARN itself, and then the report ID it
+        // carries, which is the UUID a report run of this service is identified by.
+        if let Some(message) = crate::state::report_arn_violation(&input.report_arn) {
             return Err(DescribeTestCasesErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::INVALID_REPORT_ARN_MESSAGE.to_string()),
+                    message: Some(message),
                 },
             )
             .into());

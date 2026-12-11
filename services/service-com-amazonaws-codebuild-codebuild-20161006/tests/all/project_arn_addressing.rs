@@ -348,9 +348,6 @@ async fn an_identifier_that_is_no_project_arn_of_this_account_resolves_to_nothin
             );
         }
 
-        // A per-project listing refuses it as a project it does not hold, quoting the ARN
-        // the identifier names — ONCE: an identifier that is already an ARN is never
-        // interpolated into an ARN template, which would state an ARN inside an ARN.
         for reader in project_readers() {
             if reader.name == "BatchGetProjects" {
                 continue;
@@ -361,6 +358,26 @@ async fn an_identifier_that_is_no_project_arn_of_this_account_resolves_to_nothin
                 status, 400,
                 "case {case:?}: expected 400, got {status} with {body}"
             );
+            if !answered_from_the_store {
+                // A value whose project name cannot be one is refused by EVERY
+                // project-addressing operation, with the same sentence the batch read states:
+                // the project-name rule is the service's, not one operation's.
+                assert_eq!(
+                    error_type(&body),
+                    "InvalidInputException",
+                    "case {case:?}: a value that is no project name is an input error, got {body}"
+                );
+                assert_eq!(
+                    message(&body),
+                    state::INVALID_PROJECT_NAME_MESSAGE,
+                    "case {case:?}: expected CodeBuild's invalid-name sentence, got {body}"
+                );
+                continue;
+            }
+            // A per-project listing refuses a name it COULD hold as a project it does not
+            // hold, quoting the ARN the identifier names — ONCE: an identifier that is
+            // already an ARN is never interpolated into an ARN template, which would state
+            // an ARN inside an ARN.
             assert_eq!(
                 error_type(&body),
                 "ResourceNotFoundException",

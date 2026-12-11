@@ -1266,7 +1266,16 @@ async fn the_cases_of_a_report_are_filtered_and_paged() {
         ),
         (
             "a report ARN this account holds no report under",
-            json!({"reportArn": state::report_arn(REGION, "described-cases", "no-such-run")}),
+            // A report id in the UUID form every run this service mints carries, so the
+            // value is a report ARN this account simply holds nothing under rather than one
+            // that addresses no report at all.
+            json!({
+                "reportArn": state::report_arn(
+                    REGION,
+                    "described-cases",
+                    "00000000-0000-4000-8000-000000000000",
+                )
+            }),
             "ResourceNotFoundException",
             state::REPORT_NOT_FOUND_MESSAGE.to_string(),
         ),

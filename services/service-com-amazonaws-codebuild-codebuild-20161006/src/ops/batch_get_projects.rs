@@ -144,19 +144,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let region = crate::state::request_region(ctx.parts());
 
-        // `names` takes "the names or ARNs of the build projects", and a value that is
-        // neither is no project identifier at all: it is refused here, ahead of the
-        // lookup, with the sentence CodeBuild states for a name it cannot be written
-        // with — rather than absorbed into `projectsNotFound`, which a caller could not
-        // tell from "this account holds no such project". `names` targets
-        // `NonEmptyString`, so the model constrains nothing here and the rule is the
-        // service's: `crate::state::project_identifier_violation`.
+        // `names` takes "the names or ARNs of the build projects", and a value whose project
+        // NAME cannot be one is no project identifier at all: it is refused here, ahead of
+        // the lookup, with the sentence CodeBuild states for the clause that was broken —
+        // rather than absorbed into `projectsNotFound`, which a caller could not tell from
+        // "this account holds no such project". `names` targets `NonEmptyString`, so the
+        // model constrains nothing here and the rule is the one every project-addressing
+        // operation applies (`crate::state::project_name_violation`). Answered for the first
+        // value at fault: one value refuses the whole call, the way every other input
+        // refusal of a batch read does.
         if let Some(message) = input
             .names
             .iter()
-            .find_map(|identifier| crate::state::project_identifier_violation(identifier))
+            .find_map(|identifier| crate::state::project_name_violation(identifier))
         {
-            return Err(invalid_input(message));
+            return Err(invalid_input(&message));
         }
 
         // `names` takes "the names or ARNs of the build projects", so an identifier that

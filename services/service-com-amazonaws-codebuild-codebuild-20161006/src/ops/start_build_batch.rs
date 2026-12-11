@@ -252,6 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anyway, so a difference in ANY member changes the fingerprint.
         let fingerprint = crate::state::request_fingerprint(&format!("{input:?}"));
 
+        // The project's NAME has to be one a project could have been created under at all:
+        // `projectName` is a plain `NonEmptyString`, so the floor the model gives a project
+        // name is the service's to apply, and it is applied before anything is resolved —
+        // a value shorter than it is bad input rather than a project that merely is not
+        // there. The rule is the one every project-addressing operation applies
+        // (`crate::state::project_name_violation`).
+        if let Some(message) = crate::state::project_name_violation(&input.project_name) {
+            return Err(invalid_input(message));
+        }
+
         // Refused BEFORE the state lock is taken, because the model puts no `@length`
         // on `EnvironmentVariables`: the count is the caller's alone, and it is one of
         // the two factors of the per-request work below that nothing else bounds (the
