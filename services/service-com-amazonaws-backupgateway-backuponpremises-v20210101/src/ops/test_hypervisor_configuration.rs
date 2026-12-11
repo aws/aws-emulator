@@ -228,14 +228,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // STORE, which is what this lookup asks. A gateway that was never created and one
         // already deleted are both simply absent.
         //
-        // What this operation is asked to do is test a CONFIGURATION — the gateway, the
-        // host and the credentials together — so a `GatewayArn` that names no gateway
-        // makes the request itself one this service will not act on rather than naming a
-        // resource the caller asked to read: it is refused with the common
-        // `ValidationException` and `crate::state::INVALID_PARAMETER` through the one
-        // constructor for that condition (`crate::state::invalid_request_parameters`), not
-        // through `crate::state::MissingResource`. The sentence states no member and echoes
-        // no value, so nothing of the request comes back in it.
+        // What this operation is asked to do is test a CONFIGURATION — the gateway here,
+        // the host and that record's credentials below
+        // (`crate::state::StoredHypervisor::accepts_credentials`), judged together — so a
+        // `GatewayArn` that names no gateway makes the request itself one this service will
+        // not act on rather than naming a resource the caller asked to read: it is refused
+        // with the common `ValidationException` and `crate::state::INVALID_PARAMETER`
+        // through the one constructor for that condition
+        // (`crate::state::invalid_request_parameters`), not through
+        // `crate::state::MissingResource`. The sentence states no member and echoes no
+        // value, so nothing of the request comes back in it.
         if store.gateway(&input.gateway_arn).is_none() {
             return Err(crate::state::invalid_request_parameters(
                 TestHypervisorConfigurationErrorModeled::ValidationException,

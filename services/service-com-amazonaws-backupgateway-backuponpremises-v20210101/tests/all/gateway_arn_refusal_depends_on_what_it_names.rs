@@ -54,25 +54,26 @@ const HOST: &str = "198.51.100.90";
 
 /// The three parts of a refusal a client branches on, written out here rather than read off
 /// the crate, so what is asserted does not depend on the code under test.
-const GATEWAY_NOT_FOUND: &str = "GatewayNotFound";
-const GATEWAY_NOT_FOUND_MESSAGE: &str = "The specified gateway was not found.";
-const INVALID_PARAMETER: &str = "InvalidParameter";
-const INVALID_PARAMETER_MESSAGE: &str = "The specified request contains invalid parameters.";
-const HYPERVISOR_NOT_FOUND: &str = "HypervisorNotFound";
-const HYPERVISOR_NOT_FOUND_MESSAGE: &str = "The hypervisor is not found.";
+pub(crate) const GATEWAY_NOT_FOUND: &str = "GatewayNotFound";
+pub(crate) const GATEWAY_NOT_FOUND_MESSAGE: &str = "The specified gateway was not found.";
+pub(crate) const INVALID_PARAMETER: &str = "InvalidParameter";
+pub(crate) const INVALID_PARAMETER_MESSAGE: &str =
+    "The specified request contains invalid parameters.";
+pub(crate) const HYPERVISOR_NOT_FOUND: &str = "HypervisorNotFound";
+pub(crate) const HYPERVISOR_NOT_FOUND_MESSAGE: &str = "The hypervisor is not found.";
 
 /// One refusal, reduced to the four parts this rule is about.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Refusal {
-    status: u16,
+pub(crate) struct Refusal {
+    pub(crate) status: u16,
     /// The awsJson error discriminator, namespace stripped.
-    shape: Option<String>,
+    pub(crate) shape: Option<String>,
     /// The `ErrorCode` member of the modelled error shape.
-    error_code: Option<String>,
-    message: String,
+    pub(crate) error_code: Option<String>,
+    pub(crate) message: String,
 }
 
-fn refusal_of(reply: &Reply) -> Refusal {
+pub(crate) fn refusal_of(reply: &Reply) -> Refusal {
     Refusal {
         status: reply.status,
         shape: reply.code.clone(),
@@ -82,7 +83,7 @@ fn refusal_of(reply: &Reply) -> Refusal {
 }
 
 /// The refusal for a resource this service looked for and missed.
-fn not_found(error_code: &str, message: &str) -> Refusal {
+pub(crate) fn not_found(error_code: &str, message: &str) -> Refusal {
     Refusal {
         status: 400,
         shape: Some("ResourceNotFoundException".to_string()),
@@ -92,7 +93,7 @@ fn not_found(error_code: &str, message: &str) -> Refusal {
 }
 
 /// The refusal for a request whose parameters this service will not act on.
-fn invalid_parameters() -> Refusal {
+pub(crate) fn invalid_parameters() -> Refusal {
     Refusal {
         status: 400,
         shape: Some("ValidationException".to_string()),

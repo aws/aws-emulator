@@ -61,7 +61,7 @@ pub(crate) async fn test_with(
 
 /// One `ImportHypervisorConfiguration` request, with the credentials it states, and the
 /// ARN of the record it minted.
-async fn import_with(
+pub(crate) async fn import_with(
     router: &MultiServiceRouter,
     name: &str,
     host: &str,
@@ -107,7 +107,7 @@ async fn update(
 ///
 /// The rows differ in form and in length, the extremes being each member's published
 /// bounds, and none of them is the pair the issue that filed this rule cited.
-fn credential_pairs() -> Vec<(&'static str, String, String)> {
+pub(crate) fn credential_pairs() -> Vec<(&'static str, String, String)> {
     vec![
         (
             "a vSphere-style pair",
@@ -142,7 +142,7 @@ fn credential_pairs() -> Vec<(&'static str, String, String)> {
 /// `value` with its last character replaced by one both modelled patterns accept and that
 /// the value does not already end with: a DIFFERENT credential of the same length, so it
 /// stays inside the member's bounds even where `value` sits at the maximum.
-fn a_different_credential(value: &str) -> String {
+pub(crate) fn a_different_credential(value: &str) -> String {
     let mut characters: Vec<char> = value.chars().collect();
     let last = characters
         .pop()
@@ -154,7 +154,7 @@ fn a_different_credential(value: &str) -> String {
 /// The credentials a request may state that are NOT the pair a record holds, each row
 /// differing from it in one way: the username, the password, both, or one of them stated
 /// alone.
-fn credentials_that_are_not(
+pub(crate) fn credentials_that_are_not(
     username: &str,
     password: &str,
 ) -> Vec<(String, Option<String>, Option<String>)> {
