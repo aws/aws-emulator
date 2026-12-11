@@ -9,11 +9,12 @@
 //! content ceiling, the formats and the dimensions AWS publishes for the general image
 //! surface — and answers an image outside any of them with the modelled error for the
 //! condition it is outside, while an image it CAN read is answered with the array of text
-//! detected in it. What it reads a word off is a text-detection model's reading, which no
-//! model of this process makes, so a read image reports the EMPTY array and no
-//! `TextModelVersion`: "the model version used to detect text"
-//! (`smithy_query(query="operation",operation="DetectText")`) is a property of a model that
-//! read it, and none did. The request's own `Filters` are settled BEFORE the image is
+//! detected in it, beside the version of the detector that read it. What it reads a word off
+//! is a text-detection model's reading, which no model of this process makes, so a read image
+//! reports the EMPTY array — and still the `TextModelVersion`: "the model version used to
+//! detect text" (`smithy_query(query="operation",operation="DetectText")`) names the detector
+//! this service deploys, not what that detector found, so it is the same string for every
+//! image and is never absent from an answer about one. The request's own `Filters` are settled BEFORE the image is
 //! resolved: a region of interest is a RECTANGLE ("uses a `BoundingBox` object to set the
 //! region of the image", `smithy_query(query="shape",shape="DetectTextFilters")`), so a region
 //! stated by a polygon or stating no box at all is refused as the parameter it is, with the
@@ -43,6 +44,13 @@ use crate::face_detection::{encode, harness_with_object_store, s3, Portrait, BUC
 
 /// The operation under test.
 const OPERATION: &str = "DetectText";
+
+/// The version every answer of this service's text detector names in `TextModelVersion`
+/// ("the model version used to detect text",
+/// `smithy_query(query="doc",shape="DetectTextResponse",member="TextModelVersion")`): a dotted
+/// version string, stated here independently of the implementation so a change to the value
+/// shows up as a failure of this suite rather than passing unnoticed.
+const TEXT_MODEL_VERSION: &str = "3.0";
 
 /// The largest a side of an image the general image surface analyses may measure, in pixels:
 /// Rekognition's documented maximum image dimension, which bounds each side on its own.
@@ -161,7 +169,7 @@ async fn seeded() -> MultiServiceRouter {
 
 /// What an answer about an image this operation READ carries: the status, the array of text
 /// detected in it — empty, because reading a word off pixels is a model's work and no such
-/// model ran — and no version of a model that did not read it.
+/// model ran — and the version of the detector that went over the frame.
 fn assert_read(case: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 200,
@@ -182,9 +190,10 @@ fn assert_read(case: &str, reply: &Reply) {
         "case {case:?}: no text-detection model runs here, so no word is reported, got \
          {detections:?}"
     );
-    assert!(
-        reply.field("TextModelVersion").is_none(),
-        "case {case:?}: no model read this image, so no model version is reported, got {:?}",
+    assert_eq!(
+        reply.string("TextModelVersion").as_deref(),
+        Some(TEXT_MODEL_VERSION),
+        "case {case:?}: an answer about a frame this detector read names the detector, got {:?}",
         reply.body
     );
 }
@@ -220,12 +229,17 @@ fn assert_refused(case: &str, reply: &Reply, code: &str, message: &str) {
         "case {case:?}: a refusal reports no text, got {:?}",
         reply.body
     );
+    assert!(
+        reply.field("TextModelVersion").is_none(),
+        "case {case:?}: no frame was read, so no detector is named, got {:?}",
+        reply.body
+    );
 }
 
 /// RULE: every image this operation can read is answered with the array of text detected in
-/// it, whatever its format, its size, its dimensions and whichever way it was submitted — and
-/// that array is empty, with no model version beside it, because no text-detection model runs
-/// in this process.
+/// it, whatever its format, its size, its dimensions and whichever way it was submitted — the
+/// array empty, because no text-detection model runs in this process, and the version of the
+/// detector that went over the frame beside it either way.
 #[tokio::test]
 async fn every_image_this_operation_reads_is_answered_with_the_text_detected_in_it() {
     let router = seeded().await;
@@ -554,6 +568,100 @@ async fn every_filter_the_model_admits_is_answered_with_the_text_read_off_the_im
         let reply = detect_text(&router, body).await;
         assert_read(case, &reply);
     }
+}
+
+/// RULE: the version reported names the detector this service DEPLOYS, so it is one string for
+/// the whole service — the same for an image submitted inline and one taken from the store, for
+/// either format this service reads, for any dimensions, and whatever `Filters` narrow the
+/// answer — and nothing of the request can appear in it.
+#[tokio::test]
+async fn the_version_reported_names_the_deployed_detector_and_not_the_request() {
+    let router = seeded().await;
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "an inline PNG",
+            json!({ "Image": bytes_image(&png(48, 32)) }),
+        ),
+        (
+            "an inline JPEG of a drawn portrait",
+            json!({
+                "Image": bytes_image(&encode(&Portrait::one_face().render(), ImageFormat::Jpeg)),
+            }),
+        ),
+        (
+            "a single-pixel inline PNG",
+            json!({ "Image": bytes_image(&png(1, 1)) }),
+        ),
+        (
+            "a PNG at the maximum dimension across",
+            json!({ "Image": bytes_image(&png(MAX_DIMENSION, 1)) }),
+        ),
+        (
+            "a staged PNG object of the store",
+            json!({ "Image": staged_image(STAGED_PNG) }),
+        ),
+        (
+            "a staged JPEG object of the store",
+            json!({ "Image": staged_image(STAGED_JPEG) }),
+        ),
+        (
+            "a region of interest narrowing the answer",
+            json!({
+                "Image": bytes_image(&png(64, 64)),
+                "Filters": { "RegionsOfInterest": [boxed_region([0.25, 0.25, 0.5, 0.5])] },
+            }),
+        ),
+        (
+            "a word filter at the top of its confidence range",
+            json!({
+                "Image": bytes_image(&png(64, 64)),
+                "Filters": { "WordFilter": { "MinConfidence": 100.0 } },
+            }),
+        ),
+    ];
+
+    let mut reported: Vec<(&str, String)> = Vec::new();
+    for (case, body) in rows {
+        let reply = detect_text(&router, body).await;
+        assert_eq!(
+            reply.status, 200,
+            "case {case:?}: an image this operation reads is answered, got {} with {:?}",
+            reply.status, reply.body
+        );
+        let version = reply.string("TextModelVersion").unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: an answer about a read frame names the detector, got {:?}",
+                reply.body
+            )
+        });
+        reported.push((case, version));
+    }
+
+    for (case, version) in &reported {
+        assert_eq!(
+            version, TEXT_MODEL_VERSION,
+            "case {case:?}: expected the deployed detector's version {TEXT_MODEL_VERSION:?}, \
+             got {version:?}"
+        );
+        // A dotted version string, as the member carries on the wire: digits either side of
+        // at least one dot, and nothing of the request's own image, bucket or key in it.
+        let parts: Vec<&str> = version.split('.').collect();
+        assert!(
+            parts.len() >= 2
+                && parts
+                    .iter()
+                    .all(|part| !part.is_empty() && part.chars().all(|digit| digit.is_ascii_digit())),
+            "case {case:?}: expected a dotted version string, got {version:?}"
+        );
+    }
+    let distinct: std::collections::BTreeSet<&String> =
+        reported.iter().map(|(_, version)| version).collect();
+    assert_eq!(
+        distinct.len(),
+        1,
+        "the version is the deployed detector's, so every request must report the one string, \
+         got {reported:?}"
+    );
 }
 
 /// One region of interest stated by its BOUNDING BOX — `[Width, Height, Left, Top]`.

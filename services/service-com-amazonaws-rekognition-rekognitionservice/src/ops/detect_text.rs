@@ -11,8 +11,9 @@
 //! dimensions it decodes, an object of the store it cannot read, an `Image` that identifies
 //! no single source — is an answer about that image, in the modelled error AWS answers that
 //! condition with. WHICH words the pixels spell is a text-detection model's reading, and no
-//! such model runs in this process, so the detections are none and no model version is
-//! reported: see [`crate::state::text_detection`], which both text analyses of this service
+//! such model runs in this process, so the detections are none — while the version REPORTED
+//! names the detector that went over the frame, which found no word rather than never having
+//! read it: see [`crate::state::text_detection`], which both text analyses of this service
 //! share.
 //!
 //! ## Shape of an operation
@@ -227,9 +228,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // no text. `Filters` narrows what such an array reports, so there is nothing
             // left for it to narrow here.
             text_detections: Some(detected),
-            // "The model version used to detect text": no text-detection model read this
-            // image, so there is no version of one to report.
-            text_model_version: None,
+            // "The model version used to detect text" — the identity of the detector that
+            // read the frame, not a property of what it read, so every image this operation
+            // answered about names it, including one it read no word off.
+            text_model_version: Some(crate::state::text_detection::TEXT_MODEL_VERSION.to_string()),
         })
     }
 }

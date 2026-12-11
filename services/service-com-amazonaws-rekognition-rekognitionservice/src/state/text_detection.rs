@@ -19,16 +19,31 @@
 //! condition it is outside rather than with an empty result.
 //!
 //! WHICH WORDS a frame shows, and which lines they belong to, is the reading of a
-//! text-detection MODEL — which is why every reported detection carries a `Confidence` and
-//! every answer the version of the model that read it
+//! text-detection MODEL — which is why every reported detection carries a `Confidence`
 //! (`smithy_query(query="shape",shape="TextDetection")`) — and no such model runs in this
 //! process. So a decoded image reports NO detection rather than one nothing read: a
 //! `DetectedText` this service invented would be a word no caller's image carries. The same
 //! answer the asynchronous analysis gives for the same reason.
+//!
+//! ## The version reported beside the detections
+//!
+//! The version an answer reports ([`TEXT_MODEL_VERSION`]) is the identity of the detector
+//! this service DEPLOYS, not a property of what it read: a frame this detector read and found
+//! no word in was still read by it, so the answer names it. Which is why the version belongs
+//! to every answer about a frame this detector went over, and to no answer about media whose
+//! pictures were never decoded for it.
 
 use super::face_detection;
 use super::image_source::{self, ImageLimits, UnreadableImage};
 use crate::ops::types::{Image, InvalidParameterException, RegionOfInterest, TextDetection};
+
+/// The version of the text-detection model that read a frame, which `DetectText` reports in
+/// `TextModelVersion` — "the model version used to detect text"
+/// (`smithy_query(query="operation",operation="DetectText")`). It is an opaque string on the
+/// wire and an attribute of the detector this service deploys rather than of any one request,
+/// so one value is pinned for it — the same one every answer of this detector carries, exactly
+/// as the label detector pins its own ([`super::label_detection::LABEL_MODEL_VERSION`]).
+pub const TEXT_MODEL_VERSION: &str = "3.0";
 
 /// The text in the image a request submitted — its own inline `Bytes`, or the object this
 /// emulator's Amazon S3 holds at the location it named — read OFF the async worker.
