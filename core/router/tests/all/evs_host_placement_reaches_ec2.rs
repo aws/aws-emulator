@@ -511,11 +511,16 @@ async fn release_host(
 }
 
 /// The `AllocationState` `DescribeHosts` reports for `host_id`.
+///
+/// Scoped to the `hostSet` rather than to its `<item>`: a host's `availableCapacity` reports
+/// one `<item>` per instance size it supports, so a reader that stops at the first `</item>`
+/// ends before the host's own members. The host's `<state>` is the first one inside the set,
+/// the capacity rows carrying none.
 async fn host_state(router: &MultiServiceRouter, case: &str, host_id: &str) -> String {
     let xml = ec2(router, case, "DescribeHosts", &[("HostId.1", host_id)]).await;
-    let host = block_of(&xml, "item")
+    let hosts = block_of(&xml, "hostSet")
         .unwrap_or_else(|| panic!("case {case:?}: no host {host_id} in {xml}"));
-    opt_element(host, "state").unwrap_or_default()
+    opt_element(hosts, "state").unwrap_or_default()
 }
 
 /// The `ec2InstanceId` an Amazon EVS `Host` reports, which a created host must carry.

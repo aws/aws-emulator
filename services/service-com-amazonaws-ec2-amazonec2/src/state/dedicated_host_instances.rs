@@ -89,5 +89,10 @@ impl ComAmazonawsEc2Amazonec2State {
         for (host_id, host) in &mut self.dedicated_hosts {
             host.instances = Some(on_host.remove(host_id).unwrap_or_default());
         }
+        // The capacity a host reports follows from those instances — "all listed instances
+        // consume capacity on your Dedicated Host" (`DescribeHosts`) — so it is recomputed with
+        // them, by the one writer of the derived capacity members
+        // ([`crate::state::recompute_dedicated_host_capacity`]).
+        self.resync_dedicated_host_capacity();
     }
 }

@@ -15,8 +15,8 @@
 
 use ec2::state::{
     AMD_SEV_SNP_DISABLED, ALLOWS_MULTIPLE_INSTANCE_TYPES_OFF, ALLOWS_MULTIPLE_INSTANCE_TYPES_ON,
-    DEFAULT_AUTO_PLACEMENT, DEFAULT_HOST_RECOVERY, DEDICATED_HOST_TAGGABLE_RESOURCE,
-    HOST_STATE_AVAILABLE, availability_zones_in_region,
+    DEFAULT_AUTO_PLACEMENT, DEFAULT_HOST_MAINTENANCE, DEFAULT_HOST_RECOVERY,
+    DEDICATED_HOST_TAGGABLE_RESOURCE, HOST_STATE_AVAILABLE, availability_zones_in_region,
 };
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
@@ -380,12 +380,19 @@ async fn an_allocated_host_round_trips_through_the_describe() {
     );
     // "This returns a null response if the Dedicated Host doesn't have an associated
     // reservation" (`Host$HostReservationId`), and nothing has released this host.
-    for absent in ["hostReservationId", "releaseTime", "hostMaintenance"] {
+    for absent in ["hostReservationId", "releaseTime"] {
         assert!(
             element(&body, absent).is_none(),
             "the single-type host: expected no {absent}, got {body}"
         );
     }
+    // A request that named no host maintenance gets the setting a newly allocated host is
+    // maintained with ([`ec2::state::DEFAULT_HOST_MAINTENANCE`]).
+    assert_eq!(
+        element(&body, "hostMaintenance").as_deref(),
+        Some(DEFAULT_HOST_MAINTENANCE),
+        "the single-type host: expected the default host maintenance, got {body}"
+    );
     assert_eq!(
         elements(&body, "key"),
         vec!["Name".to_string(), "Team".to_string()],
@@ -409,8 +416,14 @@ async fn an_allocated_host_round_trips_through_the_describe() {
         Some(ALLOWS_MULTIPLE_INSTANCE_TYPES_ON),
         "the family host: expected allowsMultipleInstanceTypes to be on, got {body}"
     );
+    // "If the host supports multiple instance types, no instanceType is returned"
+    // (`HostProperties$InstanceType`) — read off the host's own properties, because the
+    // instance SIZES the host's capacity is reported for name themselves inside
+    // `availableCapacity`.
+    let properties_instance_type =
+        super::wire::host_property("the family host", &body, "instanceType");
     assert!(
-        element(&body, "instanceType").is_none(),
+        properties_instance_type.is_none(),
         "the family host: \"if the host supports multiple instance types, no instanceType \
          is returned\", got {body}"
     );

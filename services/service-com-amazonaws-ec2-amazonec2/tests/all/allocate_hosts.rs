@@ -318,7 +318,7 @@ fn host_members(body: &str) -> Vec<(&'static str, Option<String>)> {
         "allocationTime",
     ]
     .into_iter()
-    .map(|name| (name, element(body, name)))
+    .map(|name| (name, super::wire::reported_host_member(body, name)))
     .collect()
 }
 

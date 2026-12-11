@@ -186,7 +186,7 @@ const ROWS: [Row; 15] = [
     Row {
         instance_type: "c8i-flex.16xlarge",
         ebs: Some((10_000, 40_000, 20_000, 80_000)),
-        ebs_attachments: (32, "dedicated"),
+        ebs_attachments: (48, "dedicated"),
         instance_store: None,
         network_performance: None,
     },

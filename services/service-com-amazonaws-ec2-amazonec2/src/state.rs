@@ -3462,6 +3462,13 @@ mod prefix_lists_and_dedicated_hosts;
 /// of this module.
 mod dedicated_host_instances;
 pub use dedicated_host_instances::*;
+/// The HARDWARE of a Dedicated Host and the capacity left on it — the derivation of
+/// `Host$HostProperties`' core, socket and vCPU counts from the instance family's server and of
+/// `Host$AvailableCapacity` from the instances on the host, in a file of its own rather than as
+/// more lines here. Everything it declares is re-exported below, so a handler reaches it as
+/// `crate::state::<item>` like any primitive of this module.
+mod dedicated_host_capacity;
+pub use dedicated_host_capacity::*;
 /// The Dedicated Host RESERVATION store: the states a reservation takes, its id form, the
 /// stored record `PurchaseHostReservation` writes and `DescribeHostReservations` reports, and
 /// the store's own ceiling — in a file of its own rather than as more lines here. Everything

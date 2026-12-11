@@ -47,6 +47,37 @@ pub fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> Option<String> {
     child(node, name).map(|inner| inner.text().unwrap_or_default().to_string())
 }
 
+/// The text the one described Dedicated Host's `hostProperties` carries for `name`, or `None`
+/// when the properties carry none.
+///
+/// Read off the properties element rather than off the whole body: the instance SIZES a host
+/// reports capacity for name themselves inside `availableCapacity` ("the number of instances
+/// for each instance size that is supported on the host",
+/// `AvailableCapacity$AvailableInstanceCapacity`), so a body-wide search for `instanceType`
+/// finds one of those rather than the type the host is configured for. Here, once, because
+/// three host suites read a property that way.
+pub fn host_property(case: &str, body: &str, name: &str) -> Option<String> {
+    let parsed = document(case, body);
+    parsed
+        .descendants()
+        .find(|node| node.is_element() && node.tag_name().name() == "hostProperties")
+        .and_then(|properties| child_text(properties, name))
+}
+
+/// The text one described Dedicated Host's report carries for `name`, as a suite comparing the
+/// whole member set reads it.
+///
+/// `instanceType` and `instanceFamily` come off the host's own `hostProperties`
+/// ([`host_property`]) and every other member off the report itself: the instance sizes inside
+/// `availableCapacity` name themselves too, so a body-wide search for `instanceType` finds one
+/// of those. Here, beside that helper, so no host suite grows a copy.
+pub fn reported_host_member(body: &str, name: &str) -> Option<String> {
+    if matches!(name, "instanceType" | "instanceFamily") {
+        return host_property("the described host", body, name);
+    }
+    super::ec2_query::element(body, name)
+}
+
 /// The one VPC a response carries: the element that has a `vpcId` child.
 fn vpc<'a, 'i>(node: &'a roxmltree::Document<'i>) -> Option<roxmltree::Node<'a, 'i>> {
     node.descendants()

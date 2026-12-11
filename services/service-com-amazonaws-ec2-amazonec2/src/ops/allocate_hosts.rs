@@ -193,12 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::state::{
             availability_zones_in_region, host_limit_exceeded, host_payload_bytes,
             instance_family_is_modelled, instance_family_of, instance_type_is_modelled,
-            invalid_request, outpost_id_of_arn_in_region, request_region, require_service_state,
+            invalid_request, outpost_id_of_arn_in_region, recompute_dedicated_host_capacity,
+            request_region, require_service_state,
             system_time_to_date_time,
             tag_list_bytes, tags_from_specifications, unsupported_host_instance_family,
             unsupported_host_instance_type, ALLOWS_MULTIPLE_INSTANCE_TYPES_OFF,
             ALLOWS_MULTIPLE_INSTANCE_TYPES_ON, AMD_SEV_SNP_DISABLED,
-            DEDICATED_HOST_TAGGABLE_RESOURCE, DEFAULT_AUTO_PLACEMENT, DEFAULT_HOST_RECOVERY,
+            DEDICATED_HOST_TAGGABLE_RESOURCE, DEFAULT_AUTO_PLACEMENT, DEFAULT_HOST_MAINTENANCE,
+            DEFAULT_HOST_RECOVERY,
             HOST_STATE_AVAILABLE, MAX_CLIENT_TOKEN_CHARS, MAX_STORED_BYTES,
             MAX_STORED_DEDICATED_HOSTS, STORED_RECORD_OVERHEAD_BYTES,
         };
@@ -530,7 +532,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut host_ids: Vec<String> = Vec::with_capacity(quantity);
         for index in 0..quantity {
             let host_id = store.next_id("h");
-            let host = Host {
+            let mut host = Host {
                 host_id: Some(host_id),
                 auto_placement: Some(auto_placement.clone()),
                 availability_zone: Some(zone.zone_name.clone()),
@@ -551,10 +553,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // configuration, so it is reported for both.
                     instance_type: instance_type.clone(),
                     instance_family: Some(instance_family.clone()),
-                    // The core, socket and vCPU counts of a host are facts of the hardware
-                    // behind its instance type, and neither the model nor the request
-                    // carries them, so this emulator reports none rather than inventing
-                    // numbers a caller would size a workload against.
+                    // "The hardware specifications of the Dedicated Host"
+                    // (`Host$HostProperties`): the core, socket and vCPU counts of the
+                    // physical server this host's instance family runs on, derived from the
+                    // instance-type catalog by the one writer of them
+                    // ([`crate::state::recompute_dedicated_host_capacity`], called below
+                    // once the record is built).
                     cores: None,
                     sockets: None,
                     total_v_cpus: None,
@@ -572,8 +576,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .to_string(),
                 ),
                 // The capacity available on a host is what its hardware offers less what is
-                // running on it, and the hardware counts are not modelled (see
-                // `host_properties` above), so none is reported rather than a guess.
+                // running on it, and nothing is running on a host this call has only just
+                // allocated — derived, like the hardware above, by
+                // [`crate::state::recompute_dedicated_host_capacity`] below.
                 available_capacity: None,
                 client_token: input.client_token.clone(),
                 // "This returns a null response if the Dedicated Host doesn't have an
@@ -586,10 +591,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 tags: Some(tags.clone()),
                 host_recovery: Some(host_recovery.clone()),
                 // "Indicates whether host maintenance is enabled or disabled for the
-                // Dedicated Host" (`Host$HostMaintenance`): the model documents no default
-                // for the request member, so the host carries the setting the request asked
-                // for, and none when it asked for none.
-                host_maintenance: input.host_maintenance.clone(),
+                // Dedicated Host" (`Host$HostMaintenance`): the host carries the setting the
+                // request asked for, and the default of a newly allocated host
+                // ([`crate::state::DEFAULT_HOST_MAINTENANCE`]) when it asked for none.
+                host_maintenance: Some(
+                    input
+                        .host_maintenance
+                        .clone()
+                        .unwrap_or_else(|| DEFAULT_HOST_MAINTENANCE.to_string()),
+                ),
                 owner_id: Some(owner_id.clone()),
                 // A host resource group is created through Resource Groups, not through
                 // EC2, so no host this emulator allocates is a member of one.
@@ -607,6 +617,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     amd_sev_snp: Some(amd_sev_snp.clone()),
                 }),
             };
+            // The hardware of the server behind the host and the capacity left on it are
+            // DERIVED from its instance family and the instances on it, so they are written
+            // by the one function that derives them rather than restated here — the same one
+            // every later read of the host store runs
+            // ([`crate::state::ComAmazonawsEc2Amazonec2State::resync_dedicated_host_capacity`]).
+            recompute_dedicated_host_capacity(&mut host);
             // The bytes each record retains are charged at the insert, so no path can store
             // them uncharged — and the batch gate above asked for exactly this many per
             // host.

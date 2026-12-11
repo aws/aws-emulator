@@ -237,7 +237,7 @@ async fn described(
     );
     REPORTED_MEMBERS
         .into_iter()
-        .map(|name| (name, element(&body, name)))
+        .map(|name| (name, super::wire::reported_host_member(&body, name)))
         .collect()
 }
 

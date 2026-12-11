@@ -3766,6 +3766,25 @@ pub(super) fn maximum_ebs_attachments(nitro: bool, instance_store_disks: i32) ->
     (NITRO_ATTACHMENT_LIMIT - NITRO_RESERVED_ATTACHMENTS - instance_store_disks).max(1)
 }
 
+/// Is `instance_type` offered on a Dedicated Host
+/// (`InstanceTypeInfo$DedicatedHostsSupported`)?
+///
+/// "Dedicated Hosts are supported for … current generation instance types", and an EC2 Mac runs
+/// on nothing else; the burstable families are offered on a host only where the catalog
+/// publishes that they are, and so is every other type whose row carries the fact.
+///
+/// The ONE answer to that question, so the member `DescribeInstanceTypes` reports and the sizes
+/// a Dedicated Host's capacity is reported for
+/// ([`dedicated_host_instance_types`]) cannot disagree about which types a host runs.
+pub fn instance_type_supports_dedicated_hosts(instance_type: &str) -> bool {
+    let Some(record) = instance_type_record(instance_type) else {
+        return false;
+    };
+    published_instance_type_facts(instance_type)
+        .and_then(|facts| facts.dedicated_hosts_supported)
+        .unwrap_or(record.current_generation && !record.burstable)
+}
+
 /// Everything `DescribeInstanceTypes` reports about `instance_type`, or `None` when it
 /// is not one of the offered types ([`offered_instance_types`]).
 ///
@@ -4096,12 +4115,10 @@ pub fn instance_type_info(instance_type: &str) -> Option<InstanceTypeInfo> {
         burstable_performance_supported: Some(record.burstable),
         // "Dedicated Hosts are supported for ... current generation instance types",
         // and an EC2 Mac runs on nothing else; the burstable families are offered on a host
-        // only where the catalog publishes that they are.
-        dedicated_hosts_supported: Some(
-            facts
-                .and_then(|facts| facts.dedicated_hosts_supported)
-                .unwrap_or(record.current_generation && !record.burstable),
-        ),
+        // only where the catalog publishes that they are — the one reading of that question
+        // ([`instance_type_supports_dedicated_hosts`]), which is also what the capacity of a
+        // Dedicated Host is reported per size of.
+        dedicated_hosts_supported: Some(instance_type_supports_dedicated_hosts(instance_type)),
         // "Simplified automatic recovery" covers neither a bare metal instance nor one
         // with an instance store, whose local data a recovery cannot carry over — except on a
         // type the catalog publishes recovery for.

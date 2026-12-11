@@ -356,6 +356,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .to_string(),
                 );
             }
+            // The server behind the host and what is left of it follow from the family the
+            // host is configured for, so a modification that changed that family recomputes
+            // them through the one writer of those derived members.
+            crate::state::recompute_dedicated_host_capacity(host);
         }
 
         // Read the modified hosts back OUT of the store, so the caller is told about hosts a

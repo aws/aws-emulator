@@ -42,7 +42,9 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
     // rather than the 312.5 and 625 that line would give them, and the IOPS beside each of those
     // baselines is the figure the published table carries at THAT bandwidth whatever size holds
     // it: 2,500 and 3,600. Its volumes are attached to EBS hardware of the type's own — a limit
-    // of 32 volumes of the `dedicated` kind at every size, rather than one shared with its
+    // of 32 volumes of the `dedicated` kind at every size up to the `12xlarge` and of 48 at the
+    // `16xlarge`, as the sibling flexible families of this generation publish at those widths,
+    // rather than one shared with its
     // interfaces and devices. Its network and EBS bandwidth can be weighted towards either
     // side, so every size publishes the weightings a launch may ask for; its connection
     // tracking holds an established TCP connection for the 350 s of this hardware generation;
@@ -175,7 +177,11 @@ pub(super) static EIGHTH_GENERATION_INTEL_INSTANCE_TYPE_FACTS: &[PublishedInstan
         .ipv4_per_secondary_interface(0),
     PublishedInstanceTypeFacts::of("c8i-flex.16xlarge")
         .ebs(10_000, 40_000, 20_000, 80_000)
-        .dedicated_ebs_attachments(32)
+        // The widest size of a flexible family of this generation publishes 48 volumes rather
+        // than the 32 every narrower size does — the row "Instance volume limits" carries at
+        // that width, which the general purpose and memory optimized flexible families of the
+        // same hardware publish at their own `16xlarge` too.
+        .dedicated_ebs_attachments(48)
         .bandwidth_weightings(CONFIGURABLE_BANDWIDTH_WEIGHTINGS)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
         .network_bandwidth(15.0, 30.0)
