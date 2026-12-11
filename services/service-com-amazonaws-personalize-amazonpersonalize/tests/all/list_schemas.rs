@@ -15,11 +15,11 @@
 //! form of the `nextToken` offered. The bundled issue's own step — `ListSchemas` with no
 //! parameters at all — is one row among them.
 
-use serde_json::{json, Value};
+use serde_json::{json, Number, Value};
 
 use crate::dataset_group_lifecycle::{
-    avro_schema, create_active_group, create_schema, error_code, list_all, Emulator, ACCOUNT,
-    REGION,
+    avro_schema, create_active_group, create_dataset, create_schema, error_code, list_all, Emulator,
+    ACCOUNT, REGION,
 };
 
 /// One schema a row creates: its name, its Avro document, and the `Domain` it is created
@@ -269,5 +269,247 @@ async fn list_schemas_resumes_only_from_a_token_it_issued() {
         resumed,
         expected[1..].to_vec(),
         "case \"its own token\": expected the listing to resume after the first schema"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The resolution a reported timestamp carries
+// ---------------------------------------------------------------------------
+//
+// RULE: every `Date` member of this service's outputs is an epoch-seconds timestamp with no
+// `timestampFormat` override (`smithy_query(query="shape", shape="DatasetSchemaSummary")`),
+// and such a value is reported at no finer than millisecond resolution — the sub-millisecond
+// remainder of the instant the host clock handed out is not part of the modelled value. The
+// rows below are each `Describe*`/`List*` of this crate that reports one; the helper every
+// one of them funnels through is tabled in `src/state/reported_timestamps.rs`.
+
+/// The most fractional digits an epoch-seconds timestamp of this service may carry: the
+/// three of a millisecond.
+const MAX_FRACTIONAL_DIGITS: usize = 3;
+
+/// The number of fractional digits `number` spells on the wire, trailing zeros ignored.
+///
+/// `serde_json` reprints a parsed number as the shortest decimal that round-trips to it, so
+/// these are the digits the response body carried.
+fn fractional_digits(number: &Number, case: &str) -> usize {
+    let rendered = number.to_string();
+    assert!(
+        !rendered.contains(['e', 'E']),
+        "case {case:?}: expected a plain decimal epoch-seconds number, got {rendered:?}"
+    );
+    rendered
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.trim_end_matches('0').len())
+}
+
+/// Every `*DateTime` member `value` carries, as `(path, number)` pairs.
+fn reported_timestamps(value: &Value, path: &str, found: &mut Vec<(String, Number)>) {
+    match value {
+        Value::Object(members) => {
+            for (name, member) in members {
+                let child = format!("{path}.{name}");
+                if name.ends_with("DateTime") && !member.is_null() {
+                    match member {
+                        Value::Number(number) => found.push((child.clone(), number.clone())),
+                        other => panic!(
+                            "expected {child} to be an epoch-seconds number, got {other:?}"
+                        ),
+                    }
+                }
+                reported_timestamps(member, &child, found);
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                reported_timestamps(item, &format!("{path}[{index}]"), found);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The dataset types a row creates a schema and a dataset for. Source: this crate's own
+/// `DATASET_TYPE_VALUES` / `REQUIRED_SCHEMA_FIELDS` in `src/state.rs`, which spell the types
+/// Amazon Personalize publishes.
+const TIMESTAMP_DATASET_TYPES: &[&str] = &["Interactions", "Items", "Users"];
+
+#[tokio::test]
+async fn every_reported_timestamp_carries_at_most_millisecond_resolution() {
+    let emulator = Emulator::new();
+
+    // One schema and one dataset of each type, inside one dataset group: between them the
+    // resources cover every record this crate reports a created resource's timestamps from.
+    let group = create_active_group(&emulator, "reported-timestamps-dsg", "timestamps").await;
+    let mut schema_arns: Vec<String> = Vec::new();
+    let mut dataset_arns: Vec<String> = Vec::new();
+    for dataset_type in TIMESTAMP_DATASET_TYPES {
+        let name = format!("reported-timestamps-{}", dataset_type.to_ascii_lowercase());
+        let schema_arn = create_schema(
+            &emulator,
+            &name,
+            &avro_schema(dataset_type),
+            "timestamps",
+        )
+        .await;
+        dataset_arns.push(
+            create_dataset(&emulator, &group, &schema_arn, dataset_type, "timestamps").await,
+        );
+        schema_arns.push(schema_arn);
+    }
+
+    // A published recipe's catalog timestamps are reported through the same helper, so a
+    // recipe read is a row too.
+    let (status, body) = emulator.call("ListRecipes", json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case \"the recipe catalog\": expected HTTP 200, got {status} {body:?}"
+    );
+    let recipe_arn = body["recipes"][0]["recipeArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case \"the recipe catalog\": expected a recipe, got {body:?}"))
+        .to_string();
+
+    // Each row is one read: the listings at two page sizes, the catalog reads, and each
+    // describe of a created resource. The issue's own step — `ListSchemas` with no
+    // parameters — is the first row.
+    let mut rows: Vec<(String, &str, Value)> = vec![
+        ("ListSchemas".to_string(), "ListSchemas", json!({})),
+        (
+            "ListSchemas one page at a time".to_string(),
+            "ListSchemas",
+            json!({"maxResults": 1}),
+        ),
+        (
+            "ListDatasetGroups".to_string(),
+            "ListDatasetGroups",
+            json!({}),
+        ),
+        ("ListDatasets".to_string(), "ListDatasets", json!({})),
+        (
+            "ListDatasets in a group".to_string(),
+            "ListDatasets",
+            json!({"datasetGroupArn": group}),
+        ),
+        ("ListRecipes".to_string(), "ListRecipes", json!({})),
+        (
+            "DescribeDatasetGroup".to_string(),
+            "DescribeDatasetGroup",
+            json!({"datasetGroupArn": group}),
+        ),
+        (
+            "DescribeRecipe".to_string(),
+            "DescribeRecipe",
+            json!({"recipeArn": recipe_arn}),
+        ),
+    ];
+    for schema_arn in &schema_arns {
+        rows.push((
+            format!("DescribeSchema {schema_arn}"),
+            "DescribeSchema",
+            json!({"schemaArn": schema_arn}),
+        ));
+    }
+    for dataset_arn in &dataset_arns {
+        rows.push((
+            format!("DescribeDataset {dataset_arn}"),
+            "DescribeDataset",
+            json!({"datasetArn": dataset_arn}),
+        ));
+    }
+
+    for (case, operation, request) in rows {
+        let (status, body) = emulator.call(operation, request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {operation} to answer HTTP 200, got {status} {body:?}"
+        );
+        let mut found: Vec<(String, Number)> = Vec::new();
+        reported_timestamps(&body, "$", &mut found);
+        assert!(
+            !found.is_empty(),
+            "case {case:?}: expected the response to report a timestamp, got {body:?}"
+        );
+        for (path, number) in &found {
+            let digits = fractional_digits(number, &case);
+            assert!(
+                digits <= MAX_FRACTIONAL_DIGITS,
+                "case {case:?}: expected {path} to carry at most {MAX_FRACTIONAL_DIGITS} \
+                 fractional digits, got {digits} in {number}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_listed_timestamp_is_the_describes_and_neither_moves_between_reads() {
+    let emulator = Emulator::new();
+    let schema_arn = create_schema(
+        &emulator,
+        "reported-timestamps-stable",
+        &avro_schema("Interactions"),
+        "stable timestamps",
+    )
+    .await;
+
+    /// The `(creationDateTime, lastUpdatedDateTime)` pair a read reports, as rendered.
+    fn pair(resource: &Value, case: &str) -> (String, String) {
+        let mut found: Vec<(String, Number)> = Vec::new();
+        reported_timestamps(resource, "$", &mut found);
+        let rendered = |member: &str| {
+            found
+                .iter()
+                .find(|(path, _)| path.ends_with(member))
+                .map(|(_, number)| number.to_string())
+                .unwrap_or_else(|| panic!("case {case:?}: expected {member}, got {resource:?}"))
+        };
+        (rendered("creationDateTime"), rendered("lastUpdatedDateTime"))
+    }
+
+    let (status, body) = emulator
+        .call_with_arn("DescribeSchema", "schemaArn", &schema_arn)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the describe\": expected HTTP 200, got {status} {body:?}"
+    );
+    let described = body["schema"].clone();
+    let expected = pair(&described, "the describe");
+
+    // Two listings and a second describe, a call apart: a read reports, so every one of
+    // them spells the number the record was stored with.
+    for case in ["the first listing", "the second listing"] {
+        let listed = list_all(&emulator, "ListSchemas", "schemas", None, None).await;
+        let summary = listed
+            .iter()
+            .find(|summary| summary["schemaArn"].as_str() == Some(schema_arn.as_str()))
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the schema, got {listed:?}"));
+        assert_eq!(
+            pair(&summary, case),
+            expected,
+            "case {case:?}: expected the summary to report the describe's timestamps"
+        );
+    }
+    let (status, body) = emulator
+        .call_with_arn("DescribeSchema", "schemaArn", &schema_arn)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a second describe\": expected HTTP 200, got {status} {body:?}"
+    );
+    assert_eq!(
+        pair(&body["schema"], "a second describe"),
+        expected,
+        "case \"a second describe\": expected a read to report the same instant"
+    );
+
+    // And the value is an instant of this run rather than a constant: past the epoch, and
+    // a number rather than a string.
+    let creation = described["creationDateTime"]
+        .as_f64()
+        .unwrap_or_else(|| panic!("case \"the describe\": expected a number, got {described:?}"));
+    assert!(
+        creation > 0.0,
+        "case \"the describe\": expected an epoch-seconds instant, got {creation}"
     );
 }

@@ -18,6 +18,8 @@ pub mod export;
 pub mod import;
 pub mod ingested;
 pub mod pipeline;
+#[cfg(test)]
+mod reported_timestamps;
 pub mod trackers;
 pub mod training;
 
@@ -450,12 +452,24 @@ pub fn terminal_status(active_at: SystemTime, failure_reason: Option<&str>) -> &
     }
 }
 
-/// A `SystemTime` as the modelled timestamp type.
+/// A `SystemTime` as the modelled timestamp type, at the resolution a modelled timestamp
+/// carries.
+///
+/// Every `Date` member of this service is an epoch-seconds timestamp with no format
+/// override, and such a value is reported to at most millisecond resolution, so the
+/// sub-millisecond remainder of the instant the host's clock happened to hand out is not
+/// part of the modelled value and is dropped here — once, for every `Describe*`/`List*`
+/// output, which all build their timestamps through this helper.
+///
+/// An instant before the epoch, and one beyond what the modelled type can carry, saturate
+/// at the epoch and at the largest value respectively rather than wrapping; neither is
+/// reachable from a clock this process reads.
 pub fn timestamp_of(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default();
-    ::aws_smithy_types::DateTime::from_secs_f64(since_epoch.as_secs_f64())
+    let millis = i64::try_from(since_epoch.as_millis()).unwrap_or(i64::MAX);
+    ::aws_smithy_types::DateTime::from_millis(millis)
 }
 
 // ---------------------------------------------------------------------------
@@ -587,6 +601,13 @@ pub fn decode_next_token(kind: &str, token: &str) -> Option<String> {
     let (tag, key) = text.split_once(TOKEN_SEPARATOR)?;
     (tag == kind).then(|| key.to_string())
 }
+
+/// The message every `List*` of this service refuses a `nextToken` it did not issue with.
+///
+/// Amazon Personalize words that refusal as ONE fixed sentence: it names neither the
+/// rejected token nor the member it arrived in, so nothing in it comes from the request and
+/// every listing answers an unreadable cursor with exactly this text.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Provide a valid token.";
 
 /// Cut `items` (already filtered and in key order) down to one page.
 ///

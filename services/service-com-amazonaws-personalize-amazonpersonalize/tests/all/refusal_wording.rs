@@ -733,3 +733,112 @@ async fn a_solution_lookup_that_resolves_to_nothing_names_the_solution() {
     );
 }
 
+/// What Amazon Personalize answers a `nextToken` it never issued with: one fixed sentence
+/// for the class, naming neither the rejected token nor the member it arrived in.
+///
+/// Written out here rather than read from `crate::state` for the reason above: a test that
+/// asserted the handler's own constant would pass whatever that constant said.
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "Provide a valid token.";
+
+/// Every `List*` this crate serves, so the wording is asserted where the rule holds rather
+/// than only on the listing a recording happened to exercise. A token is read before
+/// anything is listed, so each row refuses on an account holding nothing of its kind.
+const PAGINATED_LISTINGS: &[&str] = &[
+    "ListSchemas",
+    "ListDatasetGroups",
+    "ListDatasets",
+    "ListEventTrackers",
+    "ListRecipes",
+];
+
+#[tokio::test]
+async fn a_next_token_this_service_did_not_issue_is_refused_in_one_fixed_sentence() {
+    let emulator = Emulator::new();
+
+    // The rows span the forms a token this service did not issue takes: text that is not
+    // hex at all, hex that decodes to no tagged key, an ARN pasted in raw, the empty
+    // string, and a token longer than any this service mints.
+    let tokens: &[(&str, &str)] = &[
+        ("an arbitrary string", "bogus"),
+        ("hex that decodes to no tagged key", "6e6f742d612d746f6b656e"),
+        (
+            "an ARN pasted in raw",
+            "arn:aws:personalize:us-east-1:000000000000:schema/wording-token",
+        ),
+        ("the empty string", ""),
+        ("hex of a differently tagged key", "7a7a7a1f6b6579"),
+    ];
+
+    for operation in PAGINATED_LISTINGS {
+        for (token_case, token) in tokens {
+            let case = format!("{token_case} on {operation}");
+            let (status, body) = emulator
+                .call(operation, serde_json::json!({"nextToken": token}))
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected HTTP 400, got {status} {body:?}"
+            );
+            assert!(
+                error_code(&body).contains("InvalidNextTokenException"),
+                "case {case:?}: expected InvalidNextTokenException, got {body:?}"
+            );
+            assert_eq!(
+                error_message(&body),
+                INVALID_NEXT_TOKEN_MESSAGE,
+                "case {case:?}: expected the service's fixed wording, got {body:?}"
+            );
+        }
+    }
+
+    // A token a REAL page of one listing handed back, offered to a sibling listing: the
+    // same sentence, so the wording does not depend on where the token came from — and
+    // nothing of the token is repeated back to the caller.
+    let mut schemas = Vec::new();
+    for name in ["wording-token-a", "wording-token-b"] {
+        schemas.push(create_schema(&emulator, name, &avro_schema("Items"), name).await);
+    }
+    let (status, body) = emulator
+        .call("ListSchemas", serde_json::json!({"maxResults": 1}))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a real page\": expected HTTP 200, got {status} {body:?}"
+    );
+    let own_token = body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case \"a real page\": expected a nextToken, got {body:?}"))
+        .to_string();
+    let case = "another listing's token";
+    let (status, body) = emulator
+        .call(
+            "ListDatasetGroups",
+            serde_json::json!({"nextToken": own_token}),
+        )
+        .await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected HTTP 400, got {status} {body:?}"
+    );
+    assert_eq!(
+        error_message(&body),
+        INVALID_NEXT_TOKEN_MESSAGE,
+        "case {case:?}: expected the service's fixed wording, got {body:?}"
+    );
+    assert!(
+        !error_message(&body).contains(own_token.as_str()),
+        "case {case:?}: the sentence names no token, got {body:?}"
+    );
+
+    // And the token still resumes the listing that issued it, so the refusal above is
+    // about the token's origin and not about every token.
+    let (status, body) = emulator
+        .call("ListSchemas", serde_json::json!({"nextToken": own_token}))
+        .await;
+    assert_eq!(
+        (status, body["schemas"].as_array().map(Vec::len)),
+        (200, Some(schemas.len() - 1)),
+        "case \"its own token\": expected the listing to resume, got {status} {body:?}"
+    );
+}
+
