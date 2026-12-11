@@ -49,15 +49,26 @@ const ACCOUNT: &str = engine::EMULATOR_ACCOUNT_ID;
 const PINNED_DIGEST: &str =
     "sha256:2222222222222222222222222222222222222222222222222222222222222222";
 
+/// What one push stored: the manifest document byte for byte, and the digest the registry
+/// minted for it.
+///
+/// Both halves are what a reader of a resolved image path checks against — the digest the path
+/// pins, and the bytes a pull of that path has to serve — so the push answers both
+/// ([`Emulator::push_image`]).
+pub(crate) struct Pushed {
+    pub(crate) manifest: String,
+    pub(crate) digest: String,
+}
+
 /// SageMaker and Amazon ECR on ONE shared engine: the registry a reference addresses and the
 /// digest it resolves to belong to that registry's store, so a push and a resolution have to
 /// meet in one engine.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // These tests exercise handler behaviour, not SigV4; a request below carries a
@@ -74,8 +85,15 @@ impl Emulator {
         Self { router }
     }
 
+    /// The router every call of this harness goes through, for a suite that has to address a
+    /// plane these helpers do not model — the registry's own `/v2` path space, which a
+    /// container client talks to rather than an `awsJson1_1` target.
+    pub(crate) fn router(&self) -> &MultiServiceRouter {
+        &self.router
+    }
+
     /// One call on an `awsJson1_1` target, signed for `region`, with whatever it answered.
-    async fn call(
+    pub(crate) async fn call(
         &self,
         region: &str,
         service: &str,
@@ -107,7 +125,13 @@ impl Emulator {
     }
 
     /// One SageMaker call in `region` that must be served.
-    async fn sagemaker(&self, case: &str, region: &str, target: &str, body: &Value) -> Value {
+    pub(crate) async fn sagemaker(
+        &self,
+        case: &str,
+        region: &str,
+        target: &str,
+        body: &Value,
+    ) -> Value {
         let (status, answered) = self
             .call(region, "sagemaker", &format!("SageMaker.{target}"), body)
             .await;
@@ -120,7 +144,7 @@ impl Emulator {
     }
 
     /// One Amazon ECR call in `region`, over that service's own target form.
-    async fn ecr(&self, region: &str, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn ecr(&self, region: &str, operation: &str, body: &Value) -> (u16, Value) {
         self.call(
             region,
             "ecr",
@@ -136,7 +160,12 @@ impl Emulator {
     ///
     /// Asked of that service's OWN API, so a reference built on it is the one a client that
     /// pushed an image would write, rather than an address this suite composed.
-    async fn published_repository_uri(&self, case: &str, region: &str, repository: &str) -> String {
+    pub(crate) async fn published_repository_uri(
+        &self,
+        case: &str,
+        region: &str,
+        repository: &str,
+    ) -> String {
         let (status, created) = self
             .ecr(
                 region,
@@ -157,16 +186,26 @@ impl Emulator {
     }
 
     /// Push a manifest to `repository` of `region`'s registry under `tag` through Amazon ECR's
-    /// OWN `CreateRepository`/`PutImage`, and answer the manifest digest that registry minted.
+    /// OWN `CreateRepository`/`PutImage`, and answer what that push stored: the manifest bytes
+    /// and the digest that registry minted for them.
     ///
     /// The manifest declares no layer and no configuration blob, so the push needs no layer
-    /// upload behind it.
-    async fn push_image(&self, case: &str, region: &str, repository: &str, tag: &str) -> String {
+    /// upload behind it; its annotation names the Region and the repository, so two pushes of
+    /// two repositories store two different images.
+    pub(crate) async fn push_image(
+        &self,
+        case: &str,
+        region: &str,
+        repository: &str,
+        tag: &str,
+    ) -> Pushed {
         let manifest = json!({
             "schemaVersion": 2,
             "mediaType": "application/vnd.docker.distribution.manifest.v2+json",
             "layers": [],
-            "annotations": { "org.opencontainers.image.ref.name": repository },
+            "annotations": {
+                "org.opencontainers.image.ref.name": format!("{region}/{repository}"),
+            },
         })
         .to_string();
         let (status, created) = self
@@ -193,17 +232,24 @@ impl Emulator {
             "case {case:?}: the push of {repository}:{tag} must be served, got {status} with \
              {pushed}"
         );
-        pushed
+        let digest = pushed
             .pointer("/image/imageId/imageDigest")
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: expected a pushed digest, got {pushed}"))
-            .to_string()
+            .to_string();
+        Pushed { manifest, digest }
     }
 
     /// Host `image` on an endpoint and answer its first variant's first `DeployedImages` entry:
     /// a model around that one container image, an endpoint config naming it and an endpoint,
     /// all in `region`, then `DescribeEndpoint`.
-    async fn deployed_image(&self, case: &str, region: &str, name: &str, image: &str) -> Value {
+    pub(crate) async fn deployed_image(
+        &self,
+        case: &str,
+        region: &str,
+        name: &str,
+        image: &str,
+    ) -> Value {
         self.sagemaker(
             case,
             region,
@@ -248,7 +294,7 @@ impl Emulator {
 /// Whether `digest` is in the form every reported image digest carries — the `ImageDigest`
 /// shape's modelled pattern (`smithy_query(query="shape",shape="ImageDigest")`:
 /// `^[Ss][Hh][Aa]256:[0-9a-fA-F]{64}$`).
-fn is_image_digest(digest: &str) -> bool {
+pub(crate) fn is_image_digest(digest: &str) -> bool {
     match digest.split_once(':') {
         Some((algorithm, hex)) => {
             algorithm.eq_ignore_ascii_case("sha256")
@@ -265,7 +311,7 @@ fn is_image_digest(digest: &str) -> bool {
 /// Written here independently of the service's own reading of a reference, so what the
 /// assertions compare against is not the code under test. Only the component after the final
 /// `/` can carry that qualifier, so a registry carrying a port keeps its port.
-fn specified_registry_and_repository(image: &str) -> &str {
+pub(crate) fn specified_registry_and_repository(image: &str) -> &str {
     let last = image.rfind('/').map_or(0, |slash| slash + 1);
     match image[last..].find(['@', ':']) {
         Some(qualifier) => &image[..last + qualifier],
@@ -434,7 +480,10 @@ async fn the_resolved_path_pins_the_digest_the_registry_holds() {
     let region = "us-east-1";
     let repository = "held-inference";
     let emulator = Emulator::new();
-    let pushed = emulator.push_image(case, region, repository, "1").await;
+    let pushed = emulator
+        .push_image(case, region, repository, "1")
+        .await
+        .digest;
     assert!(
         is_image_digest(&pushed),
         "case {case:?}: the registry must mint a sha256 digest, got {pushed:?}"

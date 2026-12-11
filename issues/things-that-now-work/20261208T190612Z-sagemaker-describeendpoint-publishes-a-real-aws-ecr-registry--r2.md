@@ -36,6 +36,36 @@ Expected (AWS/requirement): ResolvedImage is a registry/repository@sha256:<diges
 Actual (emulator): a real-AWS ECR hostname of the form <account-id>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:<digest>, which the emulator does not serve and is not reached on (verdict host_not_own). The account id, region, repository and digest shown above are this recording's values filling that template, not requirements.
 affected_count 1; the cluster's only member is the representative step above.
 
+## Resolution
+
+Closed as NOT A DEFECT — the cause is DECLINED, and the behaviour it asks to change is
+pinned by tests instead.
+
+`DeployedImage` states the resolution in so many words: an image path specified in the
+`registry/repository[:tag]` form "resolves to a path of the form
+`registry/repository[@digest]`", and `ResolvedImage` is "The specific digest path of the
+image hosted in this `ProductionVariant`". So the registry and repository components of
+`ResolvedImage` are the ones the create specified — echoed client input from
+`CreateModel`'s `PrimaryContainer.Image` — and only the digest is the emulator's to
+compute. The emitted value is byte-identical to the recorded AWS response, and the
+opposite behaviour (substituting the emulator's own registry address) was implemented
+here once and filed as a defect in its own right:
+`20261207T101521Z-sagemaker-describeendpoint-s-deployedimages-resolvedimage-reports-the-emulator.md`,
+where a client auditing a deployment checks that `ResolvedImage` starts with
+`SpecifiedImage` without its tag plus `@sha256:`.
+
+The replay's `host_not_own` verdict on this field therefore stays, and the issue's key
+remains reported as failing by the trace sweep.
+
+What this issue did change is the evidence: the published digest path is resolvable
+INSIDE the emulator, which the report assumed it was not. Amazon ECR of this emulator
+serves the Docker Registry v2 path space whatever host a request arrives on, so a client
+that splits `ResolvedImage` on its first `/` and asks that authority for the repository's
+manifest by that digest is served the manifest the push stored. That is now asserted end
+to end, over a table of registry spellings and reference forms, in
+`services/service-com-amazonaws-sagemaker-sagemaker/tests/all/deployed_image_path_resolves_in_the_served_registry.rs`
+(beside `deployed_image_registry_is_served.rs`, which pins the path's own composition).
+
 ## Steps to Reproduce
 1. Clone the repo and boot the emulator built from it.
 2. Replay the wire corpus (trace set simparity-wire-aws-v1): replay_wire_corpus().
