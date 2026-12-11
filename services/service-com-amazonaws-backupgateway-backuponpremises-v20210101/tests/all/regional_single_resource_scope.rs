@@ -842,7 +842,10 @@ const ARN_NAMESPACE: &str = "backup-gateway";
 /// a call resolves: `ListVirtualMachines` narrows the listing of the Region it was addressed
 /// to by hypervisor, so its scope is a listing's and `regional_listing_scope` is where it is
 /// pinned.
-const FILTERS_A_LISTING: [(&str, &str); 1] = [("ListVirtualMachines", "HypervisorArn")];
+///
+/// Shared with the sibling suites that are about the operations which RESOLVE an ARN, so the
+/// one exception is stated once (`missing_resource_refusal_has_one_constructor`).
+pub(crate) const FILTERS_A_LISTING: [(&str, &str); 1] = [("ListVirtualMachines", "HypervisorArn")];
 
 /// The shapes this service's resource ARNs are modelled as, and so the shapes the census is
 /// read off: `GatewayArn`, `ServerArn` (the hypervisor end, as this model spells it) and
@@ -873,7 +876,11 @@ fn short_name(id: &str) -> String {
 /// the member's target shape is constrained to this service's ARN namespace. Read off the
 /// model rather than listed beside the table, so the census under test is the service's own
 /// and not a second copy of it.
-fn arn_members_of_the_model() -> BTreeSet<(String, String)> {
+///
+/// Shared with the sibling suites whose own tables have to span the same class, so there is
+/// ONE derivation of it in this crate and a member the model gains reaches every one of them
+/// (`missing_resource_refusal_has_one_constructor`).
+pub(crate) fn arn_members_of_the_model() -> BTreeSet<(String, String)> {
     let path = model_path();
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("the model {path:?} must be read: {error}"));

@@ -8,10 +8,26 @@
 //!
 //! The behaviour is not new: the branch used to be written out once per handler, and this
 //! suite is what holds the handlers to one answer now that the branch is constructed in one
-//! place. It drives EVERY operation that had a copy of it — one per handler file that
-//! resolved a resource — so a handler that stopped calling the shared constructor, or a
-//! constructor that lost the status decision, fails here rather than in whichever operation
-//! happens to be read next.
+//! place — so a handler that stopped calling the shared constructor, or a constructor that
+//! lost the status decision, fails here rather than in whichever operation happens to be
+//! read next.
+//!
+//! What the first table spans is a class this suite DERIVES rather than claims: every input
+//! member this service's model declares to carry one of its own resource ARNs — the set the
+//! sibling `regional_single_resource_scope` reads off the model on disk, which this suite
+//! reuses rather than listing a second time — less the one member that only filters a
+//! listing, less the two members that answer an ARN naming no record with a refusal of their
+//! OWN, before the shared constructor is reached. Those two are
+//! `StartVirtualMachinesMetadataSync`'s `HypervisorArn`, refused for the property mappings
+//! the sync needs whether the ARN names a record or nothing, and
+//! `TestHypervisorConfiguration`'s `GatewayArn`, which is one parameter of the configuration
+//! under test rather than the resource the call acts on; both are driven by
+//! `the_arn_members_outside_the_shared_refusal_answer_their_own`, which asserts the answer
+//! each states instead and that it is not this one. So the division between the class and its
+//! exceptions is checked rather than carried by a count: an ARN member the model gains, and
+//! one of those two that starts or stops answering its own way, fails here. The hypervisor
+//! the configuration test resolves by HOST does reach the shared constructor, and
+//! `a_hypervisor_named_by_host_takes_the_same_refusal` is where that is driven.
 //!
 //! Every case drives a real `POST /` awsJson1_0 request through the `MultiServiceRouter`,
 //! reusing the harness of `gateway_lifecycle`, so what is asserted is the wire behaviour.
@@ -42,11 +58,16 @@ use backup_gateway::state::{
     VIRTUAL_MACHINE_NOT_FOUND, VIRTUAL_MACHINE_NOT_FOUND_MESSAGE,
 };
 
+use crate::gateway_arn_refusal_depends_on_what_it_names::{
+    INVALID_PARAMETER, INVALID_PARAMETER_MESSAGE,
+};
 use crate::gateway_lifecycle::{
     build_engine, build_router, call, create, gateway_count, hypervisor_count, never_created_arn,
     Reply, REGION,
 };
 use crate::gateway_server_association::{arn_of, arn_of_length, import, message_of};
+use crate::metadata_sync_requires_property_mappings::sync_refusal;
+use crate::regional_single_resource_scope::{arn_members_of_the_model, FILTERS_A_LISTING};
 
 /// What one refusal said, reduced to the parts a client branches on — the three the one
 /// constructor decides together.
@@ -246,6 +267,156 @@ struct Group {
     requests: Vec<(&'static str, Value)>,
 }
 
+/// Every operation that answers the shared missing-resource refusal for an ARN naming no
+/// record, grouped by what its ARN member names — the table whose span
+/// `every_operation_answers_the_refusal_its_kind_of_missing_resource_states` holds against
+/// the class the model declares.
+///
+/// `arn` is the ARN naming no record; `live_gateway` and `live_server` are records this store
+/// really holds, so in a request that names two resources the ARN under test is the one end
+/// left to refuse.
+fn resolving_groups(arn: &str, live_gateway: &str, live_server: &str) -> Vec<Group> {
+    vec![
+        Group {
+            resolves: "a gateway",
+            kinds: &[GATEWAY_TYPE],
+            requests: gateway_resolving_requests(arn, live_server),
+        },
+        Group {
+            resolves: "a hypervisor",
+            kinds: &[HYPERVISOR_TYPE],
+            requests: hypervisor_resolving_requests(arn, live_gateway),
+        },
+        Group {
+            resolves: "a virtual machine",
+            kinds: &[VIRTUAL_MACHINE_TYPE],
+            requests: vec![("GetVirtualMachine", json!({ "ResourceArn": arn }))],
+        },
+        Group {
+            resolves: "any resource of this service",
+            kinds: EVERY_TYPE,
+            requests: tagging_requests(arn),
+        },
+    ]
+}
+
+/// The members of one request body that name `arn` — read off the body rather than written
+/// out beside it, so the member a row really drives is the member the census counts. A body
+/// that names a record the store holds in its other end tells the two apart by value.
+fn members_naming(body: &Value, arn: &str) -> Vec<String> {
+    body.as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| value.as_str() == Some(arn))
+        .map(|(member, _)| member.clone())
+        .collect()
+}
+
+/// The whole class this suite is a census of: every input member this service's MODEL
+/// declares to carry one of its own resource ARNs, less the one that only filters a listing
+/// and resolves nothing. Derived by the sibling census (`regional_single_resource_scope`),
+/// which holds that derivation against the model on disk, so a member the model gains lands
+/// in this class without being written out here.
+fn arn_resolving_members() -> BTreeSet<(String, String)> {
+    let declared = arn_members_of_the_model();
+    let filters: BTreeSet<(String, String)> = FILTERS_A_LISTING
+        .iter()
+        .map(|(operation, member)| ((*operation).to_string(), (*member).to_string()))
+        .collect();
+    assert!(
+        filters.is_subset(&declared),
+        "case the listing filter: {filters:?} must be members the model declares, got {declared:?}"
+    );
+    declared.difference(&filters).cloned().collect()
+}
+
+/// One ARN-resolving member that answers an ARN naming no record its OWN way, so it is NOT
+/// of the class the first table spans — the two exceptions, each with the request that drives
+/// it and the refusal it states instead.
+struct OwnAnswer {
+    operation: &'static str,
+    /// The input member carrying the ARN under test.
+    member: &'static str,
+    /// What this member's answer is about instead, for the assertion message.
+    instead: &'static str,
+    /// The request naming `arn` in `member`, every other member satisfying its own modelled
+    /// constraints.
+    body: fn(&str) -> Value,
+    /// The refusal this member states for `arn`.
+    expected: fn(&str) -> Refusal,
+}
+
+/// A `Host` the modelled `@length(min: 3, max: 128)` accepts and no hypervisor of this store
+/// answers for, so the configuration test's answer below is about the gateway end its ARN
+/// names and nothing else.
+const UNCONFIGURED_HOST: &str = "203.0.113.210";
+
+/// The two members of the class that answer their own refusal first, and why each does.
+///
+/// Neither can be in the first table: the shared constructor is never reached for an ARN
+/// naming no record, so a row of either in that table would assert the wrong answer. What
+/// each DOES answer is pinned in detail by a suite of its own
+/// (`metadata_sync_requires_property_mappings`,
+/// `gateway_arn_refusal_depends_on_what_it_names`); here they are driven to show that the
+/// class the census spans is exactly the rest.
+const OUTSIDE_THE_SHARED_REFUSAL: [OwnAnswer; 2] = [
+    OwnAnswer {
+        operation: "StartVirtualMachinesMetadataSync",
+        member: "HypervisorArn",
+        instead: "the property mappings a sync needs, asked before any record is looked for",
+        body: |arn| json!({ "HypervisorArn": arn }),
+        expected: expected_of_a_sync,
+    },
+    OwnAnswer {
+        operation: "TestHypervisorConfiguration",
+        member: "GatewayArn",
+        instead: "the parameters of the configuration it was asked to judge",
+        body: |arn| json!({ "GatewayArn": arn, "Host": UNCONFIGURED_HOST }),
+        expected: expected_of_a_configuration_test,
+    },
+];
+
+/// The refusal for a request this service will not act on: the common `ValidationException`
+/// at 400 with `ErrorCode` `InvalidParameter` and the fixed sentence for the condition, read
+/// off the sibling suite that writes both out rather than off the code under test.
+fn invalid_request_parameters() -> Refusal {
+    Refusal {
+        status: 400,
+        shape: Some("ValidationException".to_string()),
+        error_code: Some(INVALID_PARAMETER.to_string()),
+        message: INVALID_PARAMETER_MESSAGE.to_string(),
+    }
+}
+
+/// What a sync of `arn` is refused with — the precondition refusal where the ARN names a
+/// hypervisor, the invalid-resource-ARN answer where it names no hypervisor at all. Read off
+/// the sibling suite that writes that pair of answers out
+/// (`metadata_sync_requires_property_mappings`), so one condition is expected one way in
+/// both.
+fn expected_of_a_sync(arn: &str) -> Refusal {
+    let (status, shape, error_code, message) = sync_refusal(arn);
+    Refusal {
+        status,
+        shape: shape.map(str::to_string),
+        error_code: error_code.map(str::to_string),
+        message: message
+            .unwrap_or_else(|| panic!("the sync refusal of {arn} must state a sentence"))
+            .to_string(),
+    }
+}
+
+/// What a configuration test whose `GatewayArn` names no gateway is refused with: the request
+/// refusal where the ARN names a gateway, and the invalid-resource-ARN answer where the ARN
+/// names another kind of resource, which the shared gate decides before the configuration is
+/// judged at all.
+fn expected_of_a_configuration_test(arn: &str) -> Refusal {
+    if arn.contains(&format!(":{GATEWAY_TYPE}/")) {
+        invalid_request_parameters()
+    } else {
+        invalid_resource_arn()
+    }
+}
+
 /// The ARNs that name no record, each well formed under every modelled shape they are handed
 /// to — `GatewayArn` (50..180), `ServerArn` (50..500) and `ResourceArn` (50..500) — so each
 /// reaches a handler rather than the boundary validator.
@@ -346,32 +517,13 @@ async fn every_operation_answers_the_refusal_its_kind_of_missing_resource_states
     let rows = arns_naming_nothing(&router).await;
     let gateways_held = gateway_count(&engine);
     let hypervisors_held = hypervisor_count(&engine);
-    let mut exercised: BTreeSet<&'static str> = BTreeSet::new();
+    // The members really driven, as (operation, member) pairs read off the bodies: the census
+    // below is about the member that carried the ARN, since one operation can carry two.
+    let mut exercised: BTreeSet<(String, String)> = BTreeSet::new();
 
     for row in &rows {
         let case = row.case;
-        let groups = vec![
-            Group {
-                resolves: "a gateway",
-                kinds: &[GATEWAY_TYPE],
-                requests: gateway_resolving_requests(&row.arn, &live_server),
-            },
-            Group {
-                resolves: "a hypervisor",
-                kinds: &[HYPERVISOR_TYPE],
-                requests: hypervisor_resolving_requests(&row.arn, &live_gateway),
-            },
-            Group {
-                resolves: "a virtual machine",
-                kinds: &[VIRTUAL_MACHINE_TYPE],
-                requests: vec![("GetVirtualMachine", json!({ "ResourceArn": &row.arn }))],
-            },
-            Group {
-                resolves: "any resource of this service",
-                kinds: EVERY_TYPE,
-                requests: tagging_requests(&row.arn),
-            },
-        ];
+        let groups = resolving_groups(&row.arn, &live_gateway, &live_server);
 
         for Group {
             resolves,
@@ -382,6 +534,13 @@ async fn every_operation_answers_the_refusal_its_kind_of_missing_resource_states
             let expected = expected_for(&row.arn, kinds);
             let mut answers: Vec<(&'static str, Refusal)> = Vec::new();
             for (operation, body) in requests {
+                let carrying = members_naming(&body, &row.arn);
+                assert_eq!(
+                    carrying.len(),
+                    1,
+                    "case {case:?}: {operation} must name the ARN under test in exactly one \
+                     member, got {carrying:?}"
+                );
                 let reply = call(&router, operation, &body).await;
                 let answer = refusal_of(&reply);
                 assert_eq!(
@@ -394,7 +553,9 @@ async fn every_operation_answers_the_refusal_its_kind_of_missing_resource_states
                     "case {case:?}: {operation} must answer this service's own status for \
                      the condition, not the one the shape declares, got {answer:?}"
                 );
-                exercised.insert(operation);
+                for member in carrying {
+                    exercised.insert((operation.to_string(), member));
+                }
                 answers.push((operation, answer));
             }
 
@@ -443,12 +604,104 @@ async fn every_operation_answers_the_refusal_its_kind_of_missing_resource_states
         "case refusals: no refusal may add or remove a stored record"
     );
 
-    // The census: every operation of this service that resolves a resource is driven above,
-    // so the shared refusal is exercised through each of them and not through a sample.
+    // The census, derived rather than counted: the class is every ARN member this service's
+    // MODEL declares to be resolved, less the two that answer their own refusal before the
+    // shared constructor is reached — so the shared refusal is exercised through each member
+    // of the class and not through a sample, and a member the model gains fails here until it
+    // is driven above or accounted for as an exception below.
+    let outside: BTreeSet<(String, String)> = OUTSIDE_THE_SHARED_REFUSAL
+        .iter()
+        .map(|own| (own.operation.to_string(), own.member.to_string()))
+        .collect();
+    let class = arn_resolving_members();
+    assert!(
+        outside.is_subset(&class),
+        "case the exceptions: {outside:?} must be ARN members the model declares to be \
+         resolved, got {class:?}"
+    );
+    let expected: BTreeSet<(String, String)> = class.difference(&outside).cloned().collect();
     assert_eq!(
-        exercised.len(),
-        18,
-        "every operation that resolves a resource by ARN must be driven, got {exercised:?}"
+        exercised, expected,
+        "every ARN member that answers the shared missing-resource refusal must be driven, \
+         got {exercised:?} against {expected:?}"
+    );
+}
+
+/// Whether the table above drives `member` of `operation` — read off the bodies it builds
+/// rather than written out a second time, so what that table covers is one statement.
+fn the_shared_table_drives(operation: &str, member: &str) -> bool {
+    // Three ARNs that differ, so the member carrying the one under test is told from the ends
+    // naming a record the store holds by value alone. Nothing is called with them.
+    let under_test = arn_of(HYPERVISOR_TYPE, "hv-0000000000000042");
+    let live_gateway = arn_of(GATEWAY_TYPE, "bgw-0000000000000043");
+    let live_server = arn_of(HYPERVISOR_TYPE, "hv-0000000000000044");
+    resolving_groups(&under_test, &live_gateway, &live_server)
+        .into_iter()
+        .flat_map(|group| group.requests)
+        .any(|(driven, body)| {
+            driven == operation && members_naming(&body, &under_test).iter().any(|m| m == member)
+        })
+}
+
+/// Where the class the census spans STOPS: the two ARN members this service answers an ARN
+/// naming no record its own way for, before the shared constructor is reached — the sync's
+/// property-mappings precondition, and the gateway ARN that is one parameter of the
+/// configuration a test was asked to judge. Each is a member the model declares, each is
+/// absent from the table above, and each must state its own answer and NOT the shared
+/// refusal — so their absence is a fact this suite checks rather than a gap a count hides.
+///
+/// The rows are the same ARNs naming nothing the table above drives, so the answer is shown
+/// to be the operation's own over the whole class of missing records and not for one ARN.
+#[tokio::test]
+async fn the_arn_members_outside_the_shared_refusal_answer_their_own() {
+    let engine = build_engine();
+    let router = build_router(&engine);
+
+    let rows = arns_naming_nothing(&router).await;
+    let gateways_held = gateway_count(&engine);
+    let hypervisors_held = hypervisor_count(&engine);
+    let class = arn_resolving_members();
+
+    for own in &OUTSIDE_THE_SHARED_REFUSAL {
+        let member = format!("{}/{}", own.operation, own.member);
+        assert!(
+            class.contains(&(own.operation.to_string(), own.member.to_string())),
+            "case {member:?}: must be an ARN member the model declares to be resolved, got \
+             {class:?}"
+        );
+        assert!(
+            !the_shared_table_drives(own.operation, own.member),
+            "case {member:?}: a member that answers its own refusal must not be a row of the \
+             shared-refusal table"
+        );
+
+        for row in &rows {
+            let case = row.case;
+            let reply = call(&router, own.operation, &(own.body)(&row.arn)).await;
+            let answer = refusal_of(&reply);
+            let expected = (own.expected)(&row.arn);
+            assert_eq!(
+                answer, expected,
+                "case {case:?}: {member} must answer {}, which is {expected:?}, got {answer:?}",
+                own.instead
+            );
+            // The shared constructor answers one shape for every kind of missing resource it
+            // names, so this is what tells an answer of its own from the one the table spans.
+            assert_ne!(
+                answer.shape.as_deref(),
+                Some("ResourceNotFoundException"),
+                "case {case:?}: {member} must not answer the shared missing-resource refusal, \
+                 got {answer:?}"
+            );
+        }
+    }
+
+    // Nothing above wrote: a refused sync starts none, and a refused configuration test
+    // judges without touching the store.
+    assert_eq!(
+        (gateway_count(&engine), hypervisor_count(&engine)),
+        (gateways_held, hypervisors_held),
+        "case the exceptions: no refusal may add or remove a stored record"
     );
 }
 
@@ -472,6 +725,11 @@ fn hosts_naming_no_hypervisor() -> Vec<(&'static str, String)> {
 /// operation that tests a configuration reads the kind, the code, the sentence and the status
 /// off the same constructor, so it cannot answer the condition its own way, and its sentence
 /// echoes no part of the request.
+///
+/// This is where that operation reaches the shared constructor at all: its ARN member names
+/// the gateway, which is one parameter of the configuration under test and so answers its own
+/// refusal (`the_arn_members_outside_the_shared_refusal_answer_their_own`), while the end it
+/// resolves as a resource is named by a host the ARN census cannot cover.
 #[tokio::test]
 async fn a_hypervisor_named_by_host_takes_the_same_refusal() {
     let engine = build_engine();
