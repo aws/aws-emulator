@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateCollaboration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateCollaboration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateCollaboration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Restates the metadata of a stored collaboration and answers the updated resource. Only
+//! the members the request carries move; one it omits is left exactly as it was, which is
+//! what makes a name-only update preserve the description. The collaboration is resolved
+//! the way every operation taking a `collaborationIdentifier` resolves it
+//! (`crate::state::CleanRoomsState::collaboration_grant`), and the update is written
+//! through `crate::state::CleanRoomsState::update_collaboration_metadata`, so
+//! `GetCollaboration`, `ListCollaborations` and the memberships in the collaboration all
+//! read the new name from the one stored record.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +152,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateCollaboration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateCollaborationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateCollaboration"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(UpdateCollaborationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("cleanrooms state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        let caller = st::caller_account_id();
+        let denied = || {
+            UpdateCollaborationErrorModeled::AccessDeniedException(AccessDeniedException {
+                // This operation binds the collaboration identifier as its URI label, so
+                // the resource the decision was taken on is that collaboration.
+                message: Some(st::authorization_denied_message(
+                    Self::NAME,
+                    &st::collaboration_arn(
+                        &st::request_region(ctx.parts()),
+                        &input.collaboration_identifier,
+                    ),
+                )),
+                reason: Some(st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string()),
+            })
+        };
+
+        let mut store = state.lock();
+
+        // "Updates collaboration metadata and can only be called by the collaboration
+        // owner": an account that is not a party to the collaboration cannot see it at
+        // all, and one that is a party but not its creator cannot edit it. Both are
+        // authorization failures on the same resource, and this operation models no
+        // not-found error, so neither leaks whether the id exists.
+        let Some(record) = store.visible_collaboration(&input.collaboration_identifier, caller)
+        else {
+            return Err(denied().into());
+        };
+        if record.creator_account_id != caller {
+            return Err(denied().into());
+        }
+
+        let updated_at = st::now();
+        if !store.update_collaboration_metadata(
+            &input.collaboration_identifier,
+            input.name,
+            input.description,
+            input.analytics_engine,
+            updated_at,
+        ) {
+            return Err(denied().into());
+        }
+
+        // Answer from the store, so the response is the persisted resource rather than a
+        // value computed beside it.
+        let Some(collaboration) =
+            store.collaboration_view_by_id(&input.collaboration_identifier, caller)
+        else {
+            return Err(UpdateCollaborationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "collaboration {} was not persisted",
+                        input.collaboration_identifier
+                    )),
+                },
+            )
+            .into());
+        };
+        Ok(UpdateCollaborationOutput { collaboration })
     }
 }

@@ -13083,6 +13083,7 @@ dependencies = [
  "http",
  "parquet",
  "serde_json",
+ "service-com-amazonaws-entityresolution-awsveniceservice",
  "service-com-amazonaws-glue-awsglue",
  "service-com-amazonaws-s3-amazons3",
  "service-common",

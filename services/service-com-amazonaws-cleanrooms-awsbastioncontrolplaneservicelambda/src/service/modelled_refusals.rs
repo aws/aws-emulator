@@ -43,7 +43,22 @@
 //! `service_common::validation::unanchored`, the tree's one home for that rendering). The
 //! CHECK still runs the model's pattern as written; only the text advertised back drops the
 //! pair.
+//!
+//! # An expression the boundary declares and cannot apply
+//!
+//! Every text member of this model declares a `@pattern` whose TEXT no engine of this tree
+//! compiles — a negative look-ahead the `regex` crate has no look-around for, over a
+//! character class spelled in UTF-16 surrogate halves — and an expression that does not
+//! compile is treated as SATISFIED, so the requirement it states would reach no request and
+//! a value AWS refuses as invalid input would travel into a handler instead. That
+//! requirement is applied here, as the class it is ([`super::modelled_patterns`], over
+//! `service_common::unapplied_patterns`, the shared home for a requirement a published
+//! expression leaves unenforced). The violations it reports are stated in the SAME envelope
+//! as the walk's, merged into one counted refusal, and each clause quotes the member's
+//! DECLARED expression — so which engine could compile that expression changes nothing about
+//! how the request is answered.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
@@ -76,6 +91,14 @@ const CLAUSE_SEPARATOR: &str = "; ";
 
 /// How the sentence closes.
 const SENTENCE_CLOSE: &str = ".";
+
+/// The greatest number of clauses ONE refusal of this service states.
+///
+/// The ceiling the shared collecting walk itself collects under
+/// (`service_common::validation::MAX_VIOLATIONS`), taken from there rather than restated as
+/// a literal of this module, so the two cannot drift. It bounds what a refusal of this
+/// service renders, which is twice per violation (a clause and a `fieldList` entry).
+const MAX_STATED_CLAUSES: usize = service_common::validation::MAX_VIOLATIONS;
 
 /// The path segment the constraint walk steps from a collection into its element with
 /// (`aws_smithy_schema_server::constraints::path`, whose `element`/`entry` both end in it).
@@ -153,22 +176,31 @@ fn invalid_parameter_message(clauses: &[String]) -> Option<String> {
 /// `fieldList` carries one entry per violation, in the order the walk found them, each
 /// naming the input parameter ([`field_name`]) and restating that violation's own clause;
 /// two violations that would state the identical entry state it once.
+///
+/// Both halves are BOUNDED here, not only by the walk that collected the violations: this
+/// body renders each violation twice — once as a clause of the sentence and once as a
+/// `fieldList` entry — so the size of one response, and the work it costs, stay constants of
+/// this tree rather than something a request chooses by breaking one rule per element of a
+/// collection it sends ([`MAX_STATED_CLAUSES`]). The entries are deduplicated through a SET,
+/// so one message costs a hash per violation rather than a scan of everything already
+/// stated: every element of one collection states the SAME entry name, because
+/// [`field_name`] drops the element's position, so a scan would compare the full clause of
+/// every prior entry for each of them.
 pub(crate) fn constraint_validation_exception(
     violations: &[Violation],
 ) -> Option<ValidationException> {
-    let clauses = stated_clauses(violations);
+    let stated = &violations[..violations.len().min(MAX_STATED_CLAUSES)];
+    let clauses = stated_clauses(stated);
     let message = invalid_parameter_message(&clauses)?;
-    let mut field_list: Vec<ValidationExceptionField> = Vec::new();
-    for (violation, clause) in violations.iter().zip(clauses) {
-        let entry = ValidationExceptionField {
-            name: field_name(&violation.path).to_string(),
-            message: clause,
-        };
-        if !field_list
-            .iter()
-            .any(|held| held.name == entry.name && held.message == entry.message)
-        {
-            field_list.push(entry);
+    let mut already: HashSet<(&str, &str)> = HashSet::with_capacity(stated.len());
+    let mut field_list: Vec<ValidationExceptionField> = Vec::with_capacity(stated.len());
+    for (violation, clause) in stated.iter().zip(&clauses) {
+        let name = field_name(&violation.path);
+        if already.insert((name, clause.as_str())) {
+            field_list.push(ValidationExceptionField {
+                name: name.to_string(),
+                message: clause.clone(),
+            });
         }
     }
     Some(ValidationException {
@@ -191,7 +223,9 @@ pub(crate) fn refused_constraint(refusal: &Refusal) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let clauses = stated_clauses(violations);
+    // The same ceiling the modelled body states its clauses under, for the same reason.
+    let stated = &violations[..violations.len().min(MAX_STATED_CLAUSES)];
+    let clauses = stated_clauses(stated);
     Some(Refused {
         code: VALIDATION_EXCEPTION_CODE.to_string(),
         message: invalid_parameter_message(&clauses)?,
@@ -231,8 +265,31 @@ where
             // is.
             {
                 let protocol = served_protocol(svc);
-                let violations =
-                    service_common::validation::refusing_violations::<O>(protocol, req);
+                let walked = service_common::validation::refusing_violations::<O>(protocol, req);
+                // The requirement this model's expressions STATE and no engine of this tree
+                // can apply from their text, applied as the class it is (see
+                // `super::modelled_patterns`): a value outside it is as much a refusal of
+                // the request as a value outside a bound. Stated together with the walk's
+                // own clauses, so a request breaking both is ONE counted refusal with a
+                // clause for each, and each clause quotes the member's declared expression.
+                //
+                // The echo beside each violation is the value as submitted, which the
+                // violation itself already carries for the clause this service states.
+                let outside: Vec<Violation> =
+                    service_common::unapplied_patterns::violations_outside_the_applied_class::<O>(
+                        protocol,
+                        req,
+                        super::modelled_patterns::applied_class,
+                        &[],
+                    )
+                    .into_iter()
+                    .map(|(violation, _)| violation)
+                    .collect();
+                let violations = service_common::unapplied_patterns::stated_together(
+                    O::INPUT_SCHEMA,
+                    walked,
+                    outside,
+                );
                 if let Some(refusal) = validation_exception(protocol, &violations) {
                     return refusal;
                 }

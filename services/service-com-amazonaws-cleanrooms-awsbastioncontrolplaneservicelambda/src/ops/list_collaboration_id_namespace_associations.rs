@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListCollaborationIdNamespaceAssociations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListCollaborationIdNamespaceAssociations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListCollaborationIdNamespaceAssociations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages the ID namespace associations one collaboration holds, in creation order, each as
+//! the summary the model declares
+//! ([`crate::state::collaboration_id_namespace_association_summary`]) — every one derived
+//! from the records `CreateIdNamespaceAssociation` persisted. Reads only: nothing is written
+//! here.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +153,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListCollaborationIdNamespaceAssociations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListCollaborationIdNamespaceAssociationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListCollaborationIdNamespaceAssociations"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                ListCollaborationIdNamespaceAssociationsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let store = state.lock();
+        let caller = st::caller_account_id();
+
+        // The collaboration is resolved exactly as every other operation that takes a
+        // `collaborationIdentifier` resolves it, so this read never reports the
+        // associations of a collaboration the caller is not a party to.
+        if store
+            .visible_collaboration(&input.collaboration_identifier, caller)
+            .is_none()
+        {
+            return Err(
+                ListCollaborationIdNamespaceAssociationsErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        // This operation binds the collaboration identifier as its URI
+                        // label, so the resource the decision was taken on is that
+                        // collaboration.
+                        message: Some(st::authorization_denied_message(
+                            Self::NAME,
+                            &st::collaboration_arn(
+                                &st::request_region(ctx.parts()),
+                                &input.collaboration_identifier,
+                            ),
+                        )),
+                        reason: Some(
+                            st::ACCESS_DENIED_REASON_INSUFFICIENT_PERMISSIONS.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Creation order, so a token handed out by one call resumes at the same row on the
+        // next one.
+        let summaries: Vec<CollaborationIdNamespaceAssociationSummary> = store
+            .id_namespace_associations_of_collaboration(&input.collaboration_identifier)
+            .into_iter()
+            .map(st::collaboration_id_namespace_association_summary)
+            .collect();
+
+        let (collaboration_id_namespace_association_summaries, next_token) = st::page(
+            summaries,
+            |summary| summary.id.as_str(),
+            input.next_token.as_deref(),
+            input.max_results,
+        )
+        .map_err(|error| {
+            let (member, message) = match error {
+                st::PageError::UnknownToken => (
+                    "nextToken",
+                    "must be a token returned by a previous \
+                     ListCollaborationIdNamespaceAssociations call",
+                ),
+                st::PageError::InvalidMaxResults => {
+                    ("maxResults", "must be a page size of at least 1")
+                }
+            };
+            ListCollaborationIdNamespaceAssociationsErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(format!("{member} {message}")),
+                    reason: Some(st::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string()),
+                    field_list: Some(vec![ValidationExceptionField {
+                        name: member.to_string(),
+                        message: message.to_string(),
+                    }]),
+                },
+            )
+        })?;
+
+        Ok(ListCollaborationIdNamespaceAssociationsOutput {
+            next_token,
+            collaboration_id_namespace_association_summaries,
+        })
     }
 }

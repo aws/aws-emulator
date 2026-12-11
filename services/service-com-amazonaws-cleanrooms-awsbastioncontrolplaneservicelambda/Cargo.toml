@@ -13,6 +13,11 @@ engine = { workspace = true }
 # and shared with every other SQL data plane of this workspace, so no second engine is
 # opened here.
 service-common = { path = "../common" }
+# The Entity Resolution ID namespaces an `IdNamespaceAssociationInputReferenceConfig`
+# references: whether the namespace behind an `inputReferenceArn` exists, and what its type
+# and supported ID mapping workflows are, is read from that service's OWN store rather than
+# from a second copy kept here.
+service-com-amazonaws-entityresolution-awsveniceservice = { workspace = true }
 # The Data Catalog a configured table references (`GlueTableReference`): the columns and
 # the location of the table behind a relation a protected query reads are the ones Glue's
 # own reads report, rather than a second copy kept here.

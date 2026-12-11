@@ -9,6 +9,18 @@
 //! The rule under test is that each operation computes its response from persisted
 //! state, so the tables below vary the inputs the rule generalises over (value, count,
 //! type, ordering, page size) rather than re-testing one recorded shape.
+//!
+//! One slice of the lifecycle lives in its own file BESIDE this one, declared below:
+//! editing a stored collaboration's metadata ([`metadata_updates`]), which drives
+//! `UpdateCollaboration` and the modelled expressions its members declare through the same
+//! harness. It is a module of this suite rather than a suite of its own because it shares
+//! that harness; `tests/all.rs` declares the suites of this crate, and a file beneath a
+//! suite is declared by that suite.
+
+/// Editing a stored collaboration's metadata: which values a member admits, and which
+/// members an update moves.
+#[path = "cleanrooms_collaboration_lifecycle/metadata_updates.rs"]
+mod metadata_updates;
 
 use std::sync::Arc;
 

@@ -113,6 +113,16 @@ pub use schemas::*;
 mod protected_query_run;
 pub use protected_query_run::*;
 
+/// The ID namespace associations a membership holds, and the Entity Resolution ID
+/// namespace each one references — resolved where that namespace lives.
+mod id_namespace_associations;
+pub use id_namespace_associations::*;
+
+/// The in-process emulator this crate's unit tests drive their requests through: one
+/// harness, so no two of them build a router differently.
+#[cfg(test)]
+pub(crate) mod test_emulator;
+
 /// The ARN service segment and the SigV4 signing name for Clean Rooms, from
 /// `OPERATIONS.md` (`sigv4 name cleanrooms`) and the `CollaborationArn` /
 /// `MembershipArn` patterns in the model.
@@ -909,6 +919,16 @@ pub struct ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
     pub collaboration_change_requests: HashMap<String, CollaborationChangeRequest>,
     /// Change request ids in creation order — the order a listing pages in.
     pub collaboration_change_request_order: Vec<String>,
+    /// ID namespace associations by `IdNamespaceAssociation.id`. See
+    /// [`IdNamespaceAssociationRecord`].
+    pub id_namespace_associations: HashMap<String, IdNamespaceAssociationRecord>,
+    /// ID namespace association ids in creation order — the order a listing pages in.
+    pub id_namespace_association_order: Vec<String>,
+    /// `(membership id, association name) -> ID namespace association id`: the index that
+    /// makes a repeat create under one name a conflict rather than a second resource. The
+    /// name identifies an association within its membership, so two of one membership
+    /// cannot share one.
+    pub id_namespace_association_by_name: HashMap<(String, String), String>,
 }
 
 /// Shorthand for this service's state struct.
@@ -1177,6 +1197,55 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         if let Some(membership) = membership_id.and_then(|id| self.memberships.get_mut(&id)) {
             membership.status = MEMBERSHIP_STATUS_REMOVED.to_string();
             membership.update_time = at;
+        }
+        true
+    }
+
+    /// Update one collaboration's METADATA, as `UpdateCollaboration` does: each member
+    /// the request carried replaces the stored one, each it omitted is left as it was,
+    /// and the collaboration's `updateTime` moves to `at`.
+    ///
+    /// A collaboration's NAME is reported by the memberships in it as well
+    /// (`Membership$collaborationName`, and the summary a membership listing reports), so
+    /// a rename is applied to those records too — the name a membership reports is the
+    /// collaboration's current one, not the one it carried when the membership was
+    /// created. Their own `updateTime` is NOT moved: the membership's own metadata is
+    /// unchanged, and `UpdateMembership` is what restamps one.
+    ///
+    /// Answers `false` when no collaboration is stored under the id.
+    pub fn update_collaboration_metadata(
+        &mut self,
+        collaboration_id: &str,
+        name: Option<String>,
+        description: Option<String>,
+        analytics_engine: Option<String>,
+        at: DateTime,
+    ) -> bool {
+        let Some(record) = self.collaborations.get_mut(collaboration_id) else {
+            return false;
+        };
+        let mut renamed = None;
+        if let Some(name) = name {
+            if name != record.name {
+                renamed = Some(name.clone());
+            }
+            record.name = name;
+        }
+        if let Some(description) = description {
+            record.description = Some(description);
+        }
+        if let Some(analytics_engine) = analytics_engine {
+            record.analytics_engine = analytics_engine;
+        }
+        record.update_time = at;
+        if let Some(name) = renamed {
+            for membership in self
+                .memberships
+                .values_mut()
+                .filter(|membership| membership.collaboration_id == collaboration_id)
+            {
+                membership.collaboration_name = name.clone();
+            }
         }
         true
     }
@@ -1527,6 +1596,10 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
                 .configured_table_associations
                 .values()
                 .any(|association| association.arn == resource_arn)
+            || self
+                .id_namespace_associations
+                .values()
+                .any(|held| held.association.arn == resource_arn)
     }
 
     /// Drop every configured table association of `membership_id` — the records, their

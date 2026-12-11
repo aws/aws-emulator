@@ -53,6 +53,10 @@ use std::sync::Arc;
 /// its `message`, which the framework's pre-dispatch envelope has no member for.
 pub mod modelled_refusals;
 
+/// The requirement each of this model's `@pattern`s states, read as the class it is — for
+/// the expressions whose TEXT no engine of this tree compiles.
+pub mod modelled_patterns;
+
 /// The `com-amazonaws-cleanrooms-awsbastioncontrolplaneservicelambda` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

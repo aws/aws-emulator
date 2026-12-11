@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIdNamespaceAssociation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateIdNamespaceAssociation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateIdNamespaceAssociation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Associates an Entity Resolution ID namespace with the collaboration behind a membership
+//! and persists it in [`crate::state`]; the response is the stored record.
+//!
+//! The association is created FROM a reference to a resource another service owns, so that
+//! reference is resolved WHERE THE NAMESPACE LIVES before anything is minted
+//! ([`crate::state::referenced_id_namespace`]): the association's
+//! `inputReferenceProperties` are properties of the referenced namespace rather than values
+//! a caller sends, so an ARN that names no namespace is refused with the 404 this operation
+//! models and nothing is stored for it.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +168,168 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateIdNamespaceAssociation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateIdNamespaceAssociationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateIdNamespaceAssociation"))
+        use crate::state as st;
+
+        let Some(state) = st::service_state(&*self.engine) else {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("cleanrooms state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let caller = st::caller_account_id();
+        let region = st::request_region(ctx.parts());
+        let membership_id = input.membership_identifier;
+        let input_reference_arn = input.input_reference_config.input_reference_arn.clone();
+
+        // The referenced namespace is resolved BEFORE the store is touched: the
+        // association's `inputReferenceProperties` are that namespace's own type and
+        // supported ID mapping workflows, so there is nothing coherent to store for a
+        // reference that resolves to nothing. Asked of the service that owns it, which is
+        // also why the refusal names the read that answered it.
+        let referenced = st::referenced_id_namespace(&*self.engine, &input_reference_arn);
+
+        let mut store = state.lock();
+
+        // "The unique identifier of the membership that contains the ID namespace
+        // association": an unknown membership names no collaboration to associate into.
+        let Some(membership) = store.memberships.get(&membership_id).cloned() else {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::membership_not_found_message(&membership_id, caller),
+                        resource_id: membership_id,
+                        resource_type: st::RESOURCE_TYPE_MEMBERSHIP.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A membership outlives the collaboration behind it (its status records that),
+        // and a collaboration that is gone can hold no new association.
+        if !store.collaborations.contains_key(&membership.collaboration_id) {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: format!(
+                            "collaboration {} of membership {} not found",
+                            membership.collaboration_id, membership.id
+                        ),
+                        resource_id: membership.collaboration_id.clone(),
+                        resource_type: st::RESOURCE_TYPE_COLLABORATION.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The reference that resolved to nothing, reported as the resource it names not
+        // existing for the read it was resolved by.
+        let Some(input_reference_properties) = referenced else {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: st::referenced_resource_not_found_message(
+                            &input_reference_arn,
+                            st::ID_NAMESPACE_READ_ACTION,
+                        ),
+                        resource_id: input_reference_arn,
+                        resource_type: st::RESOURCE_TYPE_ID_NAMESPACE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The name identifies an association within its membership, so a repeat create
+        // under one collides with the association already stored under it.
+        if let Some(existing) = store.id_namespace_association_named(&membership.id, &input.name) {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::ConflictException(ConflictException {
+                    message: Some(st::id_namespace_association_exists_message(
+                        &existing.association.id,
+                        &membership.id,
+                    )),
+                    resource_id: Some(existing.association.id.clone()),
+                    resource_type: Some(st::RESOURCE_TYPE_ID_NAMESPACE_ASSOCIATION.to_string()),
+                    reason: Some(st::CONFLICT_REASON_ALREADY_EXISTS.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // Last, AFTER the resource-identity checks, so an unknown membership still answers
+        // 404 and a repeat create still answers 409 even at the cap: the store grows by one
+        // association per call and lives for the life of the process, so past the cap the
+        // service answers the quota error it models rather than accepting another entry.
+        // See `st::MAX_ID_NAMESPACE_ASSOCIATIONS` — the cap and these quota identifiers are
+        // the emulator's own, not values AWS publishes.
+        if store.id_namespace_associations.len() >= st::MAX_ID_NAMESPACE_ASSOCIATIONS {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "the number of ID namespace associations would exceed the limit of {}",
+                            st::MAX_ID_NAMESPACE_ASSOCIATIONS
+                        ),
+                        quota_name: "IdNamespaceAssociations".to_string(),
+                        quota_value: st::MAX_ID_NAMESPACE_ASSOCIATIONS as f64,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = st::new_uuid();
+        let arn = st::id_namespace_association_arn(&region, &membership.id, &id);
+        let created_at = st::now();
+        let record = st::IdNamespaceAssociationRecord {
+            association: IdNamespaceAssociation {
+                id: id.clone(),
+                arn: arn.clone(),
+                membership_id: membership.id.clone(),
+                membership_arn: membership.arn.clone(),
+                collaboration_id: membership.collaboration_id.clone(),
+                collaboration_arn: membership.collaboration_arn.clone(),
+                name: input.name,
+                description: input.description,
+                create_time: created_at,
+                update_time: created_at,
+                input_reference_config: input.input_reference_config,
+                input_reference_properties,
+                id_mapping_config: input.id_mapping_config,
+            },
+            creator_account_id: caller.to_string(),
+        };
+
+        if let Some(tags) = input.tags.filter(|tags| !tags.is_empty()) {
+            store.tags.insert(arn, tags);
+        }
+        store.insert_id_namespace_association(record);
+
+        // Answer from the store, so the response is the persisted resource rather than a
+        // value computed beside it.
+        let Some(id_namespace_association) = store
+            .id_namespace_associations
+            .get(&id)
+            .map(|held| held.association.clone())
+        else {
+            return Err(
+                CreateIdNamespaceAssociationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!("ID namespace association {id} was not persisted")),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(CreateIdNamespaceAssociationOutput {
+            id_namespace_association,
+        })
     }
 }

@@ -208,6 +208,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The configured table associations of this membership are sub-resources of it,
         // reachable only through it, so they go with it.
         store.remove_configured_table_associations_of(&membership_id);
+        // So are its ID namespace associations, for the same reason.
+        store.remove_id_namespace_associations_of(&membership_id);
         Ok(DeleteMembershipOutput {})
     }
 }
