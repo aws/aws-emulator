@@ -149,6 +149,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ///   ([`crate::state::validate_delivery_grant`]) — the same precondition the create
     ///   path judges, because the replacement names a destination this service would have
     ///   to deliver to.
+    ///
+    /// The replacement restarts the report's DELIVERY SCHEDULE, so the delivery the previous
+    /// schedule had already made due is performed first
+    /// ([`crate::state::materialise_due_deliveries`]): a delivery the clock owed is not a
+    /// caller's to erase by updating the definition instead of reading it.
     async fn handle(
         &self,
         input: Self::Input,
@@ -172,6 +177,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // See `crate::state::delivery_grant`.
         crate::state::validate_delivery_grant(&*self.engine, &input.report_definition)
             .map_err(ModifyReportDefinitionErrorModeled::ValidationException)?;
+
+        // Whatever the clock has ALREADY made due is performed before this call touches the
+        // schedule: replacing the stored due instant below would otherwise discard the
+        // delivery that instant owed, and no later pass can recover it
+        // (`crate::state::StoredReport::record_delivery` records nothing for a due instant
+        // the schedule has moved past). So the delivery the previous definition had earned
+        // is performed for THAT definition, and whether a delivery happens stays the clock's
+        // answer rather than a consequence of this call being the next one a client makes.
+        // Performing one writes through the destination's own store, so it runs before this
+        // service's store is locked. See `crate::state::delivery`.
+        crate::state::materialise_due_deliveries(&*self.engine);
 
         // When the next delivery of the updated report falls due, read off the emulator's
         // clock before this service's store is locked.

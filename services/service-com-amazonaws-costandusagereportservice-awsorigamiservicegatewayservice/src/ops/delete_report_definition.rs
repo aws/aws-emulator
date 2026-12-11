@@ -140,6 +140,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     /// The removal IS the outcome, and the response body is the empty JSON object on both
     /// legs.
     ///
+    /// The removal drops the report's delivery schedule with it, so the delivery that
+    /// schedule had already made due is performed first
+    /// ([`crate::state::materialise_due_deliveries`]): a delivery the clock owed happened
+    /// before the report was deleted, and deleting instead of reading is not a way to call
+    /// it off.
+    ///
     /// `ResponseMessage` is the output's only member, it is optional, and the model
     /// documents it as "Whether the deletion was successful or not." — the member's
     /// documented semantics, but not text the service puts on the wire: the RECORDED
@@ -166,6 +172,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // Whatever the clock has ALREADY made due is performed before the removal drops the
+        // instant that owed it: a delivery the schedule had made due happened before this
+        // call, so the report's files are in the destination bucket however the report ends,
+        // and whether a delivery happens stays the clock's answer rather than a consequence
+        // of the next call a client makes. Performing one writes through the destination's
+        // own store, so it runs before this service's store is locked. See
+        // `crate::state::delivery`.
+        crate::state::materialise_due_deliveries(&*self.engine);
+
         let mut store = state.lock();
 
         // A report's tags live ON its stored entry (`crate::state::StoredReport::tags`),

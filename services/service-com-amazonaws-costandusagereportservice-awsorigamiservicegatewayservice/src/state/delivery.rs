@@ -22,6 +22,15 @@
 //! what [`StoredReport::delivery_status`] — the one statement of the read path's rule —
 //! computes for such a report.
 //!
+//! WHICH CALL A CLIENT MAKES NEXT CANNOT DECIDE IT. A stored due instant is only ever
+//! REPLACED or DROPPED by a call — the update that accepts a new definition for a report, the
+//! delete that removes one — and [`StoredReport::record_delivery`] refuses to record a
+//! delivery whose due instant the schedule has moved past, so such a call performs what the
+//! clock already owes BEFORE it touches the instant that owes it. That makes
+//! [`materialise_due_deliveries`] the first thing every path that disturbs the schedule does,
+//! and a delivery the clock had already made due is performed whether the client's next call
+//! reads the definition, replaces it or deletes it.
+//!
 //! WHAT A DELIVERY WRITES is the report's MANIFEST ([`manifest`]), into the destination
 //! bucket of the Amazon S3 service mounted on this same engine — an object that service's
 //! own `GetObject` then serves, so the delivery this service reports as having succeeded is
@@ -133,7 +142,9 @@ impl StoredReport {
 ///
 /// Called by the read that reports a report's delivery status, so what it reports is the
 /// outcome of the deliveries the schedule owed as of the instant of the read — a change the
-/// clock had already made due, not one the read itself caused. Three steps, with at most one
+/// clock had already made due, not one the read itself caused — and by every call that
+/// REPLACES or DROPS a stored due instant, so the delivery that instant already owed is
+/// performed rather than erased (the module's rule). Three steps, with at most one
 /// store locked at a time:
 ///
 /// 1. this service's store reports which reports a delivery is due for;

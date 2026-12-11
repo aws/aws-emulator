@@ -45,13 +45,17 @@ const DELIVERY_INTERVAL: Duration = cur::state::DELIVERY_INTERVAL;
 /// This service and Amazon S3 over ONE shared engine, plus the engine itself, so a test can
 /// cross the span a delivery is owed after by advancing the emulator's clock rather than by
 /// waiting for it.
-struct Emulator {
+///
+/// `pub(crate)` with the table below it, so the sibling suites of this test target drive the
+/// delivery plane through ONE harness: a suite about the schedule and a suite about what a
+/// delivery writes read the same destinations through the same calls.
+pub(crate) struct Emulator {
     engine: Arc<engine::InMemoryEngine>,
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // The signature is not what is under test: the deliveries performed and the status
@@ -69,7 +73,7 @@ impl Emulator {
     }
 
     /// One call to this service on the awsJson1_1 wire.
-    async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -107,7 +111,7 @@ impl Emulator {
     }
 
     /// A bucket of this account carrying `policy`, or carrying none for `None`.
-    async fn bucket_with(&self, case: &str, bucket: &str, policy: Option<&Value>) {
+    pub(crate) async fn bucket_with(&self, case: &str, bucket: &str, policy: Option<&Value>) {
         let (status, body) = self.s3("PUT", &format!("/{bucket}"), &[]).await;
         assert_eq!(
             status,
@@ -138,12 +142,12 @@ impl Emulator {
     }
 
     /// `GET /<bucket>/<key>` — what Amazon S3 serves at that key, and its status.
-    async fn object(&self, bucket: &str, key: &str) -> (u16, Vec<u8>) {
+    pub(crate) async fn object(&self, bucket: &str, key: &str) -> (u16, Vec<u8>) {
         self.s3("GET", &format!("/{bucket}/{key}"), &[]).await
     }
 
     /// The definition the account holds under `report_name`, as this service reports it.
-    async fn described_as(&self, case: &str, report_name: &str) -> Value {
+    pub(crate) async fn described_as(&self, case: &str, report_name: &str) -> Value {
         let (status, body) = self.call("DescribeReportDefinitions", &json!({})).await;
         assert_eq!(
             status, 200,
@@ -159,7 +163,7 @@ impl Emulator {
     }
 
     /// The `ReportStatus` this service reports for `report_name`.
-    async fn report_status(&self, case: &str, report_name: &str) -> Value {
+    pub(crate) async fn report_status(&self, case: &str, report_name: &str) -> Value {
         self.described_as(case, report_name)
             .await
             .get("ReportStatus")
@@ -169,8 +173,14 @@ impl Emulator {
 
     /// Cross one delivery span on the emulator's own clock, so what the clock owes falls due
     /// without anything waiting for it.
-    fn cross_the_delivery_span(&self) {
-        service_common::clock::advance(&*self.engine, DELIVERY_INTERVAL)
+    pub(crate) fn cross_the_delivery_span(&self) {
+        self.advance(DELIVERY_INTERVAL);
+    }
+
+    /// Advance the emulator's own clock by `span`: whatever the stored schedule has made due
+    /// by then is due, with nothing waiting for the time to pass.
+    pub(crate) fn advance(&self, span: Duration) {
+        service_common::clock::advance(&*self.engine, span)
             .expect("the shared in-memory engine holds a clock");
     }
 }
@@ -197,7 +207,7 @@ fn statement(principal: Value, actions: Value, resources: Value) -> Value {
 /// The delivery grant AWS publishes for a report destination bucket: the bucket's ACL and
 /// policy readable, and the report's objects writable, by the delivery principal. Built from
 /// this service's own published constants, so a row grants what the delivery really performs.
-fn delivery_grant(bucket: &str) -> Value {
+pub(crate) fn delivery_grant(bucket: &str) -> Value {
     json!({
         "Version": "2012-10-17",
         "Statement": [
@@ -231,20 +241,20 @@ fn grant_to_nobody(bucket: &str) -> Value {
 
 /// One row of the table: a destination and a report definition against it, differing along
 /// what the delivery rule generalises over.
-struct Row {
-    case: &'static str,
-    bucket: &'static str,
-    prefix: &'static str,
-    format: &'static str,
-    compression: &'static str,
-    time_unit: &'static str,
+pub(crate) struct Row {
+    pub(crate) case: &'static str,
+    pub(crate) bucket: &'static str,
+    pub(crate) prefix: &'static str,
+    pub(crate) format: &'static str,
+    pub(crate) compression: &'static str,
+    pub(crate) time_unit: &'static str,
 }
 
 /// The rows every test of this suite spans: the prefix the report is delivered under (none,
 /// one segment, several, and one written with separators around it), the format and
 /// compression pair the report carries (each pair the Parquet-preference rule admits), the
 /// time unit, and the spelling of the destination bucket's name.
-const ROWS: &[Row] = &[
+pub(crate) const ROWS: &[Row] = &[
     Row {
         case: "a single prefix segment",
         bucket: "cur-delivery-bucket",
@@ -281,12 +291,12 @@ const ROWS: &[Row] = &[
 
 impl Row {
     /// The report name this row's definition is created under.
-    fn report_name(&self) -> String {
+    pub(crate) fn report_name(&self) -> String {
         format!("delivery-report-{}", self.bucket)
     }
 
     /// This row's definition, with every required member filled.
-    fn definition(&self) -> Value {
+    pub(crate) fn definition(&self) -> Value {
         json!({
             "ReportName": self.report_name(),
             "TimeUnit": self.time_unit,
@@ -302,7 +312,7 @@ impl Row {
     /// The key a delivery of this row's report writes its manifest at:
     /// `<S3Prefix>/<ReportName>/<ReportName>-Manifest.json`, with the prefix's own
     /// separators normalised.
-    fn manifest_key(&self) -> String {
+    pub(crate) fn manifest_key(&self) -> String {
         let name = self.report_name();
         match self.prefix.trim_matches('/') {
             "" => format!("{name}/{name}-Manifest.json"),
@@ -319,7 +329,7 @@ fn never_delivered() -> Value {
 /// Assert that `status` is the delivery-status dictionary reporting an outcome of
 /// `last_status`: both of its keys, the instant in the form this service states a report
 /// timestamp in, and that outcome.
-fn assert_delivered(case: &str, status: &Value, last_status: &str) {
+pub(crate) fn assert_delivered(case: &str, status: &Value, last_status: &str) {
     let keys: Vec<&str> = status
         .as_object()
         .map(|object| object.keys().map(String::as_str).collect())
