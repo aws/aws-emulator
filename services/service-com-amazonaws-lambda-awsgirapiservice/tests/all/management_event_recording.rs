@@ -5,8 +5,9 @@
 //!
 //! RULE: a service that serves a management (control-plane) API call records that call in
 //! the account's shared management-event log — the `eventName` CloudTrail PUBLISHES for the
-//! operation (for this service the operation's name plus the API date of its own HTTP
-//! binding, and the `v2` marker for the operations AWS revised in place), this service's
+//! operation (for the early generations of this service the operation's name plus the API
+//! date of its own HTTP binding, and the `v2` marker for the operations AWS revised in
+//! place; for a later generation the operation's published name alone), this service's
 //! modelled `eventSource`, the `Management` category, `readOnly` from the operation's own
 //! semantics, the Region and the credential the call was served for, the account that
 //! served it, the members the request carried as `requestParameters`, what a MUTATING call
@@ -34,7 +35,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_lambda_awsgirapiservice::service::management_events::{
-    published_event_name, EVENT_SOURCE, MANAGEMENT_EVENT_OPERATIONS,
+    published_event_name, EVENT_SOURCE, FIRST_UNVERSIONED_API_DATE, MANAGEMENT_EVENT_OPERATIONS,
 };
 use service_common::audited_operation::CallKind;
 use service_common::management_events::{ManagementEvent, ManagementEventLog};
@@ -77,7 +78,10 @@ const EMPTY_ZIP: &str = "UEsFBgAAAAAAAAAAAAAAAAAAAAAAAA==";
 
 /// Every record in the shared log, oldest first, as the CloudTrail event document a lookup
 /// reports.
-fn records(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
+///
+/// `pub(crate)` with the two readers below it: the suites of this target that assert on event
+/// history read the log through these three rather than keeping a copy of them.
+pub(crate) fn records(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
     let log = engine.state::<ManagementEventLog>();
     let held = log.lock();
     held.iter()
@@ -85,8 +89,9 @@ fn records(engine: &Arc<engine::InMemoryEngine>) -> Vec<Value> {
         .collect()
 }
 
-/// The records whose `eventName` is `event_name`, oldest first.
-fn records_of(engine: &Arc<engine::InMemoryEngine>, event_name: &str) -> Vec<Value> {
+/// The records whose `eventName` is `event_name`, oldest first — the records a lookup
+/// filtering on the `EventName` attribute reports.
+pub(crate) fn records_of(engine: &Arc<engine::InMemoryEngine>, event_name: &str) -> Vec<Value> {
     records(engine)
         .into_iter()
         .filter(|event| event.get("eventName") == Some(&json!(event_name)))
@@ -94,7 +99,7 @@ fn records_of(engine: &Arc<engine::InMemoryEngine>, event_name: &str) -> Vec<Val
 }
 
 /// A string member of a record, or `None` when the record does not carry it.
-fn at(event: &Value, pointer: &str) -> Option<String> {
+pub(crate) fn at(event: &Value, pointer: &str) -> Option<String> {
     event
         .pointer(pointer)
         .and_then(Value::as_str)
@@ -596,11 +601,11 @@ async fn a_record_withholds_the_package_and_the_environment() {
     }
 }
 
-/// RULE (the published name is the MODEL's API version): every operation this service
-/// records a management event for publishes its calls under its own name followed by the
-/// API date of its own HTTP binding, so the catalog cannot drift from the model it is read
-/// from; and every operation the model declares `@readonly` is recorded as a call that only
-/// REPORTS state.
+/// RULE (the published name is read off the MODEL's API version): every operation this
+/// service records a management event for publishes its calls under its own name, followed
+/// by the API date of its own HTTP binding for the generations whose published names carry
+/// that date, so the catalog cannot drift from the model it is read from; and every
+/// operation the model declares `@readonly` is recorded as a call that only REPORTS state.
 ///
 /// The model is read here rather than embedded: it is the source of the dates, and holding
 /// every row of the catalog against it covers the operations no test calls as well as the
@@ -649,12 +654,36 @@ fn every_published_event_name_carries_the_modelled_api_version() {
                 )
             });
         let published = published_event_name(operation);
+        // The dates are compared as text, so each one is the eight-digit `YYYYMMDD` form
+        // that comparison reads as a date — the invariant the catalog is held to here, on
+        // every row, rather than left to whoever adds the next generation.
         assert!(
-            published == format!("{operation}{api_date}")
-                || published == format!("{operation}{api_date}v2"),
-            "case {operation}: expected the published name to carry the modelled API date \
-             {api_date:?}, got {published:?}"
+            api_date.len() == 8 && api_date.bytes().all(|digit| digit.is_ascii_digit()),
+            "case {operation}: expected the API date as eight digits, got {api_date:?} (from \
+             {uri:?})"
         );
+        // The published name is the operation's own name, and the API date (with the
+        // revision marker where the operation carries one) for the generations whose
+        // published names carry it; a later generation publishes the name alone. WHICH
+        // side a generation falls on is read from the service's own statement of where
+        // the line falls, so this test covers every operation the model declares; the
+        // literal names that pin where that line IS are asserted elsewhere — the rows of
+        // `published_event_name`'s own unit test, and `CreateFunction20150331` beside the
+        // bare family names in `function_url_management_events.rs`.
+        if api_date.as_str() < FIRST_UNVERSIONED_API_DATE {
+            assert!(
+                published == format!("{operation}{api_date}")
+                    || published == format!("{operation}{api_date}v2"),
+                "case {operation}: expected the published name to carry the modelled API \
+                 date {api_date:?}, got {published:?}"
+            );
+        } else {
+            assert_eq!(
+                published, operation,
+                "case {operation}: a generation at or after {FIRST_UNVERSIONED_API_DATE:?} \
+                 publishes its name alone, got {published:?}"
+            );
+        }
         assert_eq!(
             row.2, api_date,
             "case {operation}: expected the cataloged API date {api_date:?} (from {uri:?}), \

@@ -13,8 +13,9 @@
 //! each record:
 //!
 //! * its `eventSource` (the modelled [`EVENT_SOURCE`], shared with the DATA leg);
-//! * the `eventName` CloudTrail PUBLISHES the operation's calls under, which for this
-//!   service is not the operation's shape name ([`published_event_name`]);
+//! * the `eventName` CloudTrail PUBLISHES the operation's calls under, which for the early
+//!   generations of this service is not the operation's shape name
+//!   ([`published_event_name`]);
 //! * the Region and the account the call was served for;
 //! * the FUNCTION each call acted on, which a lookup by `ResourceName` or `ResourceType`
 //!   selects the record by ([`management_event_resources`]);
@@ -84,12 +85,41 @@ pub const OMITTED_MEMBERS: &[&str] = &["Variables", "ZipFile"];
 /// the operations that carry it in [`REVISED_OPERATIONS`].
 const REVISION_MARKER: &str = "v2";
 
+/// The FIRST API date of this service whose operations CloudTrail publishes under the
+/// PUBLISHED operation name alone — no API date and no revision marker.
+///
+/// The published name of an operation is what AWS publishes that operation AS, and the API
+/// date is part of it only for the early generations of this service: the record of a
+/// function read is `GetFunction20150331v2`, while a call of the function-URL generation is
+/// published as `CreateFunctionUrlConfig`, the operation name as the API publishes it. Where
+/// the line falls is CloudTrail's own fact, as the markers are, so it is stated once here
+/// rather than read off a model that records neither; the dates are `YYYYMMDD`, so a
+/// generation is at or after this one exactly when its date does not sort before it
+/// ([`publishes_its_api_date`]).
+///
+/// The names observed either side of this line are the dated generations up to the runtime
+/// management one and the undated function-URL one; the generations AFTER it — the capacity
+/// providers, the durable executions, the resource policies — are held to the same rule
+/// rather than observed one by one, so a name that turns out to carry a date is a change to
+/// this one line.
+///
+/// Public, so this crate's own tests hold the published names against the MODEL's dates
+/// through the one statement of where that line falls rather than a second copy of it.
+pub const FIRST_UNVERSIONED_API_DATE: &str = "20211031";
+
+/// Whether the calls of an operation whose HTTP binding is under `api_date` are published
+/// with that date as part of their name ([`FIRST_UNVERSIONED_API_DATE`]).
+fn publishes_its_api_date(api_date: &str) -> bool {
+    api_date < FIRST_UNVERSIONED_API_DATE
+}
+
 /// The operations whose published name carries [`REVISION_MARKER`].
 ///
 /// A hand-maintained set, because the revision is CloudTrail's own fact and no trait of the
 /// model records it: these are the `2015-03-31` operations AWS reports in event history
 /// with the `v2` marker (as the record of a function read, `GetFunction20150331v2`, shows).
-/// Every other operation of this service publishes its name with its API date alone.
+/// Every other operation of a generation that publishes its API date publishes its name
+/// with that date alone.
 const REVISED_OPERATIONS: &[&str] = &[
     "AddPermission",
     "GetFunction",
@@ -101,7 +131,7 @@ const REVISED_OPERATIONS: &[&str] = &[
 ];
 
 /// Every operation of this service CloudTrail records as a MANAGEMENT event: its modelled
-/// name, the read/write class of its calls, and the API DATE its published name carries.
+/// name, the read/write class of its calls, and the API DATE of its own HTTP binding.
 ///
 /// The CLASS is the operation's own semantics, which is what the event's `readOnly` carries
 /// and what a trail's `ReadWriteType` narrows a trail's management events by: `Reporting`
@@ -112,7 +142,8 @@ const REVISED_OPERATIONS: &[&str] = &[
 /// The DATE is the API version the operation's own HTTP binding is under, with the dashes
 /// dropped: `GetFunction` is bound to `GET /2015-03-31/functions/{FunctionName}`, so its
 /// records are published under `20150331` (plus the revision marker, see
-/// [`REVISED_OPERATIONS`]). It is in the MODEL, which is why
+/// [`REVISED_OPERATIONS`]), while an operation of a later generation publishes its name
+/// alone ([`FIRST_UNVERSIONED_API_DATE`]). It is in the MODEL, which is why
 /// `tests/all/management_event_recording.rs` holds every row of this table against that
 /// model's own `@http` URI rather than against a second hand-written list.
 ///
@@ -302,8 +333,9 @@ pub fn recorded_class(operation: &str) -> Option<CallKind> {
 }
 
 /// The `eventName` CloudTrail publishes the calls of `operation` under: the operation's own
-/// name, its API date, and the revision marker when that operation's binding carries one —
-/// so a client filtering a lookup by `EventName` names the same string AWS does.
+/// name, plus its API date and the revision marker for an operation of a generation whose
+/// names carry that date ([`FIRST_UNVERSIONED_API_DATE`]) — so a client filtering a lookup
+/// by `EventName` names the same string AWS does.
 ///
 /// An operation this service records no management event for keeps its modelled name: there
 /// is no published management-event name for a call that is not one.
@@ -312,6 +344,9 @@ pub fn published_event_name(operation: &str) -> String {
     let Some((_, _, api_date)) = row(operation) else {
         return operation.to_string();
     };
+    if !publishes_its_api_date(api_date) {
+        return operation.to_string();
+    }
     let marker = if REVISED_OPERATIONS.contains(&operation) {
         REVISION_MARKER
     } else {
@@ -480,8 +515,8 @@ impl<Eng: Send + Sync + 'static> AuditedService for FunctionManagementEvents<Eng
     }
 
     fn event_name(&self, operation: &'static str) -> String {
-        // The name CloudTrail publishes this operation's calls under, which for this
-        // service is the operation name plus its API version (see
+        // The name CloudTrail publishes this operation's calls under, which for the early
+        // generations of this service is the operation name plus its API version (see
         // [`published_event_name`]).
         published_event_name(operation)
     }
@@ -554,15 +589,16 @@ pub fn recording_table<Eng: Send + Sync + 'static>(
 mod tests {
     use super::*;
 
-    /// RULE: the published `eventName` of a management call is the operation's name, the
-    /// API date of its own HTTP binding, and the revision marker for an operation that
-    /// carries one; an operation this service records no management event for keeps its
-    /// modelled name.
+    /// RULE: the published `eventName` of a management call is the operation's name as the
+    /// API publishes it — plus the API date of its own HTTP binding, and the revision
+    /// marker, for an operation of a generation whose published names carry that date; an
+    /// operation this service records no management event for keeps its modelled name.
     ///
-    /// The rows span the API versions this service binds and both halves of the rule — a
+    /// The rows span the API versions this service binds and every half of the rule — a
     /// revised operation and an unrevised one of the SAME date, the oldest and the newest
-    /// date in the catalog, a read and a write — rather than the one read that motivated
-    /// it. The dates themselves are held against the model where the whole catalog is
+    /// date in the catalog, a read and a write on each side of the line the date stops
+    /// being part of the name at — rather than the one read that motivated it. The dates
+    /// themselves are held against the model where the whole catalog is
     /// (`tests/all/management_event_recording.rs`).
     #[test]
     fn a_published_event_name_carries_the_operations_api_version() {
@@ -595,9 +631,24 @@ mod tests {
             ),
             ("a tagging write", "TagResource", "TagResource20170331"),
             (
+                "the last date that is part of a published name",
+                "GetRuntimeManagementConfig",
+                "GetRuntimeManagementConfig20210720",
+            ),
+            (
+                "a write of the first generation published without its date",
+                "CreateFunctionUrlConfig",
+                "CreateFunctionUrlConfig",
+            ),
+            (
+                "a read of that same generation",
+                "ListFunctionUrlConfigs",
+                "ListFunctionUrlConfigs",
+            ),
+            (
                 "the newest API date this service binds",
                 "GetResourcePolicy",
-                "GetResourcePolicy20260709",
+                "GetResourcePolicy",
             ),
             ("an invocation, which is a data event", "Invoke", "Invoke"),
             (
