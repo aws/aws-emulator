@@ -28,6 +28,7 @@
 //! collections are sharded is part of what the cluster holds: they go when the cluster does,
 //! and when the collection or its database is dropped.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 use ::bson::{Bson, Document};
@@ -211,11 +212,16 @@ pub fn document_carries_the_shard_key(
 /// * a statement with `upsert: true` inserts a document when its filter selects none, and the
 ///   shard that document goes to is read off the filter — so the filter has to PIN the shard
 ///   key by equality, and a statement whose filter does not is targeted at no shard at all;
-/// * the shard a stored document belongs to is the hash of its shard key, so altering that key
-///   moves the document from one shard to another: the cluster carries that out only for a
-///   write it can REPLAY — a retryable write, or a statement of a multi-statement transaction,
-///   which is what `retryable` says the command is — and refuses it outside one. A replacement
-///   that would leave the document without the key is such a change too.
+/// * the shard a stored document belongs to is the hash of its shard key, so leaving that key
+///   with another VALUE moves the document from one shard to another: the cluster carries that
+///   out only for a write it can REPLAY — a retryable write, or a statement of a multi-statement
+///   transaction, which is what `retryable` says the command is — and refuses it outside one.
+///   What decides it is the value the statement would leave at the key and not whether the
+///   change mentions the key at all ([`changes_the_shard_key`]): a whole-document replacement
+///   leaves the key where it is exactly when the value it carries there is the value the
+///   statement's own filter pins for the document it replaces, so one carrying a DIFFERENT
+///   value, one carrying none and one whose filter pins the key nowhere are each a change of
+///   the key.
 pub fn statement_respects_the_shard_key(
     keys: &ShardKeys,
     namespace: &str,
@@ -230,7 +236,7 @@ pub fn statement_respects_the_shard_key(
     if upsert && !filter_pins(filter, field)? {
         return Err(upsert_is_not_targetable());
     }
-    if !retryable && changes_the_shard_key(update, field) {
+    if !retryable && changes_the_shard_key(filter, update, field)? {
         return Err(shard_key_update_needs_a_retryable_write());
     }
     Ok(())
@@ -238,27 +244,51 @@ pub fn statement_respects_the_shard_key(
 
 /// Whether `filter` pins the value at `field` by EQUALITY, which is what an upsert of a sharded
 /// collection is targeted by.
-///
-/// Asked of the equalities the document engine itself reads out of a filter when it builds the
-/// document an upsert would insert ([`query::upserted_document`]): handed a change that modifies
-/// nothing, what it answers is exactly those equalities.
 fn filter_pins(filter: &Document, field: &str) -> Result<bool, Refusal> {
-    let pinned =
-        query::upserted_document(filter, &::bson::doc! { "$set": {} }).map_err(Refusal::from)?;
-    Ok(query::value_at(&pinned, field).is_some())
+    Ok(pinned_value(filter, field)?.is_some())
 }
 
-/// Whether the change `update` carries would alter the value at `field` of the document it is
-/// applied to.
+/// The value `filter` pins at `field` by EQUALITY — the one thing a statement shows about the
+/// document it is applied to — or `None` for a filter that pins none.
 ///
-/// A change made of modifiers alters the field when one of them NAMES it — the path itself, a
-/// path inside it or the path it is inside, because each of those is the same stored value; a
-/// `$rename` names a second path in its argument's value. A change made of plain fields
-/// REPLACES the whole document, so one carrying no value at the path would leave the document
-/// without the key it is distributed by.
-fn changes_the_shard_key(update: &Document, field: &str) -> bool {
+/// Read off the equalities the document engine itself reads out of a filter when it builds the
+/// document an upsert would insert ([`query::upserted_document`]): handed a change that modifies
+/// nothing, what it answers is exactly those equalities.
+fn pinned_value(filter: &Document, field: &str) -> Result<Option<Bson>, Refusal> {
+    let pinned =
+        query::upserted_document(filter, &::bson::doc! { "$set": {} }).map_err(Refusal::from)?;
+    Ok(query::value_at(&pinned, field).cloned())
+}
+
+/// Whether the change `update` carries would leave the document it is applied to with a value at
+/// `field` other than the one that document holds.
+///
+/// A change made of plain fields REPLACES the whole document, so the value it carries at the
+/// path is the whole of what the document will hold there and nothing of the stored document
+/// survives it: such a change leaves the key where it is exactly when that value is the value
+/// the statement's own `filter` pins there ([`pinned_value`]) — a replacement carrying a
+/// DIFFERENT value moves the document to the shard that value hashes to, one carrying no value
+/// would leave the document without the key it is distributed by, and one whose filter pins the
+/// key nowhere shows nothing about the shard the document is on.
+///
+/// A change made of modifiers writes over a document the statement does not carry, and what it
+/// would leave at the key is not read off the statement alone — a `$rename`, an `$inc` and a
+/// `$push` each take it from the stored document — so such a change alters the key when one of
+/// its modifiers NAMES it: the path itself, a path inside it or the path it is inside, because
+/// each of those is the same stored value; a `$rename` names a second path in its argument's
+/// value.
+fn changes_the_shard_key(
+    filter: &Document,
+    update: &Document,
+    field: &str,
+) -> Result<bool, Refusal> {
     if !update.keys().any(|modifier| modifier.starts_with('$')) {
-        return query::value_at(update, field).is_none();
+        let (Some(replacing), Some(pinned)) =
+            (query::value_at(update, field), pinned_value(filter, field)?)
+        else {
+            return Ok(true);
+        };
+        return Ok(query::compare(replacing, &pinned) != Ordering::Equal);
     }
     for (modifier, argument) in update {
         // `$setOnInsert` applies only to the document an upsert INSERTS, which is judged as a
@@ -271,18 +301,18 @@ fn changes_the_shard_key(update: &Document, field: &str) -> bool {
         };
         for (path, value) in fields {
             if names_the_same_value(path, field) {
-                return true;
+                return Ok(true);
             }
             if modifier == "$rename" {
                 if let Bson::String(to) = value {
                     if names_the_same_value(to, field) {
-                        return true;
+                        return Ok(true);
                     }
                 }
             }
         }
     }
-    false
+    Ok(false)
 }
 
 /// Whether two field paths name the same stored value: the same path, or one inside the other.
@@ -530,19 +560,23 @@ mod tests {
     }
 
     /// RULE: an upserting statement of a sharded collection is targeted by the shard key its
-    /// FILTER pins, and a statement altering the shard key of a document the collection holds
-    /// is carried out only as a write the cluster can replay.
+    /// FILTER pins, and a statement that would leave a document the collection holds with
+    /// another VALUE at that key is carried out only as a write the cluster can replay —
+    /// whichever form the change takes, so the same change of the key is answered the same way
+    /// written with modifiers and written as a whole-document replacement.
     ///
     /// The rows span what the rule generalises over: whether the statement upserts, where the
     /// key value would come from (the filter, by a plain equality or an `$eq`, the change, or
     /// nowhere), the form of the change (modifiers, a `$rename`, a whole replacement), whether
-    /// it names the key, a path inside it or none, whether the write can be replayed, and
-    /// whether the collection is sharded at all.
+    /// it names the key, a path inside it or none, which value it would leave there (the one the
+    /// filter pins, another one of the same type, the same number in another type, none at all),
+    /// whether the write can be replayed, and whether the collection is sharded at all.
     #[test]
     fn a_statement_targets_by_the_key_and_moves_it_only_on_a_retryable_write() {
         let mut keys = ShardKeys::default();
         keys.shard("shop.orders", "tenant");
         keys.shard("shop.events", "owner.tenant");
+        keys.shard("shop.lines", "line");
         let targeting = Some(SHARD_KEY_CODE);
         let immutable = Some(ILLEGAL_OPERATION_CODE);
         let rows: Vec<StatementRow> = vec![
@@ -635,12 +669,84 @@ mod tests {
                 None,
             ),
             (
+                "a replacement carrying the key its filter pins with $eq",
+                "shop.orders",
+                false,
+                ::bson::doc! { "tenant": { "$eq": "acme" } },
+                ::bson::doc! { "tenant": "acme", "total": 2_i32 },
+                None,
+            ),
+            (
+                "a replacement carrying ANOTHER value at the key",
+                "shop.orders",
+                false,
+                ::bson::doc! { "tenant": "acme" },
+                ::bson::doc! { "tenant": "globex", "total": 2_i32 },
+                immutable,
+            ),
+            (
+                "a replacement carrying a value at a key its filter pins nowhere",
+                "shop.orders",
+                false,
+                ::bson::doc! { "total": 1_i32 },
+                ::bson::doc! { "tenant": "acme", "total": 2_i32 },
+                immutable,
+            ),
+            (
+                "a replacement carrying a value at a key its filter pins by a range",
+                "shop.orders",
+                false,
+                ::bson::doc! { "tenant": { "$gt": "acme" } },
+                ::bson::doc! { "tenant": "globex", "total": 2_i32 },
+                immutable,
+            ),
+            (
+                "a replacement carrying the same value at a key named by a path",
+                "shop.events",
+                false,
+                ::bson::doc! { "owner.tenant": "acme" },
+                ::bson::doc! { "owner": { "tenant": "acme" }, "total": 2_i32 },
+                None,
+            ),
+            (
+                "a replacement carrying another value at a key named by a path",
+                "shop.events",
+                false,
+                ::bson::doc! { "owner.tenant": "acme" },
+                ::bson::doc! { "owner": { "tenant": "globex" }, "total": 2_i32 },
+                immutable,
+            ),
+            (
+                "a replacement carrying the same number in another type",
+                "shop.lines",
+                false,
+                ::bson::doc! { "line": 7_i32 },
+                ::bson::doc! { "line": 7.0_f64, "total": 2_i32 },
+                None,
+            ),
+            (
+                "a replacement carrying another number at the key",
+                "shop.lines",
+                false,
+                ::bson::doc! { "line": 7_i32 },
+                ::bson::doc! { "line": 8_i32, "total": 2_i32 },
+                immutable,
+            ),
+            (
                 "a replacement dropping the key",
                 "shop.orders",
                 false,
                 ::bson::doc! { "tenant": "acme" },
                 ::bson::doc! { "total": 2_i32 },
                 immutable,
+            ),
+            (
+                "a replacement of a collection nobody sharded carrying another value",
+                "shop.carts",
+                false,
+                ::bson::doc! { "tenant": "acme" },
+                ::bson::doc! { "tenant": "globex", "total": 2_i32 },
+                None,
             ),
             (
                 "an upsert of a collection nobody sharded",
@@ -669,6 +775,10 @@ mod tests {
             ("a change of the key itself", ::bson::doc! { "$set": { "tenant": "globex" } }),
             ("a change unsetting the key", ::bson::doc! { "$unset": { "tenant": "" } }),
             ("a replacement dropping the key", ::bson::doc! { "total": 2_i32 }),
+            (
+                "a replacement carrying another value at the key",
+                ::bson::doc! { "tenant": "globex", "total": 2_i32 },
+            ),
         ];
         for (case, update) in replayable {
             let decided = statement_respects_the_shard_key(
