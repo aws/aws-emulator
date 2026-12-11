@@ -121,6 +121,14 @@ impl ComAmazonawsS3Amazons3State {
 /// finished is the one that materialises it — a reader therefore never reports
 /// `ongoing-request="false"` for a copy whose completion has not been published.
 ///
+/// `instant` is THE instant the calling request judges the store at, read once by that request
+/// and handed to everything it answers from: a request judges one state of the store, so the
+/// completions it materialises are exactly the ones the state it reports has made due. Reading
+/// the clock again here instead would let a copy fall due BETWEEN the two reads, and the
+/// request would then report a retrieval as finished — or restate it as one whose copy is
+/// already there — while the completion the clock owed for it stayed owed, waiting for a
+/// request that may never come.
+///
 /// Nothing else about the store moves: the only write is taking the completion off the owed
 /// list ([`ComAmazonawsS3Amazons3State::due_restore_completions`]), so a later caller sees
 /// exactly what this one saw. The guard is taken here and released before the deliveries are
@@ -129,6 +137,7 @@ impl ComAmazonawsS3Amazons3State {
 pub fn publish_due_restore_completions<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
+    instant: SystemTime,
 ) {
     let Some(state) = service_state(engine) else {
         return;
@@ -136,7 +145,7 @@ pub fn publish_due_restore_completions<Eng: ::std::marker::Send + ::std::marker:
     let source_address = notifications::request_source_address(ctx.parts());
     let owed = {
         let mut store = state.lock();
-        let due = store.due_restore_completions(SystemTime::now());
+        let due = store.due_restore_completions(instant);
         if due.is_empty() {
             return;
         }

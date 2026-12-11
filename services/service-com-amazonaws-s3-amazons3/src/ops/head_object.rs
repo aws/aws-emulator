@@ -345,11 +345,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Beyond its deserialized input this read needs only WHO is asking, which decides
         // whether the bucket's public grants are what admits it (below).
 
+        // THE instant this read judges the store at, read once and used for everything it
+        // answers from, so that no answer of it states a transition the clock made due at some
+        // other instant than the one it materialised ([`crate::state::restore_completions`]).
+        let now = ::std::time::SystemTime::now();
+
         // A restore whose temporary copy has fallen due is one this read REPORTS as finished,
         // so the `s3:ObjectRestore:Completed` the clock owes for it is published before the
         // answer goes out ([`crate::state::restore_completions`]): a consumer waiting on that
         // event can never be behind a reader that already says the copy is there.
-        crate::state::restore_completions::publish_due_restore_completions(&*self.engine, ctx);
+        crate::state::restore_completions::publish_due_restore_completions(
+            &*self.engine,
+            ctx,
+            now,
+        );
 
         // WHICH span of the object this HEAD asks for has to be a span a read can ask for,
         // judged over the request's own parameters and BEFORE anything about the object is
@@ -593,8 +602,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             return Err(crate::scaffolded::Scaffolded::unmodeled(code, 404, message));
         };
-
-        let now = ::std::time::SystemTime::now();
 
         // WHICH VERSION this HEAD resolved, as the bucket names it
         // ([`crate::state::Bucket::reported_version_id`]): the id the store minted for it, or

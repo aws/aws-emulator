@@ -215,16 +215,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // A restore whose temporary copy has already fallen due owes the completion the clock
-        // made due, published before this call restates anything about it
+        // THE instant this call judges the store at, read once and handed to everything it
+        // answers from: a restore whose temporary copy has already fallen due owes the
+        // completion the clock made due, published before this call restates anything about it
         // ([`crate::state::restore_completions`]) — the same materialisation every reader of a
-        // restore performs.
-        crate::state::restore_completions::publish_due_restore_completions(&*self.engine, ctx);
+        // restore performs, at the same instant this call judges the retrieval in force by, so
+        // a copy that falls due as this call runs cannot be restated out from under the
+        // completion it owes.
+        let now = ::std::time::SystemTime::now();
+        crate::state::restore_completions::publish_due_restore_completions(
+            &*self.engine,
+            ctx,
+            now,
+        );
         // The pair of ids that name this request: the response below carries them in its
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this restore
         // owes names the call it came of by them.
         let correlation = crate::state::request_ids::RequestCorrelation::mint();
-        let output = self.store(input, ctx, &correlation)?;
+        let output = self.store(input, ctx, &correlation, now)?;
         // Recorded LAST, so the response carries the pair the notifications already named
         // this call by.
         correlation.answer();
@@ -238,11 +246,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
     ///
     /// Everything that reads or writes the store lives here, so the guard is released
     /// when this returns.
+    ///
+    /// `now` is the instant the CALL was judged at, read once by [`Self::handle`] and passed
+    /// in, so that what this records about the retrieval and what the completions it
+    /// materialised were taken at are one instant.
     fn store(
         &self,
         input: RestoreObjectInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         correlation: &crate::state::request_ids::RequestCorrelation,
+        now: ::std::time::SystemTime,
     ) -> Result<RestoreObjectOutput, RestoreObjectError> {
         // "If the account ID that you provide does not match the actual owner of the
         // bucket, the request fails with the HTTP status code 403 Forbidden (access
@@ -376,8 +389,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RestoreObject<Eng
                 crate::state::RESTORE_NOT_ALLOWED_MESSAGE,
             ));
         }
-
-        let now = ::std::time::SystemTime::now();
 
         // "When restoring an archived object, you can specify one of the following data
         // access tier options" — `GlacierJobParameters$Tier` is where a regular restore names

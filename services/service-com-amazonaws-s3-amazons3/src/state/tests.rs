@@ -1375,3 +1375,95 @@ fn a_restore_owes_one_completion_its_instant_hands_over_once() {
         "case \"a second look\": a completion is handed over once, got {again:?}"
     );
 }
+
+/// RULE: ONE instant answers both of the questions a request asks about a restore — the state
+/// a reader REPORTS for it, and the completion the clock has made DUE for it — so a request
+/// that reads the store at one instant can never report the temporary copy as having arrived
+/// while the completion owed for its arrival is still owed.
+///
+/// The rows are the instants around the one the copy falls due at, each of them a fixed
+/// instant rather than one read off the clock, so nothing here turns on how fast the host runs.
+#[test]
+fn one_instant_answers_what_a_reader_reports_and_what_the_clock_owes() {
+    // An instant with no relation to the clock at all: both answers are computed from the
+    // restore's own record and the instant they are asked at.
+    let available_at = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    // A store holding one archived version with that restore recorded on it, fresh per row
+    // because a completion is handed over once.
+    let restored = || {
+        let mut store = ComAmazonawsS3Amazons3State::default();
+        assert_eq!(
+            store.create_bucket("restored", DEFAULT_BUCKET_REGION),
+            BucketCreation::Created
+        );
+        assert!(
+            store
+                .put_object("restored", "archived.bin", object(8))
+                .is_some(),
+            "the archived version must be written"
+        );
+        let applied = store.restore_object_version(
+            "restored",
+            "archived.bin",
+            None,
+            ObjectRestore {
+                tier: DEFAULT_RESTORE_TIER.to_string(),
+                days: 1,
+                available_at,
+            },
+        );
+        assert!(
+            matches!(applied, Some(ObjectRestoreWrite::Applied)),
+            "the restore must be applied, got {applied:?}"
+        );
+        store
+    };
+    // (case, the instant the request reads the store at, whether the copy has arrived by it)
+    let rows: Vec<(&str, SystemTime, bool)> = vec![
+        (
+            "a second before the copy falls due",
+            available_at - std::time::Duration::from_secs(1),
+            false,
+        ),
+        (
+            "the last nanosecond before it falls due",
+            available_at - std::time::Duration::from_nanos(1),
+            false,
+        ),
+        ("the instant it falls due", available_at, true),
+        (
+            "a nanosecond after it fell due",
+            available_at + std::time::Duration::from_nanos(1),
+            true,
+        ),
+        (
+            "a second after it fell due",
+            available_at + std::time::Duration::from_secs(1),
+            true,
+        ),
+    ];
+    for (case, instant, copy_is_there) in rows {
+        let mut store = restored();
+        let due = store.due_restore_completions(instant);
+        assert_eq!(
+            !due.is_empty(),
+            copy_is_there,
+            "case {case:?}: expected the completion to be due {copy_is_there}, got {due:?}"
+        );
+        // What a reader of the version reports at that same instant, through the one header
+        // every reader states the restore in.
+        let reported = store
+            .bucket("restored")
+            .and_then(|held| held.addressed_object("archived.bin", None))
+            .and_then(|object| object.restore.as_ref())
+            .and_then(|restore| restore.header_value(instant));
+        assert_eq!(
+            reported
+                .as_deref()
+                .is_some_and(|value| value.contains("ongoing-request=\"false\"")),
+            copy_is_there,
+            "case {case:?}: expected a reader to report the copy as there {copy_is_there}, got \
+             {reported:?}"
+        );
+    }
+}

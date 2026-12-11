@@ -348,7 +348,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is published before the answer goes out
         // ([`crate::state::restore_completions`]): a consumer waiting on that event can never
         // be behind a reader that already says the copy is there.
-        crate::state::restore_completions::publish_due_restore_completions(&*self.engine, ctx);
+        //
+        // THE instant this read judges the store at, read once and used for everything it
+        // answers from, so that no answer of it states a transition the clock made due at some
+        // other instant than the one it materialised.
+        let now = ::std::time::SystemTime::now();
+        crate::state::restore_completions::publish_due_restore_completions(
+            &*self.engine,
+            ctx,
+            now,
+        );
 
         // Members whose answer is a response this operation cannot render. Each of them
         // changes the status or the body of a successful GET in a way an operation that
@@ -583,8 +592,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             return Err(GetObjectErrorModeled::NoSuchKey(NoSuchKey {}).into());
         };
-
-        let now = ::std::time::SystemTime::now();
 
         // WHICH VERSION this read resolved, as the bucket names it
         // ([`crate::state::Bucket::reported_version_id`]): the id the store minted for it, or

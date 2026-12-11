@@ -43,8 +43,12 @@ use super::object_tagging_event_sub_types::rule_on_detail_type;
 
 /// The detail-types EventBridge publishes the two halves of a restore, and a retention change,
 /// under for an `aws.s3` event.
+///
+/// `RESTORE_COMPLETED` is `pub(crate)`: the suite for WHICH request publishes that half
+/// ([`super::restore_completion_is_published_by_the_report`]) scopes its own bus inbox to the
+/// same detail-type rather than spelling a second copy of it.
 const RESTORE_INITIATED: &str = "Object Restore Initiated";
-const RESTORE_COMPLETED: &str = "Object Restore Completed";
+pub(crate) const RESTORE_COMPLETED: &str = "Object Restore Completed";
 const RETENTION_UPDATED: &str = "Object Retention Updated";
 
 /// How long a row waits for the temporary copy to fall due.
@@ -52,10 +56,10 @@ const RETENTION_UPDATED: &str = "Object Retention Updated";
 /// A DEADLINE on a poll loop, not a span anything depends on: the emulator records the instant
 /// the copy falls due and nothing sleeps for it, so this is many times that span and a loaded
 /// host only polls more often.
-const COPY_BUDGET: Duration = Duration::from_secs(60);
+pub(crate) const COPY_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long the loop waits between two looks while it polls.
-const POLL_INTERVAL: Duration = Duration::from_millis(25);
+pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One restore row: the archive class the version is written in, the retrieval the restore asks
 /// for and the lifetime the copy is asked for.
@@ -135,7 +139,7 @@ fn retention_rows() -> Vec<RetentionRow> {
 /// The `RestoreRequest` container a row sends. A regular restore of an archived object names
 /// its retrieval tier in `GlacierJobParameters` — "S3 Glacier related parameters pertaining to
 /// this job" — the container's own `Tier` being the SELECT job's member.
-fn restore_payload(days: i32, tier: Option<&str>) -> String {
+pub(crate) fn restore_payload(days: i32, tier: Option<&str>) -> String {
     let mut body = format!("<RestoreRequest xmlns=\"{XMLNS}\"><Days>{days}</Days>");
     if let Some(tier) = tier {
         body.push_str(&format!(
@@ -149,7 +153,7 @@ fn restore_payload(days: i32, tier: Option<&str>) -> String {
 /// `PUT /<bucket>?notification` carrying the `EventBridgeConfiguration` alone, which is the
 /// whole of what these rows need: the bus is the destination under test, and a configuration
 /// that names no queue, topic or function publishes nothing anywhere else.
-async fn enable_event_bridge(emulator: &Emulator, bucket: &str) {
+pub(crate) async fn enable_event_bridge(emulator: &Emulator, bucket: &str) {
     let body = format!(
         "<NotificationConfiguration xmlns=\"{XMLNS}\">\
          <EventBridgeConfiguration></EventBridgeConfiguration></NotificationConfiguration>"
@@ -168,7 +172,12 @@ async fn enable_event_bridge(emulator: &Emulator, bucket: &str) {
 
 /// The envelope the rule's target queue received, or a failure naming the detail-type nothing
 /// arrived for.
-async fn envelope_of(emulator: &Emulator, queue_url: &str, case: &str, detail_type: &str) -> Value {
+pub(crate) async fn envelope_of(
+    emulator: &Emulator,
+    queue_url: &str,
+    case: &str,
+    detail_type: &str,
+) -> Value {
     let envelope = emulator.delivered(queue_url).await.unwrap_or_else(|| {
         panic!("case {case:?}: no {detail_type:?} envelope reached the rule's target queue")
     });
