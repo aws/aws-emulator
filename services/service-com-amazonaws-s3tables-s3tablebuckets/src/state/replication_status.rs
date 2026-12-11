@@ -217,7 +217,11 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
         let destinations: Vec<String> = configuration
             .rules
             .iter()
-            .flat_map(|rule| rule.destinations.iter())
+            .flat_map(|rule| {
+                rule.destinations
+                    .iter()
+                    .map(|destination| &destination.table_bucket_arn)
+            })
             // Replication is carried out acting as the configuration's role, so
             // a destination that role cannot be used to write to takes nothing:
             // what the read reports for it is the modeled failed state, and
@@ -314,7 +318,11 @@ impl ComAmazonawsS3tablesS3tablebucketsState {
             configuration
                 .rules
                 .iter()
-                .flat_map(|rule| rule.destinations.iter())
+                .flat_map(|rule| {
+                    rule.destinations
+                        .iter()
+                        .map(|destination| &destination.table_bucket_arn)
+                })
                 .map(|destination| {
                     let replica = self
                         .table_buckets

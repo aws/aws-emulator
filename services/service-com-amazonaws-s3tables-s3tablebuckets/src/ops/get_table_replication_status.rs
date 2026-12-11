@@ -252,7 +252,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 configuration
                     .rules
                     .iter()
-                    .flat_map(|rule| rule.destinations.iter().cloned())
+                    .flat_map(|rule| {
+                        rule.destinations
+                            .iter()
+                            .map(|destination| destination.table_bucket_arn.clone())
+                    })
                     .collect::<Vec<String>>(),
             )
         };

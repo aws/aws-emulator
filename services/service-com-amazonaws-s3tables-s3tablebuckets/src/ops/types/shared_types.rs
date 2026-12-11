@@ -161,6 +161,13 @@ pub struct TableBucketReplicationRule {
 #[derive(Debug, Clone, Default)]
 pub struct ReplicationDestination {
     pub destination_table_bucket_arn: String,
+    pub metrics: Option<ReplicationMetrics>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.s3tables#ReplicationMetrics")]
+#[derive(Debug, Clone, Default)]
+pub struct ReplicationMetrics {
+    pub status: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.s3tables#StorageClassConfiguration")]
@@ -422,6 +429,10 @@ pub const PARTITION_DATE_SOURCE_VALUES: &[&str] = &["DeliveryTime", "EventTime"]
 
 /// The values `PayloadFormat` accepts on the wire.
 pub const PAYLOAD_FORMAT_VALUES: &[&str] = &["AVRO", "JSON"];
+
+
+/// The values `ReplicationMetricsStatus` accepts on the wire.
+pub const REPLICATION_METRICS_STATUS_VALUES: &[&str] = &["disabled", "enabled"];
 
 
 /// The values `ReplicationStatus` accepts on the wire.

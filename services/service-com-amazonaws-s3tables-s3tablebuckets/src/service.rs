@@ -167,10 +167,11 @@ const TABLE_NAME_MAX: i64 = 255;
 /// refusal that reaches the multipart clause below.
 const NAMESPACE_PARTS_MAX: i64 = 1;
 
-/// The two values a configuration's `status` member takes: `MaintenanceStatus`
-/// and `TableRecordExpirationStatus` are each an enum of exactly these
-/// (`smithy_query(query="shape",
-/// shape="MaintenanceStatus,TableRecordExpirationStatus")`), and they are the
+/// The two values a configuration's `status` member takes: `MaintenanceStatus`,
+/// `TableRecordExpirationStatus` and `ReplicationMetricsStatus` are each an enum
+/// of exactly these (`smithy_query(query="shape",
+/// shape="MaintenanceStatus,TableRecordExpirationStatus,ReplicationMetricsStatus")`),
+/// and they are the
 /// two the sentence for that class names — so the clause below reads the class
 /// off the SET the member's enum declares rather than off the operation that
 /// carried it.

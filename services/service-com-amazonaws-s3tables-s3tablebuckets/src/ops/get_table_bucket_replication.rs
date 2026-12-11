@@ -201,7 +201,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             .destinations
                             .iter()
                             .map(|destination| ReplicationDestination {
-                                destination_table_bucket_arn: destination.clone(),
+                                destination_table_bucket_arn: destination.table_bucket_arn.clone(),
+                                // Reported for exactly the destinations a write
+                                // asked for metrics on: a destination the
+                                // configuration carries none for is answered
+                                // without the member, which is how a client
+                                // observes that no replication metrics are
+                                // published for it.
+                                metrics: destination.metrics.map(|status| ReplicationMetrics {
+                                    status: status.as_wire().to_string(),
+                                }),
                             })
                             .collect(),
                     })

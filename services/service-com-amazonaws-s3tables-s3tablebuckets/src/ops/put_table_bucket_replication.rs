@@ -137,6 +137,49 @@ fn not_found(message: &str) -> PutTableBucketReplicationError {
     .into()
 }
 
+/// `BadRequestException` (HTTP 400) — the one client-input error this operation
+/// models, worded with the sentence this service states the refused class with.
+fn bad_request(message: &str) -> PutTableBucketReplicationError {
+    PutTableBucketReplicationErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// The stored form of the destinations one rule of the request carried, or the
+/// refusal when one of them asks for a metrics configuration this service does
+/// not act on.
+///
+/// A destination carries the table bucket it replicates to and, optionally, the
+/// metrics configuration for it, so both are persisted: an absent `metrics`
+/// member stays absent, because "If you don't specify `metrics`, Amazon S3
+/// Tables doesn't publish replication metrics for the destination"
+/// (`ReplicationDestination$metrics`). A status outside the modeled enum is
+/// refused at the boundary, so reaching here with an unknown one would mean the
+/// model changed under us; it is refused as client input rather than silently
+/// stored.
+fn stored_destinations(
+    destinations: Vec<ReplicationDestination>,
+) -> Result<Vec<crate::state::ReplicationDestinationRecord>, PutTableBucketReplicationError> {
+    destinations
+        .into_iter()
+        .map(|destination| {
+            let metrics = match destination.metrics {
+                None => None,
+                Some(metrics) => Some(
+                    crate::state::ReplicationMetricsStatus::from_wire(&metrics.status).ok_or_else(
+                        || bad_request(crate::state::INVALID_CONFIGURATION_STATUS_MESSAGE),
+                    )?,
+                ),
+            };
+            Ok(crate::state::ReplicationDestinationRecord {
+                table_bucket_arn: destination.destination_table_bucket_arn,
+                metrics,
+            })
+        })
+        .collect()
+}
+
 /// What this service reports as the outcome of a put that was accepted.
 ///
 /// The model documents the required `status` member as "The status of the
@@ -233,6 +276,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The whole configuration the request carries is read into its stored
+        // form BEFORE anything is written or minted, so a request this service
+        // will not act on leaves the bucket exactly as it was.
+        let mut rules = Vec::with_capacity(input.configuration.rules.len());
+        for rule in input.configuration.rules {
+            rules.push(ReplicationRule {
+                destinations: stored_destinations(rule.destinations)?,
+            });
+        }
+
         // Every write of a configuration gets a fresh token, so a caller
         // holding the one this call answers with can tell a later write apart
         // from its own.
@@ -244,18 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // under this configuration starts and therefore what the status of
             // each destination is derived from.
             configured_at: now,
-            rules: input
-                .configuration
-                .rules
-                .into_iter()
-                .map(|rule| ReplicationRule {
-                    destinations: rule
-                        .destinations
-                        .into_iter()
-                        .map(|destination| destination.destination_table_bucket_arn)
-                        .collect(),
-                })
-                .collect(),
+            rules,
             version_token: version_token.clone(),
         };
         let resource = match store.table_buckets.get_mut(&input.table_bucket_arn) {

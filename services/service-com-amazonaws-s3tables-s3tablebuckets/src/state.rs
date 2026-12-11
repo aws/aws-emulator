@@ -1035,11 +1035,62 @@ pub struct ReplicationConfiguration {
     pub configured_at: SystemTime,
 }
 
-/// One rule of a replication configuration: the destination table buckets the
-/// tables it covers are replicated to, each by its ARN.
+/// One rule of a replication configuration: the destinations the tables it
+/// covers are replicated to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplicationRule {
-    pub destinations: Vec<String>,
+    pub destinations: Vec<ReplicationDestinationRecord>,
+}
+
+/// One destination of a replication rule, as this emulator stores it: the
+/// destination table bucket the tables the rule covers are replicated to, and
+/// the metrics configuration the write set on that destination.
+///
+/// A destination is a `ReplicationDestination` in the model, whose members are
+/// exactly these two, so what is persisted here is what the write asked for and
+/// what a read of the configuration reports back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplicationDestinationRecord {
+    /// The ARN of the destination table bucket.
+    pub table_bucket_arn: String,
+    /// Whether replication metrics are published for this destination, `None`
+    /// when the write named no metrics configuration for it: "If you don't
+    /// specify `metrics`, Amazon S3 Tables doesn't publish replication metrics
+    /// for the destination" (`ReplicationDestination$metrics`), so an absent
+    /// member is kept absent rather than resolved to a value the caller never
+    /// sent.
+    pub metrics: Option<ReplicationMetricsStatus>,
+}
+
+/// `ReplicationMetricsStatus` — whether replication metrics are published for a
+/// destination. Values from `com.amazonaws.s3tables#ReplicationMetricsStatus`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplicationMetricsStatus {
+    /// S3 Tables publishes replication metrics for the destination.
+    Enabled,
+    /// S3 Tables doesn't publish replication metrics for the destination.
+    Disabled,
+}
+
+impl ReplicationMetricsStatus {
+    /// Every modeled value, for exhaustiveness checks.
+    pub const ALL: &'static [Self] = &[Self::Enabled, Self::Disabled];
+
+    /// The value as it goes on the wire.
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::Enabled => "enabled",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// Parse a wire value, or `None` when it names no modeled value.
+    pub fn from_wire(value: &str) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|candidate| candidate.as_wire() == value)
+    }
 }
 
 /// A table bucket, as this emulator stores it.
@@ -2046,10 +2097,12 @@ pub const INVALID_COMPACTION_STRATEGY_MESSAGE: &str =
 
 /// How this service states a status that is neither of the two a configuration's
 /// `status` member takes: the members the model targets at `MaintenanceStatus`
-/// (a maintenance configuration's) and at `TableRecordExpirationStatus` (a record
-/// expiration configuration's), each an enum of `enabled` and `disabled`
-/// (`smithy_query(query="shape",
-/// shape="MaintenanceStatus,TableRecordExpirationStatus")`). FIXED text, as
+/// (a maintenance configuration's), at `TableRecordExpirationStatus` (a record
+/// expiration configuration's) and at `ReplicationMetricsStatus` (a replication
+/// destination's metrics configuration), each an enum of `enabled` and
+/// `disabled` (`smithy_query(query="shape",
+/// shape="MaintenanceStatus,TableRecordExpirationStatus,ReplicationMetricsStatus")`).
+/// FIXED text, as
 /// [`INVALID_OPEN_TABLE_FORMAT_MESSAGE`]: it names the member and the two values
 /// it takes, and echoes nothing of the request.
 pub const INVALID_CONFIGURATION_STATUS_MESSAGE: &str =
