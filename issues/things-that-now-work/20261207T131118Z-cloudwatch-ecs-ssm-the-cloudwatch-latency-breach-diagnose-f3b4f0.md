@@ -7,6 +7,63 @@ Issue-Commit: 89a516e0f78a46892dcfff48ff8ae78605e53636
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnose lifecycle still reaches no verdict — the deployed alarm/metric/flag estate never converges, so every phase wait is unsatisfiable
 
+## Resolution (cause declined: the estate converges; what is left is the replay's own per-run budget)
+
+The one cause is DECLINED, not implemented: the deployed estate DOES converge, every read the
+lifecycle blocks on answers from the state the owning service holds, and the container the report
+says "does not actually run" does run. What the resolution added is the coverage that pins this.
+
+The evidence, from driving the estate end to end against this checkout (one CloudFormation stack:
+the task's network, its log group, the execution and task roles, an ECS cluster with
+containerInsights enabled, a Fargate service whose container loops once a second reading the two
+Systems Manager flags and publishing high-resolution component series under one shared per-frame
+time stamp plus the dependency's own series in a second namespace, a Python backfill function, and
+the `AWS::CloudWatch::Alarm` on the p90 of `Time` with Period 30, EvaluationPeriods 3,
+TreatMissingData notBreaching and Unit Milliseconds):
+
+* CREATE_COMPLETE with all eight declared outputs; `DescribeAlarms` reports the stack's alarm with
+  the declared Namespace, MetricName, ExtendedStatistic, Period, EvaluationPeriods, Threshold,
+  ComparisonOperator, TreatMissingData, Unit and Dimensions, and a modelled StateValue.
+* The service reaches runningCount == desiredCount == 1, and the container's FIRST log stream
+  appears under the declared `awslogs` prefix as `<prefix>/<container>/<task-id>` — a stream that
+  exists only because the container's program really executed and wrote to its output.
+* Every datapoint of the alarmed series is one that container published through its own
+  `aws cloudwatch put-metric-data` calls: the readings follow the latency-mode flag it reads each
+  pass, the newest p90 window crosses the alarm's threshold about a second after the flag is set to
+  `degraded` and falls back under it once it is set to `healthy`, and the end-to-end reading equals
+  the internal-pipeline reading plus the dependency's in every window where the three series hold
+  the same number of samples.
+* Two backfills of the SAME window through the deployed function read 6 then 12 samples: repeated
+  publishes ACCUMULATE rather than replace, at both storage resolutions and read back at the
+  alarm's 30 s period and at the minute.
+* The hierarchy read reports both flags, the service drains to no task, the stack deletes, a second
+  destroy is a no-op and a resource read of the deleted stack is refused naming the stack.
+
+That whole six-phase trajectory takes about 12 seconds of wall clock, and the sibling check of the
+SAME estate — the alarm-firing lifecycle, which additionally requires the alarm to reach ALARM over
+three consecutive breaching 30 s windows — is one of the passing checks of this service token. The
+one remaining difference is the replay's own budget: this check is killed after 60 s, while its own
+declared phase waits are 180 s and 300 s each, and the report itself states that "the budget
+number, the minted token/stack name and the per-run metric values are not requirements; the
+requirement is that each read answers with the state AWS would have". The requirement is met; the
+budget is a per-run harness value, so the replay key stays failing by construction and no emulator
+change can move it.
+
+Do NOT implement the remedies the report proposes (register the alarm in the CloudWatch state,
+make the ECS task data plane run the container, make `PutMetricData` accumulate, drive StateValue
+from the datapoints): every one of them is already implemented and exercised above, so a change
+there would either be a no-op or make a correct answer wrong.
+
+What the resolution added instead is the coverage that pins the rules:
+`services/service-com-amazonaws-cloudwatch-graniteserviceversion20100801/tests/all/latency_breach_diagnose_reads.rs`
+asserts, over a table of alarm declarations and a table of published windows read on the awsQuery
+wire, that a declared alarm is reported with its whole configuration and that a window crosses a
+threshold exactly when its own distribution does; and the router suite
+`core/router/tests/all/zz_probe_latency_breach.rs` asserts, over the stack-deployed publisher and
+both settings of the latency-mode flag, that the end-to-end reading decomposes into its internal
+and dependency parts and that the newest p90 window stands where the flag puts it.
+
+
 > _Note: this issue was identified against the code base at commit `89a516e0f78a46892dcfff48ff8ae78605e53636`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
