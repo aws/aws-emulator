@@ -46,6 +46,16 @@ impl ModuleFlow {
         self.pending.clone().unwrap_or_default()
     }
 
+    /// Whether the link RUNS modules this surface put in service, which is what
+    /// makes its flow configuration unreportable: a flow of modules configured
+    /// here is not a configuration the flow-configuration member can carry, so a
+    /// reader reports nothing there ([`Flows::reported`](super::Flows::reported)).
+    /// A flow this surface has taken and not yet put in service is not what the
+    /// link runs, and a flow of no modules leaves the link running none.
+    pub fn runs_modules(&self) -> bool {
+        !self.in_service.is_empty()
+    }
+
     /// The flow the link has taken and not yet put in service, as the record
     /// holds it: `None` when nothing is awaiting the link, which is what tells a
     /// flow of no modules apart from no change at all.

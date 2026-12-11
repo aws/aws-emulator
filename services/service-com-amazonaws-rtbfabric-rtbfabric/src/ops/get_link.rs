@@ -229,8 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             lock_token: Some(link.lock_token()),
             // The flows the link SERVES, read exactly as the other link readers
             // read them. A configuration it has taken and not yet put in service
-            // is not what it serves, so it is not reported here until it commits.
-            flows: link.flows.reported(),
+            // is not what it serves, so it is not reported here until it commits;
+            // a link running no modules reports the empty configuration, and a
+            // link running modules the module-flow surface configured reports
+            // nothing here at all.
+            flows: link.flows.reported(&link.module_flow),
         })
     }
 }

@@ -212,9 +212,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // computed from the record exactly as a link between two gateways'
             // is: this reading hands out the token of the state it reports.
             lock_token: Some(link.lock_token()),
-            // The flows the link SERVES; a configuration it has taken and not yet
-            // put in service is not reported here until it commits.
-            flows: link.flows.reported(),
+            // The flows the link SERVES, read exactly as the other link readers
+            // read them: a configuration it has taken and not yet put in service
+            // is not reported here until it commits, the empty configuration is
+            // reported as such, and a link running modules the module-flow
+            // surface configured reports nothing here at all.
+            flows: link.flows.reported(&link.module_flow),
         })
     }
 }

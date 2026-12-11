@@ -13,6 +13,8 @@
 
 use crate::ops::types::Flow;
 
+use super::ModuleFlow;
+
 /// The flows in service on one link, and the configuration awaiting it.
 #[derive(Debug, Clone, Default)]
 pub struct Flows {
@@ -25,11 +27,20 @@ pub struct Flows {
 }
 
 impl Flows {
-    /// The flows in service, as a reader reports them: nothing at all when none
-    /// is, since a configuration the link has taken and not yet put in service is
-    /// not what the link serves.
-    pub fn reported(&self) -> Option<Vec<Flow>> {
-        (!self.in_service.is_empty()).then(|| self.in_service.clone())
+    /// The flows a reader reports for a link whose module flow is `module_flow`.
+    ///
+    /// The member reports the flows the link SERVES, so a configuration it has
+    /// taken and not yet put in service is not reported until it commits. It also
+    /// distinguishes the two ways a link can serve no flows: a link that runs NO
+    /// modules reports the EMPTY configuration — a link nothing has configured
+    /// and a link whose configuration removed every flow both run none — while a
+    /// link running modules the module-flow surface put in service reports
+    /// nothing at all, since such a flow of modules is not a configuration this
+    /// member can carry. So the member is absent exactly when the link runs
+    /// modules that surface configured, and is otherwise the configuration in
+    /// service, empty included.
+    pub fn reported(&self, module_flow: &ModuleFlow) -> Option<Vec<Flow>> {
+        (!module_flow.runs_modules()).then(|| self.in_service.clone())
     }
 
     /// Take `flows` as the configuration awaiting the link, which is what an
@@ -54,8 +65,8 @@ impl Flows {
 
 #[cfg(test)]
 mod tests {
-    use super::Flows;
-    use crate::ops::types::{Flow, FlowPipeline, FlowModule, SequentialPipeline};
+    use super::{Flows, ModuleFlow};
+    use crate::ops::types::{Flow, FlowModule, FlowPipeline, ModuleConfiguration, SequentialPipeline};
 
     /// A flow named `name`, with the one pipeline shape a flow needs to exist.
     fn flow(name: &str) -> Flow {
@@ -72,10 +83,20 @@ mod tests {
         }
     }
 
-    /// The names of the flows a reader reports.
+    /// A module of a link's module flow, with the one required member a module
+    /// configuration needs (`smithy_query(query="shape",
+    /// shape="ModuleConfiguration")`).
+    fn module(name: &str) -> ModuleConfiguration {
+        ModuleConfiguration {
+            name: name.to_string(),
+            ..ModuleConfiguration::default()
+        }
+    }
+
+    /// The names of the flows a reader reports for a link running no modules.
     fn reported(flows: &Flows) -> Vec<String> {
         flows
-            .reported()
+            .reported(&ModuleFlow::default())
             .unwrap_or_default()
             .iter()
             .map(|flow| flow.name.clone())
@@ -123,6 +144,112 @@ mod tests {
             assert!(
                 !flows.change_pending(),
                 "case {case:?}: expected nothing to be awaiting the link once the change committed"
+            );
+        }
+    }
+
+    /// What a reader reports for the flows member: the EMPTY configuration for a
+    /// link that runs no modules at all — a link nothing has configured and a
+    /// link whose configuration removed every flow both run none — and nothing at
+    /// all for a link running modules the module-flow surface put in service,
+    /// which is the one distinction the member makes. What either surface has
+    /// taken and not yet put in service decides neither, since the member reports
+    /// the flows the link SERVES.
+    #[test]
+    fn a_link_with_no_modules_is_reported_apart_from_one_with_a_module_flow() {
+        /// One row: the case, the configuration put in service (`None` for a link
+        /// nothing has configured), what the module flow has been through, and
+        /// the flow names a reader reports — `None` where it reports no member at
+        /// all.
+        type Case = (
+            &'static str,
+            Option<Vec<Flow>>,
+            fn(&mut ModuleFlow),
+            Option<Vec<String>>,
+        );
+
+        let untouched: fn(&mut ModuleFlow) = |_| {};
+        let in_service: fn(&mut ModuleFlow) = |flow| {
+            flow.accept(vec![module("Ingest")]);
+            flow.commit();
+        };
+        let awaiting: fn(&mut ModuleFlow) = |flow| flow.accept(vec![module("Ingest")]);
+        let cleared: fn(&mut ModuleFlow) = |flow| {
+            flow.accept(vec![module("Ingest")]);
+            flow.commit();
+            flow.accept(Vec::new());
+            flow.commit();
+        };
+
+        let cases: Vec<Case> = vec![
+            (
+                "a link nothing has configured",
+                None,
+                untouched,
+                Some(Vec::new()),
+            ),
+            (
+                "a configuration in service",
+                Some(vec![flow("Main")]),
+                untouched,
+                Some(vec!["Main".to_string()]),
+            ),
+            (
+                "every flow removed by the empty configuration",
+                Some(Vec::new()),
+                untouched,
+                Some(Vec::new()),
+            ),
+            (
+                "modules the module-flow surface put in service",
+                None,
+                in_service,
+                None,
+            ),
+            (
+                "a configuration in service and modules from the module-flow surface",
+                Some(vec![flow("Main")]),
+                in_service,
+                None,
+            ),
+            (
+                "modules the module-flow surface has taken and not put in service",
+                Some(vec![flow("Main")]),
+                awaiting,
+                Some(vec!["Main".to_string()]),
+            ),
+            (
+                "the module flow cleared again",
+                Some(vec![flow("Main")]),
+                cleared,
+                Some(vec!["Main".to_string()]),
+            ),
+            (
+                "neither a module nor a flow left",
+                Some(Vec::new()),
+                cleared,
+                Some(Vec::new()),
+            ),
+        ];
+
+        for (case, configuration, configure_modules, expected) in cases {
+            let mut flows = Flows::default();
+            if let Some(configuration) = configuration {
+                flows.accept(configuration);
+                flows.commit();
+            }
+            let mut module_flow = ModuleFlow::default();
+            configure_modules(&mut module_flow);
+
+            let names = flows.reported(&module_flow).map(|reported| {
+                reported
+                    .iter()
+                    .map(|flow| flow.name.clone())
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(
+                names, expected,
+                "case {case:?}: expected the reported flows {expected:?}, got {names:?}"
             );
         }
     }

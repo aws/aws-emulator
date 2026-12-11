@@ -341,6 +341,132 @@ impl Fabric {
         let store = state.lock();
         store.updates.len()
     }
+
+    /// Call `UpdateLinkModuleFlow` over the wire: the OTHER surface a link's
+    /// modules are set through, and the one whose configuration the flows member
+    /// cannot carry.
+    async fn put_module_flow(
+        &self,
+        gateway_id: &str,
+        link_id: &str,
+        client_token: &str,
+        modules: &[Value],
+    ) -> (u16, String, Value) {
+        self.send(
+            "POST",
+            &format!("/gateway/{gateway_id}/link/{link_id}/module-flow"),
+            Some(json!({ "clientToken": client_token, "modules": modules })),
+        )
+        .await
+    }
+
+    /// One link of each kind this service holds, each brought up and none of
+    /// them configured: a link between two gateways, a link whose traffic
+    /// arrives from outside the fabric, and a link whose traffic leaves it.
+    /// Every kind has a reader of its own carrying the flows member, so each of
+    /// them is a row of the tables below.
+    ///
+    /// The three creates are issued before any of the links is polled, so the
+    /// spans the clock owes them run together rather than one after another.
+    async fn one_link_of_each_kind(&self, token: &str) -> Vec<LinkUnderTest> {
+        let (requester_id, responder_id) = self.gateway_pair(token).await;
+
+        let (status, _, link) = self
+            .send(
+                "POST",
+                &format!("/gateway/{requester_id}/create-link"),
+                Some(json!({ "peerGatewayId": responder_id, "logSettings": log_settings() })),
+            )
+            .await;
+        assert_eq!(status, 200, "CreateLink: {status} {link:?}");
+        let between_id = text(&link, "linkId");
+        let (status, _, accepted) = self
+            .send(
+                "POST",
+                &format!("/gateway/{responder_id}/link/{between_id}/accept"),
+                Some(json!({ "logSettings": log_settings() })),
+            )
+            .await;
+        assert_eq!(status, 200, "AcceptLink: {status} {accepted:?}");
+
+        let (status, _, inbound) = self
+            .send(
+                "POST",
+                &format!("/responder-gateway/{responder_id}/inbound-external-link"),
+                Some(json!({ "logSettings": log_settings(), "clientToken": format!("{token}-inbound") })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "CreateInboundExternalLink: {status} {inbound:?}"
+        );
+        let inbound_id = text(&inbound, "linkId");
+
+        let (status, _, outbound) = self
+            .send(
+                "POST",
+                &format!("/requester-gateway/{requester_id}/outbound-external-link"),
+                Some(json!({
+                    "publicEndpoint": "https://exchange.example.com",
+                    "logSettings": log_settings(),
+                    "clientToken": format!("{token}-outbound"),
+                })),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "CreateOutboundExternalLink: {status} {outbound:?}"
+        );
+        let outbound_id = text(&outbound, "linkId");
+
+        let links = vec![
+            LinkUnderTest {
+                case: "a link between two gateways",
+                read_path: format!("/gateway/{requester_id}/link/{between_id}"),
+                gateway_id: requester_id.clone(),
+                link_id: between_id,
+            },
+            LinkUnderTest {
+                case: "a link whose traffic arrives from outside the fabric",
+                read_path: format!(
+                    "/responder-gateway/{responder_id}/inbound-external-link/{inbound_id}"
+                ),
+                gateway_id: responder_id,
+                link_id: inbound_id,
+            },
+            LinkUnderTest {
+                case: "a link whose traffic leaves the fabric",
+                read_path: format!(
+                    "/requester-gateway/{requester_id}/outbound-external-link/{outbound_id}"
+                ),
+                gateway_id: requester_id,
+                link_id: outbound_id,
+            },
+        ];
+        for link in &links {
+            self.poll_status(&link.read_path, LINK_STATUS_ACTIVE).await;
+        }
+        links
+    }
+}
+
+/// One link a table drives, of whichever kind: the gateway a change to it is
+/// addressed through, its id, and the path its own reader answers on.
+struct LinkUnderTest {
+    case: &'static str,
+    gateway_id: String,
+    link_id: String,
+    read_path: String,
+}
+
+/// The flows member of a reading, as the wire carries it: `None` for a member
+/// the reading leaves OUT, and `Some` for one it carries — including the empty
+/// list, which is a value of its own. [`reported_flows`] cannot tell those two
+/// apart, and they are what the member exists to distinguish.
+fn flows_member(body: &Value) -> Option<Value> {
+    body.as_object()
+        .and_then(|members| members.get("flows"))
+        .cloned()
 }
 
 /// A flow configuration is accepted, the link serves its prior flows until the
@@ -801,4 +927,203 @@ async fn a_link_that_cannot_take_a_configuration_refuses_the_call() {
             "case {case:?}: expected the refusal to name the link and the status refusing it, got {body:?}"
         );
     }
+}
+
+/// The flows member tells a link that has NO modules from a link whose modules
+/// were set through the module-flow surface: a link running no modules reports
+/// the EMPTY configuration, and a link running modules that surface configured
+/// reports no member at all, since such a flow of modules is not a
+/// configuration this member can carry. Every kind of link has a reader of its
+/// own carrying the member, so each kind is a row.
+#[tokio::test]
+async fn a_link_with_no_modules_reports_an_empty_flow_configuration() {
+    let fabric = Fabric::new();
+    let links = fabric.one_link_of_each_kind("flow-presence").await;
+
+    // A link nothing has configured runs no modules, so the member is reported,
+    // and reported empty.
+    for link in &links {
+        let body = fabric.read(link.case, &link.read_path).await;
+        assert_eq!(
+            flows_member(&body),
+            Some(json!([])),
+            "case {:?}: expected a link with no modules to report an empty configuration, got {:?}",
+            link.case,
+            flows_member(&body)
+        );
+    }
+
+    // A configuration put in service is reported as it was stated. Every link's
+    // call is issued before any of them is polled, so the spans the clock owes
+    // them run together.
+    let stated = vec![sequential_flow("Main", &["Observe"])];
+    for link in &links {
+        let lock_token = text(&fabric.read(link.case, &link.read_path).await, "lockToken");
+        let (status, _, answered) = fabric
+            .put_flows(&link.gateway_id, &link.link_id, &lock_token, &stated, None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected PutLinkFlows to answer 200, got {status} {answered:?}",
+            link.case
+        );
+    }
+    for link in &links {
+        let body = fabric.poll_status(&link.read_path, LINK_STATUS_ACTIVE).await;
+        assert_eq!(
+            reported_flows(&body),
+            vec![("Main".to_string(), vec!["Observe".to_string()])],
+            "case {:?}: expected the committed configuration to be served, got {:?}",
+            link.case,
+            body["flows"]
+        );
+    }
+
+    // The empty list removes every flow — the documented way to remove them all
+    // — which leaves the link running no modules again: the member is reported,
+    // and reported empty.
+    for link in &links {
+        let lock_token = text(&fabric.read(link.case, &link.read_path).await, "lockToken");
+        let (status, _, answered) = fabric
+            .put_flows(&link.gateway_id, &link.link_id, &lock_token, &[], None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the empty configuration to answer 200, got {status} {answered:?}",
+            link.case
+        );
+    }
+    for link in &links {
+        let body = fabric.poll_status(&link.read_path, LINK_STATUS_ACTIVE).await;
+        assert_eq!(
+            flows_member(&body),
+            Some(json!([])),
+            "case {:?}: expected the removal of every flow to be reported as the empty configuration, got {:?}",
+            link.case,
+            flows_member(&body)
+        );
+    }
+
+    // Modules set through the module-flow surface are what the member is left
+    // out for: a reader reports no flows member at all while the link runs them.
+    for link in &links {
+        let (status, _, answered) = fabric
+            .put_module_flow(
+                &link.gateway_id,
+                &link.link_id,
+                &format!("flow-presence-modules-{}", link.link_id),
+                &[json!({ "name": "Ingest" })],
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected UpdateLinkModuleFlow to answer 200, got {status} {answered:?}",
+            link.case
+        );
+    }
+    for link in &links {
+        let body = fabric.poll_status(&link.read_path, LINK_STATUS_ACTIVE).await;
+        assert_eq!(
+            body["flowModules"],
+            json!([{ "name": "Ingest" }]),
+            "case {:?}: expected the stated modules to be in service, got {:?}",
+            link.case,
+            body["flowModules"]
+        );
+        assert_eq!(
+            flows_member(&body),
+            None,
+            "case {:?}: expected no flows member for a link whose modules that surface set, got {:?}",
+            link.case,
+            flows_member(&body)
+        );
+    }
+
+    // A flow of no modules clears them, so the link runs no modules once more
+    // and the member comes back, empty.
+    for link in &links {
+        let (status, _, answered) = fabric
+            .put_module_flow(
+                &link.gateway_id,
+                &link.link_id,
+                &format!("flow-presence-cleared-{}", link.link_id),
+                &[],
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the empty module flow to answer 200, got {status} {answered:?}",
+            link.case
+        );
+    }
+    for link in &links {
+        let body = fabric.poll_status(&link.read_path, LINK_STATUS_ACTIVE).await;
+        assert_eq!(
+            flows_member(&body),
+            Some(json!([])),
+            "case {:?}: expected a cleared module flow to leave the link with no modules, got {:?}",
+            link.case,
+            flows_member(&body)
+        );
+    }
+}
+
+/// A configuration in service is not lost while the module-flow surface holds
+/// the link's modules: the member a reader cannot state those modules in is left
+/// out while the link runs them, and reports the configuration again once a flow
+/// of no modules clears them.
+#[tokio::test]
+async fn a_configuration_in_service_is_reported_again_once_the_module_flow_is_cleared() {
+    let fabric = Fabric::new();
+    let (gateway_id, link_id) = fabric.active_link("flow-module-presence").await;
+    let path = format!("/gateway/{gateway_id}/link/{link_id}");
+    let served = vec![("Main".to_string(), vec!["Observe".to_string()])];
+
+    let lock_token = text(&fabric.read("the first read", &path).await, "lockToken");
+    let (status, _, answered) = fabric
+        .put_flows(
+            &gateway_id,
+            &link_id,
+            &lock_token,
+            &[sequential_flow("Main", &["Observe"])],
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "PutLinkFlows: {status} {answered:?}");
+    let committed = fabric.poll_status(&path, LINK_STATUS_ACTIVE).await;
+    assert_eq!(
+        reported_flows(&committed),
+        served,
+        "expected the committed configuration to be served, got {:?}",
+        committed["flows"]
+    );
+
+    let (status, _, accepted) = fabric
+        .put_module_flow(
+            &gateway_id,
+            &link_id,
+            "module-flow-set",
+            &[json!({ "name": "Ingest" })],
+        )
+        .await;
+    assert_eq!(status, 200, "UpdateLinkModuleFlow: {status} {accepted:?}");
+    let running = fabric.poll_status(&path, LINK_STATUS_ACTIVE).await;
+    assert_eq!(
+        flows_member(&running),
+        None,
+        "expected no flows member while the link runs modules that surface set, got {:?}",
+        flows_member(&running)
+    );
+
+    let (status, _, cleared) = fabric
+        .put_module_flow(&gateway_id, &link_id, "module-flow-cleared", &[])
+        .await;
+    assert_eq!(status, 200, "the empty module flow: {status} {cleared:?}");
+    let back = fabric.poll_status(&path, LINK_STATUS_ACTIVE).await;
+    assert_eq!(
+        reported_flows(&back),
+        served,
+        "expected the configuration in service to be reported again once no module runs, got {:?}",
+        back["flows"]
+    );
 }
