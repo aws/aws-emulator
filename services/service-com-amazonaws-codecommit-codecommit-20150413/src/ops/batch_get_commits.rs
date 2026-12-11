@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchGetCommits
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchGetCommits`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchGetCommits::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: answers, for each full commit object id the request lists, the SAME
+//! stored projection `GetCommit` answers ([`crate::state::Commit::info`]) in
+//! `commits`, and reports an id it cannot answer for — one that is not a git object
+//! name, or one the named repository holds no commit for — as its own entry in
+//! `errors`, so a batch serves what it can rather than failing wholesale. Only the
+//! LIST or the repository fails the call: no id at all
+//! (`CommitIdsListRequiredException`), more ids than a batch may carry
+//! (`CommitIdsLimitExceededException`), a repository the account does not hold
+//! (`RepositoryDoesNotExistException`) or one whose encryption key is disabled
+//! (`EncryptionKeyDisabledException`). Reporting only — nothing here writes.
 //!
 //! ## Shape of an operation
 //!
@@ -93,6 +94,44 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The most commit ids one batch may carry.
+///
+/// `CommitIdsLimitExceededException` documents the limit itself: "The maximum number
+/// of allowed commit IDs in a batch request is 100. Verify that your batch requests
+/// contains no more than 100 commit IDs, and then try again."
+/// (`smithy_query(query="shape",shape="CommitIdsLimitExceededException")`). The
+/// number of ids is not a modelled constraint on `CommitIdsInputList`, so the request
+/// boundary serves any length and the service answers its own error past this one.
+const MAX_COMMIT_IDS: usize = 100;
+
+/// What `CommitIdsLimitExceededException` says: the sentence pair the model states
+/// for that shape — the limit, then what to do about it — with the limit itself read
+/// off [`MAX_COMMIT_IDS`] so the text and the bound it states cannot drift apart.
+fn commit_ids_limit_exceeded_message() -> String {
+    format!(
+        "The maximum number of allowed commit IDs in a batch request is {MAX_COMMIT_IDS}. Verify \
+         that your batch requests contains no more than {MAX_COMMIT_IDS} commit IDs, and then try \
+         again."
+    )
+}
+
+/// The `errorCode` reported for a listed id that is not a git object name at all —
+/// the shortened SHA id the operation's own documentation names, a reference name, or
+/// anything else outside the form of an `ObjectId`.
+///
+/// `errorCode` is a plain string in this operation's error shape, but this model words
+/// the per-entry codes of its sibling batch read as the EXCEPTION SHAPE NAME for the
+/// cause (`BatchGetRepositoriesErrorCodeEnum` —
+/// `smithy_query(query="shape",shape="BatchGetRepositoriesErrorCodeEnum")`), so a
+/// per-entry code here is worded the same way: the name of the error the
+/// single-commit read raises for the same cause.
+const ERROR_CODE_INVALID_COMMIT_ID: &str = "InvalidCommitIdException";
+
+/// The `errorCode` reported for a listed id that IS a git object name and that the
+/// named repository holds no commit for, named after the error the single-commit read
+/// raises for that cause for the reason above.
+const ERROR_CODE_COMMIT_ID_DOES_NOT_EXIST: &str = "CommitIdDoesNotExistException";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -170,18 +209,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchGetCommits` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchGetCommitsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchGetCommits"))
+        let _ = ctx;
+        // `commitIds` is `@required` and `CommitIdsInputList` carries no modelled
+        // length, so the boundary validator only guarantees the member is present: a
+        // list that is there and carries no id asks about no commit at all, and the
+        // operation models its own error for it — the SAME code and sentence the
+        // boundary answers for a request that left the member out, since the shape
+        // documents both causes together.
+        if input.commit_ids.is_empty() {
+            return Err(BatchGetCommitsErrorModeled::CommitIdsListRequiredException(
+                CommitIdsListRequiredException {
+                    message: Some(crate::state::COMMIT_IDS_LIST_REQUIRED_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+        // A batch past the published limit is refused WHOLESALE rather than reported
+        // per entry: the limit is on the request, not on any one id it names.
+        if input.commit_ids.len() > MAX_COMMIT_IDS {
+            return Err(BatchGetCommitsErrorModeled::CommitIdsLimitExceededException(
+                CommitIdsLimitExceededException {
+                    message: Some(commit_ids_limit_exceeded_message()),
+                },
+            )
+            .into());
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // An unreachable store is an internal mounting fault, not a modelled
+            // CodeCommit failure; every handler in this crate refuses it this way.
+            crate::scaffolded::Scaffolded::validation("the repository store is unavailable")
+        })?;
+        // A read only reads: the store is locked shared and nothing is written, so
+        // what the next caller sees is unchanged by this call.
+        let store = state.lock();
+
+        // The REPOSITORY is the one side of the request the whole call stands on: the
+        // ids are looked up in it, so a repository the account does not hold fails the
+        // request outright, exactly as the single-commit read's lookup does.
+        let repository = store
+            .repositories
+            .get(&input.repository_name)
+            .ok_or_else(|| {
+                BatchGetCommitsErrorModeled::RepositoryDoesNotExistException(
+                    RepositoryDoesNotExistException {
+                        message: Some(crate::state::repository_does_not_exist_message(
+                            &input.repository_name,
+                        )),
+                    },
+                )
+            })?;
+
+        // A repository's contents are encrypted under its KMS key, so no commit of it
+        // is read while that key is disabled
+        // (`crate::state::disabled_encryption_key`).
+        if let Some(disabled) = crate::state::disabled_encryption_key(&*self.engine, repository) {
+            return Err(
+                BatchGetCommitsErrorModeled::EncryptionKeyDisabledException(disabled).into(),
+            );
+        }
+
+        // One entry per id the request lists, in the order it listed them: an id the
+        // repository holds a commit for contributes the SAME projection `GetCommit`
+        // reports, and one it cannot answer for contributes to `errors` — "if one of
+        // the commit IDs was a shortened SHA ID or that commit was not found in the
+        // specified repository, the ID returns an error object with more information".
+        // A repeated id names one commit, so it is reported once.
+        let mut commits: Vec<Commit> = Vec::new();
+        let mut errors: Vec<BatchGetCommitsError2> = Vec::new();
+        let mut seen: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+        for commit_id in &input.commit_ids {
+            if !seen.insert(commit_id.as_str()) {
+                continue;
+            }
+            // A commit id is the FULL SHA id of a commit, so anything that is not a
+            // git object name — a shortened id, a reference name, an id carrying no
+            // character — is the "not in a valid format" half of the error entry, and
+            // never a lookup.
+            if !crate::state::is_object_id(commit_id) {
+                errors.push(BatchGetCommitsError2 {
+                    commit_id: Some(commit_id.clone()),
+                    error_code: Some(ERROR_CODE_INVALID_COMMIT_ID.to_string()),
+                    // A per-entry failure is reported only through its own message, so
+                    // it carries the sentence this crate words that cause with, worded
+                    // in one place for the single-commit read and for this one alike.
+                    error_message: Some(crate::state::invalid_commit_id_message(commit_id)),
+                });
+                continue;
+            }
+            match repository.commits.get(commit_id) {
+                Some(commit) => commits.push(commit.info()),
+                None => errors.push(BatchGetCommitsError2 {
+                    commit_id: Some(commit_id.clone()),
+                    error_code: Some(ERROR_CODE_COMMIT_ID_DOES_NOT_EXIST.to_string()),
+                    error_message: Some(crate::state::commit_id_does_not_exist_message(
+                        commit_id,
+                    )),
+                }),
+            }
+        }
+
+        Ok(BatchGetCommitsOutput {
+            commits: Some(commits),
+            errors: Some(errors),
+        })
     }
 }

@@ -231,7 +231,7 @@ struct Path {
 /// Every operation of this service that reads a repository's git data, with a body
 /// the seeded repository serves. The list is this service's read surface over
 /// repository contents as `OPERATIONS.md` lays it out, not the operations the issue
-/// named: `GetBlob`, `GetFile` and `GetBranch` are three of twelve rows.
+/// named: `GetBlob`, `GetFile` and `GetBranch` are three of thirteen rows.
 fn read_paths(repository: &str, seeded: &Seeded) -> Vec<Path> {
     vec![
         Path {
@@ -267,6 +267,14 @@ fn read_paths(repository: &str, seeded: &Seeded) -> Vec<Path> {
             why: "one commit of the history",
             operation: "GetCommit",
             body: json!({ "repositoryName": repository, "commitId": seeded.main_tip }),
+        },
+        Path {
+            why: "several commits of the history in one batch",
+            operation: "BatchGetCommits",
+            body: json!({
+                "repositoryName": repository,
+                "commitIds": [seeded.main_tip.clone(), seeded.feature_tip.clone()],
+            }),
         },
         Path {
             why: "the difference between two commits",

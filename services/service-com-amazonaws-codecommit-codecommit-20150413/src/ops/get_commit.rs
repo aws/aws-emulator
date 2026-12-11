@@ -214,9 +214,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let commit = repository.commits.get(&input.commit_id).ok_or_else(|| {
             GetCommitErrorModeled::CommitIdDoesNotExistException(CommitIdDoesNotExistException {
-                message: Some(format!(
-                    "the commit ID {} does not exist in the repository {}",
-                    input.commit_id, input.repository_name
+                message: Some(crate::state::commit_id_does_not_exist_message(
+                    &input.commit_id,
                 )),
             })
         })?;

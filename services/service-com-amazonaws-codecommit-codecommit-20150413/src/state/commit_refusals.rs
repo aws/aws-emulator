@@ -98,6 +98,31 @@ pub fn commit_object_missing_message(commit_id: &str) -> String {
     format!("Object missing: {commit_id}")
 }
 
+/// `CommitIdDoesNotExistException`'s message where a read named a FULL commit
+/// OBJECT id — a member the model types `ObjectId` — and the lookup found no commit
+/// for it.
+///
+/// The template's one slot is that id, as the request spelled it: the fixed words
+/// `Could not retrieve ` and then the id. Nothing else of the request reaches the
+/// text — in particular NOT the repository the id was looked for in, so a caller
+/// learns no repository name from the refusal. The ONE place this crate words that
+/// code for such a lookup, so the single-commit read (`crate::ops::get_commit`) and
+/// the batch read (`crate::ops::batch_get_commits`), which reports it per entry
+/// rather than as the call's own refusal, cannot word it differently.
+pub fn commit_id_does_not_exist_message(commit_id: &str) -> String {
+    format!("Could not retrieve {commit_id}")
+}
+
+/// `CommitIdsListRequiredException`'s message: the sentence the model states for
+/// that error shape, naming nothing from the request.
+///
+/// It words BOTH causes the shape is raised for — a `commitIds` member the request
+/// left out altogether, which the request boundary (`crate::service`) sees, and one
+/// that is present and carries no id, which the handler sees — so one code carries
+/// one sentence however the list came to name no commit.
+pub const COMMIT_IDS_LIST_REQUIRED_MESSAGE: &str =
+    "A list of commit IDs is required, but was either not specified or the list was empty.";
+
 /// `InvalidCommitException`'s message for a commit specifier the request SENT and
 /// that carries no character to resolve: entirely fixed text, naming neither the
 /// member that carried it nor the repository.

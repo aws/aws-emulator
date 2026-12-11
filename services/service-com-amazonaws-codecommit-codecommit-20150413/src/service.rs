@@ -354,6 +354,19 @@ fn refusal_for(violation: &Violation) -> Option<Refused> {
             "CommitIdRequiredException",
             crate::state::COMMIT_ID_REQUIRED_MESSAGE,
         ),
+        // The batch read addresses commits through a LIST of ids, and models its own
+        // error for a request that carries none: a `commitIds` member the request
+        // left out is that code, worded with the one sentence this crate states for
+        // it — the same sentence the handler answers for a list that IS present and
+        // carries no id (`crate::state::COMMIT_IDS_LIST_REQUIRED_MESSAGE`), since the
+        // shape documents both causes together. An id INSIDE the list is an
+        // `ObjectId` with no modelled constraint, so an entry that names no git
+        // object reaches the handler, which reports it per entry rather than refusing
+        // the call.
+        ("commitIds", _) if missing => (
+            "CommitIdsListRequiredException",
+            crate::state::COMMIT_IDS_LIST_REQUIRED_MESSAGE,
+        ),
         // Every member that carries a `CommentId` names a comment, so each takes the
         // comment id errors: `inReplyTo` is `PostCommentReply`'s name for one, and it
         // models these same codes for it.
