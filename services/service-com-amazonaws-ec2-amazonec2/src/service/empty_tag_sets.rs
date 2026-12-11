@@ -54,13 +54,14 @@ const TAG_LIST_MEMBERS: [&str; 2] = ["Tags", "TagSet"];
 /// holds no tags.
 ///
 /// Each entry is recorded behaviour of the shape: a replay of the tag plane of an Elastic
-/// IP address, a launch template, a security group, a subnet and a VPC — create the
-/// resource with a tag, remove that last tag, read the resource back — has the recorded
+/// IP address, a launch template, a security group, a subnet, a VPC and an INSTANCE — create
+/// the resource with a tag, remove that last tag, read the resource back — has the recorded
 /// response carrying the resource with no `tagSet` member, where this emulator wrote the
 /// empty element. A shape is listed here only on that evidence, because the live wire
 /// renders the empty element on other shapes (see this module's header).
-const SHAPES_REPORTED_WITHOUT_AN_EMPTY_TAG_SET: [&str; 5] = [
+const SHAPES_REPORTED_WITHOUT_AN_EMPTY_TAG_SET: [&str; 6] = [
     "Address",
+    "Instance",
     "LaunchTemplate",
     "SecurityGroup",
     "Subnet",

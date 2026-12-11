@@ -645,6 +645,23 @@ async fn a_block_a_subnet_is_cut_out_of_cannot_be_disassociated_yet() {
     .await;
     let subnet_id = first(case, &subnet_body, "subnetId");
 
+    // The association the refusal below is asked about is waited out first, so what it reports
+    // afterwards is compared against the state it had SETTLED in rather than against one it was
+    // still moving through.
+    let settled = poll_while(
+        case,
+        &router,
+        &vpc_id,
+        &occupied_id,
+        ec2::state::CIDR_BLOCK_STATE_ASSOCIATING,
+    )
+    .await;
+    assert_eq!(
+        settled,
+        ec2::state::CIDR_BLOCK_STATE_ASSOCIATED,
+        "case {case:?}: expected the block to be associated before the refusal, got {settled:?}"
+    );
+
     let (status, body) = disassociate(&router, &occupied_id).await;
     assert_eq!(
         status, 400,
@@ -929,6 +946,22 @@ async fn an_association_id_naming_no_vpc_cidr_block_association_is_refused() {
     )
     .await;
     let subnet_id = first(case, &subnet_body, "subnetId");
+
+    // The account's one association is waited out first, so the state asserted below is the
+    // one it had SETTLED in before any of these refusals was asked for.
+    let settled = poll_while(
+        case,
+        &router,
+        &vpc_id,
+        &association_id,
+        ec2::state::CIDR_BLOCK_STATE_ASSOCIATING,
+    )
+    .await;
+    assert_eq!(
+        settled,
+        ec2::state::CIDR_BLOCK_STATE_ASSOCIATED,
+        "case {case:?}: expected the block to be associated before the refusals, got {settled:?}"
+    );
 
     let not_found = ec2::state::INVALID_VPC_CIDR_BLOCK_ASSOCIATION_ID_NOT_FOUND;
     let rows: [(&str, String, &str); 6] = [

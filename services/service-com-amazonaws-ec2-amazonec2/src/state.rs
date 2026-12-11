@@ -3448,6 +3448,12 @@ mod ipam_prefix_list_resolver_rules;
 /// re-exported below, so a handler reaches these as `crate::state::<item>` like any primitive of
 /// this module.
 mod ipam_prefix_list_resolver_target_sync;
+/// The VERSIONS an IPAM prefix list resolver creates — the store's count of them, the status
+/// and message the last creation left on the resolver, and the move that settles a created
+/// resolver — in a file of its own rather than as more lines here. Everything it declares is
+/// re-exported below, so a handler reaches these as `crate::state::<item>` like any primitive
+/// of this module.
+mod ipam_prefix_list_resolver_versions;
 mod ipam_pool_cidrs;
 /// The CIDRs ALLOCATED out of an IPAM pool — the store `AllocateIpamPoolCidr` writes and
 /// `GetIpamPoolAllocations` reports, the one reading of which space of a pool is already
@@ -3622,6 +3628,12 @@ mod instances_and_filters;
 /// `crate::state::REPORTED_INSTANCE_FILTERS` like any other primitive of this module.
 mod instance_report_filters;
 mod vpcs_and_security_groups;
+/// The CIDR block ASSOCIATIONS of a VPC — the private ranges a secondary block may be taken
+/// from, the writer that records a new association in the transient `associating` state, and
+/// the move the clock owes it — in a file of its own rather than as more lines here.
+/// Everything it declares is re-exported below, so a handler reaches these as
+/// `crate::state::<item>` like any primitive of this module.
+mod vpc_cidr_block_associations;
 /// The default subnet of one Availability Zone: the block of its default VPC it takes, the one
 /// a zone already has, and the refusals a request for one is answered with. Everything it
 /// declares is re-exported below, so a handler reaches it as
@@ -3685,6 +3697,7 @@ pub use parameter_bounds::*;
 pub use topology_network_nodes::*;
 pub use store::*;
 pub use vpcs_and_security_groups::*;
+pub use vpc_cidr_block_associations::*;
 pub use default_subnets::*;
 pub use instances_and_filters::*;
 pub use instance_report_filters::*;
@@ -3732,6 +3745,7 @@ pub use ipam_policy_enablement::*;
 pub use ipam_prefix_list_resolver_deletion::*;
 pub use ipam_prefix_list_resolver_rules::*;
 pub use ipam_prefix_list_resolver_target_sync::*;
+pub use ipam_prefix_list_resolver_versions::*;
 pub use ipam_pool_cidrs::*;
 pub use ipam_pool_allocations::*;
 pub use ipam_resource_cidrs::*;

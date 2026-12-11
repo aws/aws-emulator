@@ -38,9 +38,10 @@ use service_com_amazonaws_directconnect_overtureservice::state::gateway_associat
     ASSOCIATION_STATE_ASSOCIATED, ASSOCIATION_STATE_ASSOCIATING, ASSOCIATION_STATE_DISASSOCIATING,
     MAX_ALLOWED_PREFIXES_PER_ASSOCIATION,
 };
+use service_com_amazonaws_ec2_amazonec2::state::CIDR_BLOCK_STATE_ASSOCIATED;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::query_wire::{element, form_encode};
+use crate::query_wire::{blocks_of, element, elements, form_encode};
 
 /// The Region every request below is signed for: the Region whose gateways a request
 /// is resolved against.
@@ -201,7 +202,33 @@ async fn network(router: &MultiServiceRouter, cidr: &str, extra_cidrs: &[&str]) 
         .await;
         cidrs.push(element(&associated, "cidrBlock"));
     }
+    // A block EC2 answers as `associating` is on its way in rather than in, and what an
+    // association advertises is the blocks the VPC has IN SERVICE — so the setup waits for
+    // EC2's own report of every block to reach `associated` before the association is made.
+    // Waits for the CONDITION, never for a fixed time.
+    await_blocks_in_service(router, &vpc_id, &cidrs).await;
     Network { vpc_id, cidrs }
+}
+
+/// Poll EC2's `DescribeVpcs` until every block of `blocks` is reported for `vpc_id` in the
+/// terminal `associated` state.
+async fn await_blocks_in_service(router: &MultiServiceRouter, vpc_id: &str, blocks: &[String]) {
+    for _ in 0..POLL_ATTEMPTS {
+        let described = ec2(router, "DescribeVpcs", &[("VpcId.1", vpc_id)]).await;
+        let in_service: Vec<String> = blocks_of(&described, "item")
+            .into_iter()
+            .filter_map(|item| {
+                let block = elements(item, "cidrBlock").into_iter().next()?;
+                let state = elements(item, "state").into_iter().next()?;
+                (state == CIDR_BLOCK_STATE_ASSOCIATED).then_some(block)
+            })
+            .collect();
+        if blocks.iter().all(|block| in_service.contains(block)) {
+            return;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("setup: the VPC {vpc_id} never reported {blocks:?} as associated");
 }
 
 /// Mint a virtual private gateway through EC2 and attach it to `vpc_id`.

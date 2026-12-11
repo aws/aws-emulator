@@ -353,7 +353,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // list's latest version, and "the specific version of the prefix list to target. If
             // not specified, the resolver will target the latest version"
             // (`CreateIpamPrefixListResolverTargetRequest$DesiredVersion`) — so a request that
-            // names no version pins none.
+            // names no version leaves the one the store resolves for it, the version the list
+            // stands at ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_creating_ipam_prefix_list_resolver_target`]).
             ipam_prefix_list_resolver_id: Some(resolver_id.to_string()),
             prefix_list_id: Some(prefix_list_id.to_string()),
             prefix_list_region: Some(prefix_list_region.to_string()),
@@ -432,7 +433,13 @@ fn same_request(
     target.ipam_prefix_list_resolver_id.as_deref() == Some(input.ipam_prefix_list_resolver_id.as_str())
         && target.prefix_list_id.as_deref() == Some(input.prefix_list_id.as_str())
         && target.prefix_list_region.as_deref() == Some(input.prefix_list_region.as_str())
-        && target.desired_version == input.desired_version
+        // The version is compared only where the REQUEST names one: a request that names none
+        // pins none of its own ("if not specified, the resolver will target the latest
+        // version"), and the version such a target carries is the one the store resolved for
+        // it rather than something this request asked for.
+        && input
+            .desired_version
+            .is_none_or(|named| target.desired_version == Some(named))
         && target.track_latest_version == Some(input.track_latest_version)
         && tag_pairs(target.tags.as_deref().unwrap_or_default()) == tag_pairs(&requested_tags)
 }

@@ -449,8 +449,13 @@ async fn create_stores_the_target_the_request_describes() {
         );
         assert_eq!(
             target.desired_version,
-            row.desired_version.map(|version| version.to_string()),
-            "case {case:?}: the target pins the version the request asked for, got {target:?}"
+            Some(
+                row.desired_version
+                    .unwrap_or(FIRST_PREFIX_LIST_VERSION)
+                    .to_string()
+            ),
+            "case {case:?}: the target reports the version it is to synchronize with — the one \
+             the request pinned, or the version its list stands at — got {target:?}"
         );
         assert_eq!(
             target.track_latest_version.as_deref(),

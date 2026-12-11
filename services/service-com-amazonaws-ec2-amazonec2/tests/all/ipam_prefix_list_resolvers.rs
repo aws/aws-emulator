@@ -37,7 +37,8 @@ use std::time::Duration;
 use ec2::state::{
     ADDRESS_FAMILY_IPV4, ADDRESS_FAMILY_IPV6, IDEMPOTENT_PARAMETER_MISMATCH,
     INVALID_IPAM_ID_MALFORMED, INVALID_IPAM_ID_NOT_FOUND, INVALID_IPAM_SCOPE_ID_NOT_FOUND,
-    INVALID_PARAMETER, IPAM_PREFIX_LIST_RESOLVER_ID_PREFIX, IPAM_STATE_CREATE_COMPLETE,
+    INVALID_PARAMETER, IPAM_PREFIX_LIST_RESOLVER_ID_PREFIX,
+    IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS, IPAM_STATE_CREATE_COMPLETE,
     IPAM_STATE_CREATE_IN_PROGRESS, MAX_CLIENT_TOKEN_CHARS,
     MAX_IPAM_PREFIX_LIST_RESOLVER_RULES, RESOURCE_TYPE_IPAM_PREFIX_LIST_RESOLVER,
     TRANSITION_DELAY,
@@ -71,6 +72,15 @@ const RULE_TYPE_IPAM_POOL_CIDR: &str = "ipam-pool-cidr";
 /// Longer than the span the clock owes a `create-in-progress` resolver.
 fn past_the_transition() -> Duration {
     TRANSITION_DELAY + Duration::from_millis(250)
+}
+
+/// The status message a resolver that has created its FIRST version carries, as this suite's
+/// own wording of the sentence AWS answers with rather than one read off the service.
+fn created_version_message() -> String {
+    format!(
+        "Successfully created version {version}.",
+        version = ec2::state::FIRST_IPAM_PREFIX_LIST_RESOLVER_VERSION,
+    )
 }
 
 /// The emulator the tests drive, as [`super::ec2_query::emulator`] builds it.
@@ -907,6 +917,38 @@ fn expected_ids(seeded: &[SeededResolver], keep: impl Fn(&SeededResolver) -> boo
     ids
 }
 
+/// Poll the describe until every resolver of `ids` has reached [`IPAM_STATE_CREATE_COMPLETE`],
+/// which is also when each has created its first version.
+///
+/// Waits for the CONDITION — looking again until it holds or a generous deadline passes —
+/// rather than for a span to go by, so what a test then asserts does not depend on how fast
+/// this host runs.
+async fn until_every_resolver_has_settled(
+    case: &str,
+    router: &MultiServiceRouter,
+    ids: &[String],
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let mut pending: Vec<&String> = Vec::new();
+        for id in ids {
+            let reported = describe_one(case, router, id).await;
+            if reported.state.as_deref() != Some(IPAM_STATE_CREATE_COMPLETE) {
+                pending.push(id);
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the resolvers {pending:?} never reached \
+             {IPAM_STATE_CREATE_COMPLETE}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// The rule: the describe reports the stored resolvers, narrowed by the ids it names and by
 /// each documented filter — every filter matched against the value the resolver holds for it,
 /// and unnamed narrowing reporting everything the account holds.
@@ -915,7 +957,7 @@ async fn the_describe_narrows_by_id_and_filter() {
     let (router, _engine) = emulator();
     let (seeded, ipam) = seed_resolvers(&router, 6).await;
     let all = expected_ids(&seeded, |_| true);
-    tokio::time::sleep(past_the_transition()).await;
+    until_every_resolver_has_settled("the seeded resolvers", &router, &all).await;
 
     let by_id: Vec<(&str, Vec<&str>)> = vec![
         ("no id at all", Vec::new()),
@@ -995,12 +1037,23 @@ async fn the_describe_narrows_by_id_and_filter() {
             all.clone(),
         ),
         (
-            "last-version-creation-status, which no resolver carries yet",
-            filters(&[("last-version-creation-status", &["success"])]),
-            Vec::new(),
+            "last-version-creation-status, which every settled resolver carries",
+            filters(&[(
+                "last-version-creation-status",
+                &[IPAM_PREFIX_LIST_RESOLVER_VERSION_CREATION_SUCCESS],
+            )]),
+            all.clone(),
         ),
         (
-            "last-version-creation-status-message, likewise",
+            "last-version-creation-status-message, which names the version created",
+            filters(&[(
+                "last-version-creation-status-message",
+                &[created_version_message().as_str()],
+            )]),
+            all.clone(),
+        ),
+        (
+            "a last-version-creation-status-message no resolver carries",
             filters(&[("last-version-creation-status-message", &["anything"])]),
             Vec::new(),
         ),

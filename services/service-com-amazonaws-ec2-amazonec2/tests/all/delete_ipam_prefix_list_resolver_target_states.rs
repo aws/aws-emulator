@@ -311,11 +311,7 @@ async fn a_target_is_deleted_from_every_state_it_can_stand_in() {
         );
         assert_eq!(
             element(&body, "desiredVersion").as_deref(),
-            if row.modified {
-                Some(FIRST_VERSION)
-            } else {
-                None
-            },
+            Some(FIRST_VERSION),
             "case {case:?}: expected the delete to answer the desired version the target holds, \
              got {body}"
         );

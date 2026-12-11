@@ -310,7 +310,7 @@ impl ComAmazonawsEc2Amazonec2State {
         tags: Vec<Tag>,
     ) -> String {
         let vpc_id = self.next_id(VPC_ID_PREFIX);
-        let association_id = self.next_id("vpc-cidr-assoc");
+        let association_id = self.next_id(VPC_CIDR_ASSOCIATION_ID_PREFIX);
         let dhcp_options_id = self.default_dhcp_options_id(region);
         let vpc = Vpc {
             owner_id: Some(::engine::emulator_account_id().to_string()),
@@ -3862,6 +3862,9 @@ impl ComAmazonawsEc2Amazonec2State {
             }
         };
         if was_held {
+            // A block on its way out is not going to land `associated`: the move its own
+            // association owed the clock is superseded by this one.
+            self.vpc_cidr_associated_at.remove(association_id);
             self.vpc_cidr_disassociated_at
                 .insert(association_id.to_string(), Instant::now() + TRANSITION_DELAY);
         }

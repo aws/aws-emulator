@@ -565,6 +565,7 @@ impl ComAmazonawsEc2Amazonec2State {
             .collect::<Vec<String>>();
         for association_id in associations {
             self.vpc_cidr_disassociated_at.remove(&association_id);
+            self.vpc_cidr_associated_at.remove(&association_id);
         }
         // The Region index entry goes with the VPC as well, so the map cannot outlive the
         // VPCs it places and a VPC id this store no longer holds places nothing.

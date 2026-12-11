@@ -429,9 +429,13 @@ async fn a_created_target_reports_the_prefix_list_version_it_synchronized() {
         );
         assert_eq!(
             reported.desired_version,
-            row.desired_version.map(|version| version.to_string()),
-            "case {case:?}: the target reports the version it was created pinned to, \
-             got {reported:?}"
+            Some(
+                row.desired_version
+                    .unwrap_or(*list_version)
+                    .to_string()
+            ),
+            "case {case:?}: the target reports the version it is to synchronize with — the one \
+             it was created pinned to, or the version its list stood at — got {reported:?}"
         );
     }
 }

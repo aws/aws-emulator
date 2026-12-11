@@ -5,7 +5,10 @@
 //! "Associates a CIDR block with your VPC": it resolves the VPC the request names, reads the
 //! range the request asks for — an IPv4 or IPv6 block it carries, or an Amazon-provided IPv6
 //! block the store mints — and writes the association onto the stored VPC, which is where
-//! `DescribeVpcs` and `DisassociateVpcCidrBlock` read a VPC's associations from.
+//! `DescribeVpcs` and `DisassociateVpcCidrBlock` read a VPC's associations from. The block is
+//! recorded on its way IN (`associating`), with the terminal `associated` owed to the clock,
+//! and a block from a private range the VPC's primary block did not come from is refused
+//! rather than associated (`crate::state::vpc_cidr_block_associations`).
 //!
 //! A range that would have to be allocated out of an IPAM pool is left to the operation that
 //! allocates one: this operation reports no association it cannot back with a range.
@@ -263,9 +266,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the operations that resolve a `VpcId` as the parent of what they act on say "The
         // vpc ID '<id>' does not exist". Which of the two an operation answers is a fact of
         // that operation, so it comes from the one shared template for this wording.
-        if !store.vpcs.contains_key(&input.vpc_id) {
+        //
+        // The VPC's own block — "the primary IPv4 CIDR block for the VPC" (`Vpc$CidrBlock`) —
+        // is read HERE, where the VPC is resolved, because it is what decides which ranges
+        // the VPC admits below.
+        let Some(primary_block) = store
+            .vpcs
+            .get(&input.vpc_id)
+            .map(|vpc| vpc.cidr_block.clone())
+        else {
             return Err(state::vpc_not_found_for_user(&input.vpc_id));
-        }
+        };
         // An IPAM pool the range would be taken from is resolved the same way: a pool id
         // this account holds no pool for has no range to give out — a pool whose deletion has
         // finished being one of them.
@@ -305,6 +316,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             (None, true) => Some(store.mint_amazon_ipv6_cidr()),
             (None, false) => None,
         };
+
+        // WHICH ranges this VPC admits at all: Amazon VPC User Guide, "VPC CIDR blocks",
+        // restricts the blocks a VPC may be given by the private range its PRIMARY block came
+        // from — "use a CIDR from the same private address range as the current VPC CIDR, or
+        // use a publicly-routable CIDR" — so a block from a different RFC 1918 range than that
+        // one is refused rather than associated, through the one reading of that restriction
+        // and the one wording of its refusal
+        // ([`crate::state::vpc_cidr_block_crosses_a_private_range`],
+        // [`crate::state::vpc_cidr_block_restricted`]). A VPC carrying no block of its own
+        // restricts nothing: there is no range for a requested block to cross out of.
+        if let (Some(primary), Some(cidr_block)) =
+            (primary_block.as_deref(), ipv4_block.as_deref())
+        {
+            if state::vpc_cidr_block_crosses_a_private_range(primary, cidr_block) {
+                return Err(state::vpc_cidr_block_restricted(cidr_block));
+            }
+        }
 
         // One VPC holds at most [`crate::state::MAX_CIDR_BLOCKS_PER_VPC`] blocks of each
         // family, and the same range is not associated twice: a block that overlaps one the
@@ -391,49 +419,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::not_implemented(Self::NAME));
         }
 
-        // The association is written in the terminal `associated` state: this store completes
-        // it within the call, exactly as the one writer of an internet gateway's attachment
-        // records that attachment, so the state the answer carries is the state the store
-        // holds and no reader can see a move that is never made.
+        // The association is written in the TRANSIENT `associating` state, through the one
+        // writer of a VPC's association sets: "associating" is where the
+        // `VpcCidrBlockStateCode` catalogue starts a block that is on its way in, so the state
+        // the answer carries is the state the store holds and a client that waits for
+        // `associating` -> `associated` has the move to watch. The clock owes that move one
+        // transition span out, applied by the store's own sweep
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::materialize_due_vpc_cidr_associations`])
+        // rather than slept for.
         let mut ipv4_association = None;
         if let Some(cidr_block) = ipv4_block {
-            let association_id = store.next_id(CIDR_ASSOCIATION_ID_PREFIX);
-            let association = VpcCidrBlockAssociation {
-                association_id: Some(association_id),
-                cidr_block: Some(cidr_block),
-                cidr_block_state: Some(VpcCidrBlockState {
-                    state: Some(state::CIDR_BLOCK_STATE_ASSOCIATED.to_string()),
-                    status_message: None,
-                }),
-            };
-            if let Some(vpc) = store.vpcs.get_mut(&input.vpc_id) {
-                vpc.cidr_block_association_set
-                    .get_or_insert_with(Vec::new)
-                    .push(association.clone());
-            }
-            ipv4_association = Some(association);
+            ipv4_association = store.associate_vpc_ipv4_cidr_block(&input.vpc_id, cidr_block);
         }
         let mut ipv6_association = None;
         if let Some(ipv6_cidr_block) = ipv6_block {
-            let association_id = store.next_id(CIDR_ASSOCIATION_ID_PREFIX);
-            let association = VpcIpv6CidrBlockAssociation {
-                association_id: Some(association_id),
-                ipv6_cidr_block: Some(ipv6_cidr_block),
-                ipv6_cidr_block_state: Some(VpcCidrBlockState {
-                    state: Some(state::CIDR_BLOCK_STATE_ASSOCIATED.to_string()),
-                    status_message: None,
-                }),
-                network_border_group: input.ipv6_cidr_block_network_border_group.clone(),
-                ipv6_pool: input.ipv6_pool.clone(),
-                ipv6_address_attribute: None,
-                ip_source: None,
-            };
-            if let Some(vpc) = store.vpcs.get_mut(&input.vpc_id) {
-                vpc.ipv6_cidr_block_association_set
-                    .get_or_insert_with(Vec::new)
-                    .push(association.clone());
-            }
-            ipv6_association = Some(association);
+            ipv6_association = store.associate_vpc_ipv6_cidr_block(
+                &input.vpc_id,
+                ipv6_cidr_block,
+                input.ipv6_cidr_block_network_border_group.clone(),
+                input.ipv6_pool.clone(),
+            );
         }
 
         // The answer names the VPC the association was made on and the association itself,
@@ -446,11 +451,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The id prefix every VPC CIDR block association carries, the one
-/// `ComAmazonawsEc2Amazonec2State::insert_vpc` gives the association of a VPC's primary
-/// block.
-const CIDR_ASSOCIATION_ID_PREFIX: &str = "vpc-cidr-assoc";
-
+// The id prefix every VPC CIDR block association carries comes from the store, which is where
+// both the primary block's association and the ones this operation makes are minted
+// (`crate::state::VPC_CIDR_ASSOCIATION_ID_PREFIX`).
+//
 // How many CIDR block association records of one family a VPC keeps, through the one
 // definition of that ceiling in this crate — the same number the store's own retention of
 // settled association records is bounded by, so the ceiling this handler enforces and the

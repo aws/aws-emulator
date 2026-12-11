@@ -1803,6 +1803,14 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// holds; [`Self::remove_vpc`] drops the entries of the associations that go with the
     /// VPC.
     pub vpc_cidr_disassociated_at: BTreeMap<String, Instant>,
+    /// When each VPC CIDR block association that is on its way IN reaches
+    /// [`CIDR_BLOCK_STATE_ASSOCIATED`], for the associations that have such a move owed.
+    ///
+    /// The other direction of [`Self::vpc_cidr_disassociated_at`], keyed the same way and on
+    /// the same monotonic clock: `AssociateVpcCidrBlock` answers an association in the
+    /// non-terminal [`CIDR_BLOCK_STATE_ASSOCIATING`] state, so the clock owes it `associated`
+    /// one [`TRANSITION_DELAY`] later whether or not anybody calls again.
+    pub vpc_cidr_associated_at: BTreeMap<String, Instant>,
     /// The per-VPC attributes `DescribeVpcAttribute` reports and `ModifyVpcAttribute`
     /// sets, by `VpcId`.
     ///
@@ -3881,6 +3889,15 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// call minted, so a replay of the same request answers with that resolver instead of
     /// creating a second one.
     pub ipam_prefix_list_resolver_client_tokens: HashMap<String, String>,
+    /// The number of the last version each IPAM prefix list resolver has CREATED, for the
+    /// resolvers that have created one.
+    ///
+    /// "Each version is a snapshot of what CIDRs matched your rules at that moment in time"
+    /// (`IpamPrefixListResolverVersion`), numbered from
+    /// [`FIRST_IPAM_PREFIX_LIST_RESOLVER_VERSION`] — so the version a resolver's status
+    /// message names is read off this rather than written into the message by its writer
+    /// ([`Self::create_ipam_prefix_list_resolver_version`]).
+    pub ipam_prefix_list_resolver_versions: BTreeMap<String, i64>,
     /// Every IPAM prefix list resolver target the account holds, by
     /// `IpamPrefixListResolverTargetId`, as the modelled [`IpamPrefixListResolverTarget`]
     /// shape itself, for the same reason the scope store holds [`IpamScope`]s:
@@ -4474,6 +4491,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             vpc_regions: BTreeMap::new(),
             vpc_available_at: BTreeMap::new(),
             vpc_cidr_disassociated_at: BTreeMap::new(),
+            vpc_cidr_associated_at: BTreeMap::new(),
             vpc_attributes: BTreeMap::new(),
             // A fresh account has requested no VPC peering connection.
             vpc_peering_connections: BTreeMap::new(),
@@ -4815,6 +4833,7 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             ipam_prefix_list_resolver_modify_complete_at: BTreeMap::new(),
             ipam_prefix_list_resolver_delete_complete_at: BTreeMap::new(),
             ipam_prefix_list_resolver_client_tokens: HashMap::new(),
+            ipam_prefix_list_resolver_versions: BTreeMap::new(),
             ipam_prefix_list_resolver_targets: BTreeMap::new(),
             ipam_prefix_list_resolver_target_create_complete_at: BTreeMap::new(),
             ipam_prefix_list_resolver_target_modify_complete_at: BTreeMap::new(),

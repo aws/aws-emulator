@@ -2384,6 +2384,18 @@ impl ComAmazonawsEc2Amazonec2State {
         ));
         view.owner_id = Some(::engine::emulator_account_id().to_string());
         view.state = Some(IPAM_PREFIX_LIST_RESOLVER_TARGET_STATE_CREATE_IN_PROGRESS.to_string());
+        // "The specific version of the prefix list to target. If not specified, the resolver
+        // will target the latest version"
+        // (`CreateIpamPrefixListResolverTargetRequest$DesiredVersion`): the version the target
+        // is to synchronize with is RESOLVED here, where the list's own `Version` is known, so
+        // "the desired version of the prefix list that this target should synchronize with"
+        // (`IpamPrefixListResolverTarget$DesiredVersion`) is a version the list really has
+        // rather than a member left empty on every target whose create named none. A list this
+        // store does not hold resolves to nothing, exactly as its version does everywhere
+        // else.
+        if view.desired_version.is_none() {
+            view.desired_version = self.managed_prefix_list_version(prefix_list_id);
+        }
         // "The version of the prefix list that was last successfully synchronized by this
         // target" (`IpamPrefixListResolverTarget$LastSyncedVersion`) and "a message describing
         // the current state … including any error information"

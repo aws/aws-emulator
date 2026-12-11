@@ -1088,6 +1088,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // called again — the subnet move just above, for the two association sets a VPC
         // carries.
         self.materialize_due_vpc_cidr_disassociations(now);
+        // And the move the other way for a block a VPC is being GIVEN: an association
+        // `AssociateVpcCidrBlock` left `associating` has reached `associated` at the instant
+        // that write recorded for it, whether or not anybody called again.
+        self.materialize_due_vpc_cidr_associations(now);
         // A VPN static route `CreateVpnConnectionRoute` answered as `pending` is
         // `available` once its due instant has passed, whether or not anybody called — the
         // same contract as a `pending` VPC's move above.
@@ -1277,21 +1281,12 @@ impl ComAmazonawsEc2Amazonec2State {
         // An IPAM prefix list resolver `CreateIpamPrefixListResolver` answered as
         // `create-in-progress` reaches `create-complete` once its due instant has passed,
         // whether or not anybody called — the same contract as the IPAM scope above; the
-        // `IpamPrefixListResolverState` enum carries those two members under the same spellings.
-        let resolvers = &mut self.ipam_prefix_list_resolvers;
-        self.ipam_prefix_list_resolver_create_complete_at
-            .retain(|resolver_id, due_at| {
-                if now < *due_at {
-                    return true;
-                }
-                if let Some(resolver) = resolvers.get_mut(resolver_id) {
-                    if resolver.state.as_deref() == Some(IPAM_STATE_CREATE_IN_PROGRESS) {
-                        resolver.state = Some(IPAM_STATE_CREATE_COMPLETE.to_string());
-                    }
-                }
-                // The transition is applied once; nothing is owed on this resolver any more.
-                false
-            });
+        // `IpamPrefixListResolverState` enum carries those two members under the same
+        // spellings. Reaching it is also when the resolver CREATES its first version, which is
+        // what leaves the last-version outcome on it
+        // ([`Self::materialize_due_ipam_prefix_list_resolver_creations`]), so the move is
+        // applied through that one seam.
+        self.materialize_due_ipam_prefix_list_resolver_creations(now);
         // A resolver `ModifyIpamPrefixListResolver` answered as `modify-in-progress` reaches
         // `modify-complete` once its due instant has passed, whether or not anybody called —
         // the same contract as its creation above, on the same clock.

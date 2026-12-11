@@ -19,8 +19,11 @@
 //!
 //! The table spans what the rule generalises over: a VPC in each of the three private
 //! ranges, one whose range IS a documented block, one that sits inside one, one whose
-//! SECOND associated range is what excludes a block, one that excludes both, and a cluster
-//! that named a block of its own — so no row is about one recorded VPC.
+//! SECOND associated range is what excludes a block, and a cluster that named a block of
+//! its own — so no row is about one recorded VPC. No row draws from two private ranges at
+//! once: a VPC may not be given a block from a different private range than the one its
+//! primary block came from, so EC2 refuses such an association and no cluster can be
+//! placed in a VPC that excludes both documented blocks.
 //!
 //! Every row is driven through all FOUR calls that report the cluster's network over that
 //! VPC: the create that settles the block, the describe that reads the record back, a LATER
@@ -116,10 +119,10 @@ const ROWS: &[Row] = &[
         assigned: PREFERRED,
     },
     Row {
-        case: "a VPC whose SECOND associated range is the one in the ten range",
+        case: "a VPC whose SECOND associated range IS the alternate block",
         cluster: "default-cidr-secondary",
         vpc_cidr: "172.16.0.0/16",
-        secondary_cidr: Some("10.100.0.0/16"),
+        secondary_cidr: Some("172.20.0.0/16"),
         subnet_cidrs: ["172.16.1.0/24", "172.16.2.0/24"],
         requested: None,
         assigned: PREFERRED,
