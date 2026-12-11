@@ -96,7 +96,9 @@
 //!   completed snapshot. … You can create one MultiAvailabilityZone policy per Region.
 //! * `PolicyDetails` (PolicyDetails) — The configuration details of the lifecycle policy. If
 //!   you create a default policy, you can specify the request parameters either in the
-//!   request body, or in the PolicyDetails request structure, but not both.
+//!   request body, or in the PolicyDetails request structure, but not both. If you create a
+//!   MultiAvailabilityZone policy, specify the request parameters in the request body. You
+//!   can't use the PolicyDetails request structure.
 //! * `RetainInterval` (RetainInterval, range 1..) — [Default policies only] Specifies how
 //!   long the policy should retain snapshots or AMIs before deleting them. The retention
 //!   period can range from 2 to 14 days, but it must be greater than the creation frequency
@@ -236,6 +238,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             && (input.default_policy.is_some()
                 || states_simplified_policy_language(input.policy_details.as_ref()));
 
+        // WHERE a request creating a policy of that class states the parameters
+        // of the policy it creates: `CreateLifecyclePolicyRequest$PolicyDetails`
+        // names ONE place for them and rules the structure out — "If you create
+        // a MultiAvailabilityZone policy, specify the request parameters in the
+        // request body. You can't use the PolicyDetails request structure" — so
+        // such a request is complete carrying no structure and is refused for
+        // carrying one, before any rule about what a structure states is read
+        // and before anything is stored. The class the request states is what
+        // says which kind of policy it creates.
+        if let Some(refusal) = crate::state::policy_details_structure_violation(
+            multi_availability_zone,
+            input.policy_details.as_ref(),
+        ) {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // The two cross-member rules the `[Default policies only]` parameters
         // follow, composed where the member list they read lives: the one
         // `CreateLifecyclePolicy` documents and the model cannot express — "If
@@ -266,8 +286,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // MultiAvailabilityZone policy alone: `CrossRegionCopyConfiguration` is
         // "[MultiAvailabilityZone policies only]", so a request creating a
         // policy of any other kind may state it nowhere, and one creating a
-        // MultiAvailabilityZone policy states it in the request body or inside
-        // `PolicyDetails` but not both. The class the request states is what
+        // MultiAvailabilityZone policy states it in the request body, the one
+        // place a create of such a policy has for it (a request carrying the
+        // structure is refused above). The class the request states is what
         // says which kind of policy it creates. Refused before anything is
         // stored, so no record holds a configuration no read of it reports.
         if let Some(refusal) = (crate::state::MultiAvailabilityZoneOnlyRequest {
@@ -413,6 +434,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None if is_default => {
                 crate::state::omitted_default_policy_members(default_policy_kind.as_deref())
             }
+            // A request creating a policy of the MultiAvailabilityZone class
+            // states its configuration in the request body too, and that is the
+            // ONLY place such a request has (the structure is refused above), so
+            // the structure it carries none of leaves nothing out: every
+            // parameter of the set its class takes documents what the policy
+            // does when it is omitted — `CopyTags` "If you do not specify a
+            // value, the default is false", `CrossRegionCopyConfiguration` "If
+            // you do not want to create cross-Region copies, omit this
+            // parameter", `Exclusions` the exclusions it states none of — so a
+            // request stating none of them describes a complete policy of that
+            // class.
+            None if multi_availability_zone => Vec::new(),
             None => {
                 return Err(CreateLifecyclePolicyErrorModeled::InvalidRequestException(
                     crate::state::no_policy_configuration(),

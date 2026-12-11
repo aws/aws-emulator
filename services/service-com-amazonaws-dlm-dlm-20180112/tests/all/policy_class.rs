@@ -277,11 +277,16 @@ async fn a_policys_class_is_stored_reported_and_filterable() {
     // One row per published class value, each in its own region: the class is
     // bounded per region, so two classed policies cannot share one.
     let classed_regions = ["us-east-1", "us-west-2", "ap-northeast-1", "ca-central-1"];
+    // A policy of a class states its parameters in the request body —
+    // `CreateLifecyclePolicyRequest$PolicyDetails` rules the structure out for
+    // the one class the model publishes — so a classed row carries the class
+    // alone (`policy_class_states_its_parameters_in_the_request_body.rs` owns
+    // that rule).
     for (class, region) in POLICY_CLASSES.iter().zip(classed_regions) {
         cases.push(Case {
-            label: "a custom snapshot policy created with a class",
+            label: "a policy created with a class",
             region,
-            stated: json!({"PolicyDetails": snapshot_details(), "PolicyClass": class}),
+            stated: json!({"PolicyClass": class}),
             reported_class: json!(class),
         });
     }
@@ -386,7 +391,7 @@ async fn a_region_holds_one_policy_of_a_class() {
     for class in POLICY_CLASSES {
         let request = create_request(
             "the one policy of its class",
-            json!({"PolicyDetails": snapshot_details(), "PolicyClass": class}),
+            json!({"PolicyClass": class}),
         );
         let first = create_in(&router, home, request.clone()).await;
         assert_eq!(
@@ -500,47 +505,37 @@ fn copy_configuration(interval: i64, unit: &str, destinations: &[&str]) -> Value
 }
 
 /// RULE — `CrossRegionCopyConfiguration` is the configuration parameter a
-/// MultiAvailabilityZone policy alone carries: such a policy may state it in the
-/// request body or inside `PolicyDetails`, the one stored copy is what every read
-/// reports, and an update writes it; a policy of any other kind may state it
-/// nowhere, and no request may state it in both places at once.
+/// MultiAvailabilityZone policy alone carries: a create of such a policy states
+/// it in the request body, which is where such a create states every parameter
+/// of the policy it creates, the one stored copy is what every read reports, and
+/// an update writes it; a policy of any other kind may state it nowhere.
 ///
-/// The rows span: both places a request can state it, both forms of its copy
-/// interval, one and several destinations, the create and the update, and a
-/// classed, a classless and a default policy.
+/// The rows span: both forms of its copy interval, one and several destinations,
+/// the create and the update, and a classed, a classless and a default policy.
 #[tokio::test]
 async fn the_cross_region_copy_configuration_belongs_to_a_multi_availability_zone_policy() {
     let router = emulator();
     let class = POLICY_CLASSES[0];
 
-    // Accepted for a policy of the class, in either place, and reported back.
-    // Each row gets its own region: a region holds one policy of a class.
-    let accepted: Vec<(&str, &str, bool, Value)> = vec![
+    // Accepted for a policy of the class and reported back. Each row gets its
+    // own region: a region holds one policy of a class.
+    let accepted: Vec<(&str, &str, Value)> = vec![
         (
-            "stated in the request body, hourly copies to one Region",
+            "hourly copies to one Region",
             "us-east-1",
-            true,
             copy_configuration(1, "HOURS", &["us-west-2"]),
         ),
         (
-            "stated inside PolicyDetails, daily copies to three Regions",
+            "daily copies to three Regions",
             "us-west-2",
-            false,
             copy_configuration(3, "DAYS", &["us-east-1", "eu-west-1", "ap-northeast-1"]),
         ),
     ];
-    for (case, region, in_body, configuration) in accepted {
-        let extra = if in_body {
-            json!({
-                "PolicyClass": class,
-                "PolicyDetails": snapshot_details(),
-                "CrossRegionCopyConfiguration": configuration,
-            })
-        } else {
-            let mut details = snapshot_details();
-            details["CrossRegionCopyConfiguration"] = configuration.clone();
-            json!({"PolicyClass": class, "PolicyDetails": details})
-        };
+    for (case, region, configuration) in accepted {
+        let extra = json!({
+            "PolicyClass": class,
+            "CrossRegionCopyConfiguration": configuration,
+        });
         let created = create_in(&router, region, create_request(case, extra)).await;
         assert_eq!(
             created.status, 200,
@@ -581,22 +576,26 @@ async fn the_cross_region_copy_configuration_belongs_to_a_multi_availability_zon
         );
     }
 
-    // Refused for every other kind of policy, wherever it is stated, and for a
-    // request stating it in both places at once.
+    // Refused for every other kind of policy, wherever it is stated — and a
+    // policy of the class states it in the request body alone, the structure
+    // being no place a create of one may state anything in, so a request stating
+    // it there is refused for that structure.
     let configuration = copy_configuration(1, "HOURS", &["us-west-2"]);
     let mut details_with_configuration = snapshot_details();
     details_with_configuration["CrossRegionCopyConfiguration"] = configuration.clone();
-    let refused: Vec<(&str, Value)> = vec![
+    let refused: Vec<(&str, Value, &str)> = vec![
         (
             "a classless custom policy stating it in the request body",
             json!({
                 "PolicyDetails": snapshot_details(),
                 "CrossRegionCopyConfiguration": configuration.clone(),
             }),
+            "CrossRegionCopyConfiguration",
         ),
         (
             "a classless custom policy stating it inside PolicyDetails",
             json!({"PolicyDetails": details_with_configuration.clone()}),
+            "CrossRegionCopyConfiguration",
         ),
         (
             "a default policy stating it in the request body",
@@ -604,18 +603,19 @@ async fn the_cross_region_copy_configuration_belongs_to_a_multi_availability_zon
                 "DefaultPolicy": "VOLUME",
                 "CrossRegionCopyConfiguration": configuration.clone(),
             }),
+            "CrossRegionCopyConfiguration",
         ),
         (
-            "a policy of the class stating it in both places at once",
+            "a policy of the class stating it inside PolicyDetails",
             json!({
                 "PolicyClass": class,
                 "PolicyDetails": details_with_configuration,
-                "CrossRegionCopyConfiguration": configuration.clone(),
             }),
+            "PolicyDetails",
         ),
     ];
     let region = "sa-east-1";
-    for (case, extra) in refused {
+    for (case, extra, named) in refused {
         let answer = create_in(&router, region, create_request(case, extra)).await;
         assert_eq!(
             answer.status, INVALID_REQUEST_STATUS,
@@ -630,8 +630,8 @@ async fn the_cross_region_copy_configuration_belongs_to_a_multi_availability_zon
         assert!(
             member(&answer.body, "Message")
                 .as_str()
-                .is_some_and(|message| message.contains("CrossRegionCopyConfiguration")),
-            "case {case:?}: the refusal must name the parameter, got {:?}",
+                .is_some_and(|message| message.contains(named)),
+            "case {case:?}: the refusal must name {named:?}, got {:?}",
             member(&answer.body, "Message")
         );
         assert_eq!(
@@ -705,7 +705,7 @@ async fn a_policy_of_the_class_states_the_members_of_that_set_its_sentence_admit
     ];
     for (member_name, region, value) in admitted {
         let case = format!("a policy of the class stating {member_name} as {value}");
-        let mut extra = json!({"PolicyClass": class, "PolicyDetails": snapshot_details()});
+        let mut extra = json!({"PolicyClass": class});
         extra[member_name] = value.clone();
         let created = create_in(&router, region, create_request(&case, extra)).await;
         assert_eq!(
@@ -733,7 +733,7 @@ async fn a_policy_of_the_class_states_the_members_of_that_set_its_sentence_admit
     ];
     for (member_name, region, value) in others {
         let case = format!("a policy of the class stating {member_name}");
-        let mut extra = json!({"PolicyClass": class, "PolicyDetails": snapshot_details()});
+        let mut extra = json!({"PolicyClass": class});
         extra[member_name] = value;
         let answer = create_in(&router, region, create_request(&case, extra)).await;
         assert_eq!(

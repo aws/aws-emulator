@@ -85,11 +85,14 @@ mod policy_type;
 /// The configuration parameter the model gives to a MultiAvailabilityZone policy
 /// alone — the one the refreshed model added beside the policy class — which both
 /// write paths judge through
-/// [`MultiAvailabilityZoneOnlyRequest::violation`] before their first write.
+/// [`MultiAvailabilityZoneOnlyRequest::violation`] before their first write, and
+/// WHERE a create of a policy of that class states its parameters at all
+/// ([`policy_details_structure_violation`]).
 mod policy_class_configuration;
 
 pub use policy_class_configuration::{
-    MultiAvailabilityZoneOnlyRequest, CROSS_REGION_COPY_CONFIGURATION_MEMBER,
+    policy_details_structure_violation, MultiAvailabilityZoneOnlyRequest,
+    CROSS_REGION_COPY_CONFIGURATION_MEMBER,
 };
 
 /// The region a request belongs to — the policies it reaches, and the region a
@@ -537,10 +540,11 @@ pub enum PolicyKind<'resource_type> {
     ///
     /// A policy of that class is not a default policy
     /// (`LifecyclePolicy$DefaultPolicy`: "`false` - the policy is a custom policy
-    /// or a MultiAvailabilityZone policy"), so it is configured from the same
-    /// members a custom policy is; the one member the two differ in is the
-    /// LANGUAGE their configuration is written in
-    /// ([`policy_language_for`]), which the class decides.
+    /// or a MultiAvailabilityZone policy"), and it differs from a classless
+    /// custom policy in the LANGUAGE its configuration is written in
+    /// ([`policy_language_for`]) and in the members it is BUILT from, which are
+    /// the request-body parameters its class takes rather than a custom policy's
+    /// ([`omitted_configuration_members`]).
     Custom { multi_availability_zone: bool },
 }
 
@@ -1020,6 +1024,11 @@ impl LifecyclePolicyRecord {
     /// ([`DefaultPolicyOnlyParameters::MULTI_AVAILABILITY_ZONE_ADMITTED`]) —
     /// which such a request may state at the request-body level
     /// too, so the one stored copy is reported from the record here as well.
+    /// A policy of the MultiAvailabilityZone class states ALL of its parameters
+    /// at that level — `CreateLifecyclePolicyRequest$PolicyDetails` rules the
+    /// structure out for it ([`policy_details_structure_violation`]) — so the
+    /// language and the type such a policy's configuration carries are reported
+    /// from the record too, there being no structure a write stamped them onto.
     /// Nothing else is lost: every other field below is left unset on a custom
     /// record, because a create or an update that states one for a policy that
     /// is not a default policy is refused
@@ -1028,6 +1037,21 @@ impl LifecyclePolicyRecord {
     pub fn effective_policy_details(&self) -> Option<PolicyDetails> {
         if !self.default_policy {
             let mut details = self.policy_details.clone();
+            if self.multi_availability_zone() {
+                // A MultiAvailabilityZone policy states its parameters in the
+                // request body, and `CreateLifecyclePolicyRequest$PolicyDetails`
+                // rules the structure out for it, so the record may hold none at
+                // all. The two members every configuration carries are therefore
+                // reported from the record's own derivations of them — the
+                // language the kind of policy it is is written in and the type it
+                // manages — which is what the summary read reports as well, so
+                // one policy's two reads cannot disagree about either.
+                let language = self.policy_language().to_string();
+                let policy_type = self.policy_type();
+                let reported = details.get_or_insert_with(PolicyDetails::default);
+                reported.policy_language = Some(language);
+                reported.policy_type = Some(policy_type);
+            }
             if self.cross_region_copy_configuration.is_some()
                 || self.exclusions.is_some()
                 || self.copy_tags.is_some()
@@ -2355,6 +2379,24 @@ fn parameters_supported_for_one_kind_only(
     ))
 }
 
+/// How Amazon Data Lifecycle Manager states the refusal of parameters a request
+/// states that the kind of policy it writes does not take: the fixed text below,
+/// naming the parameters refused and the kind of policy that cannot state them.
+///
+/// The counterpart of [`parameters_supported_for_one_kind_only`], for a parameter
+/// whose documentation rules it out for ONE kind of policy rather than naming the
+/// only kind that takes it — see [`policy_details_structure_violation`].
+fn parameters_not_supported_for_kind(
+    parameters: &[String],
+    policy_kind: &str,
+) -> InvalidRequestException {
+    let (parameter, is) = plural(parameters.len());
+    invalid_request(format!(
+        "The {parameter} {} {is} not supported for {policy_kind} policies.",
+        parameters.join(", "),
+    ))
+}
+
 /// How the refusal above names the kind of policy the `[Default policies only]`
 /// members belong to.
 const DEFAULT_POLICY_KIND: &str = "default";
@@ -2712,15 +2754,40 @@ fn schedule_path(position: usize) -> String {
 /// A DEFAULT policy is configured from the `[Default policies only]` members,
 /// which are judged by [`omitted_default_policy_members`] from the KIND of
 /// default policy the request describes rather than from the structure: those
-/// members may be stated in the request body instead of inside it.
+/// members may be stated in the request body instead of inside it. A
+/// MultiAvailabilityZone policy is configured from the request-body members its
+/// own class takes, each of which documents the value the policy runs on when it
+/// is omitted, so it is built without any member of the structure.
 ///
 /// Source: `smithy_query(query="shape", shape="PolicyDetails")`.
 pub fn omitted_configuration_members(
     details: &PolicyDetails,
     kind: PolicyKind<'_>,
 ) -> Vec<String> {
-    if let PolicyKind::Default { resource_type } = kind {
-        return omitted_default_policy_members(resource_type);
+    match kind {
+        PolicyKind::Default { resource_type } => {
+            return omitted_default_policy_members(resource_type)
+        }
+        // A MultiAvailabilityZone policy is built from the parameters the
+        // request BODY declares for it — the members of that set whose own
+        // sentence names its class ([`DefaultPolicyOnlyParameters::
+        // MULTI_AVAILABILITY_ZONE_ADMITTED`]) and the one the class alone takes
+        // ([`CROSS_REGION_COPY_CONFIGURATION_MEMBER`]) — and every one of them
+        // documents what the policy does when it is omitted (`CopyTags` "If you
+        // do not specify a value, the default is false",
+        // `CrossRegionCopyConfiguration` "If you do not want to create
+        // cross-Region copies, omit this parameter"), so such a policy is built
+        // without any of them. The members a CUSTOM policy is built from are
+        // documented for a custom policy alone ("[Custom snapshot policies
+        // only]", "[Custom snapshot and AMI policies only]"), so none of them is
+        // required of a policy of that class.
+        PolicyKind::Custom {
+            multi_availability_zone: true,
+        } => return Vec::new(),
+        // A custom policy of any other class is built from the members below.
+        PolicyKind::Custom {
+            multi_availability_zone: false,
+        } => {}
     }
     let required: Vec<(&str, bool)> = if configures_event_based_policy(details) {
         vec![

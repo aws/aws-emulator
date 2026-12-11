@@ -412,12 +412,17 @@ async fn the_exclusions_documented_for_ebs_snapshots_stay_refused_for_the_other_
 
 /// RULE — a member of the `[Default policies only]` set whose sentence names the
 /// MultiAvailabilityZone class beside the default policies is admitted for a
-/// policy of that class, in either place, and is what every later read of that
-/// policy reports.
+/// policy of that class, and is what every later read of that policy reports.
+///
+/// A create of such a policy states it in the request body, the one place such a
+/// create states a parameter in
+/// (`policy_class_states_its_parameters_in_the_request_body.rs` owns that rule);
+/// an update of one states it in either place, the structure carrying no such
+/// sentence.
 ///
 /// The rows differ along what the rule generalises over: each such member, both
-/// places, and both truth values of the boolean one (a stated `false` is a
-/// stated member).
+/// places an update can state it in, and both truth values of the boolean one (a
+/// stated `false` is a stated member).
 #[tokio::test]
 async fn a_policy_of_the_class_states_the_members_whose_sentence_names_the_class() {
     // Source: `CreateLifecyclePolicyRequest$CopyTags`,
@@ -433,28 +438,12 @@ async fn a_policy_of_the_class_states_the_members_whose_sentence_names_the_class
     for (member, value) in members {
         for place in [Place::Body, Place::Details] {
             let case = format!(
-                "a policy of the class stating {member} as {value} in {}",
+                "a policy of the class stating {member} as {value}, patched in {}",
                 place.label()
             );
             let router = emulator();
-            let stated = match place {
-                Place::Body => {
-                    let mut stated = json!({
-                        "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                        "PolicyDetails": snapshot_details(),
-                    });
-                    stated[member] = value.clone();
-                    stated
-                }
-                Place::Details => {
-                    let mut details = snapshot_details();
-                    details[member] = value.clone();
-                    json!({
-                        "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                        "PolicyDetails": details,
-                    })
-                }
-            };
+            let mut stated = json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY});
+            stated[member] = value.clone();
 
             let created = create(&router, create_request(&case, stated)).await;
             assert_eq!(
@@ -536,10 +525,7 @@ async fn the_rest_of_that_set_stays_refused_for_a_policy_of_the_class() {
         let case = format!("a policy of the class stating {member}");
         let router = emulator();
 
-        let mut stated = json!({
-            "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-            "PolicyDetails": snapshot_details(),
-        });
+        let mut stated = json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY});
         stated[member] = value.clone();
         let answer = create(&router, create_request(&case, stated)).await;
         assert_eq!(
@@ -563,10 +549,7 @@ async fn the_rest_of_that_set_stays_refused_for_a_policy_of_the_class() {
             &router,
             create_request(
                 &case,
-                json!({
-                    "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                    "PolicyDetails": snapshot_details(),
-                }),
+                json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY}),
             ),
         )
         .await;

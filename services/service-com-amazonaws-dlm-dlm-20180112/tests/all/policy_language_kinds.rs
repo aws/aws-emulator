@@ -16,8 +16,9 @@
 //! * every read of a policy reports `SIMPLIFIED` exactly when the policy is a
 //!   default policy or carries that class, and `STANDARD` otherwise;
 //! * a create stating `SIMPLIFIED` asks for a default policy only when it states
-//!   no such class — stated beside one, it asks for a MultiAvailabilityZone
-//!   policy, which is configured from the same members a custom policy is;
+//!   no such class — a create of a policy of that class states its parameters in
+//!   the request body and carries no configuration structure to state a language
+//!   in at all;
 //! * the language a read reports is the policy's own, so an update restating it
 //!   is accepted and one stating the other value is refused as a change of a
 //!   member this operation cannot update.
@@ -27,7 +28,7 @@
 //! MultiAvailabilityZone policy), both ways a create can state the resource type
 //! of a default policy (the request body and the configuration structure), both
 //! catalog members as the language a create states and the case stating none at
-//! all, and, for the class, two creation-rule forms.
+//! all, and both creation-rule forms of a custom schedule.
 //!
 //! Every case drives the router, so each one exercises routing, deserialization,
 //! the handler, the persisted record and serialization — the same path a client
@@ -35,10 +36,10 @@
 //! seen to agree.
 //!
 //! WHICH members a request may state for a policy of the class, and in which of
-//! the two places it may state them, is not this file's rule: the rows state the
-//! class's configuration the way this crate accepts one today (as `policy_class.rs`
-//! already pins), and the admission of each `[... only]` member for that class is
-//! the subject of its own open issue.
+//! the two places it may state them, is not this file's rule: a create of one
+//! states them in the request body
+//! (`policy_class_states_its_parameters_in_the_request_body.rs` owns that rule),
+//! so the rows that state the class state their parameters there.
 
 use std::sync::Arc;
 
@@ -328,6 +329,17 @@ fn cases() -> Vec<Case> {
             policy_class: Value::Null,
         },
         Case {
+            case: "a classless custom snapshot policy with a cron-driven schedule",
+            region: "ap-northeast-1",
+            create: request(
+                "custom snapshot cron",
+                json!({"PolicyDetails": cron_snapshot_details("VOLUME")}),
+            ),
+            language: STANDARD,
+            default_policy: false,
+            policy_class: Value::Null,
+        },
+        Case {
             case: "a default VOLUME policy stated in the request body",
             region: "sa-east-1",
             create: request("default volume", json!({"DefaultPolicy": "VOLUME"})),
@@ -347,27 +359,27 @@ fn cases() -> Vec<Case> {
             policy_class: Value::Null,
         },
         Case {
-            case: "a MultiAvailabilityZone policy stating no language",
+            case: "a MultiAvailabilityZone policy stating no configuration parameters",
             region: "us-east-1",
             create: request(
-                "maz no language",
-                json!({
-                    "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                    "PolicyDetails": snapshot_details("VOLUME"),
-                }),
+                "maz body only",
+                json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY}),
             ),
             language: SIMPLIFIED,
             default_policy: false,
             policy_class: json!(MULTI_AVAILABILITY_ZONE_POLICY),
         },
         Case {
-            case: "a MultiAvailabilityZone policy stating the simplified language",
+            case: "a MultiAvailabilityZone policy stating its copy settings",
             region: "us-west-2",
             create: request(
-                "maz simplified",
+                "maz copy settings",
                 json!({
                     "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                    "PolicyDetails": with_language(&snapshot_details("VOLUME"), Some(SIMPLIFIED)),
+                    "CrossRegionCopyConfiguration": {
+                        "CopyInterval": {"Interval": 1, "IntervalUnit": "HOURS"},
+                        "Destinations": [{"TargetRegion": "eu-west-1"}],
+                    },
                 }),
             ),
             language: SIMPLIFIED,
@@ -375,13 +387,14 @@ fn cases() -> Vec<Case> {
             policy_class: json!(MULTI_AVAILABILITY_ZONE_POLICY),
         },
         Case {
-            case: "a cron-driven MultiAvailabilityZone policy stating the simplified language",
+            case: "a MultiAvailabilityZone policy stating the members its class admits",
             region: "ca-central-1",
             create: request(
-                "maz simplified cron",
+                "maz admitted members",
                 json!({
                     "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                    "PolicyDetails": with_language(&cron_snapshot_details("VOLUME"), Some(SIMPLIFIED)),
+                    "CopyTags": true,
+                    "Exclusions": {"ExcludeTags": [{"Key": "tier", "Value": "dev"}]},
                 }),
             ),
             language: SIMPLIFIED,

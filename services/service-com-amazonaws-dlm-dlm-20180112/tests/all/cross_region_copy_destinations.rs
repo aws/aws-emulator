@@ -290,12 +290,31 @@ impl Place {
     }
 
     /// A create of a policy of the class whose settings are stated here.
+    ///
+    /// Such a create states the parameters of the policy it creates in the
+    /// request body and carries no configuration structure at all
+    /// (`policy_class_states_its_parameters_in_the_request_body.rs`), so only
+    /// [`Place::Body`] is a place a create of one can state them in.
     fn create_request(self, case: &str, configuration: &Value) -> Value {
         let mut request = json!({
             "ExecutionRoleArn": role_arn(),
             "Description": description(case),
             "State": "ENABLED",
             "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
+        });
+        self.state_in(&mut request, configuration);
+        request
+    }
+
+    /// A create of a CLASSLESS custom policy whose settings are stated here — the
+    /// policy that may state them in neither place. Its configuration is the
+    /// structure it carries, so the structure is stated whichever place the
+    /// settings go in.
+    fn classless_create_request(self, case: &str, configuration: &Value) -> Value {
+        let mut request = json!({
+            "ExecutionRoleArn": role_arn(),
+            "Description": description(case),
+            "State": "ENABLED",
             "PolicyDetails": snapshot_details(),
         });
         self.state_in(&mut request, configuration);
@@ -510,44 +529,39 @@ async fn a_destination_list_names_each_region_once_and_never_the_policys_own() {
     for home in HOME_REGIONS {
         let baseline = copy_configuration(&[destination(elsewhere(home)[0])]);
 
-        // The create: a region holds one policy of the class, so an accepted
-        // row's policy is read back and then deleted, which releases the class
-        // for the next row.
-        for place in [Place::Body, Place::Details] {
-            for row in rows(home) {
-                let case = format!("{} in {home}, {} (create)", row.case, place.case());
-                let configuration = copy_configuration(&row.destinations);
-                let answer = create(
-                    &router,
-                    home,
-                    place.create_request(&case, &configuration),
-                )
-                .await;
-                assert_owed(&case, &answer, &row.owed, place);
-                match row.owed {
-                    Owed::Accepted => {
-                        let id = answer.policy_id();
-                        assert_eq!(
-                            at(
-                                get(&router, home, &id).await.policy(),
-                                "/PolicyDetails/CrossRegionCopyConfiguration"
-                            ),
-                            configuration,
-                            "case {case:?}: the read must report the stored copy settings"
-                        );
-                        let deleted = delete(&router, home, &id).await;
-                        assert_eq!(
-                            deleted.status, 200,
-                            "case {case:?}: the accepted policy must be deleted, got {} with {:?}",
-                            deleted.status, deleted.body
-                        );
-                    }
-                    Owed::Refused { .. } => assert_eq!(
-                        listed_ids(&router, home).await,
-                        Vec::<String>::new(),
-                        "case {case:?}: a refused create must mint nothing"
-                    ),
+        // The create: a policy of the class states its settings in the request
+        // body, which is the one place a create of one states a parameter in. A
+        // region holds one policy of the class, so an accepted row's policy is
+        // read back and then deleted, which releases the class for the next row.
+        let place = Place::Body;
+        for row in rows(home) {
+            let case = format!("{} in {home}, {} (create)", row.case, place.case());
+            let configuration = copy_configuration(&row.destinations);
+            let answer = create(&router, home, place.create_request(&case, &configuration)).await;
+            assert_owed(&case, &answer, &row.owed, place);
+            match row.owed {
+                Owed::Accepted => {
+                    let id = answer.policy_id();
+                    assert_eq!(
+                        at(
+                            get(&router, home, &id).await.policy(),
+                            "/PolicyDetails/CrossRegionCopyConfiguration"
+                        ),
+                        configuration,
+                        "case {case:?}: the read must report the stored copy settings"
+                    );
+                    let deleted = delete(&router, home, &id).await;
+                    assert_eq!(
+                        deleted.status, 200,
+                        "case {case:?}: the accepted policy must be deleted, got {} with {:?}",
+                        deleted.status, deleted.body
+                    );
                 }
+                Owed::Refused { .. } => assert_eq!(
+                    listed_ids(&router, home).await,
+                    Vec::<String>::new(),
+                    "case {case:?}: a refused create must mint nothing"
+                ),
             }
         }
 
@@ -631,12 +645,7 @@ async fn a_policy_of_another_kind_is_refused_for_the_parameter_it_may_not_state(
     for place in [Place::Body, Place::Details] {
         let case = format!("a classless custom policy, {}", place.case());
         let configuration = copy_configuration(&[destination(home), destination(home)]);
-        let mut request = place.create_request(&case, &configuration);
-        // The one difference from a policy of the class: no class at all.
-        request
-            .as_object_mut()
-            .expect("the create request is an object")
-            .remove("PolicyClass");
+        let request = place.classless_create_request(&case, &configuration);
 
         let answer = create(&router, home, request).await;
         assert_eq!(

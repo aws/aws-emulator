@@ -558,21 +558,6 @@ async fn the_update_body_half_writes_only_the_members_it_states() {
     }
 }
 
-/// A complete custom EBS snapshot configuration: the three members such a policy
-/// is built from, with every member the service materializes left out.
-fn snapshot_details() -> Value {
-    json!({
-        "PolicyType": "EBS_SNAPSHOT_MANAGEMENT",
-        "ResourceTypes": ["VOLUME"],
-        "TargetTags": [{"Key": "backup", "Value": "daily"}],
-        "Schedules": [{
-            "Name": "daily",
-            "CreateRule": {"Interval": 24, "IntervalUnit": "HOURS"},
-            "RetainRule": {"Count": 7},
-        }],
-    })
-}
-
 /// The cross-Region copy settings a MultiAvailabilityZone policy states instead
 /// of a destination list: `{"CopyInterval": {...}, "Destinations": [...]}`
 /// (`smithy_query(query="shape", shape="CrossRegionCopyConfiguration")`).
@@ -586,20 +571,24 @@ fn copy_configuration(interval: i64, unit: &str, destinations: &[&str]) -> Value
     })
 }
 
-/// A create of a MultiAvailabilityZone policy whose configuration structure
-/// carries `extra` on top of the custom snapshot configuration.
+/// A create of a MultiAvailabilityZone policy stating `extra` as its copy
+/// settings.
+///
+/// Such a create states the parameters of the policy it creates in the request
+/// body and carries no configuration structure at all
+/// (`policy_class_states_its_parameters_in_the_request_body.rs`), so the body is
+/// where the member goes; an update of the policy states either place.
 fn multi_availability_zone_create(extra: Option<Value>) -> Value {
-    let mut details = snapshot_details();
-    if let Some(configuration) = extra {
-        details["CrossRegionCopyConfiguration"] = configuration;
-    }
-    json!({
+    let mut request = json!({
         "ExecutionRoleArn": role_arn(),
         "Description": "a MultiAvailabilityZone policy",
         "State": "ENABLED",
         "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-        "PolicyDetails": details,
-    })
+    });
+    if let Some(configuration) = extra {
+        request["CrossRegionCopyConfiguration"] = configuration;
+    }
+    request
 }
 
 /// The `[MultiAvailabilityZone policies only]` member of that same

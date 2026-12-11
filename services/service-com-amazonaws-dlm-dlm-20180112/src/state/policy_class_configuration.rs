@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The configuration parameter the model gives to a MultiAvailabilityZone policy
-//! ALONE, and where one request may state it.
+//! ALONE, and where one request may state it — beside WHERE a create of a policy
+//! of that class states its parameters at all
+//! ([`policy_details_structure_violation`]).
 //!
 //! `CrossRegionCopyConfiguration` is documented "[MultiAvailabilityZone policies
 //! only] Specifies cross-Region copy settings for the policy"
@@ -19,10 +21,13 @@
 //! sentence: a request for a policy of another kind has nowhere to carry it and
 //! no read of such a policy could report it, so stating it is refused rather than
 //! dropped; and the member is declared BOTH at the request-body level and inside
-//! `PolicyDetails`, so one request states it in one place or the other — "either
-//! in the request body, or in the PolicyDetails request structure, but not both"
-//! — and the record keeps the one copy
-//! ([`super::EitherPlaceConfiguration`]) whichever place it came from.
+//! `PolicyDetails`, so a request that may state the structure at all states it in
+//! one place or the other — "either in the request body, or in the PolicyDetails
+//! request structure, but not both" — and the record keeps the one copy
+//! ([`super::EitherPlaceConfiguration`]) whichever place it came from. A CREATE of
+//! a policy of this class may state no structure at all
+//! ([`policy_details_structure_violation`]), so the request body is the one place
+//! it has; an update of one states either.
 //!
 //! Both write paths judge it before their first write, so a refused request mints
 //! no policy and leaves a stored one exactly as it was.
@@ -36,6 +41,39 @@ pub const CROSS_REGION_COPY_CONFIGURATION_MEMBER: &str = "CrossRegionCopyConfigu
 /// `PolicyClassValues`' one class "Creates a MultiAvailabilityZone policy", so
 /// that is what such a policy is called.
 const MULTI_AVAILABILITY_ZONE_POLICY_KIND: &str = "MultiAvailabilityZone";
+
+/// Why Amazon Data Lifecycle Manager refuses the configuration STRUCTURE a
+/// create carries for a policy of this class, or `None` when the request states
+/// that policy's parameters where such a policy takes them.
+///
+/// `CreateLifecyclePolicyRequest$PolicyDetails` says WHERE each kind of policy
+/// states its parameters, and for this class it names one place and rules the
+/// structure out: "If you create a MultiAvailabilityZone policy, specify the
+/// request parameters in the request body. You can't use the PolicyDetails
+/// request structure" (`smithy_query(query="doc",
+/// shape="CreateLifecyclePolicyRequest", member="PolicyDetails")`). So a create
+/// of such a policy states its parameters in the request body alone: it is
+/// complete carrying no structure, and one carrying a structure is refused for
+/// it — the parameter the caller has to drop — rather than for whatever the
+/// structure happens to state, which is no help to a caller that may state none
+/// of it. Refused before anything is stored, so no policy of the class is left
+/// holding a structure no request for one may state.
+///
+/// The sentence is `CreateLifecyclePolicy`'s own: `UpdateLifecyclePolicyRequest$
+/// PolicyDetails` carries no such paragraph ("The configuration of the lifecycle
+/// policy. You cannot update the policy type or the resource type"), so an update
+/// of a policy of the class states a replacement structure like any other.
+pub fn policy_details_structure_violation(
+    multi_availability_zone: bool,
+    details: Option<&PolicyDetails>,
+) -> Option<InvalidRequestException> {
+    (multi_availability_zone && details.is_some()).then(|| {
+        super::parameters_not_supported_for_kind(
+            &[POLICY_DETAILS_MEMBER.to_string()],
+            MULTI_AVAILABILITY_ZONE_POLICY_KIND,
+        )
+    })
+}
 
 /// Where ONE request states the `[MultiAvailabilityZone policies only]`
 /// parameter, beside whether the policy it writes is one.

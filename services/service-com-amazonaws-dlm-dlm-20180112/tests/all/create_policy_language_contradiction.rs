@@ -22,12 +22,20 @@
 //!
 //! The rows span what the rule generalises over: each kind of policy a create can
 //! name by a member other than the language (both members of
-//! `DefaultPolicyTypeValues` as the kind of default policy, and the one
-//! `PolicyClassValues` member as the class), the configuration stated beside that
-//! member (none, the type the kind manages, a body cadence, a fixed-interval
-//! custom schedule and a cron-driven one), and every `PolicyLanguageValues` member
-//! as the language stated — each one as the kind's own language, which is
-//! accepted, and as another kind's, which is refused.
+//! `DefaultPolicyTypeValues` as the kind of default policy), the configuration
+//! stated beside that member (none, the type the kind manages, a body cadence, a
+//! fixed-interval custom schedule and a cron-driven one), and every
+//! `PolicyLanguageValues` member as the language stated — each one as the kind's
+//! own language, which is accepted, and as another kind's, which is refused.
+//!
+//! The class `PolicyClassValues` publishes is no row of these tables: a create of
+//! a policy of that class states its parameters in the request body and may carry
+//! no configuration structure at all
+//! (`CreateLifecyclePolicyRequest$PolicyDetails`: "If you create a
+//! MultiAvailabilityZone policy, specify the request parameters in the request
+//! body. You can't use the PolicyDetails request structure"), so no create of one
+//! states a language for the handler to find a contradiction in — see
+//! `policy_class_states_its_parameters_in_the_request_body.rs`.
 
 use std::sync::Arc;
 
@@ -48,10 +56,6 @@ const SIMPLIFIED: &str = "SIMPLIFIED";
 /// The language a CUSTOM policy's configuration is written in: `STANDARD` "To
 /// create a custom policy".
 const STANDARD: &str = "STANDARD";
-
-/// The one class `PolicyClassValues` declares (`smithy_query(query="shape",
-/// shape="PolicyClassValues")`), which "Creates a MultiAvailabilityZone policy".
-const MULTI_AVAILABILITY_ZONE_POLICY: &str = "MULTI_AVAILABILITY_ZONE_POLICY";
 
 /// The `PolicyTypeValues` member a default `VOLUME` policy manages, which is also
 /// the documented default ("The default is `EBS_SNAPSHOT_MANAGEMENT`").
@@ -302,28 +306,19 @@ fn kinds() -> Vec<Kind> {
             named_independently: true,
         },
         Kind {
-            case: "a MultiAvailabilityZone policy with a fixed-interval schedule",
-            region: "us-east-1",
-            body: json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY}),
-            details: snapshot_details("VOLUME"),
-            language: SIMPLIFIED,
-            kind_name: "MultiAvailabilityZone",
-            named_independently: true,
-        },
-        Kind {
-            case: "a MultiAvailabilityZone policy with a cron-driven schedule",
-            region: "ca-central-1",
-            body: json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY}),
-            details: cron_snapshot_details("VOLUME"),
-            language: SIMPLIFIED,
-            kind_name: "MultiAvailabilityZone",
-            named_independently: true,
-        },
-        Kind {
             case: "a classless custom snapshot policy",
             region: "sa-east-1",
             body: json!({}),
             details: snapshot_details("VOLUME"),
+            language: STANDARD,
+            kind_name: "custom",
+            named_independently: false,
+        },
+        Kind {
+            case: "a classless custom snapshot policy with a cron-driven schedule",
+            region: "us-east-1",
+            body: json!({}),
+            details: cron_snapshot_details("VOLUME"),
             language: STANDARD,
             kind_name: "custom",
             named_independently: false,

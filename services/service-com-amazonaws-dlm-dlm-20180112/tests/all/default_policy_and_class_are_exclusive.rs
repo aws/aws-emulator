@@ -24,11 +24,15 @@
 //! and `policyClass` filters never select the same policy.
 //!
 //! The rows span what the rule generalises over: every member of the
-//! `[Default policies only]` set, the admitted one included, each in both places a
+//! `[Default policies only]` set, the admitted ones included, each in both places a
 //! request can state it (the request body and the `PolicyDetails` structure, which
 //! spells the type member `ResourceType`), over string, integer, boolean, list and
 //! structure values — and, for each refused row, the same parameter accepted for a
-//! policy that states no class.
+//! policy that states no class. A create of a policy of the class carries no
+//! configuration structure at all
+//! (`policy_class_states_its_parameters_in_the_request_body.rs`), so a row that
+//! states its parameter there is refused for that structure, whichever parameter
+//! it holds.
 //!
 //! Every case drives the router, so each one exercises routing, deserialization,
 //! the handler, the persisted record and serialization — the same path a client
@@ -53,6 +57,12 @@ const INVALID_REQUEST_STATUS: u16 = 400;
 /// How this service names the kind of policy the refused parameters belong to,
 /// the `[Default policies only]` sentence read back to the caller.
 const DEFAULT_POLICIES_ONLY: &str = "supported for default policies only.";
+
+/// How this service refuses the configuration structure a create of a policy of
+/// the class carries, which `CreateLifecyclePolicyRequest$PolicyDetails` rules
+/// out for that class.
+const POLICY_DETAILS_NOT_SUPPORTED: &str =
+    "The parameter PolicyDetails is not supported for MultiAvailabilityZone policies.";
 
 /// An `ExecutionRoleArn` satisfying `^arn:aws(-[a-z]{1,4}){0,2}:iam::\d+:role/`
 /// in the emulator's own account, so `iam:PassRole` is granted.
@@ -202,25 +212,26 @@ fn request(description: &str, extra: Value) -> Value {
     body
 }
 
-/// A custom EBS snapshot policy's `PolicyDetails` — the configuration a policy of
-/// the class is created from (as `policy_class.rs` pins).
-fn snapshot_details() -> Value {
-    json!({
-        "PolicyType": "EBS_SNAPSHOT_MANAGEMENT",
-        "ResourceTypes": ["VOLUME"],
-        "TargetTags": [{"Key": "backup", "Value": "daily"}],
-        "Schedules": [{
-            "Name": "daily",
-            "CreateRule": {"Interval": 24, "IntervalUnit": "HOURS"},
-            "RetainRule": {"Count": 7},
-        }],
-    })
-}
-
 /// The language a DEFAULT policy's configuration structure is written in
 /// (`smithy_query(query="doc", shape="PolicyDetails", member="PolicyLanguage")`:
 /// `SIMPLIFIED` "To create a default or MultiAvailabilityZone policy").
 const SIMPLIFIED: &str = "SIMPLIFIED";
+
+/// What a policy of the class owes a create stating one parameter of the set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClassedOutcome {
+    /// Accepted: the parameter's own sentence names the class beside the default
+    /// policies, and the request states it in the request body — the one place a
+    /// create of such a policy states a parameter in.
+    Accepted,
+    /// Refused naming the parameter and the kind of policy it belongs to: a
+    /// `[Default policies only]` parameter stated for a policy that is no
+    /// default policy.
+    RefusedAsDefaultOnly,
+    /// Refused naming the configuration structure: a create of a policy of the
+    /// class may carry none at all, whichever parameter it states inside one.
+    RefusedAsTheStructure,
+}
 
 /// One parameter of the `[Default policies only]` set, in one of the two places a
 /// request can state it.
@@ -230,12 +241,11 @@ struct Parameter {
     named: String,
     /// The create members that state it beside the class.
     classed: Value,
+    /// What a policy of the class owes that request.
+    outcome: ClassedOutcome,
     /// The create members that state the same parameter for a policy of no class,
     /// which is a default policy and admits it.
     classless: Value,
-    /// Whether a policy of the class admits it: true for the members whose own
-    /// sentence names that class beside the default ones.
-    admitted_by_the_class: bool,
 }
 
 /// Every member of the `[Default policies only]` set, by the wire name each of the
@@ -280,33 +290,38 @@ fn default_policy_only_parameters() -> Vec<(&'static str, &'static str, Value, b
 /// `DefaultPolicy`, and the structure states it as a `SIMPLIFIED` configuration's
 /// `ResourceType`.
 fn parameters_in_both_places() -> Vec<Parameter> {
-    let classed_details = json!({
-        "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-        "PolicyDetails": snapshot_details(),
-    });
+    let classed_only = json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY});
     let mut rows = Vec::new();
     for (body_member, details_member, value, admitted_by_the_class) in
         default_policy_only_parameters()
     {
         rows.push(Parameter {
             named: body_member.to_string(),
-            classed: with(&classed_details, &json!({body_member: value.clone()})),
+            classed: with(&classed_only, &json!({body_member: value.clone()})),
+            outcome: if admitted_by_the_class {
+                ClassedOutcome::Accepted
+            } else {
+                ClassedOutcome::RefusedAsDefaultOnly
+            },
             classless: with(
                 &json!({"DefaultPolicy": "VOLUME"}),
                 &json!({body_member: value.clone()}),
             ),
-            admitted_by_the_class,
         });
 
-        let mut classed = snapshot_details();
-        classed[details_member] = value.clone();
         let mut classless = json!({"PolicyLanguage": SIMPLIFIED, "ResourceType": "VOLUME"});
-        classless[details_member] = value;
+        classless[details_member] = value.clone();
         rows.push(Parameter {
             named: format!("PolicyDetails.{details_member}"),
-            classed: with(&classed_details, &json!({"PolicyDetails": classed})),
+            classed: with(
+                &classed_only,
+                &json!({"PolicyDetails": {details_member: value}}),
+            ),
+            // The structure is no place a create of a policy of the class states
+            // anything in, so the parameter inside it is never what the refusal
+            // names.
+            outcome: ClassedOutcome::RefusedAsTheStructure,
             classless: json!({"PolicyDetails": classless}),
-            admitted_by_the_class,
         });
     }
     rows
@@ -323,9 +338,11 @@ fn with(base: &Value, extra: &Value) -> Value {
 
 /// RULE — a create stating a `[Default policies only]` parameter beside a class is
 /// refused naming it, the type member `DefaultPolicy` included, and stores
-/// nothing; the members the class's own sentence admits are accepted. The same
-/// parameter stated for a policy that names no class is accepted, so what the
-/// refusal turns on is the class and not the parameter.
+/// nothing; the members the class's own sentence admits are accepted in the
+/// request body, and a create stating anything inside a configuration structure
+/// is refused for that structure. The same parameter stated for a policy that
+/// names no class is accepted, so what the refusal turns on is the class and not
+/// the parameter.
 #[tokio::test]
 async fn a_policy_of_the_class_states_no_default_policy_only_parameter() {
     let router = emulator();
@@ -338,13 +355,13 @@ async fn a_policy_of_the_class_states_no_default_policy_only_parameter() {
     for Parameter {
         named,
         classed,
+        outcome,
         classless,
-        admitted_by_the_class,
     } in parameters_in_both_places()
     {
         let case = format!("a policy of the class stating {named}");
 
-        if admitted_by_the_class {
+        if outcome == ClassedOutcome::Accepted {
             let region = class_regions
                 .get(accepted_rows)
                 .copied()
@@ -385,12 +402,22 @@ async fn a_policy_of_the_class_states_no_default_policy_only_parameter() {
             "case {case:?}: expected the modelled {INVALID_REQUEST_EXCEPTION}, got {:?}",
             answer.error_code()
         );
-        assert!(
-            answer.message().contains(&named) && answer.message().contains(DEFAULT_POLICIES_ONLY),
-            "case {case:?}: the refusal must name {named:?} and the kind of policy it \
-             belongs to, got {:?}",
-            answer.message()
-        );
+        match outcome {
+            ClassedOutcome::RefusedAsDefaultOnly => assert!(
+                answer.message().contains(&named)
+                    && answer.message().contains(DEFAULT_POLICIES_ONLY),
+                "case {case:?}: the refusal must name {named:?} and the kind of policy it \
+                 belongs to, got {:?}",
+                answer.message()
+            ),
+            ClassedOutcome::RefusedAsTheStructure => assert_eq!(
+                answer.message(),
+                POLICY_DETAILS_NOT_SUPPORTED,
+                "case {case:?}: expected {POLICY_DETAILS_NOT_SUPPORTED:?}, got {:?}",
+                answer.message()
+            ),
+            ClassedOutcome::Accepted => unreachable!("an accepted row returns above"),
+        }
         assert_eq!(
             list(&router, refused_in, "").await.listed_ids(),
             held_before,
@@ -451,7 +478,6 @@ async fn no_stored_policy_is_both_a_default_policy_and_a_policy_of_the_class() {
             "a MultiAvailabilityZone policy",
             json!({
                 "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                "PolicyDetails": snapshot_details(),
                 "CrossRegionCopyConfiguration": {
                     "CopyInterval": {"Interval": 1, "IntervalUnit": "HOURS"},
                     "Destinations": [{"TargetRegion": "eu-west-1"}],
@@ -625,10 +651,9 @@ async fn no_stored_policy_is_both_a_default_policy_and_a_policy_of_the_class() {
 
 /// RULE, the pair the two kinds would state together — a create naming the class
 /// beside the type of default policy to create describes no one kind of policy,
-/// whichever OTHER members it carries and whether or not it carries a
-/// configuration structure at all, so it is refused naming every
-/// `[Default policies only]` parameter it stated and no record is left holding
-/// both statements of its cross-Region copy settings.
+/// whichever OTHER members of that set it carries beside them, so it is refused
+/// naming every `[Default policies only]` parameter it stated and no record is
+/// left holding both statements of its cross-Region copy settings.
 #[tokio::test]
 async fn naming_the_class_beside_the_type_of_default_policy_is_refused_wherever_it_is_stated() {
     let router = emulator();
@@ -659,21 +684,14 @@ async fn naming_the_class_beside_the_type_of_default_policy_is_refused_wherever_
             vec!["DefaultPolicy", "CrossRegionCopyTargets"],
         ),
         (
-            "the class beside the type, with the rest of the set in the structure",
+            "the class beside the type, with the rest of the set in the request body",
             json!({
                 "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
                 "DefaultPolicy": "INSTANCE",
-                "PolicyDetails": {
-                    "PolicyLanguage": SIMPLIFIED,
-                    "CreateInterval": 2,
-                    "CrossRegionCopyTargets": copy_targets,
-                },
+                "CreateInterval": 2,
+                "CrossRegionCopyTargets": copy_targets,
             }),
-            vec![
-                "DefaultPolicy",
-                "PolicyDetails.CreateInterval",
-                "PolicyDetails.CrossRegionCopyTargets",
-            ],
+            vec!["DefaultPolicy", "CreateInterval", "CrossRegionCopyTargets"],
         ),
     ];
 
@@ -719,7 +737,6 @@ async fn naming_the_class_beside_the_type_of_default_policy_is_refused_wherever_
             "the class on its own",
             json!({
                 "PolicyClass": MULTI_AVAILABILITY_ZONE_POLICY,
-                "PolicyDetails": snapshot_details(),
                 "CrossRegionCopyConfiguration": copy_configuration.clone(),
             }),
         ),

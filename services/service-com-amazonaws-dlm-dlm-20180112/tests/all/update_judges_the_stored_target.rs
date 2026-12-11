@@ -18,7 +18,11 @@
 //! member the target admits nowhere is therefore refused by the update exactly
 //! as it is by the create, with `InvalidRequestException` (HTTP 400, `Code`
 //! `InvalidParameter`), before anything is changed; one the target admits is
-//! applied and reported by a later read.
+//! applied and reported by a later read. A policy that states no target has none
+//! for a member to be judged against, so every member of the table is applied to
+//! one — which is the state of a policy of the MultiAvailabilityZone class, whose
+//! create states its parameters in the request body and names no target there
+//! (`policy_class_states_its_parameters_in_the_request_body.rs`).
 //!
 //! Every assertion goes through the router, so each case exercises routing,
 //! deserialization, the handler, the persisted state and serialization — the
@@ -175,12 +179,15 @@ fn at(value: &Value, pointer: &str) -> Value {
     value.pointer(pointer).cloned().unwrap_or(Value::Null)
 }
 
-/// Which KIND of policy a case addresses: the two kinds that may state
-/// `Exclusions` at all ("[Default and MultiAvailabilityZone policies only]").
+/// Which KIND of policy a case addresses.
 ///
-/// They differ in WHERE the policy keeps the target it was created with: a
-/// default policy in the kind of default policy it is, a MultiAvailabilityZone
-/// policy in its stored `PolicyDetails$ResourceTypes`.
+/// A DEFAULT policy is the kind that both states `Exclusions` ("[Default and
+/// MultiAvailabilityZone policies only]") and keeps a target of its own — the
+/// kind of default policy it is, which the create requires — so it is the kind
+/// the target table is judged on. The other kind that states `Exclusions`, a
+/// policy of the MultiAvailabilityZone class, states its parameters in the
+/// request body and names no target among them, so it holds none; the test below
+/// asserts what follows for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Default,
@@ -196,14 +203,15 @@ impl Kind {
     }
 
     /// The configuration a create of this kind of policy, targeting `target`,
-    /// states — carrying no `Exclusions`, which each case patches on.
+    /// states — carrying no `Exclusions`, which each case patches on. A policy
+    /// of the class targets nothing it could state, so `target` says nothing
+    /// about one.
     fn create_configuration(self, target: &str) -> Value {
         match self {
             Kind::Default => json!({"DefaultPolicy": target}),
-            Kind::MultiAvailabilityZone => json!({
-                "PolicyClass": MULTI_AVAILABILITY_ZONE_CLASS,
-                "PolicyDetails": custom_details(target),
-            }),
+            Kind::MultiAvailabilityZone => {
+                json!({"PolicyClass": MULTI_AVAILABILITY_ZONE_CLASS})
+            }
         }
     }
 
@@ -213,29 +221,9 @@ impl Kind {
     fn replacement_details(self, target: &str) -> Value {
         match self {
             Kind::Default => json!({"PolicyLanguage": "SIMPLIFIED", "ResourceType": target}),
-            Kind::MultiAvailabilityZone => custom_details(target),
+            Kind::MultiAvailabilityZone => json!({"PolicyLanguage": "SIMPLIFIED"}),
         }
     }
-}
-
-/// A complete custom policy configuration targeting `target`: snapshots of
-/// volumes, or AMIs of an instance.
-fn custom_details(target: &str) -> Value {
-    let policy_type = if target == "VOLUME" {
-        "EBS_SNAPSHOT_MANAGEMENT"
-    } else {
-        "IMAGE_MANAGEMENT"
-    };
-    json!({
-        "PolicyType": policy_type,
-        "ResourceTypes": [target],
-        "TargetTags": [{"Key": "backup", "Value": "daily"}],
-        "Schedules": [{
-            "Name": "daily",
-            "CreateRule": {"Interval": 24, "IntervalUnit": "HOURS"},
-            "RetainRule": {"Count": 7},
-        }],
-    })
 }
 
 /// Whether the update under test also restates the replacement configuration:
@@ -355,15 +343,15 @@ async fn created_policy(
 /// so a body-level `Exclusions` member that target admits nowhere is refused and
 /// changes nothing, while one it admits is applied and read back.
 ///
-/// The rows span both kinds of policy that may state `Exclusions` (so both
-/// places a policy keeps its target: a default policy's own member and a
-/// MultiAvailabilityZone policy's stored `ResourceTypes`), both target resource
-/// types, every `Exclusions` member documented for one of them, and both forms
-/// of the update — stating no replacement configuration, which is the request
-/// whose facts can only be the stored policy's, and restating one.
+/// The rows span the kind of policy that both states `Exclusions` and keeps a
+/// target of its own, both target resource types, every `Exclusions` member
+/// documented for one of them, and both forms of the update — stating no
+/// replacement configuration, which is the request whose facts can only be the
+/// stored policy's, and restating one.
 #[tokio::test]
 async fn an_update_judges_a_body_exclusion_against_the_target_the_policy_holds() {
-    for kind in [Kind::Default, Kind::MultiAvailabilityZone] {
+    let kind = Kind::Default;
+    {
         for target in TARGETS {
             for (member, value) in target_restricted_exclusions() {
                 for form in [Form::BodyOnly, Form::WithReplacementDetails] {
@@ -418,15 +406,16 @@ async fn an_update_judges_a_body_exclusion_against_the_target_the_policy_holds()
 /// shape — so no policy can be mutated into a configuration no create would
 /// have accepted.
 ///
-/// The rows span both kinds of policy and every member of the table, each on
-/// the target that admits it nowhere.
+/// The rows span every member of the table, each on the target that admits it
+/// nowhere.
 #[tokio::test]
 async fn a_create_and_an_update_refuse_the_same_combination_alike() {
     let refused_target = TARGETS
         .into_iter()
         .find(|target| *target != EXCLUSIONS_TARGET)
         .expect("the table's member is admitted by one of the two targets only");
-    for kind in [Kind::Default, Kind::MultiAvailabilityZone] {
+    let kind = Kind::Default;
+    {
         for (member, value) in target_restricted_exclusions() {
             let case = format!(
                 "{member} on {} targeting {refused_target}",
@@ -467,7 +456,8 @@ async fn a_create_and_an_update_refuse_the_same_combination_alike() {
 /// naming every one of them, once each, in the order `Exclusions` declares them.
 #[tokio::test]
 async fn an_update_refuses_every_exclusion_the_stored_target_does_not_admit() {
-    for kind in [Kind::Default, Kind::MultiAvailabilityZone] {
+    let kind = Kind::Default;
+    {
         let refused_target = TARGETS
             .into_iter()
             .find(|target| *target != EXCLUSIONS_TARGET)
@@ -498,6 +488,59 @@ async fn an_update_refuses_every_exclusion_the_stored_target_does_not_admit() {
             stored,
             "case {case:?}: a refused update must leave the stored policy as it was, got {:?}",
             at(get(&router, &id).await.policy(), "/PolicyDetails")
+        );
+    }
+}
+
+/// RULE, the other side of the same sentence — a policy that states no target has
+/// none for a member to be judged against, so every member of the table is
+/// applied to one and read back, on the create and on the update alike.
+///
+/// A policy of the MultiAvailabilityZone class is such a policy: it states the
+/// parameters of its create in the request body, and no member of that set names
+/// a target.
+///
+/// The rows span every member of the table and both write paths.
+#[tokio::test]
+async fn a_policy_that_states_no_target_admits_every_member_of_the_table() {
+    let kind = Kind::MultiAvailabilityZone;
+    for (member, value) in target_restricted_exclusions() {
+        let case = format!("{member} on {}, which states no target", kind.label());
+        let case = case.as_str();
+        let router = emulator();
+        let pointer = format!("/PolicyDetails/Exclusions/{member}");
+
+        // The create stating the member at once.
+        let mut configuration = kind.create_configuration(EXCLUSIONS_TARGET);
+        configuration["Exclusions"] = json!({member: value.clone()});
+        let created = create(&router, create_request(&described(case), configuration)).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from the create, got {} with {:?}",
+            created.status, created.body
+        );
+        assert_eq!(
+            at(get(&router, &created.policy_id()).await.policy(), &pointer),
+            value,
+            "case {case:?}: expected {pointer} to report {value:?}, got {:?}",
+            at(get(&router, &created.policy_id()).await.policy(), &pointer)
+        );
+
+        // And the update that reaches the same configuration in two steps, in a
+        // Region of its own: a Region holds one policy of the class.
+        let router = emulator();
+        let (id, _) = created_policy(&router, case, kind, EXCLUSIONS_TARGET).await;
+        let patched = update(&router, &id, json!({"Exclusions": {member: value.clone()}})).await;
+        assert_eq!(
+            patched.status, 200,
+            "case {case:?}: expected HTTP 200 from the update, got {} with {:?}",
+            patched.status, patched.body
+        );
+        assert_eq!(
+            at(get(&router, &id).await.policy(), &pointer),
+            value,
+            "case {case:?}: expected {pointer} to report {value:?} after the update, got {:?}",
+            at(get(&router, &id).await.policy(), &pointer)
         );
     }
 }
