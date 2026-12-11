@@ -8,19 +8,21 @@
 //! beside `AccessDenied`, and no argument error at all
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
-//! no `@length`) — so one code and one status carry TWO sentences and what the submitted value
-//! was ISSUED FOR chooses between them. Two things say a public key was not: the value is
-//! written exactly as ANOTHER kind of the LETTER mint issues its identifiers — that kind's
-//! namespace letter over a body of the issued width — or this account really HOLDS a record of
-//! another kind under it, which NAMES that record. Each is the identifier the route reports it
-//! cannot READ. EVERY other value is carried through to the STORE, and the key the account holds
-//! none under is the key reported ABSENT, because WHICH identifier was ever issued is a property
-//! of the store and the width this service mints at is one width CloudFront writes an identifier
-//! in rather than the only one.
+//! no `@length`) — so one code and one status carry TWO sentences and the FORM the submitted
+//! value is written in chooses between them. ONE thing says a public key was never issued the
+//! value, and it is a property of the value alone: it is written exactly as ANOTHER kind of the
+//! LETTER mint issues its identifiers — that kind's namespace letter over a body of the issued
+//! width — which is the identifier the route reports it cannot READ. EVERY other value is carried
+//! through to the STORE, and the key the account holds none under is the key reported ABSENT,
+//! because WHICH identifier was ever issued is a property of the store, the width this service
+//! mints at is one width CloudFront writes an identifier in rather than the only one, and a value
+//! drawn from a mint of another kind's own (a key group's UUID, a namespaced label) claims no
+//! namespace of the letter mint for a route to read.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
-//! and a live key group's UUID (both minted here, so they really name another kind's record),
+//! and a live key group's UUID (both minted here, so each really names another kind's record and
+//! the row is decided by its form rather than by its provenance),
 //! both field-level encryption namespaces at the issued width, each namespace LABEL this service
 //! mints an opaque identifier under with no record held under it, the Anycast static IP list's
 //! form, the public key's own letter at widths no identifier of it is issued at (one short, one
@@ -117,16 +119,20 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
     let body = alphabet_body(issued - 1);
     let opaque = opaque_body(OPAQUE_ID_BODY_LEN);
     let mut rows: Vec<(String, String, &'static str)> = vec![
-        // Identifiers of another kind this account REALLY holds, minted by their own creates.
+        // An identifier of another kind of the LETTER mint this account REALLY holds, minted by
+        // its own create: its form is what rules a public key out.
         (
             "a live distribution id".to_string(),
             distribution_id,
             UNREADABLE_IDENTIFIER,
         ),
+        // A live record of a kind keyed OUTSIDE that mint: a key group's id is drawn as a UUID,
+        // so it claims no namespace of the letter mint and nothing about it says a public key was
+        // not issued it — the store is what says none was.
         (
             "a live key group id, drawn as a UUID".to_string(),
             group_id,
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
         // the value is written as that kind's identifier whether or not a record answers to it.
@@ -238,8 +244,9 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
 
 /// RULE: over all four operations addressed by a public key `Id`, the one 404 code carries the
 /// unreadable-identifier sentence for a value written as another kind of the letter mint issues
-/// its identifiers and for one this account really holds another kind's record under, and the
-/// absent-key sentence for every other value the account holds no key under.
+/// its identifiers, and the absent-key sentence for every other value the account holds no key
+/// under — including one drawn from a mint of another kind's own, whatever record this account
+/// holds under it.
 #[tokio::test]
 async fn an_identifier_of_another_kind_is_reported_unreadable_by_a_public_key_route() {
     let router = emulator();

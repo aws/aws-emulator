@@ -38,18 +38,20 @@
 //!   record and each is the identifier the route reports it cannot READ; that configuration's
 //!   resource read reads no form at all and reports every id it cannot resolve as the
 //!   configuration that is absent ([`super::no_such_field_level_encryption_config`]);
-//! * the PUBLIC KEY routes read whether the value was written as another kind's identifier
-//!   ([`public_key_id_is_resolvable`]) and, beside it, whether it NAMES a record of another kind
-//!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]): a value
-//!   written exactly as another kind of this mint issues its identifiers, and a value this
-//!   account really holds another kind's record under, were issued for that kind and are the
-//!   identifier the route reports it cannot READ. EVERY other value is carried through to the
-//!   store — this kind's own namespace letter over a body of any width, a letter no kind of this
-//!   service issues an identifier under, and a value outside the identifier alphabet altogether
-//!   — and the key the account holds none under is the key reported ABSENT
-//!   ([`super::no_such_public_key`]), because WHICH identifier was ever issued is a property of
-//!   the store and the width this service MINTS a public key id at is one width CloudFront writes
-//!   one in rather than the only one;
+//! * the PUBLIC KEY routes read the VALUE and nothing else
+//!   ([`public_key_id_is_resolvable`],
+//!   [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]): this kind is
+//!   minted under a namespace letter of its OWN, so the submitted value by itself says whether
+//!   another kind of this mint was issued it — that kind's namespace letter over a body of the
+//!   issued width — and such a value is the identifier the route reports it cannot READ. EVERY
+//!   other value is carried through to the store — this kind's own namespace letter over a body
+//!   of any width, a letter no kind of this service issues an identifier under, a value outside
+//!   the identifier alphabet altogether, and an identifier issued for a kind keyed OUTSIDE this
+//!   mint (a key group's UUID, a policy's, a tenant's namespaced token), which is drawn from no
+//!   namespace of the mint and so rules no kind out — and the key the account holds none under is
+//!   the key reported ABSENT ([`super::no_such_public_key`]), because WHICH identifier was ever
+//!   issued is a property of the store and the width this service MINTS a public key id at is one
+//!   width CloudFront writes one in rather than the only one;
 //! * the ANYCAST STATIC IP LIST reads whether the value is written in a form an identifier of
 //!   that kind could have been issued in — under a namespace label
 //!   ([`super::is_namespaced_resource_id`]), the form its own identifiers carry, or in the
@@ -352,11 +354,15 @@ pub fn anycast_ip_list_id_is_resolvable(id: &str) -> bool {
 /// writes one in rather than the only one, so refusing a value on its width or its characters
 /// would answer a malformed identifier for a key that is merely absent.
 ///
-/// This is the whole of what the VALUE settles; the one thing the STORE adds is read beside it by
-/// [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`] — a value this
-/// account really holds a record of another KIND under NAMES that record — which is what tells an
-/// identifier issued for a kind keyed outside this mint (a key group's UUID, a tenant's
-/// namespaced token) from a value nobody was ever issued.
+/// This is the WHOLE reading these routes give
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]), and the records
+/// of other kinds add nothing to it: whether a public key could ever have answered to the value is
+/// settled by the value, and WHICH key was ever issued is settled by the key store. An identifier
+/// issued for a kind keyed OUTSIDE this mint — a key group's or a policy's UUID, a tenant's
+/// namespaced token — is drawn from no namespace of the mint, so it is written in none of the
+/// forms this mint issues an identifier in and says nothing about the kind it was issued for: it
+/// is resolved against the key store like any other such value, and the key the account holds none
+/// under is the key reported ABSENT.
 ///
 /// The ONE reading every route ADDRESSED by a public key `Id` shares, so no two of them can
 /// disagree about what an identifier is. A public key id borne by a submitted DOCUMENT
@@ -373,67 +379,30 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// the key that is ABSENT ([`super::no_such_public_key`]) for every other one the store holds
     /// no key under.
     ///
-    /// Two things say a public key could never have answered to the value, and they are the same
-    /// two [`Self::unresolved_origin_access_control_id`] reads for its own kind:
+    /// ONE thing says a public key could never have answered to the value, and it is a property of
+    /// the VALUE alone: the value is written exactly as another kind of this mint issues its
+    /// identifiers ([`public_key_id_is_resolvable`]) — that kind's namespace letter over a body of
+    /// the issued width. This kind is minted under a namespace letter of its OWN, so the value
+    /// settles that by itself and the records this account holds of other kinds add nothing: an
+    /// identifier issued for a kind keyed OUTSIDE the mint (a key group's or a policy's UUID, a
+    /// tenant's namespaced token) is drawn from no namespace of the mint, so it is resolved
+    /// against the key store like every other value of no namespace of the mint and the key the
+    /// account holds none under is the key reported ABSENT.
     ///
-    /// * the value is written exactly as another kind of this mint issues its identifiers
-    ///   ([`public_key_id_is_resolvable`]) — a property of the VALUE;
-    /// * this account really holds a record of another KIND under it
-    ///   ([`Self::names_a_record_of_another_kind`]), which NAMES that record — the one thing the
-    ///   STORE adds, and the only thing that tells an identifier issued for a kind keyed outside
-    ///   this mint (a key group's UUID, an Anycast static IP list's namespaced token) from a value
-    ///   written in the same form that nobody was ever issued.
+    /// [`Self::unresolved_origin_access_control_id`] reads the records of other kinds BESIDE the
+    /// value for its own kind, deliberately rather than alike: a control's identifiers come from
+    /// the namespace letter its kind SHARES with three others, so there the value alone cannot say
+    /// which kind was issued it and the record a value really names is the only thing that can.
     ///
     /// Both sentences are fixed text: neither echoes the submitted value. Reporting either
     /// condition reads the store and writes nothing.
     pub fn unresolved_public_key_id(&self, id: &str) -> crate::ops::types::NoSuchPublicKey {
-        if !public_key_id_is_resolvable(id) || self.names_a_record_of_another_kind(id) {
+        if !public_key_id_is_resolvable(id) {
             return crate::ops::types::NoSuchPublicKey {
                 message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
             };
         }
         no_such_public_key()
-    }
-
-    /// Whether this account really holds a record of a kind OTHER than a public key under `id`,
-    /// among the kinds this service MINTS an identifier for.
-    ///
-    /// An identifier CloudFront issued names exactly ONE record, so a value this account holds
-    /// another kind's record under was issued for that kind and no public key could ever have
-    /// answered to it — whatever form that kind's identifiers take. That is what separates an
-    /// identifier crossed onto this route from a value nobody was ever issued, for the kinds
-    /// whose identifiers are drawn from no namespace letter of this mint
-    /// ([`MintedRecordKind`] covers only the ones that are).
-    ///
-    /// The kinds OF that mint are read through [`Self::names_another_kinds_record`], the one place
-    /// each of their readers is named, so a kind added to [`MintedRecordKind`] is picked up here
-    /// as well. The kinds keyed OUTSIDE it are read through the reader each kind's own operations
-    /// resolve an `Id` with, so a value this service issued for one of them is found here exactly
-    /// where that kind's own read finds it — the three POLICY kinds through their `readable_…`
-    /// readers, which resolve the policies AWS PUBLISHES beside the account's own, a published
-    /// policy id being an identifier CloudFront issued like any other. The kinds whose readers
-    /// also resolve a stored ARN or NAME are read at their stored KEY instead
-    /// (`distribution_tenants`, `connection_groups`, `connection_functions`, `trust_stores`,
-    /// `vpc_origins`), deliberately: a name the CALLER chose is not an identifier this service
-    /// issued, so a value that happens to equal one says nothing about which kind could have
-    /// answered to it. For the same reason the kinds keyed ONLY by such a name — a key value
-    /// store, a CloudFront function, a real-time log configuration — are not among them at all.
-    /// The public key's own records are not read either: a key's own identifier resolves through
-    /// the lookup this refusal is the answer to.
-    pub fn names_a_record_of_another_kind(&self, id: &str) -> bool {
-        !id.is_empty()
-            && (self.names_another_kinds_record(MintedRecordKind::PublicKey, id)
-                || self.key_groups.contains_key(id)
-                || self.readable_cache_policy(id).is_some()
-                || self.readable_origin_request_policy(id).is_some()
-                || self.readable_response_headers_policy(id).is_some()
-                || self.continuous_deployment_policies.contains_key(id)
-                || self.anycast_ip_lists.contains_key(id)
-                || self.distribution_tenants.contains_key(id)
-                || self.connection_groups.contains_key(id)
-                || self.connection_functions.contains_key(id)
-                || self.trust_stores.contains_key(id)
-                || self.vpc_origins.contains_key(id))
     }
 }
 

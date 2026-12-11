@@ -13,9 +13,9 @@
 //! own contract. The field-level encryption profile's routes read the NAMESPACE a value claims,
 //! which a value opening under no namespace letter of this mint claims none of, so they carry
 //! every row through to their store and report the profile that is ABSENT. The public key's
-//! routes read whether the value was issued for another KIND — written as that kind's identifier,
-//! or really naming its record here — which none of these rows is, so the STORE answers for every
-//! one of them and each earns the absent-key sentence.
+//! routes read whether the value was written exactly as another KIND of the token mint issues its
+//! identifiers, which none of these rows is, so the STORE answers for every one of them and each
+//! earns the absent-key sentence.
 //!
 //! The half of the rule where the value IS of the UUID form is
 //! [`crate::uuid_form_identifier_names_another_kinds_record`]'s, whose records, request helpers
@@ -40,8 +40,9 @@ use crate::uuid_form_identifier_names_another_kinds_record::{
 /// The RULE's boundary: a value that only LOOKS like a UUID is of neither form CloudFront issues
 /// an identifier in and names no record of any kind, so neither surface reports an identifier it
 /// cannot read — the field-level encryption profile's routes find no namespace claim in a value
-/// opening under no namespace letter of this mint, and the public key's routes find no kind the
-/// value was issued for, so both resolve every row against their store.
+/// opening under no namespace letter of this mint, and the public key's routes find none of the
+/// forms another kind of that mint issues an identifier in, so both resolve every row against
+/// their store.
 #[tokio::test]
 async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
     let router = emulator();
@@ -83,7 +84,7 @@ async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                sentence(code, id, &held),
+                sentence(code, id),
                 id,
             );
         }

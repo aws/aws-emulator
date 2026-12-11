@@ -438,11 +438,11 @@ struct IdRow {
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
 /// `Id` it cannot resolve, under the one of its TWO sentences the value decides: the identifier
-/// the route reports it cannot READ for a value issued for ANOTHER kind — written exactly as that
-/// kind of the letter mint issues its identifiers (a distribution's, a field-level encryption
-/// profile's or configuration's), or really naming a record this account holds of another kind (a
-/// key group's UUID) — and the key reported ABSENT for every other value, at any width, in any
-/// alphabet. No refusal touches the key the account really holds.
+/// the route reports it cannot READ for a value written exactly as another kind of the letter mint
+/// issues its identifiers (a distribution's, a field-level encryption profile's or
+/// configuration's) — and the key reported ABSENT for every other value, at any width, in any
+/// alphabet, a key group's UUID this account really holds the group under included. No refusal
+/// touches the key the account really holds.
 #[tokio::test]
 async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decides() {
     let router = emulator();
@@ -505,11 +505,12 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         },
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
-            // groups and its policy kinds — and this account really HOLDS the group under it, so
-            // the value NAMES that record and could never have named a public key.
+            // groups and its policy kinds — so it claims no namespace of the letter mint and
+            // nothing about the value says a public key was never issued it, whatever record this
+            // account holds under it: the STORE answers for it.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             // The prefix is the one this service mints profile ids under

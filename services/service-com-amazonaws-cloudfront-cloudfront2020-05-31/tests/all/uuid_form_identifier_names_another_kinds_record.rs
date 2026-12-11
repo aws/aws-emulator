@@ -15,18 +15,19 @@
 //! and uppercase letters, whose leading character names the kind that issued it, and the UUID its
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
 //! hex around separators. A value of the UUID form opens under no namespace letter of the TOKEN
-//! mint, so its FORM says nothing about which kind could have answered to it: what says it was
-//! issued for another kind is that this account really HOLDS that kind's record under it. So the
-//! PUBLIC KEY's routes report the identifier they cannot READ for a UUID that really names a key
-//! group of this account and the key that is ABSENT for one nobody was issued, while the
-//! field-level encryption profile's routes, which read only the namespace a value claims, report
-//! the profile that is ABSENT for every one of them.
+//! mint, so it is written as none of that mint's identifiers and says nothing about which kind
+//! could have answered to it — not even when this account really HOLDS a record of another kind
+//! under it, since a route's answer is decided before it goes near records of kinds it does not
+//! address. So the PUBLIC KEY's routes, which read whether the value was written as another kind
+//! of the token mint issues its identifiers, resolve every value of the UUID form against their
+//! own store and report the key that is ABSENT, and so do the field-level encryption profile's
+//! routes, which read the namespace a value claims, for the profile.
 //!
 //! The rows span what the rule generalises over:
 //!
 //! * the PROVENANCE of the UUID: one a `CreateKeyGroup` of this account really minted (so the
-//!   value names another kind's record), and three nobody minted — the record, not the form, is
-//!   what rules the addressed kind out;
+//!   value names another kind's record), and three nobody minted — neither the record nor the form
+//!   rules the addressed kind out;
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
@@ -69,25 +70,23 @@ pub(crate) const NO_SUCH_PROFILE: &str =
 /// reason.
 pub(crate) const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
-/// Whether `id` was issued for a kind OTHER than a public key, which is the whole of what a
-/// public key route reads of a value it cannot resolve: it is written exactly as another kind of
-/// this service's TOKEN mint issues its identifiers — the identifier alphabet (decimal digits and
-/// uppercase ASCII, carrying no separator) under one of the namespace letters
-/// ([`ID_NAMESPACE_LETTERS`]) other than the public key's own ([`PUBLIC_KEY_ID_PREFIX`]), over a
-/// body of the issued width ([`ISSUED_ENTITY_ID_LEN`]) — or this account really HOLDS a record of
-/// another kind under it, which is what an identifier of a kind keyed OUTSIDE that mint (a key
-/// group's UUID) is recognised by.
+/// Whether `id` was written exactly as a kind OTHER than a public key of this service's TOKEN mint
+/// issues its identifiers, which is the whole of what a public key route reads of a value it
+/// cannot resolve: the identifier alphabet (decimal digits and uppercase ASCII, carrying no
+/// separator) under one of the namespace letters ([`ID_NAMESPACE_LETTERS`]) other than the public
+/// key's own ([`PUBLIC_KEY_ID_PREFIX`]), over a body of the issued width
+/// ([`ISSUED_ENTITY_ID_LEN`]). A value drawn from a mint of another kind's own — a key group's UUID
+/// — is written in none of those forms, whatever record this account holds under it.
 ///
 /// Written out from the mint's own constants rather than taken from the producer under test, so
 /// the rows are held to the rule rather than to the code that implements it.
-pub(crate) fn issued_for_another_kind(id: &str, held: &Held) -> bool {
+pub(crate) fn issued_for_another_kind(id: &str) -> bool {
     let alphabet =
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
     let another_kinds_letter = id.chars().next().is_some_and(|letter| {
         ID_NAMESPACE_LETTERS.contains(&letter) && letter != PUBLIC_KEY_ID_PREFIX
     });
-    (alphabet && another_kinds_letter && id.chars().count() == ISSUED_ENTITY_ID_LEN)
-        || held.names_another_kinds_record(id)
+    alphabet && another_kinds_letter && id.chars().count() == ISSUED_ENTITY_ID_LEN
 }
 
 /// The sentence the kind behind `code` answers the value `id`, which IS an identifier CloudFront
@@ -98,12 +97,12 @@ pub(crate) fn issued_for_another_kind(id: &str, held: &Held) -> bool {
 /// recorded contract. The field-level encryption profile's routes read the NAMESPACE a value
 /// claims, and a value of the UUID form opens under no namespace letter of this mint, so they
 /// carry it through to the store and report the profile that is ABSENT. The public key's routes
-/// read whether the value was issued for another KIND ([`issued_for_another_kind`]): such a value
-/// is the identifier they report they cannot READ, and every other one is the store's to answer
-/// for and earns the absent-key sentence.
-pub(crate) fn sentence(code: &str, id: &str, held: &Held) -> &'static str {
+/// read whether the value was written as another KIND's identifier ([`issued_for_another_kind`]):
+/// such a value is the identifier they report they cannot READ, and every other one is the store's
+/// to answer for and earns the absent-key sentence.
+pub(crate) fn sentence(code: &str, id: &str) -> &'static str {
     match code {
-        "NoSuchPublicKey" if issued_for_another_kind(id, held) => UNREADABLE_IDENTIFIER,
+        "NoSuchPublicKey" if issued_for_another_kind(id) => UNREADABLE_IDENTIFIER,
         "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
         _ => NO_SUCH_PROFILE,
     }
@@ -147,15 +146,6 @@ pub(crate) struct Held {
     profile_id: String,
     /// The `PublicKeyConfig` document every refused update submits, which no refusal may store.
     key_document: String,
-}
-
-impl Held {
-    /// Whether `id` really names a record this account holds of a kind OTHER than a public key —
-    /// the key group drawn as a UUID and the field-level encryption profile, each created by
-    /// [`hold`].
-    pub(crate) fn names_another_kinds_record(&self, id: &str) -> bool {
-        id == self.group_id || id == self.profile_id
-    }
 }
 
 /// Stand up the records the rows are driven against, asserting each create answered.
@@ -302,18 +292,21 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
 }
 
 /// RULE: a value written in the UUID form CloudFront issues identifiers in opens under no
-/// namespace letter of the kinds minted under one, so its form rules no kind out — what does is
-/// the RECORD it names: a public key route reports the identifier it cannot READ for a UUID this
-/// account really holds a key group under and the key that is ABSENT for one nobody was issued,
-/// while the field-level encryption profile's routes, which read only the namespace a value
-/// claims, resolve every one of them against their store and report the profile that is ABSENT.
+/// namespace letter of the kinds minted under one, so it is written as none of their identifiers
+/// and rules no kind out — not even the kind whose record this account really holds under it, which
+/// a route addressed by another kind's identifier never reads. So a public key route resolves every
+/// value of that form against the key store and reports the key that is ABSENT, whether a key group
+/// of this account answers to it or nobody was ever issued it, and the field-level encryption
+/// profile's routes, which read only the namespace a value claims, report the profile that is
+/// ABSENT for every one of them.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();
     let held = hold(&router).await;
 
     // (case, the `Id` submitted) — the key group's really-minted UUID, then UUIDs nobody minted:
-    // both extremes of the hex alphabet and a mixed one.
+    // both extremes of the hex alphabet and a mixed one. The first row's value names a record this
+    // account really holds of another kind, and earns the same sentence as the rest.
     let rows: Vec<(String, String)> = vec![
         (
             "a key group id this account really holds".to_string(),
@@ -343,7 +336,7 @@ async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                sentence(code, id, &held),
+                sentence(code, id),
                 id,
             );
         }

@@ -9,22 +9,24 @@
 //! `@length`, and model `AccessDenied` (403) and `NoSuchPublicKey` (404) and no argument error at
 //! all (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,\
 //! UpdatePublicKey,DeletePublicKey")`), so ONE code and ONE status cover two conditions and the
-//! MESSAGE is what tells them apart. An identifier CloudFront issued names exactly one record, so
-//! what rules a public key out is that the value was issued for ANOTHER kind: written exactly as
-//! that kind of the letter mint issues its identifiers, or really NAMING a record of another kind
-//! this account holds — each the identifier the route reports it cannot READ. Every other value is
-//! resolved against the STORE, because WHICH identifier was ever issued is a property of the
-//! store and the width this service mints at is one width CloudFront writes one in rather than the
-//! only one, and the key the account holds none under is the key reported ABSENT. Both sentences
-//! are fixed text: neither echoes the submitted value.
+//! MESSAGE is what tells them apart. An identifier CloudFront issued carries the namespace of the
+//! kind it was issued for, so what rules a public key out is that the value is written exactly as
+//! another kind of the letter mint issues its identifiers — the identifier the route reports it
+//! cannot READ. Every other value is resolved against the STORE, because WHICH identifier was ever
+//! issued is a property of the store and the width this service mints at is one width CloudFront
+//! writes one in rather than the only one, and the key the account holds none under is the key
+//! reported ABSENT — including an identifier of a kind keyed OUTSIDE the letter mint, which claims
+//! no namespace of it whatever record this account holds under it. Both sentences are fixed text:
+//! neither echoes the submitted value.
 //!
-//! The rows span what the rule generalises over — which kind, if any, the submitted value was
-//! issued for:
+//! The rows span what the rule generalises over — the form the submitted value is written in, and
+//! which kind, if any, really holds a record under it:
 //!
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
-//!   identifier in: a key group's UUID, a distribution's entity id and a field-level encryption
-//!   profile's namespaced token;
+//!   identifier in: a key group's UUID, drawn from a mint of its own and so the key that is
+//!   absent, and a distribution's entity id and a field-level encryption profile's namespaced
+//!   token, each written as its own kind of the letter mint issues one and so unreadable here;
 //! * values nobody was ever issued, in every form a caller can write: the public key's own
 //!   namespace letter over bodies narrower and wider than the one this test saw minted, that
 //!   letter at the issued width, a namespace letter no kind of this service issues an identifier
@@ -116,9 +118,9 @@ async fn assert_key_survives(router: &MultiServiceRouter, id: &str, etag: &str, 
 }
 
 /// RULE: every operation addressed by a public key `Id` answers `NoSuchPublicKey` (404) for an
-/// `Id` it cannot resolve, under the UNREADABLE-identifier sentence for a value issued for
-/// another KIND — written as that kind's identifier, or really naming a record this account holds
-/// — and the ABSENT-key sentence for every other value.
+/// `Id` it cannot resolve, under the UNREADABLE-identifier sentence for a value written exactly as
+/// another KIND of the letter mint issues its identifiers, and the ABSENT-key sentence for every
+/// other value — a record of a kind keyed outside that mint included.
 #[tokio::test]
 async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
     let router = emulator();
@@ -205,7 +207,7 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a key group id this account really holds, drawn as a UUID".to_string(),
             group_id.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a distribution id this account really holds".to_string(),

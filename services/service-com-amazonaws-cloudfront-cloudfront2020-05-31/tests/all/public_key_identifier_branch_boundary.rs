@@ -11,20 +11,24 @@
 //! smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")` reports exactly those, over
 //! an `Id` that is a plain `string` `@httpLabel` with NO `@pattern` and NO `@length`) — so one
 //! code and one status carry two sentences and the MESSAGE is the whole of what tells them apart.
-//! An identifier CloudFront issued names exactly ONE record, so the identifier a route reports it
-//! cannot READ is the answer to a value that was issued for ANOTHER kind, and nothing else: every
-//! other value is carried through to the store, whatever WIDTH, alphabet or namespace it is
-//! written in, and the key the account holds none under is the key reported ABSENT. The width this
-//! service mints an identifier at is one width CloudFront writes one in rather than the only one,
-//! and WHICH identifier was ever issued is a property of the STORE.
+//! An identifier CloudFront issued carries the namespace of the kind it was issued for, so the
+//! identifier a route reports it cannot READ is the answer to a value written exactly as ANOTHER
+//! kind of this service's mint issues its identifiers, and nothing else: every other value is
+//! carried through to the store, whatever WIDTH, alphabet or namespace it is written in, and the
+//! key the account holds none under is the key reported ABSENT. The width this service mints an
+//! identifier at is one width CloudFront writes one in rather than the only one, and WHICH
+//! identifier was ever issued is a property of the STORE.
 //!
 //! What this suite adds to the sibling tables
 //! ([`crate::public_key_identifier_form_decides_the_sentence`],
-//! [`crate::public_key_id_form_boundary`]) is the boundary itself, read twice over ONE value: the
-//! id of a key group this account really holds is the identifier the route cannot read, and the
-//! SAME id, once that group is deleted and the account holds no record under it, is the key that
-//! is absent. Nothing about the value changed between the two reads, so the sentence is decided by
-//! the records this account holds rather than by the characters submitted.
+//! [`crate::public_key_id_form_boundary`]) is the boundary itself, read over values whose
+//! characters never change while the records this account holds of another kind do: the id of a
+//! key group is drawn from a mint of its own, so it is the key that is ABSENT while this account
+//! holds that group and once it is deleted, while a value written as another kind of this
+//! service's own mint issues its identifiers is the identifier the route cannot READ at both
+//! moments. Nothing about either value changes between the reads, and neither does its sentence:
+//! the sentence is decided by the characters submitted rather than by the records this account
+//! happens to hold of other kinds.
 //!
 //! The rows of the absent half span what the rule generalises over — how a value that names no
 //! record of any kind can be written: the public key's own namespace letter over a body at the
@@ -38,7 +42,7 @@
 //! The wire harness and the create helpers are the crate's own, reused rather than copied.
 
 use service_com_amazonaws_cloudfront_cloudfront2020_05_31::state::{
-    MANAGED_CACHE_POLICIES, PUBLIC_KEY_ID_PREFIX,
+    ENTITY_ID_PREFIX, ISSUED_ENTITY_ID_LEN, MANAGED_CACHE_POLICIES, PUBLIC_KEY_ID_PREFIX,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -277,18 +281,36 @@ async fn a_value_naming_no_record_is_the_key_that_is_absent() {
     assert_key_survives(&router, &held, "after every refusal").await;
 }
 
-/// RULE, read twice over ONE value: the id of a record this account holds of ANOTHER kind is the
-/// identifier the route cannot READ, and the same id, once that record is gone, is the key that is
-/// ABSENT — so the sentence follows the records this account holds, not the characters submitted.
-/// The identifier of a policy AWS PUBLISHES is read the same way: it names that policy in every
-/// account, so no call of this one has to create anything for it to be unreadable here.
+/// RULE, read over values whose characters never change while the records this account holds of
+/// another kind do: WHICH sentence the one not-found code carries follows the submitted VALUE. A
+/// key group's id is drawn from a mint of its own, under no namespace letter of this service's
+/// entity mint, so a public key route resolves it against the key store and reports the key that
+/// is ABSENT — both while this account holds that group and once it is deleted — and so is the
+/// identifier AWS PUBLISHES for a managed cache policy, drawn from that same mint of its own. What
+/// a route cannot READ is a value written exactly as another kind of this service's own mint issues
+/// its identifiers, at both of those moments.
 #[tokio::test]
-async fn the_same_id_crosses_kinds_only_while_the_other_record_is_held() {
+async fn the_sentence_follows_the_value_and_not_the_records_the_account_holds() {
     let router = emulator();
     let held = hold(&router).await;
 
+    // A value written exactly as the kinds of this service's shared-form family issue their
+    // identifiers — that namespace letter over a body of the issued width — composed from the
+    // mint's own constants rather than written out. No record of any kind is ever created under
+    // it: what rules a public key out is the form alone.
+    let another_kinds_form =
+        format!("{ENTITY_ID_PREFIX}{}", "3".repeat(ISSUED_ENTITY_ID_LEN - 1));
+    // The identifier AWS publishes for a managed cache policy, taken from the crate's own catalog
+    // rather than written out: it names that policy in every account, and it is drawn as a UUID,
+    // so it claims no namespace of the entity mint and this route resolves it against the key
+    // store like any other such value.
+    let published = MANAGED_CACHE_POLICIES
+        .first()
+        .expect("the catalog of policies AWS publishes")
+        .id;
+
     // A key group over that key: its id comes from a mint of its own (a UUID), so nothing about
-    // the value itself says which kind issued it — only this account's records do.
+    // the value says which kind issued it.
     let created_group = create_group(
         &router,
         &Group {
@@ -319,31 +341,35 @@ async fn the_same_id_crosses_kinds_only_while_the_other_record_is_held() {
         resolved.status, resolved.raw
     );
 
-    // While the group is held, the value NAMES that record, so no public key could ever have
-    // answered to it.
-    for (operation, answer) in address(&router, &crossed, &held).await {
-        assert_refusal(
-            &answer,
-            &format!("{operation} with the id of a held key group ({crossed:?})"),
-            UNREADABLE_IDENTIFIER,
-            &crossed,
-        );
-    }
-
-    // The same reading, for a record this ACCOUNT created nothing of: the identifier AWS
-    // publishes for a managed cache policy names that policy in every account, so a public key
-    // route cannot read it either. Taken from the crate's own catalog rather than written out.
-    let published = MANAGED_CACHE_POLICIES
-        .first()
-        .expect("the catalog of policies AWS publishes")
-        .id;
-    for (operation, answer) in address(&router, published, &held).await {
-        assert_refusal(
-            &answer,
-            &format!("{operation} with the id of a policy AWS publishes ({published:?})"),
-            UNREADABLE_IDENTIFIER,
+    // (case, the `Id` submitted, the sentence its characters earn) — driven once while this
+    // account really holds the key group, and again once it holds no record under that value.
+    let rows: Vec<(&str, &str, &str)> = vec![
+        (
+            "the id of a key group of this account",
+            crossed.as_str(),
+            NO_SUCH_PUBLIC_KEY,
+        ),
+        (
+            "the id of a policy AWS publishes",
             published,
-        );
+            NO_SUCH_PUBLIC_KEY,
+        ),
+        (
+            "a value written as another kind of this service's mint issues its identifiers",
+            another_kinds_form.as_str(),
+            UNREADABLE_IDENTIFIER,
+        ),
+    ];
+
+    for (case, id, expected) in &rows {
+        for (operation, answer) in address(&router, id, &held).await {
+            assert_refusal(
+                &answer,
+                &format!("{operation} with {case} ({id:?}), while the key group is held"),
+                expected,
+                id,
+            );
+        }
     }
 
     let removed = delete_group(&router, &crossed, &group_etag).await;
@@ -358,14 +384,17 @@ async fn the_same_id_crosses_kinds_only_while_the_other_record_is_held() {
         "case the deleted key group: expected its own reader to stop resolving it"
     );
 
-    // The identical value, now naming no record of any kind: the key is simply not there.
-    for (operation, answer) in address(&router, &crossed, &held).await {
-        assert_refusal(
-            &answer,
-            &format!("{operation} with the id of a deleted key group ({crossed:?})"),
-            NO_SUCH_PUBLIC_KEY,
-            &crossed,
-        );
+    // The identical values, now naming no record of any kind: each earns the same sentence it
+    // earned before, because each is decided by its own characters.
+    for (case, id, expected) in &rows {
+        for (operation, answer) in address(&router, id, &held).await {
+            assert_refusal(
+                &answer,
+                &format!("{operation} with {case} ({id:?}), once the key group is gone"),
+                expected,
+                id,
+            );
+        }
     }
 
     assert_key_survives(&router, &held, "after both halves of the boundary").await;
