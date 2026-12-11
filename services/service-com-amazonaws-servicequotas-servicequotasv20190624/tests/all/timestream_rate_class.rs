@@ -61,8 +61,8 @@ struct RateRow {
 /// AWS's published Service Quotas data
 /// for the `timestream` service code for the rest
 /// (`src/state/quota_rows/timestream.rs`). One of the five rows names a quota no reported
-/// instance cited: the `UpdateTable` rate, which is published under the code the
-/// `Databases per account` binding vacated.
+/// instance cited: the `DeleteTable` rate's sibling `UpdateTable` rate, which the recorded
+/// listing publishes under `L-8FD9593E`.
 const RATE_ROWS: &[RateRow] = &[
     RateRow {
         quota_code: "L-F07A9AB4",
@@ -85,7 +85,7 @@ const RATE_ROWS: &[RateRow] = &[
         per_second: 1.0,
     },
     RateRow {
-        quota_code: "L-3F031494",
+        quota_code: "L-8FD9593E",
         api: "UpdateTable",
         per_second: 1.0,
     },

@@ -389,7 +389,8 @@ fn rows() -> Vec<Row> {
         Row {
             service_code: "wafv2",
             quota_code: "L-3D6A3ADF",
-            quota_name: "AWS App Runner service associations per web ACL for regional",
+            quota_name: "Maximum number of AWS App Runner service associations per web ACL \
+                         in WAF for regional",
             value: 100.0,
             unit: "None",
             adjustable: true,
@@ -409,7 +410,7 @@ fn rows() -> Vec<Row> {
             unit: "None",
             adjustable: true,
             sentence: Sentence::Published(
-                "The maximum number of token domains per web ACL for regional.",
+                "The number of token domains per web ACL for regional.",
             ),
             period: None,
             metric: None,
@@ -424,8 +425,8 @@ fn rows() -> Vec<Row> {
             unit: "None",
             adjustable: false,
             sentence: Sentence::Published(
-                "The maximum number of patterns in a regex pattern set in your account for \
-                 regional.",
+                "The maximum number of patterns in a regex pattern set you can create in \
+                 your account for regional.",
             ),
             period: None,
             metric: None,
@@ -494,6 +495,8 @@ const DISPLACED: &[(&str, &str, &str)] = &[
     ("timestream", "L-05CF2F29", "CancelQuery request rate"),
     ("timestream", "L-7C9FE50E", "Dimensions per series"),
     ("timestream", "L-FD5A0C1A", "UpdateTable request rate"),
+    ("timestream", "L-8FD9593E", "Measure name length"),
+    ("timestream", "L-71D80F70", "DescribeEndpoints request rate"),
     ("vpc", "L-3B4E38D2", "Versions per customer-managed prefix list"),
     ("vpc", "L-CD17FD4B", "Traffic mirror sessions per Region"),
     ("vpc-lattice", "L-CF78395E", "Target groups per rule"),
@@ -518,7 +521,9 @@ const MOVED_ONTO: &[(&str, &str, &str)] = &[
     ("sns", "L-B96EDA7D", "GetTopicAttributes Transactions per Second"),
     ("sns", "L-A30AD1BE", "FIFO Topics per Account"),
     ("timestream", "L-6B1915C6", "Dimensions per series"),
-    ("timestream", "L-3F031494", "UpdateTable request rate"),
+    ("timestream", "L-8FD9593E", "UpdateTable request rate"),
+    ("timestream", "L-3F031494", "Measure name length"),
+    ("timestream", "L-FA296006", "DescribeEndpoints request rate"),
     ("workspaces", "L-34D55C89", "Rate of RebuildWorkspaces requests"),
 ];
 

@@ -354,7 +354,9 @@ const BOUND: &[Bound] = &[
         value: 10.0,
         unit: "None",
         adjustable: true,
-        description: "The maximum number of rules per listener.",
+        description: "The maximum number of rules that you can define for your service \
+                      listener. For additional capacity and limit increases, contact AWS \
+                      Support.",
         period: None,
         metric: Metric::None,
         resource_plane: None,

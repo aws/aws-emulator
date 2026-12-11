@@ -139,10 +139,11 @@ const ROWS: &[Row] = &[
         unit: "None",
         adjustable: true,
         description: Some(
-            "The maximum number of inbound or outbound rules per security group. This quota \
-             counts the inbound rules and the outbound rules of a security group separately. \
-             This quota, multiplied by the quota for security groups per network interface, \
-             cannot exceed 1000.",
+            "The maximum number of inbound or outbound rules per VPC security group (120 \
+             rules in total). This quota is enforced separately for IPv4 and IPv6 rules. A \
+             rule that references a security group or prefix list ID counts as one rule \
+             each for IPv4 and IPv6. This quota multiplied by the security groups per \
+             network interface quota cannot exceed 1000.",
         ),
         resource_plane: Some(("AWS::EC2::SecurityGroup", LEVEL_ACCOUNT)),
     },
@@ -150,12 +151,13 @@ const ROWS: &[Row] = &[
         service_code: "vpc",
         quota_code: "L-93826ACB",
         quota_name: "Routes per route table",
-        value: 50.0,
+        value: 500.0,
         unit: "None",
         adjustable: true,
         description: Some(
             "The maximum number of non-propagated routes per route table. This quota can be \
-             increased up to a maximum of 1000; however, network performance might be impacted.",
+             increased up to a maximum of 1000; however, network performance might be \
+             impacted. This quota is enforced separately for IPv4 and IPv6 routes.",
         ),
         resource_plane: Some(("AWS::EC2::RouteTable", LEVEL_ACCOUNT)),
     },

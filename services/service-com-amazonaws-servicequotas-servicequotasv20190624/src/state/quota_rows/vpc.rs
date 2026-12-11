@@ -36,7 +36,10 @@ use super::*;
 /// gateway states counting toward it) and under
 /// `L-44499CD2` (the subnets that may be shared with one AWS account, 100, ADJUSTABLE),
 /// under `L-3B4E38D2` (the `service network` VPC endpoints of one VPC, 500) and under
-/// `L-CD17FD4B` (the PEERED Network Address Usage, 128000). It
+/// `L-CD17FD4B` (the PEERED Network Address Usage, 128000, with the sentence that words the
+/// measure over a VPC and its peers) and under `L-93826ACB` (the NON-PROPAGATED routes of
+/// one route table, 500, with the sentence that names both the ceiling an increase may take
+/// the quota to and that it is enforced separately for IPv4 and IPv6). It
 /// also
 /// states the sentence the service publishes for the gateway-endpoint plane of a Region,
 /// the Network Address Usage of one VPC, the security groups of a Region, the network
@@ -46,7 +49,9 @@ use super::*;
 /// and which it publishes as a quota OF the VPC — counted on the VPC, raised at the ACCOUNT
 /// level, and metered by the `AWS/Usage` resource count of that plane's own series)
 /// and the NAT gateways of an Availability Zone (whose sentence names the gateway states
-/// that count toward it). The prefix-list entry count, the
+/// that count toward it), the rules of one security group and the rules of one network ACL
+/// (whose sentences name the TOTAL the two directions come to and state that the quota is
+/// enforced separately for IPv4 and for IPv6). The prefix-list entry count, the
 /// prefix-list count, the peered Network Address Usage, the prefix-list reference count and
 /// the per-Region traffic-mirror-filter count this catalog used to key on those codes are
 /// NOT published here: no source available here states AWS's code for them, so they are
@@ -56,7 +61,9 @@ use super::*;
 ///
 /// A PUBLISHED SENTENCE IS THE WHOLE SENTENCE. Where AWS publishes a quota's text with
 /// qualifying clauses — the hard ceiling an increase may take the quota to, the quota it
-/// multiplies with, which resource types count toward it — those clauses are part of the
+/// multiplies with, which resource types count toward it, that the quota is enforced
+/// separately for IPv4 and for IPv6 and the TOTAL the two directions come to — those
+/// clauses are part of the
 /// text published under that code, so the row carries them: they are exactly what a client
 /// reads the row for. The same holds of a row's `AWS/Usage` `Resource` dimension, which is
 /// the dimension VALUE a `GetMetricData` query has to match character for character, so it
@@ -100,10 +107,11 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
                 ],
             ))
             .describe(
-                "The maximum number of inbound or outbound rules per security group. This \
-                 quota counts the inbound rules and the outbound rules of a security group \
-                 separately. This quota, multiplied by the quota for security groups per \
-                 network interface, cannot exceed 1000.",
+                "The maximum number of inbound or outbound rules per VPC security group \
+                 (120 rules in total). This quota is enforced separately for IPv4 and IPv6 \
+                 rules. A rule that references a security group or prefix list ID counts as \
+                 one rule each for IPv4 and IPv6. This quota multiplied by the security \
+                 groups per network interface quota cannot exceed 1000.",
             ),
         // The REGIONAL NAT gateways of ONE VPC, which the recorded listing publishes under
         // this code with the sentence that names the gateway states counting toward the
@@ -148,9 +156,10 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         quota("Rules per network ACL", 20.0)
             .code("L-2AEEBF1A")
             .describe(
-                "The maximum number of inbound or outbound rules per network ACL. This \
-                 quota counts the inbound rules and the outbound rules of a network ACL \
-                 separately.",
+                "The maximum number of inbound rules or outbound rules per network ACL (a \
+                 total of 40 rules). This includes both IPv4 and IPv6 rules, and the \
+                 default deny rules. This quota can be increased up to a maximum of 40; \
+                 however, network performance might be impacted.",
             ),
         // The security groups of ONE network interface, whose published sentence names the
         // hard ceiling an increase may take the quota to AND the quota it multiplies with:
@@ -253,7 +262,7 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         // The route plane of ONE route table, published like the security-group rules
         // above: the value is applied to each route table, an increase is asked for at the
         // account level, and CloudWatch publishes the count it is measured against.
-        quota("Routes per route table", 50.0)
+        quota("Routes per route table", 500.0)
             .code("L-93826ACB")
             .adjustable_at(LEVEL_ACCOUNT, "AWS::EC2::RouteTable")
             .counted_per_resource()
@@ -268,7 +277,8 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
             .describe(
                 "The maximum number of non-propagated routes per route table. This quota \
                  can be increased up to a maximum of 1000; however, network performance \
-                 might be impacted.",
+                 might be impacted. This quota is enforced separately for IPv4 and IPv6 \
+                 routes.",
             ),
         quota("VPC associations per security group", 100.0)
             .code("L-A272D574")
@@ -299,9 +309,7 @@ pub(in crate::state) fn vpc_quotas() -> Vec<QuotaRow> {
         // are therefore published under no row (see the header).
         quota("Peered Network Address Usage", 128_000.0)
             .code("L-CD17FD4B")
-            .describe(
-                "The maximum Network Address Usage for a VPC and all of its peered VPCs.",
-            ),
+            .describe("The maximum Network Address Usage for a VPC and its peers."),
         quota("Traffic mirror targets per Region", 10_000.0)
             .code("L-DC9F7029")
             .describe(

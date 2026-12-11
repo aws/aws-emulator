@@ -24,10 +24,13 @@ use super::*;
 /// security groups of one association, 5, NOT adjustable), under `L-75D4A19E` (the SERVICES
 /// associated with one service network, 500), under `L-73D0F278` (the domain verifications
 /// of the Region, 5), under `L-9CAD07FB` (the SERVICE NETWORKS of the Region, 50), under
-/// `L-CF78395E` (the RULES of one listener, 10, published as ADJUSTABLE), under
+/// `L-CF78395E` (the RULES of one listener, 10, published as ADJUSTABLE, with the sentence
+/// that words the plane as the rules you may define for YOUR SERVICE LISTENER), under
 /// `L-620C821E` (the SERVICES of the Region, 2000 — a counted plane, so no rate window),
 /// under `L-9BC96FEF` (the CHILD resource configurations of one GROUP resource
-/// configuration, 60), under `L-3DEC3B9F` (the TARGET GROUPS of one service, 10) and under
+/// configuration, 60), under `L-3DEC3B9F` (the TARGET GROUPS of one service, 10), under
+/// `L-D64E952E` (the LISTENERS of one service, 2), under `L-D71303F3` (the TARGETS of one
+/// target group, 1000), under `L-EF6E2D62` (a plane published as ADJUSTABLE) and under
 /// `L-89DEA27F` (the service network endpoints associated with one service network, 200),
 /// beside the sentence it states for each of those.
 ///
@@ -38,15 +41,22 @@ use super::*;
 /// quota is not raised self-service, so a row of the class carries it rather than the bare
 /// sentence.
 ///
-/// The header-match condition count, the per-resource auth-policy count, the
-/// per-service listener count, the account's target-group count, the service networks
+/// The header-match condition count, the per-resource auth-policy count,
+/// the account's target-group count, the service networks
 /// one VPC is associated with, the certificate associations of one service, the
-/// per-service request rate and the target groups of one rule, which this catalog used to
-/// key
+/// per-service request rate, the target groups of one rule and the weighted target groups
+/// of one rule, which this catalog used to key
 /// on those codes, are NOT published here: no source available here states AWS's code for
 /// them, so they are left to the default-quota-set gap rather than served under another
 /// quota's code. A row whose published `Description` no source available here states
 /// carries none, rather than a sentence this emulator words itself.
+///
+/// THE CODES NO SOURCE BINDS. `L-EF6E2D62` is a code this catalog publishes whose own quota
+/// no source available here names: the recording fixes its adjustability and nothing else,
+/// so the row carries that adjustability and, for the members no source states, the plane
+/// the `L-D71303F3` binding displaced — the VPC associations of one service network — as
+/// the module header says such a row does. That is not a claim that AWS publishes that
+/// plane under that code.
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
 /// plane, so every row below carries the adjustability recorded for ITS code rather than
@@ -66,7 +76,8 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
         quota("Target groups per service", 10.0)
             .code("L-3DEC3B9F")
             .describe(
-                "The maximum number of target groups per service.",
+                "The maximum number of target groups per service. For additional capacity \
+                 and limit increases, contact AWS Support.",
             ),
         quota("Resource configurations per AWS Region", 2000.0)
             .code("L-5FF8F9B9")
@@ -133,7 +144,8 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
         .code("L-9BC96FEF")
         .describe(
             "The maximum number of child resource configurations per group resource \
-             configuration.",
+             configuration. For additional capacity and limit increases, contact AWS \
+             Support.",
         ),
         // The SERVICE NETWORKS of the Region, at the limit and with the sentence the
         // recorded listing states for this code.
@@ -154,21 +166,44 @@ pub(in crate::state) fn vpc_lattice_quotas() -> Vec<QuotaRow> {
                  between a VPC and a service network.",
             ),
         // The RULES of one listener, which the recorded listing publishes under this code at
-        // 10 and as ADJUSTABLE. The target groups of one rule this code had carried are left
-        // with no code of their own and are therefore published under no row (see the
-        // header).
+        // 10 and as ADJUSTABLE, with the sentence that words the plane as the rules you may
+        // define for YOUR SERVICE LISTENER. The target groups of one rule this code had
+        // carried are left with no code of their own and are therefore published under no
+        // row (see the header).
         quota("Rules per listener", 10.0)
             .code("L-CF78395E")
-            .describe("The maximum number of rules per listener."),
-        quota("Targets per target group", 1000.0)
+            .describe(
+                "The maximum number of rules that you can define for your service listener. \
+                 For additional capacity and limit increases, contact AWS Support.",
+            ),
+        // The LISTENERS of one service, which the recorded listing publishes under this code
+        // at 2. The targets of one target group this code had carried are published under
+        // `L-D71303F3` below, the code this binding vacated.
+        quota("Listeners per service", 2.0)
             .code("L-D64E952E")
-            .describe("The maximum number of targets in one target group."),
-        quota("VPC associations per service network", 500.0)
+            .describe(
+                "The maximum number of listeners per service. For additional capacity and \
+                 limit increases, contact AWS Support.",
+            ),
+        // The TARGETS of one target group, which the recorded listing publishes under this
+        // code at 1000. The VPC associations of one service network this code had carried
+        // are published under `L-EF6E2D62` below, the code this binding vacated.
+        quota("Targets per target group", 1000.0)
             .code("L-D71303F3")
-            .describe("The maximum number of VPCs associated with one service network."),
-        quota("Weighted target groups per rule", 10.0)
+            .describe(
+                "The maximum number of targets per target group. For additional capacity \
+                 and limit increases, contact AWS Support.",
+            ),
+        // A code whose own published quota no source available here states. The recorded
+        // listing fixes its ADJUSTABILITY but not which quota it publishes, so the row
+        // carries that adjustability and the plane the `L-D71303F3` binding displaced for
+        // the members no source states, worded as its sourced sibling plane (`L-75D4A19E`)
+        // is (see the header).
+        quota("VPC associations per service network", 500.0)
             .code("L-EF6E2D62")
-            .fixed()
-            .describe("The maximum number of weighted target groups in one rule's action."),
+            .describe(
+                "The maximum number of VPCs that you can associate with a single service \
+                 network. For additional capacity and limit increases, contact AWS Support.",
+            ),
     ]
 }

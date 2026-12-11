@@ -30,7 +30,10 @@ use super::*;
 /// Purpose Value streaming instances of the account's WorkSpaces Pools, 50) and under
 /// `L-9A67B5CB` (the account's `Standby WorkSpaces`, 5), under `L-F7854FE2` (the General
 /// Purpose PowerPro streaming instances of its WorkSpaces Pools, 10) and under
-/// `L-F61D0B79` (the IP access control groups of ONE DIRECTORY, 25), every one of them
+/// `L-F61D0B79` (the IP access control groups of ONE DIRECTORY, 25, with the sentence that
+/// words that plane as a per-directory count of this account in the current Region), under
+/// `L-2F7BEDD3` (the General Purpose PERFORMANCE streaming instances of its WorkSpaces
+/// Pools, 50) and under `L-337DA39D` (`Graphics.gr6.8xlarge WorkSpaces`), every one of them
 /// metered by that
 /// plane's resource count and described by that plane's own sentence — except the
 /// per-directory plane, which is counted on one directory rather than on the account and
@@ -39,7 +42,8 @@ use super::*;
 /// association count, the `DescribeAccount` and `CreateTags` rates, the per-directory
 /// certificate count, the `StartWorkspaces`, `AssociateIpGroups`, `RebootWorkspaces` and
 /// `StopWorkspaces`
-/// rates this catalog used to key on those
+/// rates, the image copy requests in progress and the per-Region IP access control groups
+/// this catalog used to key on those
 /// codes are NOT published here: no source available here states AWS's code for them, so
 /// they are left to the default-quota-set gap rather than served under another quota's
 /// code. A row whose published `Description` no source available here states carries none,
@@ -151,15 +155,30 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
                 "The maximum number of WorkSpaces images in this account in the current \
                  Region.",
             ),
-        quota("Image copy requests in progress", 5.0)
-            .code("L-2F7BEDD3")
-            .describe("The maximum number of image copy requests running at once."),
-        quota("IP access control groups per Region", 100.0)
-            .code("L-337DA39D")
-            .describe(
-                "The maximum number of IP access control groups in this account in the \
-                 current Region.",
-            ),
+        // The General Purpose PERFORMANCE streaming instances of the account's WorkSpaces
+        // Pools, which the recorded listing publishes under this code at 50: a counted plane
+        // of the account, so it is metered by that plane's own resource count over the
+        // window those counts are published over, like its sourced sibling planes. The image
+        // copy requests in progress this code had carried are left with no code of their own
+        // and are therefore published under no row (see the header).
+        resource_count_plane(
+            "L-2F7BEDD3",
+            "General Purpose Performance streaming instances for WorkSpaces Pools",
+            50.0,
+            WORKSPACES_USAGE_SERVICE,
+            "GeneralPurposePerformanceStreamingInstancesForWorkSpacesPool",
+            "General Purpose Performance streaming instances that can be used for \
+             WorkSpaces Pools",
+        ),
+        // The `Graphics.gr6.8xlarge` bundle plane, which the recorded listing publishes
+        // under this code like the other bundle rows. The per-Region IP access control
+        // groups this code had carried are left with no code of their own and are therefore
+        // published under no row (see the header).
+        graphics_bundle(
+            "L-337DA39D",
+            "Graphics.gr6.8xlarge",
+            "GraphicsGr68xlargeWorkSpace",
+        ),
         quota("Rules per IP access control group", 10.0)
             .code("L-34278094")
             .describe("The maximum number of rules in one IP access control group."),
@@ -250,8 +269,8 @@ pub(in crate::state) fn workspaces_quotas() -> Vec<QuotaRow> {
             .code("L-F61D0B79")
             .fixed()
             .describe(
-                "The maximum number of IP access control groups associated with one \
-                 directory.",
+                "The maximum number of IP access control groups per directory in this \
+                 account in the current Region.",
             ),
         graphics_bundle("L-F64A92CF", "Graphics.g7.4xlarge", "GraphicsG74xlargeWorkSpace"),
         // The General Purpose PowerPro streaming instances of the account's WorkSpaces

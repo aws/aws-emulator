@@ -42,6 +42,15 @@ fn sns_transaction_rate_description(api_name: &str) -> String {
     format!("The maximum number of times the {api_name} action can be called per second.")
 }
 
+/// The default limit AWS publishes for the FILTER POLICIES of one account.
+///
+/// SOURCE: AWS's published Amazon SNS quotas (the "Amazon SNS quotas" page of the SNS
+/// Developer Guide), which publishes the filter policies an account may assign to its
+/// subscriptions at this figure. The recorded listing states which code the plane is
+/// published under but not the figure under it, so the published figure is carried here
+/// and named rather than spelled at the row.
+const PUBLISHED_FILTER_POLICIES_PER_ACCOUNT: f64 = 200_000.0;
+
 /// The name `AWS/Usage` publishes Amazon SNS's API call counts under.
 ///
 /// It is the `Service` dimension value a `GetMetricData` query has to name for one of
@@ -79,7 +88,13 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// account — 100000 topics, metered by the service's `AWS/Usage` resource count under its
 /// `ApproximateNumberOfTopics` series, with the sentence that states the plane is counted
 /// across all regions), under `L-F35E8445` (`GetPlatformApplicationAttributes`, 900 per
-/// second), under `L-BBD4D2FF` (`Subscribe`), under `L-F8E2BA85` (the account's
+/// second), under `L-BBD4D2FF` (`Subscribe`), under `L-4659BFC2`
+/// (`ListEndpointsByPlatformApplication`, 30 per second and published as not adjustable),
+/// under `L-038DA0E0` (`GetEndpointAttributes`, 900 per second), under `L-4126E74A` (the
+/// account's FILTER POLICY plane — a counted plane rather than a call rate, metered by the
+/// service's `AWS/Usage` resource count under its `ApproximateNumberOfFilterPolicies`
+/// series, with the sentence that states one subscription carries at most one policy),
+/// under `L-F8E2BA85` (the account's
 /// published-MESSAGE rate,
 /// which SNS names and describes as a count of messages per second rather than as a count
 /// of `Publish` calls, at 9000 messages per second and metered by the account's
@@ -99,11 +114,13 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// make a quota that exists in AWS look nonexistent — and such a row carries the NAME, the
 /// SENTENCE and the LIMIT of the quota it has carried, or, where a binding above took that
 /// quota to its own code, of the quota that binding displaced (`L-039289D5`, `L-21C7FFA6`,
-/// `L-6635B4C9`, `L-9A72FF33`, `L-A4340BCD`, `L-BCD4AAF3` and `L-BF824DE9` carry the
-/// `CreateSMSSandboxPhoneNumber`, `DeleteSMSSandboxPhoneNumber`, `GetEndpointAttributes`,
+/// `L-9A72FF33`, `L-A4340BCD`, `L-BCD4AAF3` and `L-BF824DE9` carry the
+/// `CreateSMSSandboxPhoneNumber`, `DeleteSMSSandboxPhoneNumber`,
 /// `ListSMSSandboxPhoneNumbers`, `PutDataProtectionPolicy`, `UntagResource` and
 /// `PublishBatch` rates, each a published SNS action whose own code no
-/// source states; `L-4126E74A` carries the `ListSubscriptions` rate,
+/// source states; `L-6635B4C9` carries the `CheckIfPhoneNumberIsOptedOut` rate and
+/// `L-7B7E3FB8` the `GetDataProtectionPolicy` rate, the two the `L-038DA0E0` and
+/// `L-4659BFC2` bindings displaced;
 /// `L-B96EDA7D` the `GetTopicAttributes`
 /// rate, `L-A30AD1BE` the account's FIFO-TOPIC plane and `L-19F66BE5` the per-topic
 /// SUBSCRIPTION plane, the
@@ -115,6 +132,10 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 /// is not a claim that AWS publishes that quota under that
 /// code, and it is replaced the moment the quota the code publishes can be sourced.
 ///
+/// The `ListSubscriptions` rate, which this catalog used to key on `L-4126E74A`, is left
+/// with no code of its own — the binding above takes that code to the account's filter
+/// policy plane and vacates none — and is therefore published under no row.
+///
 /// What IS each of those codes' own published fact is its ADJUSTABILITY, which the
 /// recorded listing reports per code — it publishes some of this service's quotas as fixed
 /// and others as taking an increase — so every row below carries the adjustability
@@ -122,7 +143,11 @@ const SNS_USAGE_SERVICE: &str = "SNS";
 pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
     vec![
         sns_transaction_rate("L-01EACE54", "AddPermission", 30.0).fixed(),
-        sns_transaction_rate("L-038DA0E0", "CheckIfPhoneNumberIsOptedOut", 30.0),
+        // The `GetEndpointAttributes` rate, which the recorded listing publishes under
+        // THIS code at 900 calls per second. The `CheckIfPhoneNumberIsOptedOut` rate this
+        // code had carried is published under `L-6635B4C9` below, the code this binding
+        // vacated.
+        sns_transaction_rate("L-038DA0E0", "GetEndpointAttributes", 900.0),
         sns_transaction_rate("L-039289D5", "CreateSMSSandboxPhoneNumber", 30.0).fixed(),
         // The SMS attributes of the account are set at ONE call per second, which the
         // recorded listing publishes under this code as a fixed quota.
@@ -157,10 +182,35 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // The rates the recorded listing names, each under the code THAT listing publishes
         // it under; `ListSubscriptionsByTopic` is published as NOT adjustable.
         sns_transaction_rate("L-390AADBE", "ListSubscriptionsByTopic", 30.0).fixed(),
-        // A code whose own published quota no source available here states, carrying the
-        // plane the `L-93308085` binding displaced, at this code's own recorded
-        // adjustability (see the header).
-        sns_transaction_rate("L-4126E74A", "ListSubscriptions", 30.0),
+        // The FILTER POLICIES of the account, which the recorded listing publishes under
+        // this code: a counted plane rather than one API's call rate, so CloudWatch
+        // publishes its usage as the service's `AWS/Usage` RESOURCE count under the series
+        // that listing names for it, and the sentence SNS words it with states that one
+        // subscription carries at most one policy. Naming the metric also carries the
+        // window those counts are published over, as every metered plane of this catalog
+        // does. Its published figure is not among the data available here, so the row
+        // carries the one AWS's published SNS quotas give the plane
+        // ([`PUBLISHED_FILTER_POLICIES_PER_ACCOUNT`]). The `ListSubscriptions` rate this
+        // code had carried is left with no code of its own and is therefore published under
+        // no row (see the header).
+        quota(
+            "Filter Policies per Account",
+            PUBLISHED_FILTER_POLICIES_PER_ACCOUNT,
+        )
+        .code("L-4126E74A")
+        .metric(usage_metric(
+            SNS_USAGE_SERVICE,
+            &[
+                ("Class", "None"),
+                ("Resource", "ApproximateNumberOfFilterPolicies"),
+                ("Type", "Resource"),
+            ],
+        ))
+        .describe(
+            "The maximum number of Amazon SNS filter policies that an AWS account can \
+             assign to Amazon SNS subscriptions (one subscription can have a maximum of \
+             one filter policy).",
+        ),
         // The `ListPlatformApplications` rate, which the recorded listing publishes under
         // THIS code as a rate row of the class — so it carries the one-second window and
         // that action's `AWS/Usage` call count — at this code's own recorded adjustability.
@@ -169,7 +219,10 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
         // account's FIFO topics this code had carried are published under `L-A30AD1BE`
         // below, the code this binding vacated.
         sns_transaction_rate("L-41B81227", "ListPlatformApplications", 15.0).fixed(),
-        sns_transaction_rate("L-4659BFC2", "GetDataProtectionPolicy", 30.0).fixed(),
+        // The `ListEndpointsByPlatformApplication` rate, which the recorded listing
+        // publishes under THIS code. The `GetDataProtectionPolicy` rate this code had
+        // carried is published under `L-7B7E3FB8` below, the code this binding vacated.
+        sns_transaction_rate("L-4659BFC2", "ListEndpointsByPlatformApplication", 30.0).fixed(),
         sns_transaction_rate("L-4738DDCE", "CreatePlatformApplication", 900.0),
         sns_transaction_rate("L-4EE37BC0", "SetEndpointAttributes", 900.0),
         // The TOPIC plane of the account, which the recorded listing publishes under this
@@ -192,13 +245,19 @@ pub(in crate::state) fn sns_quotas() -> Vec<QuotaRow> {
                  across all regions.",
             ),
         sns_transaction_rate("L-6521CF3A", "GetSMSSandboxAccountStatus", 30.0).fixed(),
-        sns_transaction_rate("L-6635B4C9", "GetEndpointAttributes", 15.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // rate the `L-038DA0E0` binding displaced, at this code's own recorded
+        // adjustability (see the header).
+        sns_transaction_rate("L-6635B4C9", "CheckIfPhoneNumberIsOptedOut", 30.0).fixed(),
         // The `RemovePermission` rate, which the recorded listing publishes under THIS code
         // at ten calls per second and as a fixed quota. The `GetTopicAttributes` rate this
         // code had carried is published under `L-B96EDA7D` below, the code this binding
         // vacated.
         sns_transaction_rate("L-6A04D1EB", "RemovePermission", 10.0).fixed(),
-        sns_transaction_rate("L-7B7E3FB8", "ListEndpointsByPlatformApplication", 30.0).fixed(),
+        // A code whose own published quota no source available here states, carrying the
+        // rate the `L-4659BFC2` binding displaced, at this code's own recorded
+        // adjustability (see the header).
+        sns_transaction_rate("L-7B7E3FB8", "GetDataProtectionPolicy", 30.0).fixed(),
         sns_transaction_rate("L-7E62C088", "ListOriginationNumbers", 30.0).fixed(),
         sns_transaction_rate("L-820458B0", "ListPhoneNumbersOptedOut", 30.0),
         sns_transaction_rate("L-856966E8", "OptInPhoneNumber", 20.0).fixed(),

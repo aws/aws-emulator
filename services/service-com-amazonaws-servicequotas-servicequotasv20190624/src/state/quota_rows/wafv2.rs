@@ -40,9 +40,15 @@ use super::*;
 /// ADJUSTABLE and scoped to the web ACL at the `ALL` level), under `L-2B217866` (the Amazon
 /// Bedrock AgentCore Gateway associations of one regional web ACL), under `L-9FD4FE94` (the
 /// Amazon Cognito user pool associations of one regional web ACL, 100), under `L-3D6A3ADF`
-/// (the AWS App Runner service associations of one regional web ACL), under `L-291AF103`
-/// (the PATTERNS one regex pattern set of the account may hold) and under `L-11D00F38` (the
-/// TOKEN DOMAINS of one regional web ACL), beside the sentence it states
+/// (the AWS App Runner service associations of one regional web ACL, under the name it
+/// states for the plane), under `L-291AF103`
+/// (the PATTERNS one regex pattern set of the account may hold, with the sentence that
+/// words the plane as the patterns YOU CAN CREATE in your account), under `L-11D00F38` (the
+/// TOKEN DOMAINS of one regional web ACL, with the sentence that states THE NUMBER of them
+/// rather than a maximum), under `L-B1635397` (the RATE-BASED STATEMENTS of one regional
+/// web ACL, 10, in `Unit` `None`, NOT adjustable) and under `L-9E6FF091` (the RATE-BASED
+/// STATEMENTS of one regional RULE GROUP, 4, counted on the RULE GROUP rather than on a web
+/// ACL), beside the sentence it states
 /// for each of those.
 ///
 /// THE ADJUSTABILITY OF A CODE is reported by the recorded listing per CODE rather than per
@@ -60,8 +66,9 @@ use super::*;
 /// `GetSampledRequests` rate, the retained
 /// managed-rule-group versions, the statement nesting depth of one rule, the rule groups
 /// of one web ACL, the rule groups and regex pattern sets of a Region, the regular
-/// expressions of one regex pattern set, the resources associated with one web ACL and the
-/// rate-based rules of one web ACL this catalog used to key on those codes are NOT
+/// expressions of one regex pattern set, the resources associated with one web ACL, the
+/// rate-based rules of one web ACL, the challenge immunity time and the web ACLs of one
+/// Firewall Manager policy this catalog used to key on those codes are NOT
 /// published
 /// here: no source available here states AWS's code for them, so they are left to the
 /// default-quota-set gap rather than served under another quota's code. A row whose
@@ -125,7 +132,7 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
             .code("L-11D00F38")
             .adjustable_at(LEVEL_ALL, "AWS::WAFv2::WebACL")
             .counted_per_resource()
-            .describe("The maximum number of token domains per web ACL for regional."),
+            .describe("The number of token domains per web ACL for regional."),
         // The PATTERNS one regex pattern set of the account may hold, which the recorded
         // listing publishes under this code as a per-account plane of the regional class.
         // The regular expressions of one regex pattern set this code had carried are left
@@ -139,8 +146,8 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         .code("L-291AF103")
         .fixed()
         .describe(
-            "The maximum number of patterns in a regex pattern set in your account for \
-             regional.",
+            "The maximum number of patterns in a regex pattern set you can create in your \
+             account for regional.",
         ),
         // The Amazon Bedrock AgentCore Gateway associations of ONE regional web ACL, which
         // the recorded listing publishes under this code: a row of the association class,
@@ -184,7 +191,8 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
         // rate-based rules of one web ACL this code had carried are left with no code of
         // their own and are therefore published under no row (see the header).
         quota(
-            "AWS App Runner service associations per web ACL for regional",
+            "Maximum number of AWS App Runner service associations per web ACL in WAF for \
+             regional",
             100.0,
         )
         .code("L-3D6A3ADF")
@@ -263,12 +271,24 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                 "The maximum size, in bytes, of the request body AWS WAF inspects for a \
                  regional resource.",
             ),
-        quota("Web ACLs per Firewall Manager policy", 1.0)
-            .code("L-9E6FF091")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe("The maximum number of web ACLs created by one Firewall Manager policy."),
+        // The RATE-BASED STATEMENTS of one regional RULE GROUP, which the recorded listing
+        // publishes under this code at 4 and counted on the RULE GROUP rather than on a web
+        // ACL — so the row names that resource type — with the sentence of the regional
+        // class. The web ACLs of one Firewall Manager policy this code had carried are left
+        // with no code of their own and are therefore published under no row (see the
+        // header).
+        quota(
+            "Maximum number of rate-based statements per rule group in WAF for regional",
+            4.0,
+        )
+        .code("L-9E6FF091")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::RuleGroup")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of rate-based statements allowed in a rule group for \
+             regional.",
+        ),
         // The Amazon Cognito USER POOL associations of ONE regional web ACL, which the
         // recorded listing publishes under this code at 100: a row of the association
         // class, counted on the web ACL and raised per web ACL as well as account-wide. The
@@ -295,16 +315,22 @@ pub(in crate::state) fn wafv2_quotas() -> Vec<QuotaRow> {
                 "The time, in seconds, that a client is immune from CAPTCHA after solving \
                  one.",
             ),
-        quota("Challenge immunity time", 300.0)
-            .code("L-B1635397")
-            .unit("Seconds")
-            .fixed()
-            .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
-            .counted_per_resource()
-            .describe(
-                "The time, in seconds, that a client is immune from a challenge after \
-                 passing one.",
-            ),
+        // The RATE-BASED STATEMENTS of one regional web ACL, which the recorded listing
+        // publishes under this code at 10 as a bare COUNT — `Unit` `None` rather than a
+        // measure — with the sentence of the regional class. The challenge immunity time
+        // this code had carried is left with no code of its own and is therefore published
+        // under no row (see the header).
+        quota(
+            "Maximum number of rate-based statements per web ACL in WAF for regional",
+            10.0,
+        )
+        .code("L-B1635397")
+        .fixed()
+        .adjustable_at(LEVEL_ACCOUNT, "AWS::WAFv2::WebACL")
+        .counted_per_resource()
+        .describe(
+            "The maximum number of rate-based statements allowed in a web ACL for regional.",
+        ),
         quota("Characters per regular expression", 512.0)
             .code("L-B24834C1")
             .fixed()
