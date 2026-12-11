@@ -152,7 +152,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A read: nothing below writes, so a later caller sees exactly what it would have
         // seen had this call never happened.
-        let _ = ctx;
+        //
+        // The Region the request was signed for is what the worker's ARN names
+        // (`crate::state::request_region`), read before the store's guard is taken because it
+        // is a question about the request and not about the store.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetWorkerErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -196,6 +200,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             created_by: worker.created_by.clone(),
             updated_at: worker.updated_at.map(crate::state::timestamp),
             updated_by: worker.updated_by.clone(),
+            // The worker's own ARN, built from the ids it is stored under
+            // (`crate::state::Worker::arn`) — the same ARN its registration answered with
+            // and its fleet's listing reports.
+            arn: worker.arn(&region),
         })
     }
 }

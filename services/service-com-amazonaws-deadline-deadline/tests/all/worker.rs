@@ -157,6 +157,33 @@ fn longest_host_name() -> String {
     "w".repeat(255)
 }
 
+/// The Region every call of this harness is signed for, which is the Region the ARNs the
+/// service's own answers name (`farm_queue_job::Emulator::call_as` signs for it).
+pub(crate) const SIGNED_REGION: &str = "us-east-1";
+
+/// The worker's own Amazon Resource Name, as every answer that reports the worker names it.
+///
+/// The fixed `arn:aws:deadline:` prefix and the `farm/`, `fleet/` and `worker/` segments,
+/// with the Region the call was signed for, the one account this emulator presents, and the
+/// three ids the worker's own path names — so a caller can build the ARN of a worker it
+/// knows the ids of and get the ARN the service reports.
+pub(crate) fn expected_worker_arn(farm_id: &str, fleet_id: &str, worker_id: &str) -> String {
+    expected_worker_arn_in(SIGNED_REGION, farm_id, fleet_id, worker_id)
+}
+
+/// [`expected_worker_arn`] for a call signed for `region`.
+pub(crate) fn expected_worker_arn_in(
+    region: &str,
+    farm_id: &str,
+    fleet_id: &str,
+    worker_id: &str,
+) -> String {
+    format!(
+        "arn:aws:deadline:{region}:{}:farm/{farm_id}/fleet/{fleet_id}/worker/{worker_id}",
+        engine::emulator_account_id()
+    )
+}
+
 /// Where a worker's own agent writes its logs, as every read of a worker reports it: the
 /// service's own `awslogs` driver, one log group per fleet and one stream per worker.
 ///

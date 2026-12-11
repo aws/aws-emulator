@@ -248,6 +248,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         if let Some(status) = input.status {
+            // A start report is what makes the host a running worker: the service answers
+            // it with the destination the agent is to publish to, so the worker holds the
+            // instant it was assigned one from here on (`crate::state::Worker::started_at`).
+            // The FIRST start is what is dated: a worker that stopped and started again is
+            // still the worker that was given that destination.
+            if status == crate::state::WORKER_STATUS_STARTED && worker.started_at.is_none() {
+                worker.started_at = Some(::std::time::SystemTime::now());
+            }
             worker.status = status;
         }
         if let Some(capabilities) = input.capabilities {

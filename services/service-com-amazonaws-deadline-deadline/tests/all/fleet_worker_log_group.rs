@@ -217,13 +217,14 @@ async fn every_read_of_a_worker_names_the_group_its_fleet_opened() {
             status, 200,
             "case {case:?}: ListWorkers expected 200, got {status} with {listed}"
         );
-        // The listing is the one reader that does NOT name the destination: where a worker
-        // writes its logs is answered to the worker itself and to a read of that single
-        // worker, not handed out once per row of a fleet's listing.
+        // Before the worker's agent starts, the listing names no destination: the worker has
+        // not been assigned one yet (`worker_summary_members` owns that rule). The read of
+        // the one worker names it either way, as asserted above.
         assert_eq!(
             listed["workers"][0].get("log"),
             None,
-            "case {case:?}: expected no log configuration in a worker summary, got {listed}"
+            "case {case:?}: expected no log configuration in the summary of a worker that has \
+             not started, got {listed}"
         );
 
         let (status, reported) = emulator
@@ -240,6 +241,18 @@ async fn every_read_of_a_worker_names_the_group_its_fleet_opened() {
             (status, reported.get("log")),
             (200, Some(&want)),
             "case {case:?}: expected UpdateWorker to tell the worker where to log, got {reported}"
+        );
+
+        // Once the worker has started, the listing names the destination it was assigned,
+        // so a client that enumerates a fleet's running workers can follow their logs.
+        let (status, listed) = emulator
+            .get(&create_worker_path(&farm_id, &fleet_id))
+            .await;
+        assert_eq!(
+            (status, listed["workers"][0].get("log")),
+            (200, Some(&want)),
+            "case {case:?}: expected the summary of a started worker to name the fleet's group, \
+             got {listed}"
         );
 
         // The group this service advertises serves the client path for those logs: create

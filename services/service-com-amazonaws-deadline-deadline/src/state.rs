@@ -49,6 +49,10 @@ pub use session_log_groups::*;
 mod worker_logs;
 pub use worker_logs::*;
 
+/// The Amazon Resource Name this service reports for a resource it holds.
+mod resource_arns;
+pub use resource_arns::*;
+
 /// Giving a worker its next task, and recording what it reports back.
 mod scheduling;
 pub use scheduling::*;
@@ -884,6 +888,12 @@ pub struct Worker {
     pub created_by: String,
     pub updated_at: Option<SystemTime>,
     pub updated_by: Option<String>,
+    /// When this worker's own agent first reported itself [`WORKER_STATUS_STARTED`], which
+    /// is when the service assigned it the log destination it publishes to. `None` for a
+    /// worker that has only ever been registered: nothing has run on it, so it has no
+    /// destination of its own yet (see [`Worker::assigned_log`]). A worker that has since
+    /// stopped keeps the instant it started: the destination stays its.
+    pub started_at: Option<SystemTime>,
 }
 
 impl Worker {
@@ -939,25 +949,37 @@ impl Worker {
         })
     }
 
-    /// This worker as a listing reports it.
+    /// The log destination ASSIGNED to this worker, as a listing of a fleet's workers
+    /// reports it.
+    ///
+    /// A worker is handed its destination when its own agent starts
+    /// ([`Worker::started_at`]) — that is the call this service answers with the
+    /// configuration ([`Worker::log_configuration`]) — so a worker that has only been
+    /// registered has none to report and one that has started reports it from then on.
+    /// The destination itself is the single derivation every reader of a worker uses.
+    pub fn assigned_log(&self) -> Option<crate::ops::types::LogConfiguration> {
+        self.started_at.map(|_| self.log_configuration())
+    }
+
+    /// This worker as a listing reports it, in `region`.
     ///
     /// Built from the stored worker here, so a listing and a read of one worker cannot
-    /// drift apart on what they say about it. The one member a listing does NOT carry is
-    /// the worker's log configuration: where a worker writes its logs is answered to the
-    /// worker itself and to a read of that single worker, not handed out once per row of a
-    /// fleet's listing.
-    pub fn summary(&self) -> crate::ops::types::WorkerSummary {
+    /// drift apart on what they say about it: the worker's own ARN ([`Worker::arn`]), the
+    /// log destination it has been assigned ([`Worker::assigned_log`]) and the stored
+    /// values of every modelled member.
+    pub fn summary(&self, region: &str) -> crate::ops::types::WorkerSummary {
         crate::ops::types::WorkerSummary {
             farm_id: self.farm_id.clone(),
             fleet_id: self.fleet_id.clone(),
             worker_id: self.worker_id.clone(),
             host_properties: self.host_properties(),
             status: self.status.clone(),
-            log: None,
+            log: self.assigned_log(),
             created_at: timestamp(self.created_at),
             created_by: self.created_by.clone(),
             updated_at: self.updated_at.map(timestamp),
             updated_by: self.updated_by.clone(),
+            arn: self.arn(region),
         }
     }
 }

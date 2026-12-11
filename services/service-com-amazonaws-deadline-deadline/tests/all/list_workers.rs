@@ -27,7 +27,8 @@ use crate::farm_queue_job::{absent_id, error_code, is_resource_id, string_at, Em
 use crate::fleet::create_fleet;
 use crate::update_worker::capabilities;
 use crate::worker::{
-    create_fleet_with_max, create_worker, create_worker_path, expected_worker_log, get_worker_path,
+    create_fleet_with_max, create_worker, create_worker_path, expected_worker_arn,
+    expected_worker_log, get_worker_path,
 };
 
 /// Modeled `@range` bounds of `MaxResults`, the target of `maxResults` (`range 1..100`,
@@ -85,10 +86,12 @@ fn workers_of(case: &str, body: &Value) -> Vec<Value> {
         .clone()
 }
 
-/// Every member a `WorkerSummary` carries, from
-/// `smithy_query(query="shape", shape="WorkerSummary")`, as a comparable value — except
-/// the worker's log configuration, which a summary does not carry at all and `GetWorker`
-/// does. An absent optional member is `Value::Null` here.
+/// The members a `WorkerSummary` and a `GetWorker` answer SHARE, from
+/// `smithy_query(query="shape", shape="WorkerSummary")`, as comparable values — all but
+/// the worker's log configuration, which the read of one worker names whatever the worker
+/// has done and a summary names only once the worker has started
+/// (`worker_summary_members` owns that rule). An absent optional member is `Value::Null`
+/// here, which is also how the summary states an `updatedBy` the worker holds none for.
 fn summary_members(item: &Value) -> Vec<(&'static str, Value)> {
     [
         "farmId",
@@ -195,13 +198,18 @@ async fn list_workers_reports_every_stored_member_of_each_worker() {
         ),
     ];
 
-    let mut registered: Vec<(&str, String, &str)> = Vec::new();
+    let mut registered: Vec<(&str, String, &str, bool)> = Vec::new();
     for (case, request, reports) in &cases {
         let worker_id = register(&emulator, &farm_id, &fleet_id, request.clone()).await;
         for status in *reports {
             report_status(&emulator, &farm_id, &fleet_id, &worker_id, status).await;
         }
-        registered.push((case, worker_id, reports.last().copied().unwrap_or("CREATED")));
+        registered.push((
+            case,
+            worker_id,
+            reports.last().copied().unwrap_or("CREATED"),
+            reports.contains(&"STARTED"),
+        ));
     }
 
     let (status, listed) = emulator.get(&list_workers_path(&farm_id, &fleet_id)).await;
@@ -220,7 +228,7 @@ async fn list_workers_reports_every_stored_member_of_each_worker() {
         "expected no nextToken once the list is exhausted, got {listed}"
     );
 
-    for ((case, worker_id, expected_status), request) in
+    for ((case, worker_id, expected_status, started), request) in
         registered.iter().zip(cases.iter().map(|(_, body, _)| body))
     {
         let item = items
@@ -279,21 +287,40 @@ async fn list_workers_reports_every_stored_member_of_each_worker() {
             !string_at(item, "createdBy").is_empty(),
             "case {case:?}: expected a createdBy principal, got {item}"
         );
-        // Where a worker writes its logs is answered to the worker itself and to a read of
-        // that single worker, not handed out once per row of a fleet's listing.
+        // The summary names the worker's own ARN, and the destination the service assigned
+        // the worker when its agent started — for a worker that has started and for no
+        // other. Both rules are the `worker_summary_members` suite's; they are asserted
+        // here too because this is the listing every member of a summary is read from.
+        assert_eq!(
+            item.get("arn").and_then(Value::as_str),
+            Some(expected_worker_arn(&farm_id, &fleet_id, worker_id).as_str()),
+            "case {case:?}: expected the worker's own ARN on the summary, got {item}"
+        );
         assert_eq!(
             item.get("log"),
-            None,
-            "case {case:?}: expected no log configuration on the summary, got {item}"
+            started
+                .then(|| expected_worker_log(&farm_id, &fleet_id, worker_id))
+                .as_ref(),
+            "case {case:?}: expected the log destination on the summary only once the worker \
+             has started, got {item}"
         );
-        // A worker nothing has reported on carries no update; one a report moved carries
-        // both members of that update.
-        let updated = (item.get("updatedAt").is_some(), item.get("updatedBy").is_some());
+        // A worker nothing has reported on carries no update instant; one a report moved
+        // carries it. `updatedBy` is STATED either way: the reporting principal, or the
+        // explicit null of a worker nothing has updated.
         let expect_updated = *expected_status != "CREATED";
         assert_eq!(
-            updated,
-            (expect_updated, expect_updated),
-            "case {case:?}: expected updatedAt/updatedBy present only after a report, got {item}"
+            item.get("updatedAt").is_some(),
+            expect_updated,
+            "case {case:?}: expected updatedAt present only after a report, got {item}"
+        );
+        let updated_by = item.get("updatedBy").unwrap_or_else(|| {
+            panic!("case {case:?}: expected updatedBy stated on every summary, got {item}")
+        });
+        assert_eq!(
+            updated_by.is_string(),
+            expect_updated,
+            "case {case:?}: expected updatedBy to be the reporting principal after a report \
+             and an explicit null before one, got {updated_by} in {item}"
         );
 
         // A summary is the stored worker, so every member it shares with `GetWorker`

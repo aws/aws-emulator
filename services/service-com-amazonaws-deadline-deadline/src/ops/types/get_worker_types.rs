@@ -6,17 +6,21 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! `GetWorkerOutput`'s schema is written out rather than derived, for the reason
-//! `shared_types` states in full for [`FixedBudgetSchedule`]: `createdAt` and `updatedAt`
-//! both carry `@timestampFormat("date-time")`
+//! `GetWorkerOutput`'s schema is written out rather than derived, for two reasons: the
+//! reason `shared_types` states in full for [`FixedBudgetSchedule`] — `createdAt` and
+//! `updatedAt` both carry `@timestampFormat("date-time")`
 //! (`smithy_query(query="operation", operation="GetWorker")` reports
 //! `"timestampFormat": "date-time"` on each), and the vendored codegen never chains
 //! `.with_timestamp_format(..)`, so a derived member schema would put an epoch NUMBER on
-//! the wire where the model requires an RFC 3339 string.
+//! the wire where the model requires an RFC 3339 string — and the worker's own `arn`, which
+//! the on-disk model does not declare on this shape at all, so no derived shape could carry
+//! a field for it.
 //!
 //! Everything else mirrors the macro's output for a structure: one `M_<MEMBER>` schema
 //! per member (index = position in the model's member list), a `SCHEMA` naming them in
-//! that order, the `<SHAPE>_SCHEMA` alias, and the serialize/deserialize pair.
+//! that order, the `<SHAPE>_SCHEMA` alias, and the serialize/deserialize pair. The member
+//! the model does not declare is appended LAST, with its shape id in the namespace
+//! `shared_types` states for one (`crate::ops::types::RECORDED_NAMESPACE`).
 //! Constraint traits are deliberately absent: the validating walk runs on operation
 //! INPUTS only, so the macro's captured constraints are inert on an output shape too.
 #![allow(unused_imports)]
@@ -47,6 +51,9 @@ pub struct GetWorkerOutput {
     pub created_by: String,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
     pub updated_by: Option<String>,
+    /// The worker's own Amazon Resource Name, which the on-disk model does not declare on
+    /// this shape (`crate::state::Worker::arn` builds it).
+    pub arn: String,
 }
 
 /// One member schema of [`GetWorkerOutput`], named and indexed as the model orders it.
@@ -94,6 +101,10 @@ impl GetWorkerOutput {
             .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
     pub const M_UPDATED_BY: ::aws_smithy_schema::Schema =
         get_worker_output_member!("updatedBy", String, 9);
+    /// The member the model does not declare, appended after the model's own ten and in the
+    /// recorded namespace (`crate::ops::types::recorded_arn_member`).
+    pub const M_ARN: ::aws_smithy_schema::Schema =
+        recorded_arn_member("com.amazonaws.deadline.recorded#GetWorkerResponse$arn", 10);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
@@ -113,6 +124,7 @@ impl GetWorkerOutput {
             &Self::M_CREATED_BY,
             &Self::M_UPDATED_AT,
             &Self::M_UPDATED_BY,
+            &Self::M_ARN,
         ],
     );
 }
@@ -142,6 +154,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for GetWorkerOutput {
         if let Some(v) = self.updated_by.as_ref() {
             s.write_string(&Self::M_UPDATED_BY, v.as_str())?;
         }
+        s.write_string(&Self::M_ARN, self.arn.as_str())?;
         Ok(())
     }
 }
@@ -160,6 +173,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GetWorkerOutput {
         let mut created_by: Option<String> = None;
         let mut updated_at: Option<::aws_smithy_types::DateTime> = None;
         let mut updated_by: Option<String> = None;
+        let mut arn: Option<String> = None;
         d.read_struct(&Self::SCHEMA, &mut |member, d| {
             match member.member_index() {
                 Some(0) => farm_id = Some(d.read_string(&Self::M_FARM_ID)?),
@@ -178,6 +192,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GetWorkerOutput {
                 Some(7) => created_by = Some(d.read_string(&Self::M_CREATED_BY)?),
                 Some(8) => updated_at = Some(d.read_timestamp(&Self::M_UPDATED_AT)?),
                 Some(9) => updated_by = Some(d.read_string(&Self::M_UPDATED_BY)?),
+                Some(10) => arn = Some(d.read_string(&Self::M_ARN)?),
                 _ => {}
             }
             Ok(())
@@ -197,6 +212,7 @@ impl ::aws_smithy_schema_server::DeserializableStruct for GetWorkerOutput {
                 .ok_or_else(|| ::aws_smithy_schema_server::missing_member("createdBy"))?,
             updated_at,
             updated_by,
+            arn: arn.unwrap_or_default(),
         })
     }
 }

@@ -164,6 +164,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let mut store = state.lock();
 
+        // The Region the request was signed for is what the worker's ARN names
+        // (`crate::state::request_region`): a question about the request, so it is read
+        // whichever way this call then goes.
+        let region = crate::state::request_region(ctx.parts());
+
         // `clientToken` is `@idempotencyToken`: a retry of the same create must answer with
         // the worker the first call registered, not register a second one. The token is
         // scoped to this operation and to the fleet the worker joins, so the same token
@@ -178,7 +183,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .worker(&input.farm_id, &input.fleet_id, &worker_id)
                     .is_some()
                 {
-                    return Ok(CreateWorkerOutput { worker_id });
+                    return Ok(CreateWorkerOutput {
+                        arn: crate::state::worker_arn(
+                            &region,
+                            &input.farm_id,
+                            &input.fleet_id,
+                            &worker_id,
+                        ),
+                        worker_id,
+                    });
                 }
             }
         }
@@ -249,12 +262,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_by,
                 updated_at: None,
                 updated_by: None,
+                // Nothing has started on this host yet, so the service has assigned it no
+                // log destination of its own.
+                started_at: None,
             },
         );
         if let Some(key) = token {
             store.remember_resource(key, &worker_id);
         }
 
-        Ok(CreateWorkerOutput { worker_id })
+        // The answer names the worker that was registered and the ARN that addresses it,
+        // built from the ids it was stored under (`crate::state::worker_arn`), so a caller
+        // can tag or authorize the worker straight out of the create.
+        let arn = crate::state::worker_arn(&region, &input.farm_id, &input.fleet_id, &worker_id);
+
+        Ok(CreateWorkerOutput { worker_id, arn })
     }
 }

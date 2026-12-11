@@ -158,7 +158,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // A report: nothing about a worker, its fleet or its farm is changed by listing it,
         // and nothing about a worker is owed by the clock either.
-        let _ = ctx;
+        //
+        // The Region the request was signed for is what the ARN each summary carries names
+        // (`crate::state::request_region`), which is read before the store's guard is taken
+        // because it is a question about the request and not about the store.
+        let region = crate::state::request_region(ctx.parts());
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListWorkersErrorModeled::InternalServerErrorException(
                 crate::state::state_unavailable(),
@@ -206,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Every member of a summary is the stored worker's, built where the worker is
             // stored (`crate::state::Worker::summary`), so a listing and a read of one
             // worker cannot drift apart.
-            .map(|worker| worker.summary())
+            .map(|worker| worker.summary(&region))
             .collect();
 
         Ok(ListWorkersOutput {

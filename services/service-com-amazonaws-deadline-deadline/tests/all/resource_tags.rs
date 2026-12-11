@@ -65,12 +65,21 @@ fn tags_path(resource_arn: &str) -> String {
 }
 
 /// `ListTagsForResource` for `resource_arn`.
-async fn list_tags(emulator: &Emulator, resource_arn: &str) -> (u16, Value) {
+///
+/// `pub(crate)` because the suite that proves the ARN a worker summary reports ADDRESSES
+/// that worker drives the tagging plane with it (`worker_summary_members`), through the
+/// same calls this suite owns the rules of.
+pub(crate) async fn list_tags(emulator: &Emulator, resource_arn: &str) -> (u16, Value) {
     emulator.get(&tags_path(resource_arn)).await
 }
 
-/// `TagResource` writing `body` onto `resource_arn`.
-async fn tag_resource(emulator: &Emulator, resource_arn: &str, body: Value) -> (u16, Value) {
+/// `TagResource` writing `body` onto `resource_arn`. `pub(crate)` for the reason
+/// [`list_tags`] is.
+pub(crate) async fn tag_resource(
+    emulator: &Emulator,
+    resource_arn: &str,
+    body: Value,
+) -> (u16, Value) {
     emulator
         .call("POST", &tags_path(resource_arn), Some(body), None)
         .await

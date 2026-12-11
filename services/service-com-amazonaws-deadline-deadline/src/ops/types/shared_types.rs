@@ -16,6 +16,41 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-deadline-deadline.json");
 
+/// The namespace a response member the on-disk model does not declare has its own shape id
+/// in: NOT this service's, so a member this service answers with can neither claim to be
+/// modelled nor collide with a shape a later model refresh declares.
+///
+/// `#[smithy_macros::smithy(shape = ...)]` derives a structure's schema and codec from the
+/// model's member list and admits EXACTLY that list — a Rust field with no member behind it
+/// is a compile error — so a member the service answers with and the model omits is written
+/// out by hand, with its member schema in this namespace. The ids never leave the process:
+/// the codec writes a member's NAME as the key.
+pub const RECORDED_NAMESPACE: &str = "com.amazonaws.deadline.recorded";
+
+/// The wire name of the member every answer that reports a resource of this service names
+/// that resource's Amazon Resource Name under.
+pub const ARN_MEMBER: &str = "arn";
+
+/// The schema of the `arn` member of the shape whose absolute member id is `shape_id`, at
+/// `index` in that shape's member list.
+///
+/// The model declares `arn` on none of this service's shapes, so every answer that reports
+/// a resource's ARN writes it through a member schema built here — one spelling of the
+/// member's name, type and namespace for all of them. The absolute id is still written out
+/// as one literal per shape, because a shape id is built in a `const` and the absolute form
+/// cannot be concatenated there: keep it in step with [`RECORDED_NAMESPACE`].
+pub const fn recorded_arn_member(
+    shape_id: &'static str,
+    index: usize,
+) -> ::aws_smithy_schema::Schema {
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(shape_id, RECORDED_NAMESPACE, ARN_MEMBER),
+        ::aws_smithy_schema::ShapeType::String,
+        ARN_MEMBER,
+        index,
+    )
+}
+
 #[smithy_macros::smithy(union_for = "com.amazonaws.deadline#JobParameter")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
