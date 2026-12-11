@@ -53,10 +53,11 @@ const DATASET_NOT_FOUND: &str =
     "The specified dataset does not exist. Please verify the datasetId and try again.";
 
 /// The sentence this service reports a `datasetVersion` this dataset never published in
-/// (`crate::state::resource_not_found` for the dataset-version noun).
-const DATASET_VERSION_NOT_FOUND: &str = "Failed to retrieve dataset version because it \
-                                         doesn't exist. Retry the request with a different \
-                                         resource identifier.";
+/// (`crate::state::dataset_version_not_found`): the version the request named and the
+/// dataset it was asked for, under the label this surface names the dataset by.
+fn dataset_version_not_found(dataset_version: &str, dataset_id: &str) -> String {
+    format!("Dataset version {dataset_version} not found for datasetId={dataset_id}")
+}
 
 /// This emulator: the control plane over one shared engine, optionally with object
 /// storage mounted beside it — which is what the assembled emulator is, and what an
@@ -714,7 +715,7 @@ async fn a_delete_naming_a_version_removes_only_that_version() {
         );
         assert_eq!(
             removed.text("message"),
-            DATASET_VERSION_NOT_FOUND,
+            dataset_version_not_found(row.label, dataset_id),
             "case {case:?}: expected this service's missing-version sentence, got {:?}",
             removed.text("message")
         );
@@ -829,7 +830,9 @@ struct RefusalRow {
     version: Option<&'static str>,
     status: u16,
     error_code: &'static str,
-    message: &'static str,
+    /// The sentence the refusal owes, built from the row's own values, or the empty string
+    /// for a row the boundary refuses before any handler states one.
+    message: String,
 }
 
 /// A delete that names no dataset, or a version the dataset never published, is refused —
@@ -862,7 +865,7 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
             version: None,
             status: 404,
             error_code: "ResourceNotFoundException",
-            message: DATASET_NOT_FOUND,
+            message: DATASET_NOT_FOUND.to_string(),
         },
         RefusalRow {
             case: "a version of a dataset that is not there",
@@ -870,7 +873,7 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
             version: Some("1"),
             status: 404,
             error_code: "ResourceNotFoundException",
-            message: DATASET_NOT_FOUND,
+            message: DATASET_NOT_FOUND.to_string(),
         },
         RefusalRow {
             case: "a version number this dataset never published",
@@ -878,7 +881,7 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
             version: Some("2"),
             status: 404,
             error_code: "ResourceNotFoundException",
-            message: DATASET_VERSION_NOT_FOUND,
+            message: dataset_version_not_found("2", &dataset_id),
         },
         RefusalRow {
             case: "a version number far past the ones published",
@@ -886,7 +889,7 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
             version: Some("4294967295"),
             status: 404,
             error_code: "ResourceNotFoundException",
-            message: DATASET_VERSION_NOT_FOUND,
+            message: dataset_version_not_found("4294967295", &dataset_id),
         },
         RefusalRow {
             // `DatasetVersion` is `^(DRAFT|[0-9]+)$` (`smithy_query shape=DatasetVersion`),
@@ -896,7 +899,7 @@ async fn a_delete_naming_no_dataset_or_version_is_refused() {
             version: Some("latest"),
             status: 400,
             error_code: "ValidationException",
-            message: "",
+            message: String::new(),
         },
     ];
 

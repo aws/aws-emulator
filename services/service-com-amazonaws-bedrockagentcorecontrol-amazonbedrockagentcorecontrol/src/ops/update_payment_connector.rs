@@ -232,20 +232,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Updates an existing payment connector", addressed by the two ids its path
-        // carries. This route addresses ONE connector, so the connector is the resource
-        // this operation is asked to update and the one reported missing: neither a
-        // manager this account holds none under nor a connector that manager does not
-        // hold resolves to a connector, so both are the modelled 404 naming the connector
-        // the caller asked for — and, this being a write of that connector, scoped by the
-        // manager it was addressed under — rather than a connector an update minted.
-        let connector = store
+        // carries. A connector is only meaningful under the manager that holds it, so this
+        // route resolves the PARENT first: a `paymentManagerId` this account holds no
+        // manager under is the modelled 404 naming that manager, under the label this
+        // surface names its parent manager by, because the connector the caller asked to
+        // update could not exist until the manager that would own it does — reporting the
+        // connector instead would send the caller to create a connector whose parent is
+        // not there. Only once the manager resolves is the connector it does not hold the
+        // modelled 404 naming the connector the caller asked for, scoped by the manager it
+        // was addressed under.
+        let manager = store
             .payment_managers
             .get(&input.payment_manager_id)
-            .and_then(|manager| {
-                manager
-                    .payment_connectors
-                    .get(&input.payment_connector_id)
-            })
+            .ok_or_else(|| {
+                UpdatePaymentConnectorErrorModeled::ResourceNotFoundException(
+                    crate::state::connector_parent_payment_manager_not_found(
+                        &input.payment_manager_id,
+                    ),
+                )
+            })?;
+        let connector = manager
+            .payment_connectors
+            .get(&input.payment_connector_id)
             .ok_or_else(|| {
                 UpdatePaymentConnectorErrorModeled::ResourceNotFoundException(
                     crate::state::payment_connector_mutation_not_found(

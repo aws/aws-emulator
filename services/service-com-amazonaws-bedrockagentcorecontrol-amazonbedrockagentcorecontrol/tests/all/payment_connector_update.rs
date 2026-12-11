@@ -681,10 +681,9 @@ async fn a_refused_update_changes_nothing() {
             json!({"description": "never applied"}),
             404,
             "ResourceNotFoundException",
-            format!(
-                "Payment connector not found: connectorId={connector_id}, \
-                 managerId={absent_manager}"
-            ),
+            // The write resolves the PARENT first, so the manager is the resource reported
+            // missing, under the label this surface names its parent manager by.
+            format!("Payment manager not found: managerId={absent_manager}"),
         ),
         (
             "a connector this manager does not hold",

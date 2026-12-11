@@ -8,18 +8,20 @@
 //!
 //! * a route that addresses ONE connector —
 //!   `/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}` — reports the
-//!   connector, whether the gap is the connector or the manager that would hold it, because
-//!   the connector is what the caller asked the operation to act on: a READ of it (the
-//!   `@readonly` `GetPaymentConnector`) in the unlabelled "Payment connector not found:
-//!   <paymentConnectorId>", and a WRITE of it (`UpdatePaymentConnector`,
-//!   `DeletePaymentConnector`, which the model leaves without `@readonly`) in the same
-//!   sentence scoped by both ids the path addressed it by, "Payment connector not found:
-//!   connectorId=<paymentConnectorId>, managerId=<paymentManagerId>", so a caller mutating
-//!   a connector is told which half of the pair resolved to nothing;
-//! * a route that addresses a manager's connector COLLECTION —
-//!   `/payments/managers/{paymentManagerId}/connectors` — carries no connector id, so it
-//!   reports its parent manager, under the `managerId=` label this surface names that
-//!   parent by: "Payment manager not found: managerId=<paymentManagerId>";
+//!   connector when the gap is the connector, with the `paymentConnectorId` the path
+//!   carried: a READ of it (the `@readonly` `GetPaymentConnector`) in the unlabelled
+//!   "Payment connector not found: <paymentConnectorId>" whichever half of the pair is the
+//!   gap, and a WRITE of it (`UpdatePaymentConnector`, `DeletePaymentConnector`, which the
+//!   model leaves without `@readonly`) in the same sentence scoped by both ids the path
+//!   addressed it by, "Payment connector not found: connectorId=<paymentConnectorId>,
+//!   managerId=<paymentManagerId>", so a caller mutating a connector is told which half of
+//!   the pair resolved to nothing;
+//! * a WRITE resolves the PARENT manager first, so a `paymentManagerId` this account holds
+//!   no manager under is reported as the missing resource there, under the `managerId=`
+//!   label this surface names that parent by, exactly as on the route that addresses a
+//!   manager's connector COLLECTION — `/payments/managers/{paymentManagerId}/connectors`,
+//!   which carries no connector id at all: "Payment manager not found:
+//!   managerId=<paymentManagerId>";
 //! * a route that addresses the manager RESOURCE itself — `/payments/managers/{id}` —
 //!   keeps its own bare sentence, so neither wording spreads to the other.
 //!
@@ -276,8 +278,10 @@ fn connector_not_found_scoped(payment_connector_id: &str, payment_manager_id: &s
     )
 }
 
-/// The sentence the connector COLLECTION's route owes for a parent manager this account
-/// holds none under: the identifier under the label this surface names it by.
+/// The sentence every route that resolves the PARENT manager owes for a manager this account
+/// holds none under: the identifier under the label this surface names it by. The connector
+/// COLLECTION's route carries no connector id at all, and a WRITE of one connector resolves
+/// that parent before the connector, so both answer in these words.
 fn connector_parent_manager_not_found(payment_manager_id: &str) -> String {
     format!("Payment manager not found: managerId={payment_manager_id}")
 }
@@ -307,10 +311,11 @@ fn assert_refusal(case: &str, operation: &str, answer: &Answer, expected: &str) 
     );
 }
 
-/// THE RULE for a route that addresses ONE connector: the connector is the resource
-/// reported missing, by the `paymentConnectorId` the path carried, whichever operation asks
-/// and whether the gap is the connector, its parent manager, or both — a read reporting it
-/// unlabelled, and every write of the pair reporting both ids under their labels.
+/// THE RULE for a route that addresses ONE connector: a READ reports the connector it was
+/// asked to read, by the `paymentConnectorId` the path carried, whether the gap is the
+/// connector, its parent manager, or both; a WRITE resolves the manager first, so it reports
+/// the parent manager under its own label when that is the gap and both ids under their
+/// labels once the manager is there.
 ///
 /// The rows differ along WHICH id resolves to nothing (the connector, the manager, both),
 /// the shape of the connector id (the shortest `PaymentConnectorId` the model admits, an
@@ -351,46 +356,54 @@ async fn an_operation_addressing_one_connector_reports_the_connector_id_it_was_g
     let longest_stem_connector = format!("{}-0123456789", "c".repeat(100));
     let absent_manager = "nosuchmanager-0123456789";
 
-    // (case, the manager the path carries, the connector the path carries)
-    let rows: Vec<(&str, String, String)> = vec![
+    // (case, the manager the path carries, the connector the path carries, whether this
+    // account holds that manager)
+    let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "the shortest connector id the model admits, on a manager that is there",
             manager_id.clone(),
             shortest_connector,
+            true,
         ),
         (
             "a connector id whose stem carries an underscore",
             manager_id.clone(),
             "my_connector-0123456789".to_string(),
+            true,
         ),
         (
             "a connector id carrying interior hyphens",
             manager_id.clone(),
             "ab-cd-ef-0123456789".to_string(),
+            true,
         ),
         (
             "the stored connector's stem with a different suffix",
             manager_id.clone(),
             neighbour_connector,
+            true,
         ),
         (
             "the longest connector stem the pattern admits",
             manager_id.clone(),
             longest_stem_connector.clone(),
+            true,
         ),
         (
             "a connector this account DOES hold, addressed through a manager it does not",
             absent_manager.to_string(),
             stored_connector.clone(),
+            false,
         ),
         (
             "neither the manager nor the connector is there",
             absent_manager.to_string(),
             longest_stem_connector,
+            false,
         ),
     ];
 
-    for (case, manager, connector) in rows {
+    for (case, manager, connector, manager_held) in rows {
         let read = emulator.get_connector(&manager, &connector).await;
         assert_refusal(
             case,
@@ -398,20 +411,15 @@ async fn an_operation_addressing_one_connector_reports_the_connector_id_it_was_g
             &read,
             &connector_not_found(&connector),
         );
+        let written = if manager_held {
+            connector_not_found_scoped(&connector, &manager)
+        } else {
+            connector_parent_manager_not_found(&manager)
+        };
         let updated = emulator.update_connector(&manager, &connector).await;
-        assert_refusal(
-            case,
-            "UpdatePaymentConnector",
-            &updated,
-            &connector_not_found_scoped(&connector, &manager),
-        );
+        assert_refusal(case, "UpdatePaymentConnector", &updated, &written);
         let deleted = emulator.delete_connector(&manager, &connector).await;
-        assert_refusal(
-            case,
-            "DeletePaymentConnector",
-            &deleted,
-            &connector_not_found_scoped(&connector, &manager),
-        );
+        assert_refusal(case, "DeletePaymentConnector", &deleted, &written);
         assert_eq!(
             deleted.message(),
             updated.message(),

@@ -225,10 +225,10 @@ struct UpdateCase {
 /// parent's, and reads back through both readers.
 ///
 /// The rows differ along what the rule generalises over: which members the update
-/// supplies (components, description, name, KMS key, creation source), whether the
-/// commit continues its parent's branch, names that branch explicitly, or starts a new
-/// one, and what the bundle it updates already held. Sources for the members and their
-/// documented defaults: `smithy_query
+/// supplies beyond the `components` every commit carries (description, name, KMS key,
+/// creation source), whether the commit continues its parent's branch, names that branch
+/// explicitly, or starts a new one, and what the bundle it updates already held. Sources for
+/// the members and their documented defaults: `smithy_query
 /// operation=UpdateConfigurationBundle,GetConfigurationBundle,GetConfigurationBundleVersion`
 /// and `VersionLineageMetadata`.
 #[tokio::test]
@@ -254,12 +254,13 @@ async fn an_update_commits_a_new_version_over_its_parent() {
             expected_name: "replaced",
         },
         UpdateCase {
-            case: "only a description, so the components come from the parent",
+            case: "only a description changed, the components restated as they were",
             bundle_name: "described",
             create_extra: json!({}),
             update_extra: json!({
                 "commitMessage": "document it",
                 "description": "the evaluated agent",
+                "components": initial_components(),
             }),
             expected_components: initial_components(),
             expected_description: json!("the evaluated agent"),
@@ -271,7 +272,11 @@ async fn an_update_commits_a_new_version_over_its_parent() {
             case: "a rename, which the bundle carries and the version does not",
             bundle_name: "before_rename",
             create_extra: json!({}),
-            update_extra: json!({"commitMessage": "rename it", "bundleName": "after_rename"}),
+            update_extra: json!({
+                "commitMessage": "rename it",
+                "bundleName": "after_rename",
+                "components": initial_components(),
+            }),
             expected_components: initial_components(),
             expected_description: json!("the first commit"),
             expected_kms: Value::Null,
@@ -302,6 +307,7 @@ async fn an_update_commits_a_new_version_over_its_parent() {
             update_extra: json!({
                 "commitMessage": "rotate the key",
                 "kmsKeyArn": rotated_key,
+                "components": initial_components(),
                 "createdBy": {
                     "name": "optimization-job",
                     "arn": "arn:aws:bedrock-agentcore:us-east-1:000000000000:job/one",
@@ -603,9 +609,9 @@ async fn a_merge_commit_names_the_target_and_source_parents() {
 }
 
 /// What `UpdateConfigurationBundle` refuses, and that a refused update commits nothing:
-/// a bundle it cannot resolve, a lineage the bundle does not hold or no commit shape
-/// documents, a first parent another commit has already superseded, and a rename onto a
-/// name this account already holds.
+/// a commit carrying no components, a bundle it cannot resolve, a lineage the bundle does
+/// not hold or no commit shape documents, a first parent another commit has already
+/// superseded, and a rename onto a name this account already holds.
 #[tokio::test]
 async fn update_configuration_bundle_refuses_a_bad_lineage_or_a_held_name() {
     let router = router();
@@ -619,6 +625,7 @@ async fn update_configuration_bundle_refuses_a_bad_lineage_or_a_held_name() {
         &json!({
             "parentVersionIds": [first_version.clone()],
             "commitMessage": "move the tip",
+            "components": initial_components(),
         }),
     )
     .await;
@@ -629,32 +636,58 @@ async fn update_configuration_bundle_refuses_a_bad_lineage_or_a_held_name() {
     let absent_version = "00000000-0000-0000-0000-000000000000";
 
     // (case, the bundleId addressed, the request body, expected status, expected code)
-    let rows: [(&str, &str, Value, u16, &str); 7] = [
+    let rows: [(&str, &str, Value, u16, &str); 8] = [
+        (
+            // The components are required on every commit and are judged before the path's
+            // bundle is resolved, so a body that leaves them out is reported as the body it
+            // is even for an id no bundle holds.
+            "no components at all",
+            bundle_id.as_str(),
+            json!({"parentVersionIds": [tip_version.clone()], "commitMessage": "nope"}),
+            400,
+            "ValidationException",
+        ),
         (
             "a bundleId no bundle holds",
             "absent-aaaaaaaaaa",
-            json!({"parentVersionIds": [first_version.clone()], "commitMessage": "nope"}),
+            json!({
+                "parentVersionIds": [first_version.clone()],
+                "commitMessage": "nope",
+                "components": initial_components(),
+            }),
             404,
             "ResourceNotFoundException",
         ),
         (
             "a parent no version of this bundle holds",
             bundle_id.as_str(),
-            json!({"parentVersionIds": [absent_version], "commitMessage": "nope"}),
+            json!({
+                "parentVersionIds": [absent_version],
+                "commitMessage": "nope",
+                "components": initial_components(),
+            }),
             400,
             "ValidationException",
         ),
         (
             "a parent belonging to another bundle",
             bundle_id.as_str(),
-            json!({"parentVersionIds": [other_version.clone()], "commitMessage": "nope"}),
+            json!({
+                "parentVersionIds": [other_version.clone()],
+                "commitMessage": "nope",
+                "components": initial_components(),
+            }),
             400,
             "ValidationException",
         ),
         (
             "no parent at all",
             bundle_id.as_str(),
-            json!({"parentVersionIds": [], "commitMessage": "nope"}),
+            json!({
+                "parentVersionIds": [],
+                "commitMessage": "nope",
+                "components": initial_components(),
+            }),
             400,
             "ValidationException",
         ),
@@ -664,6 +697,7 @@ async fn update_configuration_bundle_refuses_a_bad_lineage_or_a_held_name() {
             json!({
                 "parentVersionIds": [tip_version.clone(), first_version.clone(), absent_version],
                 "commitMessage": "nope",
+                "components": initial_components(),
             }),
             400,
             "ValidationException",
@@ -671,7 +705,11 @@ async fn update_configuration_bundle_refuses_a_bad_lineage_or_a_held_name() {
         (
             "a first parent the branch has already moved past",
             bundle_id.as_str(),
-            json!({"parentVersionIds": [first_version.clone()], "commitMessage": "nope"}),
+            json!({
+                "parentVersionIds": [first_version.clone()],
+                "commitMessage": "nope",
+                "components": initial_components(),
+            }),
             409,
             "ConflictException",
         ),
@@ -682,6 +720,7 @@ async fn update_configuration_bundle_refuses_a_bad_lineage_or_a_held_name() {
                 "parentVersionIds": [tip_version.clone()],
                 "commitMessage": "nope",
                 "bundleName": "neighbour",
+                "components": initial_components(),
             }),
             409,
             "ConflictException",
@@ -766,6 +805,7 @@ async fn a_replayed_client_token_commits_one_version() {
                 "parentVersionIds": [first_version.clone()],
                 "commitMessage": "changed",
                 "description": "changed",
+                "components": initial_components(),
                 "clientToken": token.clone(),
             }),
         ),
@@ -828,6 +868,7 @@ async fn a_replayed_client_token_commits_one_version() {
         &json!({
             "parentVersionIds": [committed.clone()],
             "commitMessage": "a second commit",
+            "components": initial_components(),
             "clientToken": client_token("other"),
         }),
     )

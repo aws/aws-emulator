@@ -33,6 +33,11 @@ const KEY_TYPE_SERVICE_MANAGED: &str = "ServiceManagedKey";
 const VAULT_ID_MIN_LENGTH: usize = 1;
 const VAULT_ID_MAX_LENGTH: usize = 64;
 
+/// The sentence this family refuses a `tokenVaultId` it holds no vault under with
+/// (`crate::state::token_vault_not_found`): entirely fixed text, naming the resource that
+/// could not be resolved and quoting no identifier.
+const VAULT_NOT_FOUND: &str = "Token Vault not found";
+
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::default();
@@ -258,14 +263,12 @@ async fn an_id_naming_no_vault_is_refused_and_changes_nothing() {
                     &json!({"tokenVaultId": token_vault_id, "kmsConfiguration": keeper.clone()}),
                 )
                 .await,
-                "Failed to retrieve token vault because it doesn't exist. Retry the request with \
-                 a different resource identifier.",
+                VAULT_NOT_FOUND,
             ),
             (
                 "GetTokenVault",
                 get_vault(&router, &json!({"tokenVaultId": token_vault_id})).await,
-                "Failed to retrieve token vault because it doesn't exist. Retry the request with \
-                 a different resource identifier.",
+                VAULT_NOT_FOUND,
             ),
         ];
 

@@ -209,7 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|version| record.version(version));
             if published.is_none() {
                 return Err(DeleteDatasetErrorModeled::ResourceNotFoundException(
-                    crate::state::resource_not_found(crate::state::RESOURCE_DATASET_VERSION),
+                    crate::state::dataset_version_not_found(version, &input.dataset_id),
                 )
                 .into());
             }

@@ -7,13 +7,17 @@
 //! (`/payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`), so an
 //! operation that MUTATES the connector that route addresses — the ones the model leaves
 //! without `@readonly`, `DeletePaymentConnector` (`DELETE`) and `UpdatePaymentConnector`
-//! (`PATCH`) — reports a connector nothing resolves as the modelled 404
-//! `ResourceNotFoundException` naming BOTH ids the path carried, each under the label this
-//! surface names it with: the fixed text "Payment connector not found: connectorId=", the
-//! `paymentConnectorId` from the request URI, the fixed text ", managerId=", and the
-//! `paymentManagerId` from the request URI. The `@readonly` read of the same pair
-//! (`GetPaymentConnector`) keeps its own unlabelled sentence, so a client branching on one
-//! wording is never answered the other.
+//! (`PATCH`) — resolves the MANAGER first: a `paymentManagerId` this account holds no
+//! manager under is the modelled 404 `ResourceNotFoundException` naming that manager under
+//! the label this surface names it by ("Payment manager not found: managerId=" and the id
+//! from the request URI), because the connector could not be there until its parent is. Only
+//! once the manager resolves is a connector it does not hold reported, as the same 404
+//! naming BOTH ids the path carried, each under the label this surface names it with: the
+//! fixed text "Payment connector not found: connectorId=", the `paymentConnectorId` from the
+//! request URI, the fixed text ", managerId=", and the `paymentManagerId` from the request
+//! URI. The `@readonly` read of the same pair (`GetPaymentConnector`) keeps its own
+//! unlabelled sentence for both gaps, so a client branching on one wording is never answered
+//! the other.
 //!
 //! Sources: `smithy_query(query="operation",operation="DeletePaymentConnector,\
 //! UpdatePaymentConnector,GetPaymentConnector")` — the three routes, their `@httpLabel`
@@ -245,13 +249,19 @@ impl Emulator {
     }
 }
 
-/// The sentence a WRITE of one connector owes: the pair the path addressed it by, under the
-/// labels this surface names them with.
+/// The sentence a WRITE of one connector owes once its manager resolves: the pair the path
+/// addressed it by, under the labels this surface names them with.
 fn scoped_not_found(payment_connector_id: &str, payment_manager_id: &str) -> String {
     format!(
         "Payment connector not found: connectorId={payment_connector_id}, \
          managerId={payment_manager_id}"
     )
+}
+
+/// The sentence every route that resolves the PARENT manager owes for a manager this
+/// account holds none under: the id under the label this surface names that parent by.
+fn parent_manager_not_found(payment_manager_id: &str) -> String {
+    format!("Payment manager not found: managerId={payment_manager_id}")
 }
 
 /// Assert one refusal: the modelled status, the error code and the message, naming the case
@@ -274,8 +284,9 @@ fn assert_refusal(case: &str, operation: &str, answer: &Answer, expected: &str) 
     );
 }
 
-/// THE RULE: every write of one connector reports a gap in the pair it was addressed by,
-/// naming both ids under their labels, whichever half of the pair resolved to nothing.
+/// THE RULE: every write of one connector resolves the manager first — reporting a manager
+/// this account holds none under, under its own label — and reports a connector that manager
+/// does not hold by naming both ids under their labels.
 ///
 /// The rows differ along WHICH half is the gap (the connector, the manager, both, and a
 /// connector this account holds addressed through a manager it does not), and along the
@@ -303,62 +314,77 @@ async fn a_write_of_a_connector_nothing_resolves_names_the_pair_it_was_addressed
     let longest_connector = format!("{}-0123456789", "c".repeat(100));
     let longest_manager = format!("{}-0123456789", "m".repeat(100));
 
-    // (case, the manager the path carries, the connector the path carries)
-    let rows: Vec<(&str, String, String)> = vec![
+    // (case, the manager the path carries, the connector the path carries, whether this
+    // account holds the manager — which decides which of the two sentences is owed)
+    let rows: Vec<(&str, String, String, bool)> = vec![
         (
             "the shortest connector id the model admits, under a manager that is there",
             manager_id.clone(),
             "a-0123456789".to_string(),
+            true,
         ),
         (
             "a connector id whose stem carries an underscore",
             manager_id.clone(),
             "my_connector-0123456789".to_string(),
+            true,
         ),
         (
             "a connector id carrying interior hyphens",
             manager_id.clone(),
             "ab-cd-ef-0123456789".to_string(),
+            true,
         ),
         (
             "the stored connector's stem with a different suffix",
             manager_id.clone(),
             neighbour(&stored_connector),
+            true,
         ),
         (
             "the longest connector stem the pattern admits",
             manager_id.clone(),
             longest_connector.clone(),
+            true,
         ),
         (
             "a connector this account DOES hold, addressed through a manager it does not",
             "nosuchmanager-0123456789".to_string(),
             stored_connector.clone(),
+            false,
         ),
         (
             "the stored manager's stem with a different suffix",
             neighbour(&manager_id),
             stored_connector.clone(),
+            false,
         ),
         (
             "the shortest manager id the model admits, and a connector nothing holds",
             "a-0123456789".to_string(),
             longest_connector,
+            false,
         ),
         (
             "a manager id whose stem is all digits",
             "90210manager-0123456789".to_string(),
             "90210connector-0123456789".to_string(),
+            false,
         ),
         (
             "the longest manager stem the pattern admits",
             longest_manager,
             "nosuchconnector-0123456789".to_string(),
+            false,
         ),
     ];
 
-    for (case, manager, connector) in rows {
-        let expected = scoped_not_found(&connector, &manager);
+    for (case, manager, connector, manager_held) in rows {
+        let expected = if manager_held {
+            scoped_not_found(&connector, &manager)
+        } else {
+            parent_manager_not_found(&manager)
+        };
 
         let deleted = emulator.delete_connector(&manager, &connector).await;
         assert_refusal(case, "DeletePaymentConnector", &deleted, &expected);
@@ -397,9 +423,9 @@ async fn a_write_of_a_connector_nothing_resolves_names_the_pair_it_was_addressed
     );
 }
 
-/// The READ of the same pair keeps its own unlabelled sentence: the labelled, manager-scoped
-/// form belongs to the writes, so a client branching on one wording is never answered the
-/// other.
+/// The READ of the same pair keeps its own unlabelled sentence for BOTH gaps: the writes
+/// resolve the manager first and word each gap their own way, so a client branching on one
+/// wording is never answered the other.
 ///
 /// The rows differ along which half of the pair is the gap — the connector, the manager, or
 /// both.
@@ -414,20 +440,23 @@ async fn a_read_of_the_same_pair_keeps_its_unlabelled_sentence() {
             "a connector this manager does not hold",
             manager_id.as_str(),
             "nosuchconnector-0123456789",
+            true,
         ),
         (
             "a manager this account does not hold",
             absent_manager,
             "nosuchconnector-0123456789",
+            false,
         ),
         (
             "an underscore connector stem under a manager that is not there",
             absent_manager,
             "no_such_connector-9876543210",
+            false,
         ),
     ];
 
-    for (case, manager, connector) in rows {
+    for (case, manager, connector, manager_held) in rows {
         let read = emulator.get_connector(manager, connector).await;
         assert_refusal(
             case,
@@ -444,10 +473,15 @@ async fn a_read_of_the_same_pair_keeps_its_unlabelled_sentence() {
              got {:?} from both",
             read.message()
         );
+        let expected = if manager_held {
+            scoped_not_found(connector, manager)
+        } else {
+            parent_manager_not_found(manager)
+        };
         assert_eq!(
             written.message(),
-            scoped_not_found(connector, manager),
-            "case {case:?}: the write must scope the pair, got {:?}",
+            expected,
+            "case {case:?}: expected the write's own sentence {expected:?}, got {:?}",
             written.message()
         );
     }

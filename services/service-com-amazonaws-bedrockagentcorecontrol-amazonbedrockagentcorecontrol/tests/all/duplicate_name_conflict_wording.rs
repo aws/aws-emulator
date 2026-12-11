@@ -8,13 +8,16 @@
 //! constraint walk and the handlers are all exercised against the one shared engine.
 //!
 //! THE RULE UNDER TEST: a create whose name the account already holds is refused with the
-//! operation's modelled conflict error carrying this control plane's one duplicate-name
-//! sentence — the family's subject, the name the REQUEST carried in single quotes, and the
-//! account the name is held in ("<subject> with name '<name>' already exists in this
-//! account") — and the refusal says nothing about the resource that already holds the name:
-//! an identifier this service generated for it is a value the caller never sent and was
-//! refused the right to learn, and quoting it would make the refusal differ between two runs
-//! that asked the very same thing.
+//! operation's modelled conflict error carrying the sentence that family states a taken name
+//! in — for every family but one, this control plane's shared duplicate-name sentence: the
+//! family's subject, the name the REQUEST carried in single quotes, and the account the name
+//! is held in ("<subject> with name '<name>' already exists in this account"). The harness
+//! family states its own recorded sentence instead ("An agent with the specified name
+//! already exists. Use a different name and try again."), because a harness IS an agent and
+//! the message is a requirement of the error class. Either way the refusal says nothing
+//! about the resource that already holds the name: an identifier this service generated for
+//! it is a value the caller never sent and was refused the right to learn, and quoting it
+//! would make the refusal differ between two runs that asked the very same thing.
 //!
 //! The rows differ along what the rule generalises over: the family refused (its route, the
 //! member its name arrives in, and what else its create requires), and the name the
@@ -143,8 +146,22 @@ struct Family {
     code: &'static str,
     /// The HTTP status the refusal answers with.
     refusal_status: u16,
-    /// How the duplicate-name sentence names the family.
+    /// How the duplicate-name sentence names the family, for a family on this control
+    /// plane's shared sentence.
     subject: &'static str,
+    /// The whole sentence this family's own recorded refusal states, for a family that does
+    /// not share the one above — entirely fixed text, so the requested name is not in it.
+    fixed_message: Option<&'static str>,
+}
+
+impl Family {
+    /// The message this family owes for a create of `name` the account already holds.
+    fn conflict_message(&self, name: &str) -> String {
+        match self.fixed_message {
+            Some(sentence) => sentence.to_string(),
+            None => format!("{} with name '{name}' already exists in this account", self.subject),
+        }
+    }
 }
 
 /// An inline dataset source: one example carrying the fields an AgentCore evaluation schema
@@ -171,6 +188,7 @@ fn families() -> Vec<Family> {
             code: "ConflictException",
             refusal_status: 409,
             subject: "A gateway",
+            fixed_message: None,
         },
         Family {
             case: "agent runtime",
@@ -190,6 +208,7 @@ fn families() -> Vec<Family> {
             code: "ConflictException",
             refusal_status: 409,
             subject: "Agent runtime",
+            fixed_message: None,
         },
         Family {
             case: "memory",
@@ -202,6 +221,7 @@ fn families() -> Vec<Family> {
             code: "ConflictException",
             refusal_status: 409,
             subject: "Memory",
+            fixed_message: None,
         },
         Family {
             case: "harness",
@@ -213,7 +233,13 @@ fn families() -> Vec<Family> {
             minted: "/harness/harnessId",
             code: "ConflictException",
             refusal_status: 409,
+            // The harness family states its own recorded sentence, which interpolates
+            // nothing, so the subject below is never put in a message.
             subject: "Harness",
+            fixed_message: Some(
+                "An agent with the specified name already exists. Use a different name and \
+                 try again.",
+            ),
         },
         Family {
             case: "dataset",
@@ -231,6 +257,7 @@ fn families() -> Vec<Family> {
             code: "ConflictException",
             refusal_status: 409,
             subject: "Dataset",
+            fixed_message: None,
         },
         Family {
             case: "registry",
@@ -244,6 +271,7 @@ fn families() -> Vec<Family> {
             code: "ConflictException",
             refusal_status: 409,
             subject: "Registry",
+            fixed_message: None,
         },
         Family {
             case: "configuration bundle",
@@ -256,6 +284,7 @@ fn families() -> Vec<Family> {
             code: "ConflictException",
             refusal_status: 409,
             subject: "Configuration bundle",
+            fixed_message: None,
         },
         Family {
             case: "workload identity",
@@ -271,6 +300,7 @@ fn families() -> Vec<Family> {
             code: "ValidationException",
             refusal_status: 400,
             subject: "Workload identity",
+            fixed_message: None,
         },
     ]
 }
@@ -352,12 +382,9 @@ async fn a_duplicate_name_is_refused_with_the_control_planes_one_sentence() {
             let message = text(&refused.body, "message");
             assert_eq!(
                 message,
-                format!(
-                    "{} with name '{name}' already exists in this account",
-                    family.subject
-                ),
-                "case {case:?} / {name_case:?}: expected this control plane's duplicate-name \
-                 sentence around the requested name, got {message}"
+                family.conflict_message(&name),
+                "case {case:?} / {name_case:?}: expected the sentence this family refuses a \
+                 held name with, got {message}"
             );
             assert!(
                 minted.is_empty() || !message.contains(&minted),
@@ -426,12 +453,9 @@ async fn a_name_differing_from_a_held_one_is_its_own_resource() {
             let message = text(&refused.body, "message");
             assert_eq!(
                 message,
-                format!(
-                    "{} with name '{second}' already exists in this account",
-                    family.subject
-                ),
-                "case {:?} / {case:?}: the refusal names the name the request carried, got \
-                 {message}",
+                family.conflict_message(second),
+                "case {:?} / {case:?}: the refusal is the sentence this family states for a \
+                 held name, got {message}",
                 family.case
             );
         }

@@ -1745,6 +1745,10 @@ mod resource_policies;
 /// store and the one resolution every provider plane shares, which live with the
 /// API key provider's own record.
 mod token_vault_secrets;
+/// How the token vault family reports a vault this account does not hold.
+/// Re-exported, so a handler names `crate::state::…` for it exactly as it does
+/// for the resources beside it.
+pub mod token_vaults;
 /// The CloudWatch Logs group this service vends for an agent runtime: the name it is
 /// derived under and the create that provisions it. Re-exported, so a handler names
 /// `crate::state::…` for it exactly as it does for the object-storage and IAM
@@ -1938,6 +1942,7 @@ pub use registry_entitlement::*;
 pub use resource_policies::*;
 pub use runtime_logs::*;
 pub use tags::*;
+pub use token_vaults::*;
 
 /// The AgentCore Runtime environment a harness runs in, for a harness whose id
 /// is `harness_id` in `region`.
@@ -2152,9 +2157,6 @@ pub const DEFAULT_TOKEN_VAULT_ID: &str = "default";
 /// has re-keyed is encrypted under. The enum's full value list is
 /// `CustomerManagedKey | ServiceManagedKey` (`smithy_query shape=KeyType`).
 pub const KEY_TYPE_SERVICE_MANAGED: &str = "ServiceManagedKey";
-
-/// The resource noun [`resource_not_found`] names for a token vault.
-pub const RESOURCE_TOKEN_VAULT: &str = "token vault";
 
 /// One token vault: the KMS configuration its contents are encrypted under, and
 /// when that configuration was last set.

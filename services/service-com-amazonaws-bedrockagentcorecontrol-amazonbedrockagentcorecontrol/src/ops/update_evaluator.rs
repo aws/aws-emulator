@@ -176,6 +176,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // An `evaluatorId` in `EvaluatorId`'s built-in branch addresses an evaluator the
+        // SERVICE provides, which exists without this account having created it and which a
+        // read reports as locked for modification: a change asked of one is refused for what
+        // it asked, not answered as an id naming nothing. Decided before anything else,
+        // because the id in the path is what the refusal is about.
+        if crate::state::is_builtin_evaluator_id(&input.evaluator_id) {
+            return Err(UpdateEvaluatorErrorModeled::ValidationException(
+                crate::state::builtin_evaluator_modification_refused(
+                    crate::state::EVALUATOR_MODIFICATION_UPDATE,
+                ),
+            )
+            .into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateEvaluatorErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the evaluator store is unavailable".to_string()),
@@ -250,9 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Accepted: each member the request carries replaces the stored one and each member it
-        // leaves out leaves the stored one alone, and the evaluator reports `UPDATING` until
-        // the clock owes it `ACTIVE` — which is why the change is accepted with 202 rather
-        // than reported complete.
+        // leaves out leaves the stored one alone, and the evaluator stays `ACTIVE` — a custom
+        // evaluator is a configuration this control plane holds rather than a provisioned
+        // resource, so a change to it leaves no work for the clock to finish, which is why the
+        // create reports the terminal status too. The 202 is the status code the model gives
+        // the route, not a claim that work is outstanding.
         //
         // What the change would leave has to satisfy the same instructions rule a create does:
         // the configuration and the level the evaluator would then carry — the ones the request

@@ -342,29 +342,31 @@ async fn an_updated_bundles_component_leaves_keep_their_json_types() {
             row.submitted, read["components"]
         );
 
-        // A second update that names no components at all inherits its parent's, which are
-        // the caller's own document: inheritance copies it, so nothing changes.
+        // A second update submitting the same components again commits a version holding the
+        // caller's own document unchanged: the components are the one member every commit
+        // carries, so restating them is how a commit that changes nothing else is made.
         let (status, again) = send(
             &router,
             "PUT",
             &format!("/configuration-bundles/{bundle_id}"),
             Some(&json!({
                 "parentVersionIds": [committed],
-                "commitMessage": "keep the parent's components"
+                "commitMessage": "restate the row's components",
+                "components": row.submitted
             })),
         )
         .await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected HTTP 200 from the inheriting update, got {status} ({again})"
+            "case {case:?}: expected HTTP 200 from the restating update, got {status} ({again})"
         );
-        let (status, inherited) =
+        let (status, restated) =
             send(&router, "GET", &format!("/configuration-bundles/{bundle_id}"), None).await;
         assert_eq!(
-            (status, &inherited["components"]),
+            (status, &restated["components"]),
             (200, &row.submitted),
-            "case {case:?}: expected the inherited components to be unchanged, got {status} \
-             ({inherited})"
+            "case {case:?}: expected the restated components to be unchanged, got {status} \
+             ({restated})"
         );
     }
 }

@@ -205,6 +205,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // "Creates a new version of the bundle", and the components are what a
+        // version is: the service requires `components` on every commit, and the
+        // member the caller left out is decided before the `bundleId` the path
+        // carries is resolved, so a body that could never commit is reported as
+        // the body it is rather than as a bundle that is not there.
+        let Some(components) = input.components else {
+            return Err(UpdateConfigurationBundleErrorModeled::ValidationException(
+                crate::state::components_required(Self::NAME),
+            )
+            .into());
+        };
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             UpdateConfigurationBundleErrorModeled::InternalServerException(
                 InternalServerException {
@@ -350,14 +361,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changes", which is the primary parent's content with the members the
         // request supplied applied over it. A member the request leaves out is
         // not a member set to nothing — the commit keeps what its parent held, so
-        // an update naming only a description does not drop the components.
+        // an update naming only a description does not drop the KMS key. The
+        // components are the one member every commit has to carry, so the version
+        // holds the ones this request submitted.
         let version_id = store.mint_configuration_bundle_version_id(&previous_name, now);
         let version = crate::state::ConfigurationBundleVersionRecord {
             version_id: version_id.clone(),
-            components: input.components.map_or_else(
-                || primary_parent.components.clone(),
-                crate::state::stored_components,
-            ),
+            components: crate::state::stored_components(components),
             description: input.description.or_else(|| primary_parent.description.clone()),
             kms_key_arn: input
                 .kms_key_arn

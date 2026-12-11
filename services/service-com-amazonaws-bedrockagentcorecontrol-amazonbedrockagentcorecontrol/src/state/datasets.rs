@@ -62,13 +62,29 @@ use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
 /// shape=DatasetArn`).
 const ARN_TYPE_DATASET: &str = "dataset";
 
-/// The resource noun a missing VERSION of a dataset is reported by through the
-/// service-wide [`super::resource_not_found`] sentence: a request that names a
-/// version this dataset never published failed on the `datasetVersion` it
-/// carried, not on the `datasetId`, so the dataset's own sentence
-/// ([`dataset_not_found`]) — which tells the caller to verify the `datasetId` —
-/// would misreport it.
-pub const RESOURCE_DATASET_VERSION: &str = "dataset version";
+/// The modelled not-found error for a `datasetVersion` this dataset never
+/// published ("Dataset version <datasetVersion> not found for
+/// datasetId=<datasetId>").
+///
+/// A request that names a version this dataset does not hold failed on the
+/// `datasetVersion` it carried, not on the `datasetId`, so the dataset's own
+/// sentence ([`dataset_not_found`]) — which tells the caller to verify the
+/// `datasetId` — would misreport it. The text around the two values is fixed and
+/// both values come from the request: the version the lookup resolved to, and the
+/// dataset it ran inside, under the label this surface names it with — a version
+/// number is only meaningful under the dataset that published it, so a caller
+/// paging several datasets can tell which version of which dataset was missing.
+/// The model states no message text, so the wording is the recorded one.
+pub fn dataset_version_not_found(
+    dataset_version: &str,
+    dataset_id: &str,
+) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(format!(
+            "Dataset version {dataset_version} not found for datasetId={dataset_id}"
+        )),
+    }
+}
 
 /// The modelled not-found error for a `datasetId` this account holds no dataset
 /// for ("The specified dataset does not exist. Please verify the datasetId and

@@ -19,6 +19,10 @@
 //! already on this sentence elsewhere in [`crate::state`] word theirs as the bare noun
 //! ("Browser with name …", "Consent portal with name …"). A family with no recording of
 //! its own keeps the bare noun its siblings use.
+//!
+//! A family whose own recorded refusal is a DIFFERENT sentence keeps that sentence instead
+//! of this one ([`harness_name_conflict`]): the message is a requirement of the error class,
+//! so a family's recorded wording outranks the shape its siblings share.
 
 use super::*;
 
@@ -30,7 +34,6 @@ const GATEWAY_CONFLICT_LABEL: &str = "A gateway";
 /// on this sentence spell theirs.
 const AGENT_RUNTIME_CONFLICT_LABEL: &str = "Agent runtime";
 const MEMORY_CONFLICT_LABEL: &str = "Memory";
-const HARNESS_CONFLICT_LABEL: &str = "Harness";
 const DATASET_CONFLICT_LABEL: &str = "Dataset";
 const REGISTRY_CONFLICT_LABEL: &str = "Registry";
 const CONFIGURATION_BUNDLE_CONFLICT_LABEL: &str = "Configuration bundle";
@@ -56,8 +59,21 @@ pub fn memory_name_conflict(name: &str) -> ConflictException {
 }
 
 /// The modelled conflict for a harness `name` this account already holds.
-pub fn harness_name_conflict(name: &str) -> ConflictException {
-    super::name_conflict(HARNESS_CONFLICT_LABEL, name)
+///
+/// The harness family states this refusal in its OWN fixed sentence rather than in the
+/// duplicate-name sentence its siblings share: a harness IS an agent — the resource is the
+/// agent loop its create configures — and the family's recorded refusal words it as the
+/// agent whose name is taken, with the remedy the caller has. Nothing is interpolated: the
+/// name is the caller's own value, so the sentence is the same for every name the account
+/// already holds, and the refusal discloses nothing about the harness that holds it.
+pub fn harness_name_conflict() -> ConflictException {
+    ConflictException {
+        message: Some(
+            "An agent with the specified name already exists. Use a different name and try \
+             again."
+                .to_string(),
+        ),
+    }
 }
 
 /// The modelled conflict for a dataset `name` this account already holds.

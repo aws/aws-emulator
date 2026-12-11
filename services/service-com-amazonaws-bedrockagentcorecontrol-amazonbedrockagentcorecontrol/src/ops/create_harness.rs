@@ -181,11 +181,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // One harness per name, so a repeated name is a conflict, not a second harness that
-        // later reads cannot tell apart. The refusal names the name the REQUEST carried and
-        // nothing of the harness already holding it (`crate::state::name_conflicts`).
+        // later reads cannot tell apart. The refusal is the harness family's own fixed
+        // sentence and quotes neither the name the request carried nor the harness already
+        // holding it (`crate::state::harness_name_conflict`).
         if store.harness_names.contains_key(&input.harness_name) {
             return Err(CreateHarnessErrorModeled::ConflictException(
-                crate::state::harness_name_conflict(&input.harness_name),
+                crate::state::harness_name_conflict(),
             )
             .into());
         }

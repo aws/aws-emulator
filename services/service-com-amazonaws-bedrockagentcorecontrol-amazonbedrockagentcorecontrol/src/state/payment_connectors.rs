@@ -100,14 +100,13 @@ pub const MAX_CONNECTORS_PER_PAYMENT_MANAGER: usize = 1_000;
 /// This is what the `@readonly` route that addresses ONE connector
 /// (`GET /payments/managers/{paymentManagerId}/connectors/{paymentConnectorId}`,
 /// `smithy_query operation=GetPaymentConnector`) answers, whether the gap is the
-/// connector or the manager that would hold it: the connector is the resource
-/// the operation was asked to read, so it is the one reported missing and the id
-/// reported is the connector's — the parent's own refusal
-/// ([`connector_parent_payment_manager_not_found`]) belongs to the route that
-/// addresses the manager's connector collection.
+/// connector or the manager that would hold it: a read performs no write through
+/// the parent, so it reports the resource it was asked to read either way — the
+/// parent's own refusal ([`connector_parent_payment_manager_not_found`]) belongs
+/// to the routes that resolve the manager on their way to writing through it.
 ///
-/// A WRITE of the same connector scopes the pair it was addressed by instead
-/// ([`payment_connector_mutation_not_found`]).
+/// A WRITE of the same connector resolves the manager first and scopes the pair it
+/// was addressed by ([`payment_connector_mutation_not_found`]).
 ///
 /// The payments plane words a missing resource this way — the text around the
 /// identifier is fixed and the identifier itself is the caller's own value, taken
@@ -133,7 +132,11 @@ pub fn payment_connector_not_found(payment_connector_id: &str) -> ResourceNotFou
 /// `DELETE` and `PATCH`, the operations the model leaves without `@readonly`
 /// (`smithy_query operation=DeletePaymentConnector,UpdatePaymentConnector`) —
 /// reports the pair it was asked to act on, so the caller can tell which half of
-/// the pair resolved to nothing. The labels are the `key=value` form this
+/// the pair resolved to nothing. This is the sentence for the half that CAN be a
+/// gap once the parent resolves: a mutating route resolves the manager first, so
+/// a manager this account holds none under is reported as the missing resource by
+/// [`connector_parent_payment_manager_not_found`] instead, and this sentence is
+/// answered only for a manager that is there and a connector it does not hold. The labels are the `key=value` form this
 /// surface's other manager-scoped refusals carry
 /// ([`connector_parent_payment_manager_not_found`]'s `managerId=`,
 /// [`super::payment_manager_update_conflict`]'s), the text around the two
@@ -152,14 +155,19 @@ pub fn payment_connector_mutation_not_found(
     }
 }
 
-/// The modelled not-found error reported for the PARENT payment manager by the
-/// route that addresses a manager's payment connector COLLECTION
-/// (`/payments/managers/{paymentManagerId}/connectors`): the resource, then the
-/// id that path carried under the `managerId=` label.
+/// The modelled not-found error reported for the PARENT payment manager by every
+/// route that resolves a manager on its way to the connectors it holds: the
+/// resource, then the id that path carried under the `managerId=` label.
 ///
-/// A route addressing the collection acts on the manager itself — there is no
-/// connector id in it to report — and this surface words that identifier as the
-/// labelled key/value pair its sibling payment-manager refusals carry
+/// A route addressing the manager's connector COLLECTION
+/// (`/payments/managers/{paymentManagerId}/connectors`) acts on the manager
+/// itself — there is no connector id in it to report — and a route that MUTATES
+/// one connector of that manager resolves the manager before the connector, so an
+/// absent manager is this refusal there too: a connector cannot be there until
+/// the manager that would own it is, and a caller told to create the connector
+/// could not succeed while its parent is missing. This surface words that
+/// identifier as the labelled key/value pair its sibling payment-manager refusals
+/// carry
 /// ([`super::payment_manager_update_conflict`]'s `managerId=`), not as the bare
 /// id a route addressing the manager resource itself reports
 /// ([`super::payment_manager_not_found`]). The text around the identifier is

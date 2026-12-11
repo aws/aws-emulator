@@ -151,6 +151,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // "Deletes a custom evaluator. Builtin evaluators cannot be deleted": an
+        // `evaluatorId` in `EvaluatorId`'s built-in branch addresses an evaluator the SERVICE
+        // provides, which exists without this account having created it, so the deletion is
+        // refused for what it asked rather than answered as an id naming nothing. Decided
+        // before anything else, because the id in the path is what the refusal is about.
+        if crate::state::is_builtin_evaluator_id(&input.evaluator_id) {
+            return Err(DeleteEvaluatorErrorModeled::ValidationException(
+                crate::state::builtin_evaluator_modification_refused(
+                    crate::state::EVALUATOR_MODIFICATION_DELETION,
+                ),
+            )
+            .into());
+        }
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteEvaluatorErrorModeled::InternalServerException(InternalServerException {
                 message: Some("the evaluator store is unavailable".to_string()),

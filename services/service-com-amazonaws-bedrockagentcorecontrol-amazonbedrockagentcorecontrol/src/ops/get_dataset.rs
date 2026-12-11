@@ -226,8 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .and_then(|version| record.version(version))
                     .ok_or_else(|| {
                         GetDatasetErrorModeled::ResourceNotFoundException(
-                            crate::state::resource_not_found(
-                                crate::state::RESOURCE_DATASET_VERSION,
+                            crate::state::dataset_version_not_found(
+                                requested,
+                                &input.dataset_id,
                             ),
                         )
                     })?,

@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The custom evaluator (`/evaluators/`): one [`EvaluatorRecord`] per `evaluatorId`, holding
-//! everything `CreateEvaluator` persisted, the `UPDATING` -> `ACTIVE` transition the clock
-//! owes a modified one, the removal an accepted deletion owes it, and the refusals a missing,
-//! busy, in-use or unusably configured evaluator is reported with.
+//! everything `CreateEvaluator` persisted, the removal an accepted deletion owes it, and the
+//! refusals a missing, busy, in-use or unusably configured evaluator is reported with.
 //!
 //! Lives beside the stores in [`super`] rather than in any one `ops/` file, so the create,
 //! the read, the update and the delete of an evaluator cannot drift from each other.
@@ -40,11 +39,11 @@ pub fn evaluator_arn(region: &str, evaluator_id: &str) -> String {
 /// `EvaluatorStatus` members this service drives. The enum's full value list is
 /// `ACTIVE | CREATING | CREATE_FAILED | UPDATING | UPDATE_FAILED | DELETING`
 /// (`smithy_query shape=EvaluatorStatus`); the two failed members belong to a provisioning
-/// or a modification that failed, which nothing here makes happen, and `CREATING` belongs to
-/// a provisioning step a custom evaluator has none of — the create itself settles it
-/// ([`EvaluatorRecord::created`]).
+/// or a modification that failed, which nothing here makes happen, and `CREATING` and
+/// `UPDATING` belong to a provisioning step a custom evaluator has none of — the create and
+/// an accepted change each settle it ([`EvaluatorRecord::created`],
+/// [`EvaluatorRecord::accept_update`]).
 pub const EVALUATOR_STATUS_ACTIVE: &str = "ACTIVE";
-pub const EVALUATOR_STATUS_UPDATING: &str = "UPDATING";
 pub const EVALUATOR_STATUS_DELETING: &str = "DELETING";
 
 /// `EvaluatorType` members a create of THIS account can produce: "`Custom` – A
@@ -70,15 +69,14 @@ pub const EVALUATOR_PROVIDER_CUSTOM: &str = "Custom";
 /// other member, `ALL_DATA`, is the default and returns the whole configuration.
 pub const INCLUDED_DATA_METADATA_ONLY: &str = "METADATA_ONLY";
 
-/// How long an updated evaluator stays in its transient status before the clock owes it
-/// `ACTIVE`, and how long one whose deletion was accepted stays readable in `DELETING` before
-/// the clock owes its removal.
+/// How long an evaluator whose deletion was accepted stays readable in `DELETING` before the
+/// clock owes its removal.
 ///
-/// The update and the delete are each accepted with HTTP 202 and report a transient status
-/// (`smithy_query operation=UpdateEvaluator,DeleteEvaluator`), and AWS documents no duration
-/// for either transition, so the span is chosen: the same one the sibling resources'
-/// transitions take ([`super::REGISTRY_SETTLE_DELAY`]), long enough that a caller acting
-/// straight after the call still observes the transient status.
+/// The delete is accepted with HTTP 202 and reports a transient status
+/// (`smithy_query operation=DeleteEvaluator`), and AWS documents no duration for the
+/// removal, so the span is chosen: the same one the sibling resources' transitions take
+/// ([`super::REGISTRY_SETTLE_DELAY`]), long enough that a caller acting straight after the
+/// call still observes the transient status.
 pub const EVALUATOR_SETTLE_DELAY: Duration = super::REGISTRY_SETTLE_DELAY;
 
 /// How many evaluators this emulator will hold.
@@ -145,6 +143,51 @@ pub fn evaluator_locked_conflict(evaluator_id: &str) -> ConflictException {
         )),
     }
 }
+
+/// How `EvaluatorId` spells the id of an evaluator the SERVICE provides: the shape's pattern
+/// is `^(Builtin\.[a-zA-Z0-9._-]+|ThirdParty\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+|[a-zA-Z][a-zA-Z0-9-_]{0,99}-[a-zA-Z0-9]{10})$`
+/// (`smithy_query shape=EvaluatorId`), whose first branch is reserved for the built-in
+/// evaluators "An Amazon Web Services-provided evaluator" names
+/// (`smithy_query doc shape=GetEvaluatorResponse member=evaluatorType`), e.g.
+/// `Builtin.Helpfulness`. No create of this account mints an id in that branch.
+const BUILTIN_EVALUATOR_ID_PREFIX: &str = "Builtin.";
+
+/// Whether `evaluator_id` addresses a BUILT-IN evaluator of the service rather than one this
+/// account created: the id is in `EvaluatorId`'s built-in branch
+/// ([`BUILTIN_EVALUATOR_ID_PREFIX`]).
+///
+/// A built-in evaluator EXISTS whether or not this account ever created anything — it is the
+/// service's own, which is why `GetEvaluator` "works with both built-in and custom
+/// evaluators" and `GetEvaluatorResponse` carries `lockedForModification` — so an operation
+/// that would CHANGE one is refused for what it asked of it, not told the id names nothing.
+pub fn is_builtin_evaluator_id(evaluator_id: &str) -> bool {
+    evaluator_id.starts_with(BUILTIN_EVALUATOR_ID_PREFIX)
+}
+
+/// The modelled validation error for a request that would MODIFY a built-in evaluator of the
+/// service ("Built-in evaluator update is not allowed").
+///
+/// A built-in evaluator is the service's own: "Deletes a custom evaluator. Builtin
+/// evaluators cannot be deleted" (`smithy_query operation=DeleteEvaluator`), and a read of
+/// one reports it locked for modification, so what the caller asked for is not something the
+/// service will do to that resource — it is not a resource that fails to exist. The sentence
+/// is entirely fixed and quotes no identifier: it names the kind of evaluator and the
+/// modification that is not allowed on it. `reason` says a field failed validation — the
+/// `evaluatorId` the request carried is the member that cannot be modified — and there is no
+/// `fieldList` beside it. The model states no message text, so the update's wording is the
+/// recorded one, and the delete's is the same sentence about the modification IT asks for.
+pub fn builtin_evaluator_modification_refused(modification: &str) -> ValidationException {
+    ValidationException {
+        message: format!("Built-in evaluator {modification} is not allowed"),
+        reason: super::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: None,
+    }
+}
+
+/// The modifications [`builtin_evaluator_modification_refused`] names: what `UpdateEvaluator`
+/// asks of the evaluator it addresses, and what `DeleteEvaluator` asks of it.
+pub const EVALUATOR_MODIFICATION_UPDATE: &str = "update";
+pub const EVALUATOR_MODIFICATION_DELETION: &str = "deletion";
 
 /// The member of a code-based configuration a refusal over the function it names points at,
 /// both in the `fieldList` entry the refusal carries and in the sentence that names it:
@@ -489,8 +532,12 @@ impl EvaluatorRecord {
     /// this operation — the request carries no member for them — so they stay as the create
     /// stored them.
     ///
-    /// The evaluator reports `UPDATING` until the clock owes it `ACTIVE` one settle span
-    /// later.
+    /// The change takes effect at once and the evaluator stays `ACTIVE`: a custom evaluator
+    /// is a configuration this control plane holds, not a provisioned resource, so a change to
+    /// it leaves no work for the clock to finish — the same reason its create reports the
+    /// terminal status ([`EvaluatorRecord::created`]). The acceptance is still reported with
+    /// the operation's modelled 202, which is the status code the model gives the route and
+    /// not a claim that work is outstanding.
     pub fn accept_update(&mut self, requested: UpdateEvaluatorInput, now: SystemTime) {
         if let Some(description) = requested.description {
             self.description = Some(description);
@@ -504,9 +551,9 @@ impl EvaluatorRecord {
         if let Some(kms_key_arn) = requested.kms_key_arn {
             self.kms_key_arn = Some(kms_key_arn);
         }
-        self.transient_status = EVALUATOR_STATUS_UPDATING.to_string();
+        self.transient_status = EVALUATOR_STATUS_ACTIVE.to_string();
         self.settled_status = EVALUATOR_STATUS_ACTIVE.to_string();
-        self.settles_at = now + EVALUATOR_SETTLE_DELAY;
+        self.settles_at = now;
         self.updated_at = now;
     }
 

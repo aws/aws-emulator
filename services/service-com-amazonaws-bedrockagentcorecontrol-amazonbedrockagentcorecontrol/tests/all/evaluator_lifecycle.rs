@@ -550,9 +550,9 @@ async fn a_created_evaluator_is_active_on_the_create_and_on_every_read() {
 }
 
 /// An accepted update replaces the members the request carries and leaves the ones it does
-/// not: the evaluator reports `UPDATING` until the clock owes it `ACTIVE`, and a read reports
-/// the patched configuration, the level it now evaluates at and the type its new
-/// configuration makes it.
+/// not: the evaluator stays `ACTIVE` — a custom evaluator is a configuration, not a
+/// provisioned resource — and a read reports the patched configuration, the level it now
+/// evaluates at and the type its new configuration makes it.
 #[tokio::test]
 async fn an_accepted_update_patches_the_members_it_carries() {
     let router = router();
@@ -617,8 +617,8 @@ async fn an_accepted_update_patches_the_members_it_carries() {
         let (status, accepted) = update_evaluator(&router, &id, &update).await;
         assert_eq!(
             (status, text(&accepted, "status").as_str()),
-            (202, "UPDATING"),
-            "case {case:?}: an accepted update is 202 and reports UPDATING, got {status} \
+            (202, "ACTIVE"),
+            "case {case:?}: an accepted update is 202 and reports ACTIVE, got {status} \
              ({accepted})"
         );
         assert_eq!(
@@ -679,9 +679,9 @@ async fn an_evaluator_takes_a_change_and_a_deletion_straight_after_the_create() 
     let (status, accepted) = update_evaluator(&router, &id, &json!({"level": "TRACE"})).await;
     assert_eq!(
         (status, text(&accepted, "status").as_str()),
-        (202, "UPDATING"),
+        (202, "ACTIVE"),
         "case \"an update straight after the create\": an accepted update is 202 and reports \
-         UPDATING, got {status} ({accepted})"
+         ACTIVE, got {status} ({accepted})"
     );
     let settled = poll_until_status(&router, &id, "ACTIVE").await;
     assert_eq!(
@@ -943,7 +943,7 @@ async fn an_evaluator_a_running_evaluation_uses_is_locked_for_modification() {
         } else {
             assert_eq!(
                 (status, text(&answered, "status").as_str()),
-                (202, "UPDATING"),
+                (202, "ACTIVE"),
                 "case {case:?}: an evaluator no running evaluation uses takes the change, got \
                  {status} ({answered})"
             );
