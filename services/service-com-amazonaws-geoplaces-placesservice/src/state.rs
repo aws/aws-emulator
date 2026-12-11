@@ -2049,7 +2049,7 @@ impl PlaceRecord {
         &'a self,
         political_view: Option<&str>,
         language: ResultLanguage<'a>,
-        naming: AddressNaming,
+        naming: AddressNaming<'_>,
     ) -> Address {
         self.address_rendered_in(political_view, language)
             .named(naming)

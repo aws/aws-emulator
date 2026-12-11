@@ -6,13 +6,13 @@
 //! ReverseGeocode, SearchText and SearchNearby answer from, so a `PlaceId` or a
 //! `Position` this operation hands out resolves in those operations too.
 //!
-//! `AddressNamesMode` picks which of the names the catalog holds for an address
-//! component a result's `Address` carries ([`crate::state::AddressNaming`]): the
-//! normalized names by default, and under `Administrative` the official
-//! administrative name of a US county, its division word included. The member's
-//! other value, `Matched`, asks for names "based on the input query rather than
-//! official names" — a projection of the query onto a result rather than a choice
-//! among the names a record holds — and is answered under the default naming.
+//! `AddressNamesMode` picks the names a result's `Address` carries for its address
+//! components ([`crate::state::AddressNaming`]): the normalized names the catalog
+//! holds by default, under `Administrative` the official administrative name of a
+//! US county, its division word included, and under `Matched` the caller's own
+//! word for every component THIS request named — the span of the query, or the
+//! `QueryComponents` member, that was recognized as that component, which is the
+//! same per-component text `ParsedQuery` reports.
 //!
 //! `AddressTranslations` names the address components a result reports the OTHER
 //! names of, under `Translations`: every name the catalog holds for that component
@@ -391,8 +391,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let language =
             crate::state::ResultLanguage::matched(input.language.as_deref(), &query_tokens);
         // "Specifies how address names are returned": the naming the address
-        // components of every result come back under.
-        let naming = crate::state::AddressNaming::from(input.address_names_mode.as_deref());
+        // components of every result come back under. The matched naming names
+        // them from the caller's query, so it is bound per result, to how that
+        // result matched.
+        let address_names_mode = input.address_names_mode.as_deref();
         let result_items = page
             .iter()
             .map(|(place, candidate, translations)| {
@@ -402,6 +404,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // SecondaryAddresses | Intersections), so both are reported for
                 // every result the query matched.
                 let explanation = place.explain_match(candidate.score, &query, &components);
+                let naming =
+                    crate::state::AddressNaming::requested(address_names_mode, &explanation);
                 GeocodeResultItem {
                     // The handle identifies the result as it was SERVED: a place a
                     // requested political view reattributes is reported under that
