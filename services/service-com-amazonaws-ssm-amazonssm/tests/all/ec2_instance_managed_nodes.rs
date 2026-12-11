@@ -159,6 +159,18 @@ impl Emulator {
         Self { engine, router }
     }
 
+    /// The ONE shared engine these services are mounted on, for a case that drives a seam of
+    /// this service directly — one whose own callers are the handlers, not the wire.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
+    }
+
+    /// A handle on this emulator for such a seam: the same in-process callback a handler is
+    /// given, which is how one service of it reaches another.
+    pub(crate) fn callback(&self) -> ::smithy_server_runtime::EmbeddedEmulator {
+        ::smithy_server_runtime::EmbeddedEmulator::from_router(self.router.clone())
+    }
+
     /// This service's own store, for the one thing a case reaches it for: the CLOCK.
     pub(crate) fn ssm_state(
         &self,
