@@ -11,7 +11,7 @@
 //! dates are computed from the instant the catalog is seeded rather than frozen: the
 //! `DeprecationTime` of such an image has always already passed ("the date and time to
 //! deprecate the AMI", `Image$DeprecationTime`), its `CreationDate` is of the age AWS
-//! publishes a build of a family whose support has ended at, and the build date its
+//! publishes a build its family has since replaced at, and the build date its
 //! published name carries is the date it reports. That is what makes the contrast a
 //! deprecation audit reads — the image a `DescribeImages` leaves out and
 //! `IncludeDeprecated` brings back — available however long this emulator has been running.
@@ -37,8 +37,8 @@ const AL2_NAME_PATTERN: &str = "amzn2-ami-hvm-2.0.*-x86_64-gp2";
 /// The seconds in a day, for reading an age off a reported `CreationDate`.
 const SECONDS_PER_DAY: f64 = 24.0 * 60.0 * 60.0;
 
-/// The window a deprecated build of a family whose standard support has ended falls in:
-/// AWS publishes such images roughly a year before that support ended, so an audit that
+/// The window a build its family has already replaced falls in: AWS publishes such images
+/// roughly a year before the build that supersedes them, so an audit that
 /// asks "how long ago was this deprecated build published?" has an answer of a realistic
 /// age. The bounds are generous — the rule is the ORDER of the instants, not a particular
 /// age — and both are asserted, so a build cannot drift out of the window.
@@ -236,11 +236,21 @@ async fn a_name_filtered_read_hides_the_deprecated_builds_unless_asked_for() {
             if pattern == AL2_NAME_PATTERN {
                 // The family's own current build is published whatever the request asks
                 // about deprecated ones: the flag adds the deprecated builds beside it
-                // rather than deciding whether the family is reported at all.
+                // rather than deciding whether the family is reported at all. Amazon
+                // publishes every AMI with the date it is to be deprecated on, so that
+                // build reports one too — an instant still AHEAD, which is what makes it a
+                // current build rather than a superseded one.
+                let current: Vec<&Image> = reported
+                    .iter()
+                    .filter(|image| {
+                        image
+                            .deprecation_time
+                            .as_deref()
+                            .is_none_or(|at| days_ago(&case, at) < 0.0)
+                    })
+                    .collect();
                 assert!(
-                    reported
-                        .iter()
-                        .any(|image| image.deprecation_time.is_none()),
+                    !current.is_empty(),
                     "case {case:?}: the family's current build must be reported whatever \
                      the request asks about deprecated ones, got {reported:?}"
                 );

@@ -539,7 +539,7 @@ async fn the_newest_image_matching_a_name_pattern_can_be_launched() {
         .filter(|spec| {
             spec.name.starts_with("amzn2-ami-")
                 && spec.name.ends_with("-x86_64-gp2")
-                && spec.deprecation_time.is_none()
+                && !ec2::state::image_spec_is_deprecated(spec, std::time::SystemTime::now())
         })
         .max_by(|left, right| left.creation_date.cmp(&right.creation_date))
         .map(|spec| spec.name)
@@ -678,7 +678,16 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
     let windows_snapshot = seeded.windows_snapshot_id.clone();
     let golden_location = format!("{account}/app-golden-2026-01-x86_64");
     let watermark_key = format!("{account}:approvedAmi");
-    let fifth_catalog_id = seeded.id_for("al2023-ami-2023.5.20240903.0-kernel-6.1-x86_64");
+    // A build of the published catalog the family has SUPERSEDED, read off the catalog
+    // rather than written out: its build date moves with the schedule the family is
+    // republished on.
+    let superseded_build = catalog_names_where(|spec| {
+        ec2::state::image_spec_is_deprecated(spec, std::time::SystemTime::now())
+    })
+    .first()
+    .cloned()
+    .expect("the catalog publishes a superseded build");
+    let superseded_id = seeded.id_for(&superseded_build);
     let windows_id = seeded.id_for("Windows_Server-2022-English-Full-Base-2024.11.13");
 
     // One row (or more) per filter name `DescribeImagesRequest$Filters` documents, plus
@@ -790,14 +799,14 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
         ("image-allowed", vec!["false".into()], vec![]),
         (
             "image-id",
-            vec![fifth_catalog_id.clone()],
-            vec!["al2023-ami-2023.5.20240903.0-kernel-6.1-x86_64"],
+            vec![superseded_id.clone()],
+            vec![superseded_build.as_str()],
         ),
         (
             "image-id",
-            vec![fifth_catalog_id.clone(), windows_id.clone()],
+            vec![superseded_id.clone(), windows_id.clone()],
             vec![
-                "al2023-ami-2023.5.20240903.0-kernel-6.1-x86_64",
+                superseded_build.as_str(),
                 "Windows_Server-2022-English-Full-Base-2024.11.13",
             ],
         ),
@@ -1492,19 +1501,19 @@ async fn paging_covers_every_image_exactly_once_for_each_page_size() {
 async fn a_page_is_cut_from_the_filtered_set() {
     let (router, engine) = super::ec2_query::emulator();
     let seeded = seed(&engine);
-    // One kernel's minimal Amazon Linux 2023 builds: a filtered set of more than one page,
-    // read off the catalog rather than written out.
-    let minimal_kernel_6_1 = catalog_names_where(|spec| {
-        spec.name.starts_with("al2023-ami-minimal-") && spec.name.contains("-kernel-6.1-")
+    // One release line's minimal Amazon Linux 2023 builds: a filtered set of more than one
+    // page, read off the catalog rather than written out.
+    let minimal_x86_64 = catalog_names_where(|spec| {
+        spec.name.starts_with("al2023-ami-minimal-") && spec.name.ends_with("-x86_64")
     });
-    let expected = seeded.ids_for(&borrowed(&minimal_kernel_6_1));
+    let expected = seeded.ids_for(&borrowed(&minimal_x86_64));
     assert_eq!(
         expected.len(),
         3,
         "the catalog must publish three builds for this page walk to span, got {expected:?}"
     );
 
-    let mut params = filters(&[("name", &["al2023-ami-minimal-*-kernel-6.1-*"])]);
+    let mut params = filters(&[("name", &["al2023-ami-minimal-2023.*-x86_64"])]);
     params.push(param("MaxResults", "2"));
     let (status, body) = describe(&router, &params).await;
     assert_eq!(status, 200, "first page: got {status} with body {body}");
@@ -1519,7 +1528,7 @@ async fn a_page_is_cut_from_the_filtered_set() {
         .cloned()
         .unwrap_or_else(|| panic!("first page: expected a NextToken in {body}"));
 
-    let mut next = filters(&[("name", &["al2023-ami-minimal-*-kernel-6.1-*"])]);
+    let mut next = filters(&[("name", &["al2023-ami-minimal-2023.*-x86_64"])]);
     next.push(param("MaxResults", "2"));
     next.push(param("NextToken", token));
     let second = described_ids(&router, "second page", &next).await;
@@ -1779,24 +1788,37 @@ async fn a_published_build_of_a_supported_family_reports_when_it_is_deprecated()
             "case {case:?}: the support of a family still in support ends ahead of now, got \
              {deprecation_time:?}"
         );
-        // The members a client picks an AMI by: IMDSv2 is required by these families, and the
-        // root volume it restores reports the performance it is created with.
+        // The members a client picks an AMI by: the IMDS support the family declares — the
+        // kernel-named Amazon Linux families require IMDSv2 ("if `v2.0`, it indicates that
+        // IMDSv2 is specified in the AMI", `Image$ImdsSupport`), while the Amazon Linux 2
+        // builds leave the choice to the launch — and the performance the root volume it
+        // restores is created with: the documented gp3 default for a family whose root volume
+        // is one, and neither figure for a type AWS documents no default for.
+        let kernel_named_family =
+            case.starts_with("al2023-ami") || case.starts_with("al2027-preview-ami");
         let reported = super::ec2_query::element(&body, "imdsSupport");
         assert_eq!(
             reported.as_deref(),
-            Some("v2.0"),
-            "case {case:?}: the family requires IMDSv2, got {reported:?}"
+            kernel_named_family.then_some("v2.0"),
+            "case {case:?}: expected the IMDS support that family is published with, got \
+             {reported:?}"
         );
         let ebs = root_ebs(&case, &body);
         let reported = (
             super::ec2_query::element(&ebs, "iops"),
             super::ec2_query::element(&ebs, "throughput"),
         );
+        let expected = if spec.root_volume_type == "gp3" {
+            (Some("3000"), Some("125"))
+        } else {
+            (None, None)
+        };
         assert_eq!(
             (reported.0.as_deref(), reported.1.as_deref()),
-            (Some("3000"), Some("125")),
-            "case {case:?}: the published build's root volume reports the documented gp3 \
-             default, got {reported:?}"
+            expected,
+            "case {case:?}: expected the figures a root volume of type {:?} is created \
+             with, got {reported:?}",
+            spec.root_volume_type
         );
     }
 }

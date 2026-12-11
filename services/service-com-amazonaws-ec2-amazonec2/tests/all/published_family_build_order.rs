@@ -13,9 +13,9 @@
 //! and what makes the deprecated/current contrast a `DescribeImages` reads available however
 //! long this emulator has been running.
 //!
-//! The rows span what the rule generalises over: the families whose standard support has
-//! ended and so publish superseded builds beside their current one, and a family still in
-//! support, whose builds all report a deprecation time that is still AHEAD — the contrast
+//! The rows span what the rule generalises over: the families the catalog publishes
+//! superseded builds beside their current one for, and a family it publishes none for, whose
+//! builds all report a deprecation time that is still AHEAD — the contrast
 //! that the rule is about supersession rather than about one family. Each family is read by
 //! the name pattern a client writes and by its own parameter name, never by an id or a date
 //! written here.
@@ -40,17 +40,17 @@ struct Family {
     supersedes: bool,
 }
 
-/// The families: the one whose standard support has ended, which therefore publishes
-/// superseded builds, and a family still in support, which publishes none.
+/// The families: the one the catalog publishes superseded builds of, and one it publishes
+/// none of.
 const FAMILIES: &[Family] = &[
     Family {
-        case: "Amazon Linux 2 x86_64 gp2, a family whose support has ended",
+        case: "Amazon Linux 2 x86_64 gp2, a family the catalog publishes superseded builds of",
         pattern: "amzn2-ami-hvm-2.0.*-x86_64-gp2",
         parameter: "/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2",
         supersedes: true,
     },
     Family {
-        case: "Amazon Linux 2023 arm64, a family still in support",
+        case: "Amazon Linux 2023 arm64, a family the catalog publishes none of",
         pattern: "al2023-ami-2023.*-kernel-6.18-arm64",
         parameter: "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-6.18-arm64",
         supersedes: false,

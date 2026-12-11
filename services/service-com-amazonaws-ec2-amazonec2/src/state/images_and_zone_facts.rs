@@ -2620,26 +2620,25 @@ pub(super) fn published_amazon_image(name: &str, architecture: &str, creation_da
     }
 }
 
-/// How long before the catalog is seeded Amazon Linux 2's standard support ended — the
-/// instant every deprecated Amazon Linux 2 build of the catalog carries as its
-/// `DeprecationTime`.
+/// How long before the catalog is seeded the SUPERSEDED builds of a published family were
+/// deprecated — the `DeprecationTime` every superseded build of the catalog carries.
 ///
 /// CHOSEN, and relative rather than a calendar date, so the catalog always holds an image
 /// that IS deprecated: a client auditing deprecation reads the contrast between an image
 /// `DescribeImages` leaves out and one `IncludeDeprecated` brings back, and a fixed date
 /// either has not been reached yet or recedes without bound as this emulator's clock
-/// advances. It falls after every build that carries it, so no such build was published
-/// after the support it was published under had ended.
-pub(super) const AL2_SUPPORT_ENDED_DAYS_AGO: u64 = 120;
+/// advances. It falls after every build that carries it, so no build of the catalog was
+/// deprecated before it was published.
+pub(super) const SUPERSEDED_BUILD_DEPRECATED_DAYS_AGO: u64 = 120;
 
 /// How long before the catalog is seeded the older of its two SUPERSEDED Amazon Linux 2
-/// builds was published — the age of a build still in wide use when its family's support
-/// ended, so a deprecation audit has a build of a realistic age to read.
+/// builds was published — the age of a build a family republished on a schedule has already
+/// replaced twice over, so a deprecation audit has a build of a realistic age to read.
 pub(super) const AL2_OLDER_BUILD_DAYS_AGO: u64 = 450;
 
-/// The same for the newer of the two, published later in that family's life — and still
-/// further back than the build the family's public parameter resolves to
-/// ([`super::AMAZON_LINUX_2_BUILD_DAYS_AGO`]).
+/// The same for the newer of the two, published later in that family's life — still further
+/// back than the build the family's public parameter resolves to
+/// ([`super::AMAZON_LINUX_2_BUILD_DAYS_AGO`]), which is what makes both of them superseded.
 pub(super) const AL2_NEWER_BUILD_DAYS_AGO: u64 = 390;
 
 /// The seconds in a day, for the catalog's relative build dates.
@@ -2650,10 +2649,10 @@ pub(super) const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
 /// `DeprecationTime`.
 ///
 /// Amazon publishes an AMI with the date it is to be deprecated on ("the date and time to
-/// deprecate the AMI", `Image$DeprecationTime`): a build of a family still in support carries
+/// deprecate the AMI", `Image$DeprecationTime`): a build a family still OFFERS carries
 /// a date that is still AHEAD, so the image is reported without `IncludeDeprecated`, while a
-/// build of a family whose support has ended carries one that has passed
-/// ([`AL2_SUPPORT_ENDED_DAYS_AGO`]).
+/// build the family has superseded carries one that has passed
+/// ([`SUPERSEDED_BUILD_DEPRECATED_DAYS_AGO`]).
 ///
 /// CHOSEN, and relative rather than a calendar date, for the same reason that one is: a fixed
 /// date would silently deprecate the catalog's current builds once this emulator's clock
@@ -2667,6 +2666,14 @@ pub(super) fn supported_family_deprecation_time() -> String {
     iso8601_utc(rolling_catalog_date_ahead(
         SUPPORTED_FAMILY_SUPPORT_ENDS_IN_DAYS,
     ))
+}
+
+/// The instant every SUPERSEDED build of the catalog was deprecated
+/// ([`SUPERSEDED_BUILD_DEPRECATED_DAYS_AGO`]), as the ISO 8601 UTC rendering an image reports
+/// it in — an instant that has PASSED, so such a build is left out of a describe that does
+/// not ask for deprecated images.
+pub(super) fn superseded_build_deprecation_time() -> String {
+    iso8601_utc(rolling_catalog_date(SUPERSEDED_BUILD_DEPRECATED_DAYS_AGO))
 }
 
 /// The instant `days_ahead` days after now, truncated to the start of that UTC day — the
@@ -2725,8 +2732,8 @@ pub(super) fn catalog_instant(at: SystemTime, time_of_day: &str) -> String {
 /// The name is the one Amazon documents for an Amazon Linux 2 image —
 /// `amzn2-ami-hvm-<version>-<architecture>-<root volume>`, whose version carries the build
 /// date — so the name, the `CreationDate` and the description all name the same build. Its
-/// `DeprecationTime` is the family's end of standard support
-/// ([`AL2_SUPPORT_ENDED_DAYS_AGO`]), which has passed, so the image is deprecated and
+/// `DeprecationTime` is the instant the catalog's superseded builds were deprecated
+/// ([`SUPERSEDED_BUILD_DEPRECATED_DAYS_AGO`]), which has passed, so the image is deprecated and
 /// `DescribeImages` leaves it out unless the request asks for deprecated images.
 ///
 /// Such a build is SUPERSEDED: it is published further back than the build the family's
@@ -2740,9 +2747,7 @@ pub(super) fn deprecated_amazon_linux_2_image(days_ago: u64) -> ImageSpec {
         description: format!("Amazon Linux 2 AMI {version} x86_64 HVM gp2"),
         boot_mode: Some(BOOT_MODE_LEGACY_BIOS.to_string()),
         root_volume_type: IMAGE_ROOT_VOLUME_TYPE_GP2.to_string(),
-        deprecation_time: Some(iso8601_utc(rolling_catalog_date(
-            AL2_SUPPORT_ENDED_DAYS_AGO,
-        ))),
+        deprecation_time: Some(superseded_build_deprecation_time()),
         ..published_amazon_image(
             &format!("amzn2-ami-hvm-{version}-x86_64-gp2"),
             "x86_64",
@@ -2757,11 +2762,14 @@ pub(super) fn deprecated_amazon_linux_2_image(days_ago: u64) -> ImageSpec {
 /// ([`super::published_amazon_linux_specs`]), each named the way Amazon documents its
 /// published names and carrying the build date of its version as its `CreationDate` — which
 /// is what makes "the newest `CreationDate` of the images matching a name pattern" pick the
-/// same image on every run. The rows after them are the ones no public parameter names: a
-/// previous build of two Amazon Linux 2023 variants, because that is the choice a caller
-/// resolving an AMI by name pattern has to make, and two Amazon Linux 2 builds carrying the
-/// `DeprecationTime` their end of standard support fell on, so a deprecated image is part of
-/// the catalog rather than only of a test.
+/// same image on every run. The rows after them are the ones no public parameter names: the
+/// SUPERSEDED Amazon Linux 2 builds, each carrying the `DeprecationTime` it was deprecated on,
+/// so the choice a caller resolving an AMI by name pattern has to make — between the builds of
+/// one family — is part of the catalog rather than only of a test, and a deprecated image is
+/// there to be audited. Only a family whose build dates are themselves relative to the moment
+/// the catalog is seeded ([`rolling_catalog_date`]) can publish one: a superseded build has to
+/// be published BEFORE the build that replaced it, which no row of a family published at frozen
+/// instants can stay as this emulator's clock advances.
 ///
 /// The third-party enterprise Linux distributions AWS publishes under the same owner alias
 /// ([`super::published_distribution_specs`]) follow, so a client that pins a
@@ -2777,33 +2785,10 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
     // find one.
     let mut specs = super::published_amazon_linux_specs();
     specs.extend([
-        // The previous build of two Amazon Linux 2023 variants: an older `CreationDate`, and
-        // no public Systems Manager parameter, which resolves to the latest build only.
-        ImageSpec {
-            description: "Amazon Linux 2023 AMI 2023.5.20240903.0 x86_64 HVM kernel-6.1"
-                .to_string(),
-            boot_mode: Some(BOOT_MODE_UEFI_PREFERRED.to_string()),
-            imds_support: Some(IMDS_SUPPORT_V2.to_string()),
-            ..published_amazon_image(
-                "al2023-ami-2023.5.20240903.0-kernel-6.1-x86_64",
-                "x86_64",
-                "2024-09-03T22:17:11.000Z",
-            )
-        },
-        ImageSpec {
-            description: "Amazon Linux 2023 AMI 2023.5.20240903.0 x86_64 HVM kernel-6.1 Minimal"
-                .to_string(),
-            boot_mode: Some(BOOT_MODE_UEFI_PREFERRED.to_string()),
-            imds_support: Some(IMDS_SUPPORT_V2.to_string()),
-            ..published_amazon_image(
-                "al2023-ami-minimal-2023.5.20240903.0-kernel-6.1-x86_64",
-                "x86_64",
-                "2024-09-03T22:17:11.000Z",
-            )
-        },
-        // Amazon Linux 2 reached the end of its standard support, which is the
-        // `DeprecationTime` every build published before it carries — so these builds are
-        // deprecated whenever the catalog is read. Both their build dates and that instant
+        // The Amazon Linux 2 builds the family has SUPERSEDED, each carrying the instant it
+        // was deprecated on as its `DeprecationTime` — so these builds are deprecated
+        // whenever the catalog is read, while the build the family's parameter resolves to
+        // carries a date that is still ahead. Both their build dates and that instant
         // are relative to the moment the catalog is seeded ([`rolling_catalog_date`]): a
         // published AMI family is republished on a rolling schedule and AWS's own dates move
         // with it, so a frozen calendar date would make the catalog's deprecated images
@@ -2822,8 +2807,9 @@ pub fn published_image_specs() -> Vec<ImageSpec> {
         // `source_image_name`), which is why the catalog holds them: a container-host image
         // published at a fixed instant was built from the base build that was current then,
         // not from whichever build the family's parameter resolves to today. They carry no
-        // public Systems Manager parameter, the way the previous Amazon Linux 2023 builds
-        // above carry none — a family's alias resolves to its current build only.
+        // public Systems Manager parameter — a family's alias resolves to its current build
+        // only — and the deprecation date Amazon publishes every AMI with, which for a build
+        // still offered is one that has not been reached.
         previous_amazon_linux_2_base_image("x86_64", "18:17:12"),
         previous_amazon_linux_2_base_image("arm64", "18:19:04"),
     ]);

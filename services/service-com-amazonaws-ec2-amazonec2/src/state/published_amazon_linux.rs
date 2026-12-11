@@ -210,9 +210,9 @@ fn amazon_linux_specs() -> Vec<ImageSpec> {
 /// republished on a rolling schedule and AWS's own dates move with it, so the build a client
 /// resolves through a family's parameter is always NEWER than the builds the catalog
 /// publishes as superseded, however long this emulator's clock has advanced. It is the
-/// shortest of those ages, and still further back than the instant the family's standard
-/// support ended ([`super::images_and_zone_facts::AL2_SUPPORT_ENDED_DAYS_AGO`]), so no build
-/// of it was published after the support it was published under had ended.
+/// shortest of those ages, and still further back than the instant those builds were
+/// deprecated ([`super::images_and_zone_facts::SUPERSEDED_BUILD_DEPRECATED_DAYS_AGO`]), so no
+/// build of the family was deprecated before it was published.
 pub(super) const AMAZON_LINUX_2_BUILD_DAYS_AGO: u64 = 150;
 
 /// The day that release was built, truncated to the start of the UTC day so the build date
@@ -221,12 +221,24 @@ fn al2_build_day() -> std::time::SystemTime {
     super::images_and_zone_facts::rolling_catalog_date(AMAZON_LINUX_2_BUILD_DAYS_AGO)
 }
 
+/// The build number Amazon publishes an Amazon Linux 2 release under: a version spells a
+/// release `2.0.<build date>.<build>`, and the build of a published release is its FIRST
+/// (Amazon EC2 User Guide, "Find a Linux AMI", whose Amazon Linux 2 example resolves the
+/// family by the name pattern `amzn2-ami-hvm-2.0.????????.0-x86_64-gp2` — eight date digits
+/// and that build number).
+///
+/// Written out rather than counted, because it is part of the NAME a client discovers the
+/// family by: a name carrying any other build number is one that pattern does not match, so
+/// the discovery AWS documents would find no build of the family at all.
+const AL2_PUBLISHED_BUILD: &str = "0";
+
 /// The Amazon Linux 2 release every `amzn2-ami-*` row below is a build of: an Amazon Linux 2
 /// version spells a release `2.0.<build date>.<build>`, so the version names the day
-/// [`al2_build_day`] gives it.
+/// [`al2_build_day`] gives it, under the build number Amazon publishes a release's builds
+/// with ([`AL2_PUBLISHED_BUILD`]).
 fn al2_release() -> String {
     format!(
-        "2.0.{}.1",
+        "2.0.{}.{AL2_PUBLISHED_BUILD}",
         super::images_and_zone_facts::published_build_date(al2_build_day())
     )
 }
@@ -249,7 +261,10 @@ const AL2_FROZEN_RELEASE_DAY: &str = "2024-11-13";
 /// Published like every other row of the family — public, Amazon-owned, EBS-backed — and
 /// carrying NO public Systems Manager parameter: a family's alias resolves to its current
 /// build ([`AL2_VARIANTS`]), and this is the build the ECS-optimized images of the family
-/// name as the base they were built from.
+/// name as the base they were built from. It carries the deprecation date Amazon publishes
+/// every AMI with ("the date and time to deprecate the AMI", `Image$DeprecationTime`), the
+/// family's support end, which is still ahead: this build is one the catalog still offers,
+/// so a describe reports it without being asked for deprecated images.
 pub(super) fn previous_amazon_linux_2_base_image(
     architecture: &str,
     time_of_day: &str,
@@ -263,6 +278,9 @@ pub(super) fn previous_amazon_linux_2_base_image(
         root_volume_type: root_volume_type.to_string(),
         root_device_type: root_device_type.to_string(),
         root_device_name: root_device_name(root_device_type),
+        deprecation_time: Some(
+            super::images_and_zone_facts::supported_family_deprecation_time(),
+        ),
         ..published_amazon_image(
             &format!("amzn2-ami-hvm-{AL2_FROZEN_RELEASE}-{architecture}-{FORM_GP2}"),
             architecture,
@@ -389,6 +407,15 @@ fn amazon_linux_2_specs() -> Vec<ImageSpec> {
                 root_volume_type: root_volume_type.to_string(),
                 root_device_type: root_device_type.to_string(),
                 root_device_name: root_device_name(root_device_type),
+                // Amazon publishes an AMI with the date it is to be deprecated on ("the date
+                // and time to deprecate the AMI", `Image$DeprecationTime`). These are the
+                // family's CURRENT builds, so that date is still AHEAD and a describe reports
+                // them without being asked for deprecated images — the contrast with the
+                // builds of the family this catalog publishes as superseded
+                // ([`super::images_and_zone_facts::deprecated_amazon_linux_2_image`]).
+                deprecation_time: Some(
+                    super::images_and_zone_facts::supported_family_deprecation_time(),
+                ),
                 public_ssm_parameter_name: Some(alias(&format!(
                     "amzn2-ami{minimal_name}{kernel_name}-hvm-{architecture}-{form}"
                 ))),
