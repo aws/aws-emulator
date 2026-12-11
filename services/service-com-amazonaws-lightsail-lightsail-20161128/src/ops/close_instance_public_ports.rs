@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_ms();
 
         crate::state::with_state(&*self.engine, |store| {
-            let location = {
+            let (location, closed) = {
                 let Some(instance) = store.instance_mut(&name) else {
                     return Err(not_found(&name));
                 };
@@ -207,16 +207,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // logged. Whether a rule was there is of no interest to the
                 // caller either: the answer is the same operation.
                 let _was_open = instance.close_port(rule.from_port, rule.to_port, &rule.protocol);
-                instance.location.clone()
+                // The rule this call closed is what its log entry details.
+                (instance.location.clone(), rule.operation_details())
             };
             // The firewall change is applied by the time this call answers, so
             // its operation is terminal rather than one the clock still owes.
-            let operation = store.start_operation(
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_CLOSE_INSTANCE_PUBLIC_PORTS,
-                crate::state::RESOURCE_TYPE_INSTANCE,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &name,
+                    location: &location,
+                },
+                &closed,
                 None,
             );
             Ok(CloseInstancePublicPortsOutput {

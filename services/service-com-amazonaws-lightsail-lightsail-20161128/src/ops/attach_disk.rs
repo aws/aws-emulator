@@ -306,18 +306,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // Unreachable: the disk was read above under this same lock.
                 return Err(not_found(crate::state::RESOURCE_TYPE_DISK, &disk_name));
             };
-            disk.attach_to(instance_name, disk_path);
+            disk.attach_to(instance_name.clone(), disk_path);
 
             // `operations` is a list because other Lightsail calls act on
             // several resources at once; `AttachDisk` acts on exactly one disk,
             // so it answers exactly one entry, located where that disk is and
-            // left non-terminal until the attachment the clock owes is due.
-            let operation = store.start_operation(
+            // left non-terminal until the attachment the clock owes is due. The
+            // entry details the INSTANCE the disk was attached to: that is the
+            // counterpart this call acted with, beside the disk the entry names.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_ATTACH_DISK,
-                crate::state::RESOURCE_TYPE_DISK,
-                &disk_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_DISK,
+                    resource_name: &disk_name,
+                    location: &location,
+                },
+                &instance_name,
                 Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS)),
             );
             Ok(AttachDiskOutput {

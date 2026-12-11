@@ -214,13 +214,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // it answers exactly one entry, located where that resource is. The
             // entry is terminal because the add-on is enabled by the time this
             // call answers — there is no later instant at which the service
-            // still owes the caller the change.
-            let operation = store.start_operation(
+            // still owes the caller the change — and it details the ADD-ON this
+            // call turned on, beside the resource it names.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_ENABLE_ADD_ON,
-                resource_type,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type,
+                    resource_name: &name,
+                    location: &location,
+                },
+                &crate::state::add_on_operation_details(
+                    crate::state::OPERATION_TYPE_ENABLE_ADD_ON,
+                    &request.add_on_type,
+                ),
                 None,
             );
             Ok(EnableAddOnOutput {

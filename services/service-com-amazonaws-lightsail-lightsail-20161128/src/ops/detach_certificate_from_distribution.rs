@@ -200,6 +200,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // left serving none rather than refused: the request asks for exactly
             // the configuration that distribution already has, and that
             // configuration is rolled out like any other.
+            // What the distribution served before it is what the entry below
+            // details, read off the record before the detachment clears it.
+            let detached = distribution.certificate_name.clone();
             distribution.detach_certificate();
             // Changing which certificate a distribution serves IS a configuration
             // change, so the distribution is `InProgress` again until the clock
@@ -213,13 +216,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // One log entry, for the distribution the certificate was detached
             // from — this operation's output carries a single `operation`, not a
-            // list — left non-terminal until that deployment is due.
-            let operation = store.start_operation(
+            // list — left non-terminal until that deployment is due. The entry
+            // details the CERTIFICATE that came off: that is the counterpart
+            // this call acted with, beside the distribution the entry names. A
+            // distribution that served none has no counterpart to detail, so its
+            // entry details nothing.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DETACH_CERTIFICATE_FROM_DISTRIBUTION,
-                crate::state::RESOURCE_TYPE_DISTRIBUTION,
-                &distribution_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_DISTRIBUTION,
+                    resource_name: &distribution_name,
+                    location: &location,
+                },
+                detached
+                    .as_deref()
+                    .unwrap_or(crate::state::OPERATION_DETAILS_NONE),
                 Some(due.at_ms),
             );
             Ok(DetachCertificateFromDistributionOutput {

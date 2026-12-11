@@ -249,13 +249,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // One log entry, for the distribution the certificate was attached to
             // — this operation's output carries a single `operation`, not a list
-            // — left non-terminal until that deployment is due.
-            let operation = store.start_operation(
+            // — left non-terminal until that deployment is due. The entry details
+            // the CERTIFICATE that was attached: that is the counterpart this
+            // call acted with, beside the distribution the entry names.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_ATTACH_CERTIFICATE_TO_DISTRIBUTION,
-                crate::state::RESOURCE_TYPE_DISTRIBUTION,
-                &distribution_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_DISTRIBUTION,
+                    resource_name: &distribution_name,
+                    location: &location,
+                },
+                &certificate_name,
                 Some(due.at_ms),
             );
             Ok(AttachCertificateToDistributionOutput {

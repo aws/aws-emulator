@@ -248,13 +248,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `operations` is a list because other Lightsail calls act on
             // several resources at once; `DetachDisk` acts on exactly one disk,
             // so it answers exactly one entry, left non-terminal until the
-            // detachment the clock owes the disk is due.
-            let operation = store.start_operation(
+            // detachment the clock owes the disk is due. The entry details the
+            // INSTANCE the disk came off: that is the counterpart this call
+            // acted with, beside the disk the entry names.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DETACH_DISK,
-                crate::state::RESOURCE_TYPE_DISK,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_DISK,
+                    resource_name: &name,
+                    location: &location,
+                },
+                &instance_name,
                 Some(settles_at_ms),
             );
             Ok(DetachDiskOutput {

@@ -14,7 +14,11 @@ pub struct StoredOperation {
     pub created_at_ms: i64,
     pub location: StoredLocation,
     pub is_terminal: bool,
-    pub operation_details: Option<String>,
+    /// What this entry details BESIDE the resource it names — the other party of
+    /// the work it records — and the empty string when the call had none (see
+    /// [`OPERATION_DETAILS_NONE`]). Never nothing: every entry reports the
+    /// member, so a caller reads a value rather than a null.
+    pub operation_details: String,
     /// The kind of call this entry records: a value of the modelled
     /// `OperationType` enum where it declares one, and otherwise the name of the
     /// call itself (see [`OPERATION_TYPE_COPY_SNAPSHOT`]) — never nothing, so an
@@ -39,7 +43,7 @@ impl StoredOperation {
             created_at: Some(timestamp(self.created_at_ms)),
             location: Some(self.location.view()),
             is_terminal: Some(self.is_terminal),
-            operation_details: self.operation_details.clone(),
+            operation_details: Some(self.operation_details.clone()),
             operation_type: Some(self.operation_type.clone()),
             status: Some(self.status.clone()),
             status_changed_at: Some(timestamp(self.status_changed_at_ms)),
@@ -49,56 +53,85 @@ impl StoredOperation {
     }
 }
 
-/// The `operationDetails` an entry whose call took the resource it names AWAY
-/// reports: the empty string.
+/// The `operationDetails` an entry reports when the call it records had no
+/// second party to detail: the empty string.
 ///
 /// `Operation$operationDetails` is "details about the operation", a member
-/// BESIDE the `resourceName` that already names what the call acted on — so it
-/// never repeats that name. A removal has no further detail to give: the record
-/// the entry would describe is the one the call just took away, so the detail is
-/// reported as empty rather than naming a resource the account no longer holds.
-pub const OPERATION_DETAILS_REMOVED: &str = "";
+/// BESIDE the `resourceName` that already names what the call acted on. Every
+/// entry REPORTS it: a call that acted with nothing else — stopping an instance,
+/// forgetting its recorded host keys, changing a resource's tags — has no
+/// further detail to give, and reports that as the empty string rather than
+/// leaving the member out, so a caller reading the detail of any entry gets a
+/// value to compare instead of a null.
+pub const OPERATION_DETAILS_NONE: &str = "";
 
-/// Whether an entry of `operation_type` records the removal of the resource the
-/// entry NAMES — the entry's `resourceName` addresses no resource once the call
-/// returns.
+/// The detail the entry of a call of `operation_type` against `resource_name`
+/// reports when the handler that wrote it states none of its own.
 ///
-/// The members below are this log's own `operationType` values (see
-/// [`OPERATION_TYPE_CREATE_INSTANCE`] and [`OPERATION_TYPE_COPY_SNAPSHOT`]) for
-/// the calls whose whole work is to take that resource away. Lightsail's other
-/// removals are NOT among them, because each names a resource that outlives the
-/// call: deleting a recordset or an automatic snapshot, forgetting an instance's
-/// recorded host keys, deleting a bucket's access key and deleting a container
-/// image all name the zone, the source resource, the instance, the bucket or the
-/// container service they belong to, and every one of those is still held
-/// afterwards.
+/// The object-storage calls ([`operation_is_object_storage`]) detail what they
+/// acted on in the bucket plane: the BUCKET by name for a call that acts on the
+/// bucket, its plan or the access another resource has to it, and the CALL by
+/// name for a call that acts on one of the bucket's access keys, which is not a
+/// resource of the modelled `ResourceType` enum and so has no name of its own to
+/// give. Every other call that acted on the one resource its entry names has
+/// nothing to detail, so its entry reports [`OPERATION_DETAILS_NONE`]. A call
+/// that acted WITH a second party — an attach, a detach, a snapshot of a
+/// resource, a firewall rule, an add-on — details it from the call that knows
+/// it, through
+/// [`ComAmazonawsLightsailLightsail20161128State::start_detailed_operation`].
 ///
-/// A call that joins two resources — an attach, a detach, taking a snapshot of
-/// an instance — has a counterpart to detail, the other resource it acted with;
-/// that detail comes from the call that knows it
-/// ([`ComAmazonawsLightsailLightsail20161128State::start_operation_pair`])
-/// rather than from this predicate.
-pub fn operation_removes_its_resource(operation_type: &str) -> bool {
+/// The bucket's own name is what this service has to detail a bucket-plane call
+/// with: the recorded entry of a call on the bucket itself carries a detail the
+/// corpus withholds and no request or state value reproduces, so the member is
+/// served from the record rather than derived from an opaque code.
+pub fn operation_details_of_call<'a>(operation_type: &'a str, resource_name: &'a str) -> &'a str {
+    if operation_acts_on_a_bucket_access_key(operation_type) {
+        operation_type
+    } else if operation_is_object_storage(operation_type) {
+        resource_name
+    } else {
+        OPERATION_DETAILS_NONE
+    }
+}
+
+/// Whether `operation_type` is one of the two calls that act on a bucket's
+/// ACCESS KEYS rather than on the bucket itself.
+pub fn operation_acts_on_a_bucket_access_key(operation_type: &str) -> bool {
     matches!(
         operation_type,
-        OPERATION_TYPE_DELETE_INSTANCE
-            | OPERATION_TYPE_DELETE_DISK
-            | OPERATION_TYPE_DELETE_DISK_SNAPSHOT
-            | OPERATION_TYPE_DELETE_INSTANCE_SNAPSHOT
-            | OPERATION_TYPE_DELETE_KEY_PAIR
-            | OPERATION_TYPE_DELETE_DOMAIN
+        OPERATION_TYPE_CREATE_BUCKET_ACCESS_KEY | OPERATION_TYPE_DELETE_BUCKET_ACCESS_KEY
+    )
+}
+
+/// The detail the entry of a call that ENABLED or DISABLED an add-on reports:
+/// the call and the add-on it acted on, in the form `EnableAddOn - AutoSnapshot`.
+///
+/// An add-on call acts on the resource its entry names WITH one add-on — the
+/// modelled `AddOnType` value the request named — so that add-on is the detail
+/// the entry has to give: a caller reading the log learns WHICH add-on of the
+/// resource the call changed.
+pub fn add_on_operation_details(operation_type: &str, add_on_type: &str) -> String {
+    format!("{operation_type} - {add_on_type}")
+}
+
+/// Whether `operation_type` is one of the object-storage calls: the calls that
+/// act on a bucket, its plan, its access keys or the access another resource of
+/// the account is granted to it.
+///
+/// Those calls are served by Lightsail's object-storage plane, and their
+/// recorded entries carry MORE members than the rest of this log's do: the
+/// error channel ([`operation_reports_its_error_members`]) and a detail naming
+/// the call itself ([`operation_details_of_call`]).
+pub fn operation_is_object_storage(operation_type: &str) -> bool {
+    matches!(
+        operation_type,
+        OPERATION_TYPE_CREATE_BUCKET
+            | OPERATION_TYPE_UPDATE_BUCKET
+            | OPERATION_TYPE_UPDATE_BUCKET_BUNDLE
             | OPERATION_TYPE_DELETE_BUCKET
-            | OPERATION_TYPE_DELETE_CERTIFICATE
-            | OPERATION_TYPE_DELETE_ALARM
-            | OPERATION_TYPE_DELETE_CONTACT_METHOD
-            | OPERATION_TYPE_DELETE_DISTRIBUTION
-            | OPERATION_TYPE_DELETE_LOAD_BALANCER
-            | OPERATION_TYPE_DELETE_LOAD_BALANCER_TLS_CERTIFICATE
-            | OPERATION_TYPE_DELETE_RELATIONAL_DATABASE
-            | OPERATION_TYPE_DELETE_RELATIONAL_DATABASE_SNAPSHOT
-            | OPERATION_TYPE_DELETE_CONTAINER_SERVICE
-            | OPERATION_TYPE_DELETE_SUBDOMAIN
-            | OPERATION_TYPE_RELEASE_STATIC_IP
+            | OPERATION_TYPE_CREATE_BUCKET_ACCESS_KEY
+            | OPERATION_TYPE_DELETE_BUCKET_ACCESS_KEY
+            | OPERATION_TYPE_SET_RESOURCE_ACCESS_FOR_BUCKET
     )
 }
 
@@ -117,14 +150,17 @@ pub const OPERATION_ERROR_NONE: &str = "";
 /// computer after the call returns and can fail there, so their entries are what a
 /// caller watches for that failure: their recorded entries carry `errorCode` and
 /// `errorDetails`, empty for a session start or stop nothing has failed
-/// ([`OPERATION_ERROR_NONE`]). The service's other calls are recorded without the
-/// two members, so an entry of one reports neither rather than an empty value
+/// ([`OPERATION_ERROR_NONE`]). The object-storage calls
+/// ([`operation_is_object_storage`]) are recorded with the same channel, for the
+/// same reason: the plane that serves a bucket reports what it did to one
+/// through the entry. The service's other calls are recorded without the two
+/// members, so an entry of one reports neither rather than an empty value
 /// standing for a failure channel that entry does not have.
 pub fn operation_reports_its_error_members(operation_type: &str) -> bool {
     matches!(
         operation_type,
         OPERATION_TYPE_START_GUI_SESSION | OPERATION_TYPE_STOP_GUI_SESSION
-    )
+    ) || operation_is_object_storage(operation_type)
 }
 
 /// `Operation$status` values this slice uses, from the modelled `OperationStatus`
@@ -394,14 +430,20 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// returned, in which case the operation is answered terminal.
     ///
     /// `operationDetails` is "details about the operation": a member BESIDE the
-    /// `resourceName` the entry already carries, so it never repeats that name.
-    /// A call that acts on the one resource its entry names has nothing further
-    /// to detail, so its entry reports NO detail — except the entry of a call
-    /// that took that resource away ([`operation_removes_its_resource`]), whose
-    /// detail is empty ([`OPERATION_DETAILS_REMOVED`]) because the record it
-    /// would describe is the one the call just removed. A call that acted on a
-    /// SECOND resource details that counterpart by name instead
-    /// ([`Self::start_operation_pair`]).
+    /// `resourceName` the entry already carries. EVERY entry reports it. A call
+    /// that acted on the one resource its entry names has nothing further to
+    /// detail, so its entry details nothing ([`OPERATION_DETAILS_NONE`]); an
+    /// object-storage call details what it acted on in the bucket plane; both
+    /// come from [`operation_details_of_call`]. A call that acted WITH a second
+    /// party — an attach, a detach, a snapshot of a resource, a firewall rule, an
+    /// add-on, an alarm — states that detail itself, through
+    /// [`Self::start_detailed_operation`] or [`Self::start_operation_pair`].
+    ///
+    /// The detail is not required to differ from the entry's own `resourceName`:
+    /// the recorded entries of the calls whose work is ABOUT the record they name
+    /// — deleting an alarm, requesting or deleting a certificate — carry that
+    /// name as the detail, so what the member reports is decided by the call
+    /// rather than by a rule against repetition.
     ///
     /// `errorCode` and `errorDetails` are reported by the entries whose recorded
     /// form carries them ([`operation_reports_its_error_members`]), empty while
@@ -415,8 +457,6 @@ impl ComAmazonawsLightsailLightsail20161128State {
         location: &StoredLocation,
         settles_at_ms: Option<i64>,
     ) -> StoredOperation {
-        let operation_details = operation_removes_its_resource(operation_type)
-            .then(|| OPERATION_DETAILS_REMOVED.to_string());
         self.start_detailed_operation(
             now_ms,
             operation_type,
@@ -425,7 +465,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
                 resource_name,
                 location,
             },
-            operation_details,
+            operation_details_of_call(operation_type, resource_name),
             settles_at_ms,
         )
     }
@@ -455,14 +495,14 @@ impl ComAmazonawsLightsailLightsail20161128State {
             now_ms,
             operation_type,
             first,
-            Some(second.resource_name.to_string()),
+            second.resource_name,
             settles_at_ms,
         );
         let second_entry = self.start_detailed_operation(
             now_ms,
             operation_type,
             second,
-            Some(first.resource_name.to_string()),
+            first.resource_name,
             settles_at_ms,
         );
         vec![first_entry, second_entry]
@@ -471,12 +511,18 @@ impl ComAmazonawsLightsailLightsail20161128State {
     /// Build and record ONE entry, carrying the detail its caller states — the
     /// one place an entry of this log is constructed, so every entry carries the
     /// same members however many resources the call that wrote it acted on.
-    fn start_detailed_operation(
+    ///
+    /// `operation_details` is what the call acted WITH, as that call knows it:
+    /// the counterpart resource's name for a call that joins or separates two
+    /// resources, the rule a public-ports call applied, the add-on a call
+    /// enabled or disabled, and [`OPERATION_DETAILS_NONE`] for a call with no
+    /// second party.
+    pub fn start_detailed_operation(
         &mut self,
         now_ms: i64,
         operation_type: &str,
         subject: OperationSubject<'_>,
-        operation_details: Option<String>,
+        operation_details: &str,
         settles_at_ms: Option<i64>,
     ) -> StoredOperation {
         let id = self.mint_uuid();
@@ -488,7 +534,7 @@ impl ComAmazonawsLightsailLightsail20161128State {
             created_at_ms: now_ms,
             location: subject.location.clone(),
             is_terminal: terminal,
-            operation_details,
+            operation_details: operation_details.to_string(),
             operation_type: operation_type.to_string(),
             status: if terminal {
                 OPERATION_STATUS_SUCCEEDED.to_string()

@@ -282,12 +282,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to settle later — which is why the operation this call logs is
             // answered terminal, exactly as the detach, the allocation and the
             // release of a reservation are.
-            let operation = store.start_operation(
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_ATTACH_STATIC_IP,
-                crate::state::RESOURCE_TYPE_STATIC_IP,
-                &static_ip_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
+                    resource_name: &static_ip_name,
+                    location: &location,
+                },
+                // The entry details the INSTANCE the address was attached to:
+                // that is the counterpart this call acted with, beside the
+                // static IP the entry names.
+                &instance_name,
                 None,
             );
             // `operations` is a list because a Lightsail call can act on several

@@ -310,13 +310,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `operations` is a list because other Lightsail creates act on
             // several resources at once; `CreateDiskSnapshot` creates exactly one
             // snapshot, so it answers exactly one entry, left non-terminal until
-            // the copy the clock owes the snapshot is due.
-            let operation = store.start_operation(
+            // the copy the clock owes the snapshot is due. The entry details the
+            // SOURCE the snapshot was taken of: that is the counterpart this
+            // call acted with, beside the snapshot the entry names.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_CREATE_DISK_SNAPSHOT,
-                crate::state::RESOURCE_TYPE_DISK_SNAPSHOT,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_DISK_SNAPSHOT,
+                    resource_name: &name,
+                    location: &location,
+                },
+                source.name(),
                 Some(due.at_ms),
             );
             Ok(CreateDiskSnapshotOutput {
@@ -332,6 +337,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 enum RequestedSource {
     Disk(String),
     Instance(String),
+}
+
+impl RequestedSource {
+    /// The source resource's name, whichever member named it — what the log
+    /// entry of this call details beside the snapshot it names.
+    fn name(&self) -> &str {
+        match self {
+            Self::Disk(name) | Self::Instance(name) => name,
+        }
+    }
 }
 
 /// The refusal of a call that would create a resource under a name this account

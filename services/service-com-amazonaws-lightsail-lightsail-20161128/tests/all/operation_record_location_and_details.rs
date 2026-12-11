@@ -19,19 +19,22 @@
 //!   Zone" of the resource, so an absent zone would read as "no zone is known"
 //!   rather than "the whole Region".
 //! * `Operation$operationDetails` is "details about the operation", a member
-//!   BESIDE the `resourceName` the entry already carries, so it never repeats
-//!   that name: the entry of a call that took the resource it names AWAY reports
-//!   an empty detail, because the record it would describe is the one the call
-//!   removed, and every other entry of a call that acted on that one resource
-//!   reports none. (A call that acted on a SECOND resource details that
-//!   counterpart by name; `instance_snapshot_create.rs` pins that half.)
+//!   BESIDE the `resourceName` the entry already carries: EVERY entry reports
+//!   it, as the empty string where the call acted with no second party, and
+//!   otherwise as the detail that identifies that second party. Every call in
+//!   this suite's table acts on the one resource its entry names, so each
+//!   details nothing — except the object-storage (bucket) calls, whose recorded
+//!   entries detail the bucket they acted on by name and carry the error channel
+//!   empty while nothing has failed. (A call that acted on a SECOND resource
+//!   details that counterpart by name; `instance_snapshot_create.rs` and
+//!   `operation_record_served_members.rs` pin that half.)
 //!
 //! The rows below span the class the rules generalise over: the KIND of resource
 //! (whether one zone holds it or the Region as a whole does, and so which
 //! `availabilityZone` its records name), and — for the detail — a call that
-//! removes the resource its entry names, a call that creates one, and a
-//! `Delete…` call whose named resource OUTLIVES it, so the detail follows what
-//! the call did rather than what it is called.
+//! removes the resource its entry names, a call that creates one, a `Delete…`
+//! call whose named resource OUTLIVES it, and the object-storage calls whose
+//! entries carry more members than the rest.
 
 use std::time::{Duration, Instant};
 
@@ -162,9 +165,10 @@ impl Kind {
         }
     }
 
-    /// Whether the row's second call takes the resource its entry NAMES away.
-    fn second_removes_the_resource(self) -> bool {
-        !matches!(self, Self::InstanceHostKeys)
+    /// Whether the row's calls are served by the object-storage plane, whose
+    /// entries detail the call by name and carry the error channel.
+    fn is_object_storage(self) -> bool {
+        matches!(self, Self::Bucket)
     }
 
     /// The row's first call, as the operation name and the body it is sent.
@@ -368,22 +372,34 @@ fn assert_location(case: &str, row: &Row, what: &str, record: &Value) {
     );
 }
 
-/// Assert `entry` reports the detail a log entry of `operation_type` reports:
-/// empty where that call took the resource the entry names away, and none
-/// otherwise — and in neither case the resource's own name.
-fn assert_detail(case: &str, entry: &Value, removal: bool) {
-    let detail = entry["operationDetails"].as_str();
-    let expected = if removal { Some("") } else { None };
+/// Assert `entry` reports the members every entry of this log serves: the detail
+/// of what its call acted WITH — the empty string for a call with no second
+/// party, and the bucket's own name for an object-storage call — and, for an
+/// object-storage call alone, the error channel empty while nothing has failed.
+fn assert_served_members(case: &str, row: &Row, entry: &Value) {
+    let expected = if row.kind.is_object_storage() {
+        row.name
+    } else {
+        ""
+    };
     assert_eq!(
-        detail, expected,
-        "case {case}: expected operationDetails {expected:?} on this entry, got {detail:?} \
-         ({entry:?})"
+        entry["operationDetails"].as_str(),
+        Some(expected),
+        "case {case}: expected operationDetails {expected:?} on this entry, got {entry:?}"
     );
-    assert_ne!(
-        detail,
-        entry["resourceName"].as_str(),
-        "case {case}: operationDetails must not repeat the entry's own resourceName, got \
-         {entry:?}"
+    let error_members = (
+        entry["errorCode"].as_str(),
+        entry["errorDetails"].as_str(),
+    );
+    let expected_error_members = if row.kind.is_object_storage() {
+        (Some(""), Some(""))
+    } else {
+        (None, None)
+    };
+    assert_eq!(
+        error_members, expected_error_members,
+        "case {case}: expected errorCode/errorDetails {expected_error_members:?} on this \
+         entry, got {entry:?}"
     );
 }
 
@@ -443,18 +459,18 @@ async fn every_record_names_the_zones_its_resource_lives_in() {
 // The detail table
 // ---------------------------------------------------------------------------
 
-/// RULE: a log entry's `operationDetails` is never its own `resourceName`: the
-/// entry of a call that took the resource it names away reports an empty detail,
-/// and every other entry of a call that acted on that one resource — including
-/// the one of a `Delete…` call whose named resource outlives it — reports none.
+/// RULE: every log entry reports `operationDetails` — the empty string where its
+/// call acted with no second party, and the bucket's own name where the
+/// object-storage plane served it — and the object-storage entries alone also
+/// report `errorCode` and `errorDetails`, empty while nothing has failed.
 #[tokio::test]
-async fn only_a_removals_entry_reports_an_empty_detail_and_none_repeats_its_resource_name() {
+async fn every_entry_reports_the_detail_of_what_its_call_acted_with() {
     for row in ROWS {
         let emulator = Emulator::new();
         let case = row.case;
         let entries = create(&emulator, row).await;
         for entry in &entries {
-            assert_detail(case, entry, false);
+            assert_served_members(case, row, entry);
         }
 
         let (operation, body) = row.kind.second_call(row.name);
@@ -463,7 +479,7 @@ async fn only_a_removals_entry_reports_an_empty_detail_and_none_repeats_its_reso
             .await;
         let answered = answered_entries(case, &answered);
         let second = entry_of_type(case, &answered, row.kind.second_type());
-        assert_detail(case, &second, row.kind.second_removes_the_resource());
+        assert_served_members(case, row, &second);
 
         // The log HOLDS what the call answered: the same entry, read back by the
         // resource name it was recorded against, reports the same detail.
@@ -551,7 +567,7 @@ async fn a_key_pairs_create_and_delete_are_both_reported_by_its_own_log() {
                 Some(true),
                 Some(*region),
                 Some(EVERY_ZONE),
-                None,
+                Some(""),
             ),
             "case {case}: expected the terminal CreateKeyPair entry of {name}, got {created:?}"
         );

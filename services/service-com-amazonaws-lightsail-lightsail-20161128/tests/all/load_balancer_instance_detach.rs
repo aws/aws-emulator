@@ -347,24 +347,21 @@ async fn detaching_instances_releases_their_registrations() {
                     "case {case}: expected isTerminal {want_terminal} at {position}, got \
                      {operation:?}"
                 );
-                // Each entry is located where its OWN resource is: the load
-                // balancer across the Region's zones (so it names every one of
-                // them, `all`), each instance in the zone it runs in.
+                // Every entry is located where the LOAD BALANCER is: a load
+                // balancer is spread across the Region's zones, so each entry
+                // names every one of them (`all`) — the work the call records is
+                // the Region's as a whole, including the half of it recorded
+                // against an instance of one zone.
                 assert_eq!(
                     operation["location"]["regionName"].as_str(),
                     Some(row.region),
                     "case {case}: expected the entry at {position} in {}, got {operation:?}",
                     row.region
                 );
-                let want_zone = if position > 0 {
-                    row.availability_zone
-                } else {
-                    "all"
-                };
                 assert_eq!(
                     operation["location"]["availabilityZone"].as_str(),
-                    Some(want_zone),
-                    "case {case}: expected availabilityZone {want_zone:?} at {position}, got \
+                    Some("all"),
+                    "case {case}: expected availabilityZone \"all\" at {position}, got \
                      {operation:?}"
                 );
                 let id = operation["id"].as_str().unwrap_or_default().to_string();

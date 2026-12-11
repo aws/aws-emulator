@@ -12,8 +12,10 @@
 //! operation that acts ON the record names the resource type and the name (`code`
 //! `DoesNotExist`, `The <ResourceType> does not exist: <name>`), while a bucket
 //! READ states only that the identifier resolves to nothing (`code`
-//! `NotFoundException`, `Requested resource not found: {<name>}`). The model
-//! declares `@httpError(404)`
+//! `NotFoundException`, `Requested resource not found: {<name>}`) — and so does a
+//! call handed an identifier the service resolves INSIDE a bucket, an access key
+//! id, which is not a resource of the modelled `ResourceType` enum at all. The
+//! model declares `@httpError(404)`
 //! on `NotFoundException`, but a Lightsail SDK client maps the failure from the
 //! body's `code`, and the recorded endpoint answers 400 — so 400 is the wire
 //! status, and it is the same envelope on every path, reporting or mutating, for
@@ -173,12 +175,6 @@ fn assert_not_found(case: &str, status: u16, body: &Value, code: &str, message: 
         Some(message),
         "case {case}: expected the message {message:?}, got {body:?}"
     );
-}
-
-/// [`assert_not_found`] for the `DoesNotExist` envelope — the wording an
-/// operation that acts ON a record answers.
-fn assert_does_not_exist(case: &str, status: u16, body: &Value, message: &str) {
-    assert_not_found(case, status, body, DOES_NOT_EXIST, message);
 }
 
 /// Create the bucket `name` in `region`, requiring success.
@@ -370,7 +366,8 @@ async fn a_bucket_of_another_region_answers_the_same_envelope() {
 /// RULE: the same envelope answers an identifier the service resolves INSIDE a
 /// resource it did find — an access key id the bucket does not hold — with the
 /// wording for a thing that is not a resource of the modelled `ResourceType`
-/// enum, and the bucket keeps the keys it has.
+/// enum: the identifier it was handed, braced, and the modelled exception's own
+/// name in `code`; and the bucket keeps the keys it has.
 #[tokio::test]
 async fn an_access_key_the_bucket_does_not_hold_answers_the_same_envelope() {
     let emulator = Emulator::new();
@@ -403,14 +400,12 @@ async fn an_access_key_the_bucket_does_not_hold_answers_the_same_envelope() {
                 json!({"bucketName": bucket, "accessKeyId": id}),
             )
             .await;
-        assert_does_not_exist(
+        assert_not_found(
             &case,
             status,
             &body,
-            &format!(
-                "The bucket access key does not exist: {id} is not an access key of the \
-                 Bucket {bucket}"
-            ),
+            NOT_FOUND,
+            &format!("Requested resource not found: {{{id}}}"),
         );
     }
 

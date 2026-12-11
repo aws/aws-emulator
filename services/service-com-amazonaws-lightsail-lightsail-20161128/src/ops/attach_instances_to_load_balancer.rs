@@ -228,8 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Every instance is resolved and checked before ANY of them is
             // registered, so a request naming one instance that cannot be
             // attached registers none of the others either.
-            let mut targets: Vec<(String, crate::state::StoredLocation)> =
-                Vec::with_capacity(instance_names.len());
+            let mut targets: Vec<String> = Vec::with_capacity(instance_names.len());
             for name in &instance_names {
                 let instance = store
                     .instance(name)
@@ -260,7 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         instance.location.region_name, balancer_location.region_name
                     )));
                 }
-                targets.push((name.clone(), instance.location.clone()));
+                targets.push(name.clone());
             }
 
             // The registration itself: the load balancer names the instances
@@ -277,39 +276,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &load_balancer_name,
                 ));
             };
-            for (name, _) in &targets {
+            for name in &targets {
                 balancer.register_instance(name);
             }
 
             // `operations` is a list because a Lightsail call can act on several
             // resources at once, and this one does: it answers one entry for the
             // load balancer the instances were registered with and one per
-            // instance it registered, each located where its own resource is and
-            // each left non-terminal until the registration the clock owes is
-            // due.
+            // instance it registered, each left non-terminal until the
+            // registration the clock owes is due.
+            //
+            // Every entry is located where the LOAD BALANCER is: a load balancer
+            // is a regional resource — "Lightsail automatically creates your load
+            // balancer across Availability Zones" — so the work this call records
+            // is the Region's as a whole, including the half of it recorded
+            // against an instance that lives in one zone of that Region.
+            //
+            // The entry of each side details the counterpart the call acted
+            // with: the load balancer's own entry names the instances it
+            // registered, and each instance's entry names the load balancer.
+            let registered = targets.join(",");
             let settles_at_ms = Some(now.saturating_add(crate::state::STATE_TRANSITION_MILLIS));
             let mut operations = Vec::with_capacity(targets.len() + 1);
             operations.push(
                 store
-                    .start_operation(
+                    .start_detailed_operation(
                         now,
                         crate::state::OPERATION_TYPE_ATTACH_INSTANCES_TO_LOAD_BALANCER,
-                        crate::state::RESOURCE_TYPE_LOAD_BALANCER,
-                        &load_balancer_name,
-                        &balancer_location,
+                        crate::state::OperationSubject {
+                            resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER,
+                            resource_name: &load_balancer_name,
+                            location: &balancer_location,
+                        },
+                        &registered,
                         settles_at_ms,
                     )
                     .view(),
             );
-            for (name, location) in &targets {
+            for name in &targets {
                 operations.push(
                     store
-                        .start_operation(
+                        .start_detailed_operation(
                             now,
                             crate::state::OPERATION_TYPE_ATTACH_INSTANCES_TO_LOAD_BALANCER,
-                            crate::state::RESOURCE_TYPE_INSTANCE,
-                            name,
-                            location,
+                            crate::state::OperationSubject {
+                                resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                                resource_name: name,
+                                location: &balancer_location,
+                            },
+                            &load_balancer_name,
                             settles_at_ms,
                         )
                         .view(),

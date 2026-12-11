@@ -123,6 +123,33 @@ impl StoredPortRule {
         self.key() == other.key()
     }
 
+    /// This rule as the `operationDetails` the operation-log entry of the
+    /// public-ports call that applied it reports: the port the rule opens, the
+    /// protocol it opens it over and the addresses it admits, in the form
+    /// `22/tcp(0.0.0.0/0)`.
+    ///
+    /// A public-ports call acts on the instance its entry NAMES with a rule, so
+    /// the rule is the detail that entry has to give: a caller reading the log
+    /// learns WHICH rule the call applied. The addresses are the ones the rule
+    /// ends up admitting — including the whole-family block substituted for a
+    /// request that named none — so the detail describes the rule the firewall
+    /// holds rather than the request's shorthand for it.
+    pub fn operation_details(&self) -> String {
+        let addresses: Vec<&str> = self
+            .cidrs
+            .iter()
+            .chain(self.ipv6_cidrs.iter())
+            .chain(self.cidr_list_aliases.iter())
+            .map(String::as_str)
+            .collect();
+        format!(
+            "{}/{}({})",
+            self.from_port,
+            self.protocol,
+            addresses.join(",")
+        )
+    }
+
     /// The rule as the modelled `InstancePortState` a firewall read reports.
     pub fn port_state_view(&self) -> InstancePortState {
         InstancePortState {
@@ -176,6 +203,24 @@ impl StoredPortRule {
             ACCESS_FROM_CUSTOM
         }
     }
+}
+
+/// The `operationDetails` the operation-log entry of a public-ports call that
+/// applied SEVERAL rules at once reports: each rule's own detail
+/// ([`StoredPortRule::operation_details`]), in the order the request named them,
+/// separated by commas — so one entry details every rule the one call applied.
+///
+/// The separator is this service's own: the recorded entries each carry ONE
+/// rule, so what AWS puts between two of them is not recorded. A comma is the
+/// separator the rule's own address list already uses, which keeps the detail
+/// readable as a list rather than introducing a second punctuation nothing
+/// states.
+pub fn port_rules_operation_details(rules: &[StoredPortRule]) -> String {
+    rules
+        .iter()
+        .map(StoredPortRule::operation_details)
+        .collect::<Vec<String>>()
+        .join(",")
 }
 
 /// `values` as a modelled list member, absent when it carries nothing: an empty

@@ -247,12 +247,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `DeleteLoadBalancerTlsCertificate` write for that certificate. The
             // certificate is the attached one as this call returns, so the work
             // the entry describes is already done and the entry is terminal.
-            let operation = store.start_operation(
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_ATTACH_LOAD_BALANCER_TLS_CERTIFICATE,
-                crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
-                &certificate_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER_TLS_CERTIFICATE,
+                    resource_name: &certificate_name,
+                    location: &location,
+                },
+                // The entry details the LOAD BALANCER the certificate now
+                // terminates traffic for: that is the counterpart this call
+                // acted with, beside the certificate the entry names.
+                &load_balancer_name,
                 None,
             );
             Ok(AttachLoadBalancerTlsCertificateOutput {

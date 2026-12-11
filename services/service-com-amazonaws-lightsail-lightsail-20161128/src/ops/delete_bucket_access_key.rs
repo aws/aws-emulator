@@ -177,9 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .access_keys
                 .iter()
                 .position(|key| key.access_key_id == input.access_key_id)
-                .ok_or_else(|| {
-                    access_key_not_found(&input.access_key_id, &input.bucket_name)
-                })?;
+                .ok_or_else(|| access_key_not_found(&input.access_key_id))?;
             bucket.access_keys.remove(held);
             let location = bucket.location.clone();
 
@@ -238,15 +236,17 @@ fn bucket_not_found(name: &str) -> DeleteBucketAccessKeyError {
 }
 
 /// The bucket holds no access key carrying that id, so the request addresses
-/// nothing to delete: the same `DoesNotExist` envelope, with the wording for a
-/// thing that is not a resource of the modelled `ResourceType` enum — a key
-/// INSIDE a bucket.
-fn access_key_not_found(access_key_id: &str, bucket_name: &str) -> DeleteBucketAccessKeyError {
-    crate::scaffolded::Scaffolded::does_not_exist(format!(
-        "The bucket access key does not exist: {access_key_id} is not an access key of the {} \
-         {bucket_name}",
-        crate::state::RESOURCE_TYPE_BUCKET
-    ))
+/// nothing to delete: the recorded refusal of a Lightsail call handed an
+/// identifier that resolves to nothing — HTTP 400, wire error
+/// `NotFoundException`, the exception's own name in the body's `code` and the
+/// braced identifier as the message
+/// (`crate::scaffolded::requested_resource_not_found_message`).
+///
+/// An access key is not a resource of the modelled `ResourceType` enum, so the
+/// refusal states only that the id it was handed resolves to nothing, rather
+/// than naming a resource type the way a refusal about the BUCKET does.
+fn access_key_not_found(access_key_id: &str) -> DeleteBucketAccessKeyError {
+    crate::scaffolded::Scaffolded::requested_resource_not_found(access_key_id)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

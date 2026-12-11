@@ -196,13 +196,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(not_found(&name));
             };
             // The add-on is disabled by the time this call answers, so its
-            // operation is terminal rather than one the clock still owes.
-            let operation = store.start_operation(
+            // operation is terminal rather than one the clock still owes. The
+            // entry details the ADD-ON this call turned off, beside the resource
+            // it names.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
-                resource_type,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type,
+                    resource_name: &name,
+                    location: &location,
+                },
+                &crate::state::add_on_operation_details(
+                    crate::state::OPERATION_TYPE_DISABLE_ADD_ON,
+                    &add_on_type,
+                ),
                 None,
             );
             // `operations` is a list because other Lightsail calls act on

@@ -416,8 +416,13 @@ async fn a_bucket_access_key_is_minted_read_back_and_deleted_per_bucket() {
             );
             assert_eq!(
                 missing["code"].as_str(),
-                Some("DoesNotExist"),
-                "case {case}: expected the body code DoesNotExist, got {missing:?}"
+                Some("NotFoundException"),
+                "case {case}: expected the body code NotFoundException, got {missing:?}"
+            );
+            assert_eq!(
+                missing["message"].as_str(),
+                Some(format!("Requested resource not found: {{{id}}}").as_str()),
+                "case {case}: expected the braced identifier as the message, got {missing:?}"
             );
         }
 
@@ -524,8 +529,13 @@ async fn an_access_key_belongs_to_one_bucket_in_one_region() {
         );
         assert_eq!(
             missing["code"].as_str(),
-            Some("DoesNotExist"),
-            "case {bucket}: expected the body code DoesNotExist, got {missing:?}"
+            Some("NotFoundException"),
+            "case {bucket}: expected the body code NotFoundException, got {missing:?}"
+        );
+        assert_eq!(
+            missing["message"].as_str(),
+            Some(format!("Requested resource not found: {{{other}}}").as_str()),
+            "case {bucket}: expected the braced identifier as the message, got {missing:?}"
         );
     }
     assert_eq!(

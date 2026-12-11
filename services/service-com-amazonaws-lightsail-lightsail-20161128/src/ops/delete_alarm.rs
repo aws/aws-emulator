@@ -168,13 +168,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(not_found(&name));
             };
             // The record is gone as this call returns, so the work this operation
-            // describes is already done and the operation is terminal.
-            let operation = store.start_operation(
+            // describes is already done and the operation is terminal. The entry
+            // details the ALARM the call removed — the record this call acted on,
+            // which the entry also names, because what the member reports is
+            // decided by the call: the recorded entry of a delete of an alarm
+            // carries the alarm, where the recorded entry of a PUT of one carries
+            // the resource it watches.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DELETE_ALARM,
-                crate::state::RESOURCE_TYPE_ALARM,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_ALARM,
+                    resource_name: &name,
+                    location: &deleted.location,
+                },
                 &name,
-                &deleted.location,
                 None,
             );
             Ok(DeleteAlarmOutput {

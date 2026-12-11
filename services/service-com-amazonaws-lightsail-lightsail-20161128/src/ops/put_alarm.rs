@@ -361,6 +361,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             };
             let location = monitored.location.clone();
+            // The resource this alarm watches is the counterpart the log entry
+            // below details, so its name is kept before the record takes it
+            // over.
+            let monitored_name = monitored.name.clone();
             store.insert_alarm(crate::state::StoredAlarm {
                 name: input.alarm_name.clone(),
                 arn,
@@ -382,13 +386,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
             // The alarm exists, configured as asked, as this call returns, so the
             // work this operation describes is already done and the operation is
-            // terminal.
-            let operation = store.start_operation(
+            // terminal. The entry details the resource the alarm WATCHES: an
+            // alarm and the resource it watches are the two parties of this
+            // call, so the entry keyed to the alarm names the other one — the
+            // same pairing the delete of an alarm reports.
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_PUT_ALARM,
-                crate::state::RESOURCE_TYPE_ALARM,
-                &input.alarm_name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_ALARM,
+                    resource_name: &input.alarm_name,
+                    location: &location,
+                },
+                &monitored_name,
                 None,
             );
             Ok(PutAlarmOutput {

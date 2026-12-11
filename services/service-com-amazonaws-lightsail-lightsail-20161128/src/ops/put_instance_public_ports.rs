@@ -194,7 +194,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         crate::state::with_state(&*self.engine, |store| {
-            let location = {
+            let (location, applied) = {
                 let Some(instance) = store.instance_mut(&name) else {
                     return Err(not_found(&name));
                 };
@@ -214,17 +214,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .map_err(invalid)?,
                     );
                 }
+                // The rules this call applied are what its log entry details,
+                // so they are rendered from the resolved rules before the
+                // firewall takes them over.
+                let applied = crate::state::port_rules_operation_details(&rules);
                 instance.replace_ports(rules).map_err(invalid)?;
-                instance.location.clone()
+                (instance.location.clone(), applied)
             };
             // The firewall change is applied by the time this call answers, so
             // its operation is terminal rather than one the clock still owes.
-            let operation = store.start_operation(
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_PUT_INSTANCE_PUBLIC_PORTS,
-                crate::state::RESOURCE_TYPE_INSTANCE,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                    resource_name: &name,
+                    location: &location,
+                },
+                &applied,
                 None,
             );
             Ok(PutInstancePublicPortsOutput {

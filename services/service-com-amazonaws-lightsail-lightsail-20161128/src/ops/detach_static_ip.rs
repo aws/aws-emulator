@@ -199,21 +199,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // disks are detachable.
             //
             // What comes back is the instance the address came off, when one
-            // held it; the entry below is written against the STATIC IP, which
-            // is the resource this operation acts on, so nothing more is needed
-            // from it here.
-            let _ = store.detach_static_ip(&name);
+            // held it, and that instance is what the entry below details beside
+            // the STATIC IP it is written against — the resource this operation
+            // acts on.
+            let detached_from = store.detach_static_ip(&name);
 
             // The attachment is released as this call returns — a `StaticIp`
             // carries no status member, so there is nothing left for the clock
             // to settle later — which is why the operation this call logs is
             // answered terminal, exactly as an allocation and a release are.
-            let operation = store.start_operation(
+            let operation = store.start_detailed_operation(
                 now,
                 crate::state::OPERATION_TYPE_DETACH_STATIC_IP,
-                crate::state::RESOURCE_TYPE_STATIC_IP,
-                &name,
-                &location,
+                crate::state::OperationSubject {
+                    resource_type: crate::state::RESOURCE_TYPE_STATIC_IP,
+                    resource_name: &name,
+                    location: &location,
+                },
+                // The entry details the INSTANCE the address came off: that is
+                // the counterpart this call acted with, beside the static IP the
+                // entry names. A reservation that held no instance has no
+                // counterpart to detail, so its entry details nothing.
+                detached_from
+                    .as_deref()
+                    .unwrap_or(crate::state::OPERATION_DETAILS_NONE),
                 None,
             );
             // `operations` is a list because a Lightsail call can act on several

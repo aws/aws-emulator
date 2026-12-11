@@ -227,13 +227,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // none of the others either. An instance's STATE is no precondition
             // here: taking an instance out of service is what this call is for,
             // so one that is not running is precisely one a caller detaches.
-            let mut targets: Vec<(String, crate::state::StoredLocation)> =
-                Vec::with_capacity(instance_names.len());
+            let mut targets: Vec<String> = Vec::with_capacity(instance_names.len());
             for name in &instance_names {
-                let instance = store
+                store
                     .instance(name)
                     .ok_or_else(|| not_found(crate::state::RESOURCE_TYPE_INSTANCE, name))?;
-                targets.push((name.clone(), instance.location.clone()));
+                targets.push(name.clone());
             }
 
             // The deregistration itself. "This operation waits until the
@@ -261,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // a request that releases nothing is finished when it returns, and
             // its log entries are answered terminal.
             let mut settles_at_ms: Option<i64> = None;
-            for (name, _) in &targets {
+            for name in &targets {
                 if let Some(at_ms) = balancer.start_deregistration(name, drains_at_ms) {
                     settles_at_ms = Some(settles_at_ms.map_or(at_ms, |owed: i64| owed.max(at_ms)));
                 }
@@ -270,30 +269,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // `operations` is a list because a Lightsail call can act on several
             // resources at once, and this one does: it answers one entry for the
             // load balancer the instances were detached from and one per instance
-            // the request named, each located where its own resource is and each
-            // left non-terminal until the removal the clock owes is due.
+            // the request named, each left non-terminal until the removal the
+            // clock owes is due.
+            //
+            // Every entry is located where the LOAD BALANCER is, for the reason
+            // the attach states: the work a call on a regional resource records
+            // is the Region's as a whole, including the half of it recorded
+            // against an instance of one zone.
+            //
+            // The entry of each side details the counterpart the call acted
+            // with: the load balancer's own entry names the instances it
+            // released, and each instance's entry names the load balancer.
+            let released = targets.join(",");
             let mut operations = Vec::with_capacity(targets.len() + 1);
             operations.push(
                 store
-                    .start_operation(
+                    .start_detailed_operation(
                         now,
                         crate::state::OPERATION_TYPE_DETACH_INSTANCES_FROM_LOAD_BALANCER,
-                        crate::state::RESOURCE_TYPE_LOAD_BALANCER,
-                        &load_balancer_name,
-                        &balancer_location,
+                        crate::state::OperationSubject {
+                            resource_type: crate::state::RESOURCE_TYPE_LOAD_BALANCER,
+                            resource_name: &load_balancer_name,
+                            location: &balancer_location,
+                        },
+                        &released,
                         settles_at_ms,
                     )
                     .view(),
             );
-            for (name, location) in &targets {
+            for name in &targets {
                 operations.push(
                     store
-                        .start_operation(
+                        .start_detailed_operation(
                             now,
                             crate::state::OPERATION_TYPE_DETACH_INSTANCES_FROM_LOAD_BALANCER,
-                            crate::state::RESOURCE_TYPE_INSTANCE,
-                            name,
-                            location,
+                            crate::state::OperationSubject {
+                                resource_type: crate::state::RESOURCE_TYPE_INSTANCE,
+                                resource_name: name,
+                                location: &balancer_location,
+                            },
+                            &load_balancer_name,
                             settles_at_ms,
                         )
                         .view(),
