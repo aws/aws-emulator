@@ -5,8 +5,9 @@
 //! Mints a monitor into this service's store ([`crate::state`]) under the scope the
 //! request names, and answers with the stored record. `@idempotent` with an
 //! `@idempotencyToken`: a replay carrying a `clientToken` this store has already
-//! seen answers with the monitor that token minted, while a SECOND create of one
-//! `monitorName` is the modelled conflict.
+//! seen IN THE REGION THE REQUEST IS MADE IN answers with the monitor that token
+//! minted there, while a SECOND create of one `monitorName` is the modelled
+//! conflict.
 //!
 //! ## Shape of an operation
 //!
@@ -203,10 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `@idempotent` replay, before anything else this request would change:
         // the same `clientToken` answers with the monitor it already minted, and a
-        // token reused with different parameters is a conflict.
+        // token reused with different parameters is a conflict. The token is
+        // resolved in the Region THIS request was made in, the Region whose segment
+        // the ARN a create mints carries: a token that minted a monitor in another
+        // Region names nothing here.
         if let Some(token) = input.client_token.as_deref() {
-            let minted = state.monitor_idempotency.get(token).cloned();
-            if let Some(monitor) = minted.and_then(|name| state.monitors.get(&name)) {
+            if let Some(monitor) = state.monitor_minted_with(&region, token) {
                 if monitor.matches_create(&input) {
                     return Ok(output(monitor));
                 }
@@ -310,9 +313,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ResourceRef::Monitor(monitor_name.clone()),
         );
         if let Some(token) = input.client_token {
-            state
-                .monitor_idempotency
-                .insert(token, monitor_name.clone());
+            state.monitor_idempotency.insert(
+                crate::state::idempotency_key(&region, &token),
+                monitor_name.clone(),
+            );
         }
         state.monitors.insert(monitor_name.clone(), monitor);
         // Read the stored record back, so the response is the state rather than the

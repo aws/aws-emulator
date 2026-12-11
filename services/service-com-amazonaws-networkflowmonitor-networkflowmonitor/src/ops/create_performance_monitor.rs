@@ -5,8 +5,9 @@
 //! Mints a performance monitor into this service's store ([`crate::state`]) over the
 //! resources the request names as targets, and answers with the stored record.
 //! `@idempotent` with an `@idempotencyToken`: a replay carrying a `clientToken` this
-//! store has already seen answers with the performance monitor that token minted,
-//! while a SECOND create of one `monitorName` is the modelled conflict.
+//! store has already seen IN THE REGION THE REQUEST IS MADE IN answers with the
+//! performance monitor that token minted there, while a SECOND create of one
+//! `monitorName` is the modelled conflict.
 //!
 //! ## Shape of an operation
 //!
@@ -192,10 +193,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `@idempotent` replay, before anything else this request would change:
         // the same `clientToken` answers with the performance monitor it already
-        // minted, and a token reused with different parameters is a conflict.
+        // minted, and a token reused with different parameters is a conflict. The
+        // token is resolved in the Region THIS request was made in, the Region whose
+        // segment the ARN a create mints carries: a token that minted a performance
+        // monitor in another Region names nothing here.
         if let Some(token) = input.client_token.as_deref() {
-            let minted = state.performance_monitor_idempotency.get(token).cloned();
-            if let Some(monitor) = minted.and_then(|name| state.performance_monitors.get(&name)) {
+            if let Some(monitor) = state.performance_monitor_minted_with(&region, token) {
                 if monitor.matches_create(&input) {
                     return Ok(output(monitor));
                 }
@@ -294,9 +297,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::ResourceRef::PerformanceMonitor(monitor_name.clone()),
         );
         if let Some(token) = input.client_token {
-            state
-                .performance_monitor_idempotency
-                .insert(token, monitor_name.clone());
+            state.performance_monitor_idempotency.insert(
+                crate::state::idempotency_key(&region, &token),
+                monitor_name.clone(),
+            );
         }
         state
             .performance_monitors

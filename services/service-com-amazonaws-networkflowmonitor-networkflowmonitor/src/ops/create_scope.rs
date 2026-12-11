@@ -4,8 +4,10 @@
 //!
 //! Mints a scope into this service's store ([`crate::state`]) and answers with the
 //! stored record. `@idempotent` with an `@idempotencyToken`: a replay carrying a
-//! `clientToken` this store has already seen answers with the scope that token
-//! minted, never a second one. A scope is a per-account/Region singleton
+//! `clientToken` this store has already seen IN THE REGION THE REQUEST IS MADE IN
+//! answers with the scope that token minted there, never a second one; the same
+//! token in another Region minted nothing there, so a create carrying it mints the
+//! scope that Region was asked for. A scope is a per-account/Region singleton
 //! ([`crate::state::SCOPE_QUOTA`]), so a create that would claim a second slot in
 //! the Region the request is made in is refused with the modelled
 //! `ServiceQuotaExceededException`.
@@ -188,10 +190,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `@idempotent` replay: the same `clientToken` answers with the scope
         // it already minted, and only when this request asks for the same scope —
-        // a token reused with different parameters is a conflict.
+        // a token reused with different parameters is a conflict. A scope is a
+        // resource OF THE REGION its create was made in (its ARN's Region segment
+        // and the per-Region quota slot it claims both come from there), so the
+        // token is resolved in the Region of THIS request: a token that minted a
+        // scope elsewhere names nothing here, and the request goes on to mint the
+        // scope it asked for in its own Region.
         if let Some(token) = input.client_token.as_deref() {
-            let minted = state.scope_idempotency.get(token).cloned();
-            if let Some(scope) = minted.and_then(|scope_id| state.scopes.get(&scope_id)) {
+            if let Some(scope) = state.scope_minted_with(&region, token) {
                 if scope.matches_create(&input) {
                     return Ok(output(scope));
                 }
@@ -246,7 +252,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let scope = crate::state::Scope {
             scope_id: scope_id.clone(),
             scope_arn: scope_arn.clone(),
-            region,
+            region: region.clone(),
             // A scope is being set up — permissions are enabled and the topology
             // is discovered — so the create answers with the model's non-terminal
             // IN_PROGRESS.
@@ -266,7 +272,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .arn_index
             .insert(scope_arn, crate::state::ResourceRef::Scope(scope_id.clone()));
         if let Some(token) = input.client_token {
-            state.scope_idempotency.insert(token, scope_id.clone());
+            state.scope_idempotency.insert(
+                crate::state::idempotency_key(&region, &token),
+                scope_id.clone(),
+            );
         }
         state.scopes.insert(scope_id.clone(), scope);
         // Read the stored record back, so the response is the state rather than the

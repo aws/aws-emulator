@@ -357,6 +357,14 @@ impl Emulator {
         self.call("POST", "/monitors", Some(body)).await
     }
 
+    /// `CreateMonitor` signed for `region`: the Region whose segment the ARN the
+    /// create mints carries, and the Region a `clientToken` it carries is
+    /// remembered in.
+    pub async fn create_monitor_in(&self, region: &str, body: Value) -> Answer {
+        self.call_signed_for(region, "POST", "/monitors", Some(body))
+            .await
+    }
+
     pub async fn get_monitor(&self, name: &str) -> Answer {
         self.call("GET", &format!("/monitors/{name}"), None).await
     }
@@ -380,6 +388,13 @@ impl Emulator {
     /// operation's `@http` trait in the model.
     pub async fn create_performance_monitor(&self, body: Value) -> Answer {
         self.call("POST", "/performance-monitors", Some(body)).await
+    }
+
+    /// `CreatePerformanceMonitor` signed for `region`, for the same reason
+    /// [`Emulator::create_monitor_in`] exists.
+    pub async fn create_performance_monitor_in(&self, region: &str, body: Value) -> Answer {
+        self.call_signed_for(region, "POST", "/performance-monitors", Some(body))
+            .await
     }
 
     /// `GetPerformanceMonitor`: `GET /performance-monitors/{monitorName}`.

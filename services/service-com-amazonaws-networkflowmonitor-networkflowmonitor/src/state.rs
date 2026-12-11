@@ -320,6 +320,9 @@ impl Scope {
     /// The request's `targets` are compared in the form a create STORES them
     /// (deduped, the way [`Monitor::matches_create`] compares a monitor's lists), so
     /// a replay of a request naming one pair twice still matches the scope it minted.
+    /// The Region is not compared here because it is part of the LOOKUP
+    /// ([`IdempotencyKey`]): only a scope this very Region's token minted is ever
+    /// reached, so a request made elsewhere never compares against it.
     pub fn matches_create(&self, input: &CreateScopeInput) -> bool {
         same_targets(&self.targets, &deduped_targets(&input.targets))
             && self.tags == tags_of(input.tags.as_ref())
@@ -1024,6 +1027,27 @@ pub fn deduped_targets(list: &[TargetResource]) -> Vec<TargetResource> {
     merged_targets(&[], &[], list)
 }
 
+/// What an `@idempotencyToken` record a create leaves behind is keyed by: the
+/// Region the create request was made in, and the `clientToken` it carried.
+///
+/// A create of this service mints a REGIONAL resource — the Region its request was
+/// made in is the Region segment of the ARN it answers with
+/// ([`resource_arn`], [`request_region`]) and, for a scope, the Region whose
+/// per-Region slot it claims ([`SCOPE_QUOTA`],
+/// [`ComAmazonawsNetworkflowmonitorNetworkflowmonitorState::scopes_in_region`]) —
+/// so the token names that resource again only for a request made in the SAME
+/// Region. A request made in another Region carries a token nothing was minted
+/// under there: it is not a replay, and answering it with the first Region's
+/// resource would report a success in a Region that holds nothing.
+pub type IdempotencyKey = (String, String);
+
+/// The key the token `token` of a create made in `region` is remembered under
+/// ([`IdempotencyKey`]) — the one key every idempotency map of this store is read
+/// and written through, so a lookup can never forget the Region.
+pub fn idempotency_key(region: &str, token: &str) -> IdempotencyKey {
+    (region.to_string(), token.to_string())
+}
+
 /// Per-service state for com-amazonaws-networkflowmonitor-networkflowmonitor. A handler reaches it through [`service_state`].
 #[derive(Debug, Default)]
 pub struct ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
@@ -1038,17 +1062,19 @@ pub struct ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// performance monitor is its own resource with its own collection (`GET
     /// /performance-monitors/{monitorName}`) and its own name space.
     pub performance_monitors: BTreeMap<String, PerformanceMonitor>,
-    /// `clientToken` -> `scopeId`, so an `@idempotent` `CreateScope` replayed with
-    /// the same token answers with the scope that token already minted.
-    pub scope_idempotency: HashMap<String, String>,
-    /// `clientToken` -> `monitorName`, for the same reason. Kept separate from
-    /// `scope_idempotency` because the two creates are different operations: one
-    /// token reused across both must not make `CreateMonitor` answer with a scope.
-    pub monitor_idempotency: HashMap<String, String>,
-    /// `clientToken` -> `monitorName` of a PERFORMANCE monitor, for the same reason
-    /// and kept separate for the same one: one token reused across the two creates
-    /// must not make either answer with the other's resource.
-    pub performance_monitor_idempotency: HashMap<String, String>,
+    /// (Region, `clientToken`) -> `scopeId`, so an `@idempotent` `CreateScope`
+    /// replayed with the same token IN THE SAME REGION answers with the scope that
+    /// token already minted there ([`IdempotencyKey`]).
+    pub scope_idempotency: HashMap<IdempotencyKey, String>,
+    /// (Region, `clientToken`) -> `monitorName`, for the same reason. Kept separate
+    /// from `scope_idempotency` because the two creates are different operations:
+    /// one token reused across both must not make `CreateMonitor` answer with a
+    /// scope.
+    pub monitor_idempotency: HashMap<IdempotencyKey, String>,
+    /// (Region, `clientToken`) -> `monitorName` of a PERFORMANCE monitor, for the
+    /// same reason and kept separate for the same one: one token reused across the
+    /// two creates must not make either answer with the other's resource.
+    pub performance_monitor_idempotency: HashMap<IdempotencyKey, String>,
     /// Every minted ARN -> the record it names, so an operation handed a
     /// `scopeArn` or a `resourceArn` resolves it without scanning the store. This
     /// is how `CreateMonitor` refuses a `scopeArn` that is not a stored scope.
@@ -1093,6 +1119,36 @@ impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
             .values()
             .filter(|scope| scope.region == region)
             .count()
+    }
+
+    /// The scope the `clientToken` `token` already minted for a create made in
+    /// `region`, or `None` when this Region has no record of that token — which is
+    /// what a create made in another Region carries, and what a token whose scope
+    /// has since been deleted leaves behind. The replay comparison
+    /// ([`Scope::matches_create`]) is made against whatever this answers, so a
+    /// create that is not a replay in ITS Region goes on to mint there.
+    pub fn scope_minted_with(&self, region: &str, token: &str) -> Option<&Scope> {
+        self.scope_idempotency
+            .get(&idempotency_key(region, token))
+            .and_then(|scope_id| self.scopes.get(scope_id))
+    }
+
+    /// The monitor counterpart of [`Self::scope_minted_with`].
+    pub fn monitor_minted_with(&self, region: &str, token: &str) -> Option<&Monitor> {
+        self.monitor_idempotency
+            .get(&idempotency_key(region, token))
+            .and_then(|monitor_name| self.monitors.get(monitor_name))
+    }
+
+    /// The performance-monitor counterpart of [`Self::scope_minted_with`].
+    pub fn performance_monitor_minted_with(
+        &self,
+        region: &str,
+        token: &str,
+    ) -> Option<&PerformanceMonitor> {
+        self.performance_monitor_idempotency
+            .get(&idempotency_key(region, token))
+            .and_then(|monitor_name| self.performance_monitors.get(monitor_name))
     }
 
     /// The next sequence number: unique within this store for the life of the
