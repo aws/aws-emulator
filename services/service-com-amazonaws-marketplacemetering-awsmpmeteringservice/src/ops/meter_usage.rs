@@ -321,16 +321,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )),
             })
         })?;
-        if !product.entitled_customers.contains(&customer) {
-            return Err(MeterUsageErrorModeled::CustomerNotEntitledException(
-                CustomerNotEntitledException {
-                    message: Some(format!(
-                        "Customer {customer} does not have a valid subscription for product {}",
-                        input.product_code
-                    )),
-                },
-            )
-            .into());
+        // Whether this product's seller entitled this caller, and the sentence it is refused
+        // with, are the service's one decision ([`crate::state::Product::entitlement_refusal`]).
+        // The buyer's own credentials sign this call, so the caller is named by its account id.
+        if let Some(refusal) = product.entitlement_refusal(
+            crate::state::CustomerIdentity::new(None, Some(&customer)),
+            &input.product_code,
+        ) {
+            return Err(MeterUsageErrorModeled::CustomerNotEntitledException(refusal).into());
         }
         if !product.dimensions.contains(&input.usage_dimension) {
             return Err(MeterUsageErrorModeled::InvalidUsageDimensionException(

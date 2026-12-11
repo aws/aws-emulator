@@ -57,8 +57,13 @@ mod usage_window;
 /// licence and the registration token — as the service that GRANTS them publishes them.
 mod published_grants;
 
+/// Whether a published product entitles the buyer a call names, and what a buyer it does
+/// not entitle is told.
+mod entitlement;
+
 pub use allocation_tags::*;
 pub use customer_identity::*;
+pub use entitlement::*;
 pub use licenses::*;
 pub use published_grants::*;
 pub use quantity::*;
@@ -123,7 +128,8 @@ pub struct Product {
     /// The customers entitled to the product, held by `CustomerIdentifier` and/or
     /// `CustomerAWSAccountId` — both forms identify a customer on the wire, so a record
     /// is entitled when ANY form it names its buyer by is in here (see
-    /// [`CustomerIdentity::in_set`]).
+    /// [`Product::entitles`], which is what every entitlement decision of this service
+    /// reads this set through).
     pub entitled_customers: BTreeSet<String>,
     pub public_key_versions: BTreeMap<i32, PublicKeyEntry>,
 }

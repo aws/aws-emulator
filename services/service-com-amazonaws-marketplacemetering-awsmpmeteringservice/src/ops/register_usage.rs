@@ -283,23 +283,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             })?;
-        let entitled = product.entitled_customers.contains(&customer);
+        // Whether this product's seller entitled this caller, and the sentence it is refused
+        // with, are the service's one decision
+        // ([`crate::state::Product::entitlement_refusal`]) — taken here, where the product is
+        // in hand, and owed only on the initial call below. The buyer's own credentials sign
+        // this call, so the caller is named by its account id.
+        let not_entitled = product.entitlement_refusal(
+            crate::state::CustomerIdentity::new(None, Some(&customer)),
+            &input.product_code,
+        );
 
         let registration = match stored {
             // A subsequent call for the same registration: the stored signature, and no
             // fresh entitlement check.
             Some(existing) => existing,
             None => {
-                if !entitled {
-                    return Err(RegisterUsageErrorModeled::CustomerNotEntitledException(
-                        CustomerNotEntitledException {
-                            message: Some(format!(
-                                "Customer {customer} does not have a valid subscription for product {}",
-                                input.product_code
-                            )),
-                        },
-                    )
-                    .into());
+                if let Some(refusal) = not_entitled {
+                    return Err(
+                        RegisterUsageErrorModeled::CustomerNotEntitledException(refusal).into(),
+                    );
                 }
                 let registered_at = ::std::time::SystemTime::now();
                 let registration = crate::state::Registration {
