@@ -173,21 +173,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one query is never read as a boundary for another.
         let query = query_fingerprint(&name_filter, &state_filter);
 
-        // Where this page resumes. The token is opaque on the wire (hex), so a client
-        // cannot read a store key out of it, and one it did not get from a previous
-        // page of THIS query is a bad request rather than a page cut somewhere else.
-        let resume_at = match input.next_token.as_deref() {
-            Some(token) => Some(decode_page_token(token, &query).ok_or_else(|| {
-                ListInstancesError::from(ListInstancesErrorModeled::ValidationException(
-                    ValidationException {
-                        message: Some(
-                            crate::state::UNISSUED_PAGE_TOKEN_MESSAGE.to_string(),
-                        ),
-                    },
-                ))
-            })?),
-            None => None,
-        };
         // How large a page this listing serves, held to the bounds the SERVICE publishes for
         // every listing's `maxResults` and not to the ones this operation's own page-size
         // shape declares, whose minimum understates the published one as zero
@@ -202,6 +187,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 ))
             })?;
+
+        // Where this page resumes, read AFTER the page size so a request that also breaks a
+        // published member constraint is answered about that constraint rather than as a bad
+        // token — the order every call of this service is judged in
+        // ([`crate::service::instance_authorization`]). The token is opaque on the wire
+        // (hex), so a client cannot read a store key out of it, and one it did not get from a
+        // previous page of THIS query is a bad request rather than a page cut somewhere else.
+        let resume_at = match input.next_token.as_deref() {
+            Some(token) => Some(decode_page_token(token, &query).ok_or_else(|| {
+                ListInstancesError::from(ListInstancesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::UNISSUED_PAGE_TOKEN_MESSAGE.to_string(),
+                        ),
+                    },
+                ))
+            })?),
+            None => None,
+        };
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();

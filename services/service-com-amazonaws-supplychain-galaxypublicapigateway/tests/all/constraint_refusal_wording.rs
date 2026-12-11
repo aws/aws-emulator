@@ -1356,6 +1356,93 @@ async fn a_token_one_listing_issued_is_unissued_to_every_other_listing() {
     );
 }
 
+/// RULE: a request is judged against the constraints the service PUBLISHES for its own
+/// members before any judgement that needs the store, so a listing asked for a page size
+/// outside the published bounds AND carrying a `nextToken` it never issued is answered about
+/// `maxResults` — the member refusal, never the token one, on every paginated listing alike.
+///
+/// The rows span EVERY paginated listing of this service ([`paginated_listings_with_query`])
+/// — including the three whose own page-size shape understates the published minimum as zero,
+/// so the value reaches the handler and the handler's own order decides the answer — crossed
+/// with each published bound a page size can fall outside of and with every way a value fails
+/// to be a token one of them issued ([`unissued_token_forms`]).
+#[tokio::test]
+async fn every_paginated_listing_judges_the_page_size_before_the_page_token() {
+    let emulator = Emulator::new();
+    let instance_id = given_pageable_instance(&emulator).await;
+
+    // Rows: each published bound a page size can fall outside of, with the clause the
+    // refusal states for it.
+    let page_sizes = [
+        (
+            "a page of none, below the published minimum",
+            MAX_RESULTS_MIN,
+            format!("Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"),
+        ),
+        (
+            "a page below even that",
+            MAX_RESULTS_MIN - 1,
+            format!("Member must have value greater than or equal to {PUBLISHED_MIN_MAX_RESULTS}"),
+        ),
+        (
+            "a page above the published maximum",
+            MAX_RESULTS_MAX + 1,
+            format!("Member must have value less than or equal to {MAX_RESULTS_MAX}"),
+        ),
+    ];
+
+    for (page_size, max_results, requirement) in page_sizes {
+        let expected = one_error(&clause("maxResults", &requirement));
+        for (form, token) in unissued_token_forms() {
+            let query = format!("maxResults={max_results}&nextToken={token}");
+            for (listing, path) in paginated_listings_with_query(&instance_id, &query) {
+                let case = format!("{listing} asked for {page_size} with {form}");
+                let (status, error_type, body) = emulator.send_detailed("GET", &path, None).await;
+                assert_eq!(
+                    (status, error_code(&body).as_str()),
+                    (400, "ValidationException"),
+                    "case {case:?}: expected 400 ValidationException, got {status} with {body}"
+                );
+                // The header a restJson1 client resolves the error SHAPE from must name it too.
+                assert!(
+                    error_type.contains("ValidationException"),
+                    "case {case:?}: expected an x-amzn-errortype naming ValidationException, got \
+                     {error_type:?}"
+                );
+                let message = error_message(&body);
+                assert_eq!(
+                    message, expected,
+                    "case {case:?}: expected the maxResults constraint wording to be answered \
+                     ahead of the token refusal, got {message:?}"
+                );
+            }
+        }
+    }
+}
+
+/// RULE, the other side of the one above: the token is judged once nothing the service
+/// publishes about the request's own members is broken, so a page size INSIDE the published
+/// bounds leaves the unissued-token refusal as the answer — the reordering above withholds
+/// no refusal, it only states which comes first.
+#[tokio::test]
+async fn a_page_size_inside_the_published_bounds_still_refuses_an_unissued_page_token() {
+    let emulator = Emulator::new();
+    let instance_id = given_pageable_instance(&emulator).await;
+
+    for (bound, max_results) in [
+        ("the published minimum", PUBLISHED_MIN_MAX_RESULTS),
+        ("the published maximum", MAX_RESULTS_MAX),
+    ] {
+        for (form, token) in unissued_token_forms() {
+            let query = format!("maxResults={max_results}&nextToken={token}");
+            for (listing, path) in paginated_listings_with_query(&instance_id, &query) {
+                let case = format!("{listing} asked for {bound} with {form}");
+                assert_unissued_token_refusal(&emulator, &case, &path).await;
+            }
+        }
+    }
+}
+
 /// The published maximum length of `DataLakeNamespaceName`
 /// (`smithy_query(query="operation", operation="CreateDataLakeNamespace")`, the same source
 /// as [`NAMESPACE_NAME_PATTERN`]).
