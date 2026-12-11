@@ -129,6 +129,38 @@ impl LocalImage {
         (&self.config, content_digest(&self.config))
     }
 
+    /// The FILESYSTEM this image carries, by absolute path: the text members of each of its
+    /// layers, the later layers written over the earlier ones — which is what an image IS
+    /// ("each layer is a changeset of the filesystem", the OCI image specification), and so
+    /// what a `RUN` of a build built ON this image runs over ([`carried_files`]).
+    ///
+    /// A member whose bytes are not text is a file this environment holds nothing readable
+    /// for, so it carries no contents here, exactly as the registry reads an image's
+    /// filesystem back
+    /// (`service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_filesystem`).
+    /// Bounded by what one image of this environment may hold anyway
+    /// ([`MAX_IMAGE_FILES`], [`MAX_IMAGE_BYTES`]).
+    #[must_use]
+    pub fn carried_files(&self) -> BTreeMap<String, String> {
+        let mut tree: BTreeMap<String, String> = BTreeMap::new();
+        let mut held: usize = 0;
+        for layer in &self.layers {
+            for (path, contents) in layer_files(layer) {
+                if tree.len() >= MAX_IMAGE_FILES && !tree.contains_key(&path) {
+                    return tree;
+                }
+                held = held
+                    .saturating_add(path.len())
+                    .saturating_add(contents.len());
+                if held > MAX_IMAGE_BYTES {
+                    return tree;
+                }
+                tree.insert(path, contents);
+            }
+        }
+        tree
+    }
+
     /// Every layer blob and its digest, in the order the manifest lists them.
     #[must_use]
     pub fn layer_blobs(&self) -> Vec<(&[u8], String)> {
@@ -214,6 +246,13 @@ pub fn declared_base(
 /// command carried, ON `base` — the image the build environment holds under the reference the
 /// document's `FROM` names, and `None` when it holds none.
 ///
+/// `base_provides` is what the base is KNOWN to ship where this environment holds no image of
+/// it: the files a reference naming an official server image carries
+/// ([`::service_common::static_web_servers::image_shipped_documents`], which the compute
+/// service starting a container of such an image runs it over). A base this environment DOES
+/// hold states its filesystem itself ([`LocalImage::carried_files`]) and this is not read for
+/// it.
+///
 /// `Err` carries what the command reports instead: a Dockerfile the tree does not hold, a
 /// Dockerfile that is not one, a context with nothing in it, or a context past
 /// [`MAX_IMAGE_BYTES`].
@@ -223,6 +262,7 @@ pub fn composed(
     dockerfile: &str,
     build_arguments: &BTreeMap<String, String>,
     base: Option<&LocalImage>,
+    base_provides: &[(String, String)],
 ) -> Result<LocalImage, String> {
     let Some(declaration) = files.read(dockerfile) else {
         return Err(format!(
@@ -263,7 +303,14 @@ pub fn composed(
     // commands wrote ([`composed_filesystem`]), named by the absolute path the image carries
     // them at. A document that changes no file adds a layer carrying none, which is what an
     // image declaring only its configuration is.
-    let placed = composed_filesystem(&carried, &declared)?;
+    // The filesystem the image is built ON, which is what this build's own instructions run
+    // over: "RUN will execute any commands in a new layer on top of the current image", so a
+    // command of this document reads and writes the files its base provides.
+    let base_files: BTreeMap<String, String> = match base {
+        Some(base) => base.carried_files(),
+        None => base_provides.iter().cloned().collect(),
+    };
+    let placed = composed_filesystem(&carried, &declared, &base_files)?;
     let archive = archived(&placed)?;
     let layer = compressed(&archive)?;
     let config = configuration(&archive, &declared, base);
@@ -365,15 +412,22 @@ fn entry_name(context: &str, path: &str) -> String {
 /// of the image at the path `<dest>`", where `<src>` is "relative to the source of the context
 /// of the build" — so a source naming a file of the context places that file, and one naming a
 /// DIRECTORY of it places that directory's contents, each under the destination. `RUN` "will
-/// execute any commands ... the resulting committed image will be used for the next step", so a
-/// `RUN` of this build runs in the filesystem the steps before it composed and the image carries
-/// what it wrote ([`performed`]).
+/// execute any commands in a new layer on top of the current image ... the resulting committed
+/// image will be used for the next step", so a `RUN` of this build runs in the filesystem
+/// `base_files` provides with the steps before it written over it, and the image carries what
+/// it wrote ([`performed`]).
+///
+/// What this layer carries is the CHANGES: a layer is "a changeset of the filesystem", so a
+/// file the base already carries unchanged is the base's rather than this layer's, while one
+/// this document wrote or replaced is this layer's — which is what makes the result of a build
+/// on a base the base's filesystem with this build's own writes over it.
 ///
 /// `Err` carries what the command reports when the filesystem comes to more than one image may
 /// ([`MAX_IMAGE_BYTES`]).
 fn composed_filesystem(
     carried: &[(String, String)],
     declared: &self::dockerfile::Declaration,
+    base_files: &BTreeMap<String, String>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut placed: BTreeMap<String, String> = BTreeMap::new();
     for step in declared.filesystem().iter().take(MAX_FILESYSTEM_STEPS) {
@@ -399,6 +453,7 @@ fn composed_filesystem(
                 working_directory,
             } => performed(
                 &mut placed,
+                base_files,
                 command,
                 working_directory,
                 &declared.environment_variables(),
@@ -502,18 +557,27 @@ fn matches_pattern(pattern: &str, path: &str) -> bool {
             .unwrap_or(false)
 }
 
-/// Run `command` in `working_directory` over the filesystem `placed`, and keep what it wrote:
-/// what one `RUN` instruction of a build does.
+/// Run `command` in `working_directory` over the filesystem the image is built ON with
+/// `placed` written over it, and keep what it CHANGED: what one `RUN` instruction of a build
+/// does.
 ///
 /// The command runs in the workspace's ONE bounded shell session
-/// ([`::service_common::posix_shell_session`]) over a MACHINE's tree holding the files the steps
-/// before it composed — an image IS such a tree, so a relative path the command names is
-/// resolved against the `WORKDIR` it runs in exactly as it is in a container. A command that
-/// writes a file leaves it in the image, one that reads a file an earlier step placed finds it,
-/// and a command this emulator performs nothing for changes no file, exactly as it changes none
-/// when a buildspec runs it ([`super::build_shell`]). The `WORKDIR` is created before the
-/// command runs, as the instruction's own documentation states ("if the `WORKDIR` doesn't
-/// exist, it will be created").
+/// ([`::service_common::posix_shell_session`]) over a MACHINE's tree holding the files `base`
+/// provides and the ones the steps before it composed — an image IS such a tree, so a relative
+/// path the command names is resolved against the `WORKDIR` it runs in exactly as it is in a
+/// container. A command that writes a file leaves it in the image, one that reads a file an
+/// earlier step placed — or one the BASE provides — finds it, and a command this emulator
+/// performs nothing for changes no file, exactly as it changes none when a buildspec runs it
+/// ([`super::build_shell`]). The `WORKDIR` is created before the command runs, as the
+/// instruction's own documentation states ("if the `WORKDIR` doesn't exist, it will be
+/// created").
+///
+/// What the step leaves in `placed` is what this LAYER carries, which is the CHANGES: a file
+/// the base already carries with the same bytes belongs to the base's layer, so only a path
+/// the base has none of and one whose bytes this run replaced are kept. Writing into a
+/// directory the base provides — the document root of the server image a build is run on, say
+/// — therefore works exactly as it does in a container of the base, and the result is that
+/// directory with this build's own document in it.
 ///
 /// `environment` is the image's own environment as the instructions before this one set it
 /// ("the environment variables set using `ENV` will persist"), which is what the command's own
@@ -524,6 +588,7 @@ fn matches_pattern(pattern: &str, path: &str) -> bool {
 /// it.
 fn performed(
     placed: &mut BTreeMap<String, String>,
+    base: &BTreeMap<String, String>,
     command: &str,
     working_directory: &str,
     environment: &BTreeMap<String, String>,
@@ -537,7 +602,8 @@ fn performed(
         ..VolumeLimits::default()
     });
     tree.make_directories(working_directory);
-    for (path, contents) in placed.iter() {
+    // The base's own filesystem first, then the steps before this one written over it.
+    for (path, contents) in base.iter().chain(placed.iter()) {
         if !tree.put_file(path, contents) {
             ::tracing::debug!(
                 %path,
@@ -551,6 +617,7 @@ fn performed(
     if let Some(tree) = session.into_volume() {
         *placed = tree
             .stored_files()
+            .filter(|(path, contents)| base.get(*path).map(String::as_str) != Some(*contents))
             .map(|(path, contents)| (path.to_string(), contents.to_string()))
             .collect();
     }
@@ -621,6 +688,56 @@ fn compressed(archive: &[u8]) -> Result<Vec<u8>, String> {
         .write_all(archive)
         .and_then(|()| encoder.finish())
         .map_err(|error| format!("failed to solve: failed to compress the layer: {error}"))
+}
+
+/// The text files the LAYER BLOB `blob` carries, by absolute path — the inverse of
+/// [`archived`] over [`compressed`], for a blob this environment composed and for one a pull
+/// delivered alike.
+///
+/// A layer is "a changeset of the filesystem" (the OCI image specification) held as a
+/// gzip-compressed tar archive, so its members are the files the layer adds, named relative to
+/// the filesystem root. A member that is no regular file names a directory rather than
+/// contents, and a member whose bytes are not text is one this environment holds nothing
+/// readable for; neither carries a file here. A blob that is no such archive at all carries
+/// none, rather than being read as an empty filesystem.
+///
+/// Bounded the way everything read out of a layer is: how many members are read
+/// ([`MAX_IMAGE_FILES`]) and how many bytes of one ([`MAX_IMAGE_BYTES`]) — the bounds one
+/// image of this environment is held to anyway.
+fn layer_files(blob: &[u8]) -> Vec<(String, String)> {
+    use ::std::io::Read as _;
+
+    let mut archive = ::tar::Archive::new(::flate2::read::GzDecoder::new(blob));
+    let Ok(entries) = archive.entries() else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, String)> = Vec::new();
+    for entry in entries.take(MAX_IMAGE_FILES) {
+        let Ok(entry) = entry else {
+            return files;
+        };
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let Ok(path) = entry.path() else {
+            continue;
+        };
+        let path = format!(
+            "/{}",
+            path.to_string_lossy()
+                .trim_start_matches("./")
+                .trim_start_matches('/')
+        );
+        let mut contents = String::new();
+        if entry
+            .take(u64::try_from(MAX_IMAGE_BYTES).unwrap_or(u64::MAX))
+            .read_to_string(&mut contents)
+            .is_ok()
+        {
+            files.push((path, contents));
+        }
+    }
+    files
 }
 
 /// The annotation an image's configuration names the image it was built ON under: the OCI
@@ -768,31 +885,16 @@ mod tests {
     }
 
     /// The files one image's own layer carries, by the entry name the archive lists them
-    /// under: the layer blob, decompressed and walked as the tar it is — which is what a
-    /// registry hands a container runtime, and what the compute services read an image's
-    /// filesystem out of.
+    /// under: the layer blob read the one way this module reads one ([`super::layer_files`]),
+    /// with the leading `/` of the absolute path that reading answers taken back off — which
+    /// is the name the archive itself lists, and what a registry hands a container runtime.
     fn layer_files(image: &LocalImage) -> BTreeMap<String, String> {
-        use ::std::io::Read as _;
-
         let blobs = image.layer_blobs();
         let (blob, _digest) = blobs.last().expect("an image carries a layer");
-        let decoder = ::flate2::read::GzDecoder::new(*blob);
-        let mut archive = ::tar::Archive::new(decoder);
-        let mut read: BTreeMap<String, String> = BTreeMap::new();
-        for entry in archive.entries().expect("the layer reads as an archive") {
-            let mut entry = entry.expect("the layer's members read");
-            let path = entry
-                .path()
-                .expect("a member names a path")
-                .to_string_lossy()
-                .into_owned();
-            let mut contents = String::new();
-            entry
-                .read_to_string(&mut contents)
-                .expect("a member's bytes read as text");
-            read.insert(path, contents);
-        }
-        read
+        super::layer_files(blob)
+            .into_iter()
+            .map(|(path, contents)| (path.trim_start_matches('/').to_string(), contents))
+            .collect()
     }
 
     /// One row of the filesystem table: the case, the instructions the document states after its
@@ -902,7 +1004,7 @@ mod tests {
                 ("app.py", "print(1)"),
                 ("pages/about.html", "about"),
             ]);
-            let image = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None)
+            let image = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[])
                 .unwrap_or_else(|error| panic!("case {case:?}: expected an image, got {error}"));
             let carried = layer_files(&image);
             let reported: Vec<(&str, &str)> = carried
@@ -924,6 +1026,130 @@ mod tests {
                 "case {case:?}: expected the image to carry {expected:?}, got {reported:?}"
             );
         }
+    }
+
+    /// The filesystem the base of every row of the table below PROVIDES: the directory an
+    /// official server image's configuration serves, with the page that image ships inside it —
+    /// what the shared catalog states such an image carries
+    /// (`::service_common::static_web_servers::image_shipped_documents`).
+    fn base_provides() -> Vec<(String, String)> {
+        vec![(
+            "/usr/share/nginx/html/index.html".to_string(),
+            "the base page".to_string(),
+        )]
+    }
+
+    /// RULE: a `RUN` of a build "will execute any commands in a new layer ON TOP OF the current
+    /// image" (Dockerfile reference), so it runs over the filesystem the image is built ON — the
+    /// files its base provides — and the layer the build adds carries what it CHANGED there, a
+    /// layer being "a changeset of the filesystem" (the OCI image specification).
+    ///
+    /// The rows differ along what the rule generalises over: whether the instruction writes into
+    /// a directory only the base provides, replaces a file the base carries, reads one, writes
+    /// the bytes the base already had, or touches none of them.
+    #[test]
+    fn a_run_runs_over_the_filesystem_the_image_is_built_on() {
+        // (case, the instructions after the `FROM`, the files the layer then carries)
+        let rows: Vec<FilesystemRow> = vec![
+            (
+                "a redirect into a directory only the base provides",
+                "RUN printf '%s' 'from the build' > /usr/share/nginx/html/index.html",
+                vec![("usr/share/nginx/html/index.html", "from the build")],
+            ),
+            (
+                "a command that reads a file the base provides",
+                "RUN mkdir -p /www && cp /usr/share/nginx/html/index.html /www/copy.html",
+                vec![("www/copy.html", "the base page")],
+            ),
+            (
+                "a COPY over the file the base provides",
+                "COPY index.html /usr/share/nginx/html/index.html",
+                vec![("usr/share/nginx/html/index.html", "served")],
+            ),
+            (
+                "a command that writes the bytes the base already carries, which changes nothing",
+                "RUN printf '%s' 'the base page' > /usr/share/nginx/html/index.html",
+                vec![],
+            ),
+            (
+                "a document that changes no file of the base at all",
+                "ENV SERVED_BODY=served",
+                vec![],
+            ),
+        ];
+        for (case, instructions, expected) in rows {
+            let document = format!("FROM public.ecr.aws/nginx/nginx:1.27-alpine\n{instructions}\n");
+            let tree = Tree::of(&[
+                ("Dockerfile", document.as_str()),
+                ("index.html", "served"),
+            ]);
+            let image = composed(
+                &tree,
+                ".",
+                DEFAULT_DOCKERFILE,
+                &BTreeMap::new(),
+                None,
+                &base_provides(),
+            )
+            .unwrap_or_else(|error| panic!("case {case:?}: expected an image, got {error}"));
+            let carried = layer_files(&image);
+            let reported: Vec<(&str, &str)> = carried
+                .iter()
+                .map(|(path, contents)| (path.as_str(), contents.as_str()))
+                .collect();
+            assert_eq!(
+                reported, expected,
+                "case {case:?}: expected the layer to carry {expected:?}, got {reported:?}"
+            );
+        }
+    }
+
+    /// RULE: the filesystem a base this environment HOLDS provides is the one its OWN LAYERS
+    /// carry ([`LocalImage::carried_files`]), so a build run on the image a build before it
+    /// composed reads and writes over the files that build left in it, and the files it leaves
+    /// untouched stay the base's.
+    #[test]
+    fn a_build_on_a_held_image_runs_over_the_files_that_image_carries() {
+        let first = Tree::of(&[
+            (
+                "Dockerfile",
+                "FROM scratch\nCOPY index.html /www/index.html\n",
+            ),
+            ("index.html", "served"),
+        ]);
+        let held = composed(&first, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[])
+            .expect("the first build composes an image");
+        let carried = held.carried_files();
+        assert_eq!(
+            carried.get("/www/index.html").map(String::as_str),
+            Some("served"),
+            "the image a build composed carries the file that build placed, got {carried:?}"
+        );
+        let second = Tree::of(&[(
+            "Dockerfile",
+            "FROM app:v1\nRUN cp /www/index.html /www/copy.html\n",
+        )]);
+        let image = composed(
+            &second,
+            ".",
+            DEFAULT_DOCKERFILE,
+            &BTreeMap::new(),
+            Some(&held),
+            &[],
+        )
+        .expect("the second build composes an image on the first");
+        let layer = layer_files(&image);
+        assert_eq!(
+            layer.get("www/copy.html").map(String::as_str),
+            Some("served"),
+            "the command read the file its base provides, so the layer carries the copy it \
+             wrote, got {layer:?}"
+        );
+        assert!(
+            !layer.contains_key("www/index.html"),
+            "the file the base carries unchanged is the base's layer and not this one's, got \
+             {layer:?}"
+        );
     }
 
     /// RULE: an image is addressed by the CONTENT it was built from — the same context and
@@ -964,11 +1190,11 @@ mod tests {
         let mut seen: BTreeMap<String, &str> = BTreeMap::new();
         for (case, files) in rows {
             let tree = Tree::of(&files);
-            let image = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None)
+            let image = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[])
                 .unwrap_or_else(|error| panic!("case {case:?}: expected an image, got {error}"));
             let digest = content_digest(image.manifest().as_bytes());
             // The same context, composed again, is the same image.
-            let again = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None)
+            let again = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[])
                 .expect("the same image");
             assert_eq!(
                 image, again,
@@ -1033,7 +1259,7 @@ mod tests {
         ];
         for (case, files, composes) in rows {
             let tree = Tree::of(&files);
-            let answered = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None);
+            let answered = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[]);
             assert_eq!(
                 answered.is_ok(),
                 composes,
@@ -1052,7 +1278,7 @@ mod tests {
     #[test]
     fn an_image_built_on_a_base_carries_that_bases_layers() {
         let tree = Tree::of(&[("Dockerfile", "FROM base:one"), ("app.py", "print(1)")]);
-        let own = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None)
+        let own = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[])
             .expect("an image built on nothing");
         // (case, the base, how many layers the composed image carries)
         let rows: Vec<(&str, Option<LocalImage>, usize)> = vec![
@@ -1061,8 +1287,15 @@ mod tests {
             (
                 "a base of two layers",
                 Some(
-                    composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), Some(&own))
-                        .expect("an image built on one"),
+                    composed(
+                        &tree,
+                        ".",
+                        DEFAULT_DOCKERFILE,
+                        &BTreeMap::new(),
+                        Some(&own),
+                        &[],
+                    )
+                    .expect("an image built on one"),
                 ),
                 3,
             ),
@@ -1074,6 +1307,7 @@ mod tests {
                 DEFAULT_DOCKERFILE,
                 &BTreeMap::new(),
                 base.as_ref(),
+                &[],
             )
             .unwrap_or_else(|error| panic!("case {case:?}: expected an image, got {error}"));
             let blobs = image.layer_blobs();
@@ -1126,7 +1360,7 @@ mod tests {
     #[test]
     fn an_image_is_bounded_however_long_the_chain_that_composed_it() {
         let tree = Tree::of(&[("Dockerfile", "FROM base:one"), ("app.py", "print(1)")]);
-        let mut held = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None)
+        let mut held = composed(&tree, ".", DEFAULT_DOCKERFILE, &BTreeMap::new(), None, &[])
             .expect("an image built on nothing");
         // Each composition stacks one more layer on the image before it.
         for step in 2..=MAX_IMAGE_LAYERS {
@@ -1136,6 +1370,7 @@ mod tests {
                 DEFAULT_DOCKERFILE,
                 &BTreeMap::new(),
                 Some(&held),
+                &[],
             )
             .unwrap_or_else(|error| panic!("step {step}: expected an image, got {error}"));
             assert_eq!(
@@ -1151,6 +1386,7 @@ mod tests {
             DEFAULT_DOCKERFILE,
             &BTreeMap::new(),
             Some(&held),
+            &[],
         );
         assert!(
             past.is_err(),

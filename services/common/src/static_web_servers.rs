@@ -340,6 +340,41 @@ pub const IMAGE_WEB_SERVERS: &[ImageWebServer] = &[
     },
 ];
 
+/// The files the official IMAGE of a server of this catalog SHIPS, by absolute path — for an
+/// image whose reference carries the repository path `repository` past its registry host.
+///
+/// An image ships its server together with the directory that server's configuration serves
+/// and the page inside it ([`WebServerPackage::default_document`]), which is why a container
+/// of such an image answers its root before its own program has written anything. WHICH
+/// directory is the image's own where that differs from the distribution package's
+/// ([`ImageWebServer::image_document_root`]).
+///
+/// The ONE projection of the catalog onto those files, so every service that has to know what
+/// such an image provides reads one answer: the container a compute service starts runs over
+/// them (`…ecs…::state::container_servers::image_shipped_files`), and the `RUN` of a build
+/// composing an image ON one of them writes over them
+/// (`…codebuild…::state::build_tools::container_image`). It takes the REPOSITORY path rather
+/// than a whole reference, because each of those services already has its own reading of the
+/// reference it was handed.
+///
+/// Empty for a repository this catalog holds no image of: what such an image ships is not
+/// known, and nothing is invented for it.
+#[must_use]
+pub fn image_shipped_documents(repository: &str) -> Vec<(String, String)> {
+    IMAGE_WEB_SERVERS
+        .iter()
+        .filter(|server| server.repositories.contains(&repository))
+        .filter_map(|server| {
+            let package = package_named(server.package)?;
+            let root = server.image_document_root.unwrap_or(package.document_root);
+            Some((
+                format!("{root}/{INDEX_DOCUMENT}"),
+                package.default_document.to_string(),
+            ))
+        })
+        .collect()
+}
+
 /// The option a small server's invocation names its PORT with, and the one it names the
 /// directory it serves with.
 ///

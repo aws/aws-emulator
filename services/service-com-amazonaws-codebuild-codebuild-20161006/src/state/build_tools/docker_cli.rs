@@ -374,16 +374,30 @@ fn built(
     // and a registry reference nothing pulled. Neither is a refusal, because nothing in this
     // emulator fetches an image off it ([`super::container_image`]): the build then carries
     // its own context as its single layer.
-    let base = container_image::declared_base(files, &dockerfile, build_arguments)
-        .as_deref()
-        .and_then(Reference::parse)
+    let declared_base = container_image::declared_base(files, &dockerfile, build_arguments);
+    let base_reference = declared_base.as_deref().and_then(Reference::parse);
+    let base = base_reference
+        .as_ref()
         .and_then(|base| tools.state().images.get(&base.held()).cloned());
+    // What that base PROVIDES where this environment holds no image of it: an official server
+    // image ships the directory its configuration serves with a page inside it, and a
+    // container of such an image runs over those files — so a `RUN` of a build on one of them
+    // writes into a directory that is there, exactly as it does on the real base. The one
+    // projection of that catalog ([`::service_common::static_web_servers`]), shared with the
+    // compute service that starts the container.
+    let base_provides = base_reference
+        .as_ref()
+        .map(|reference| {
+            ::service_common::static_web_servers::image_shipped_documents(&reference.repository)
+        })
+        .unwrap_or_default();
     let image = match container_image::composed(
         files,
         context,
         &dockerfile,
         build_arguments,
         base.as_ref(),
+        &base_provides,
     ) {
         Ok(image) => image,
         Err(detail) => return tools.refused(DOCKER_PROGRAM, &detail, DOCKER_FAILED),

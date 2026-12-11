@@ -194,24 +194,15 @@ pub(super) fn image_repository_path(image: &str) -> &str {
 ///
 /// Empty for every reference this emulator holds no image of: what such an image provides is
 /// not known, and nothing is invented for it.
+///
+/// WHICH files those are is the catalog's own projection
+/// ([`::service_common::static_web_servers::image_shipped_documents`]), shared with the build
+/// environment that composes an image ON one of these: a `RUN` of such a build writes over the
+/// very files a container of the result then runs over. What is read here is only the
+/// REPOSITORY the reference names ([`image_repository_path`]).
 #[must_use]
 pub fn image_shipped_files(image: &str) -> Vec<(String, String)> {
-    let repository = image_repository_path(image);
-    IMAGE_WEB_SERVERS
-        .iter()
-        .filter(|server| server.repositories.contains(&repository))
-        .filter_map(|server| {
-            let package = ::service_common::static_web_servers::package_named(server.package)?;
-            let root = server.image_document_root.unwrap_or(package.document_root);
-            Some((
-                format!(
-                    "{root}/{}",
-                    ::service_common::static_web_servers::INDEX_DOCUMENT
-                ),
-                package.default_document.to_string(),
-            ))
-        })
-        .collect()
+    ::service_common::static_web_servers::image_shipped_documents(image_repository_path(image))
 }
 
 /// The files under `root`, by their absolute path — the documents a server serving that

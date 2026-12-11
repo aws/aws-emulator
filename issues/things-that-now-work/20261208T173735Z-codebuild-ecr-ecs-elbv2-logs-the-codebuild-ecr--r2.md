@@ -41,3 +41,43 @@ Actual: `Error: Check timed out after 60.0s`. No terminal buildStatus, no image 
 6. ECS RegisterTaskDefinition pinned to `<repositoryUri>@<digest>`, CreateCluster, CreateService (Fargate, awsvpc, behind the target group); poll ListTasks/DescribeTasks for one RUNNING task and DescribeTargetHealth for a healthy target.
 7. GET `http://<load-balancer DNSName>/` — observe no 200 with the baked body.
 8. StartBuild a second time for tag v2, RegisterTaskDefinition revision 2 on the new digest, UpdateService to it, then poll DescribeServices for PRIMARY rolloutState=COMPLETED on revision 2 and DescribeTargetHealth for exactly one healthy target — observe neither; the check is killed at its 60 s budget.
+
+## Resolution
+
+Cause 1 of 1 — the roll-forward chain settling no step a client can assert on — is closed on the
+link that was really broken: **the bytes a build bakes into its image.**
+
+What was wrong: a `RUN` of a `docker build` ran over an EMPTY filesystem rather than over the one
+the image is built ON, so a document written into a directory only the base provides (the document
+root of the server image the build is `FROM`) landed nowhere. The build still exited 0 and the push
+still uploaded a manifest, so every control-plane step looked settled while the deployed container
+served the page its BASE ships — never `<token> <build-id> <tag>`. The Dockerfile reference is the
+rule: `RUN` "will execute any commands in a new layer ON TOP OF the current image", and a layer is
+"a changeset of the filesystem" (the OCI image specification). So the base's filesystem is now
+seeded into the session a `RUN` performs — the files a HELD base's own layers carry
+(`…-codebuild-…/src/state/build_tools/container_image.rs`, `LocalImage::carried_files`), and for a
+base this environment holds no image of, the files that reference is known to ship, read from the
+one catalog the compute service starting such a container reads
+(`services/common/src/static_web_servers.rs`, `image_shipped_documents`) — and the layer the build
+adds carries what the run CHANGED there.
+
+Three suites hold the chain end to end, over the real operations of seven crates:
+`core/router/tests/all/cicd_chain_documented_push_workflow.rs` drives three documented forms of the
+ECR push workflow (the registry host AWS publishes and the published `repositoryUri`; a `printf`,
+a here-document and a context `COPY`; `docker tag` and a direct tag) through to the body the load
+balancer serves; `core/router/tests/all/started_cicd_chain_serves_its_newest_build.rs` drives the
+whole chain on the emulator a client STARTS — signed calls over TLS, the registry and the load
+balancer reached at the sockets they published, the network on the VPC's main route table, `awslogs`
+on the task — and asserts the terminal `buildStatus`, the `sha256:` digest with a non-zero size, the
+one RUNNING task inside the VPC, the one healthy target, the body served at the published address,
+and a rollout onto a later build's digest settling on `COMPLETED` with the newer bytes served; and
+the unit rows in `container_image.rs` pin the layer a `RUN` over a base composes.
+
+STILL FAILING, and not placed on any cause: the recorded check is killed at the harness's own 60 s
+budget with no step captured, so the replay can place the failure on no cause and no step
+(`bound_step` is empty, and the key names only the poll frame the kill landed in). The chain itself
+settles in 16 s in process and in 31 s on a started emulator with the health-check schedule AWS
+documents as a target group's default, so what the recorded check does differently is not visible
+from here: a next fixer should look for a step that differs from the two suites above (the
+buildspec's own commands, the project's compute/fleet selection, or a cadence that puts a target's
+verdict further out) rather than for a link that settles nowhere.
