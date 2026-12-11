@@ -105,6 +105,11 @@ use crate::state::{
     PatchFailure, PatchOpKind, SupportedPatchPaths, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
 };
 
+// An API key name is one length whichever call sets it, so the bound and the refusal
+// sentence come from the handler that owns them (`CreateApiKey`) rather than being stated
+// again here.
+use super::create_api_key::{bound_name, MAX_NAME_CHARS};
+
 /// The paths an `ApiKey` can be addressed by, per `op`, in the order API Gateway prints
 /// them in its refusal.
 ///
@@ -154,7 +159,17 @@ fn apply_patch(
         // Which paths an op may name depends on the op: a single-valued member is
         // replaced, a collection has elements added and removed.
         PatchOpKind::Replace => match patch.member() {
-            "name" => patch_optional_string(&mut entry.name, patch, MAX_STRING_CHARS),
+            "name" => {
+                // The patched name is held to the API key name bound, with that bound's
+                // own refusal sentence: a name a create accepts is a name a patch
+                // accepts. An op that names no value clears the member instead, so there
+                // is no name to check for it.
+                patch.require_single_valued()?;
+                if !patch.unsets_member() {
+                    bound_name(patch.require_value()?).map_err(PatchFailure::BadRequest)?;
+                }
+                patch_optional_string(&mut entry.name, patch, MAX_NAME_CHARS)
+            }
             "description" => {
                 crate::state::patch_description(&mut entry.description, patch, MAX_STRING_CHARS)
             }

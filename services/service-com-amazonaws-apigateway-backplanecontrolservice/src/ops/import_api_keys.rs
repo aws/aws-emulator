@@ -89,8 +89,9 @@ use crate::state::ApiKeyEntry;
 // The published length range of an API key VALUE, wherever the value came from, and the
 // sentence a value under the minimum is refused with: the sibling `CreateApiKey` enforces
 // the same range on the value a caller supplies there, so one row of a payload and one
-// request are answered the same way about a value that is too short to be a key.
-use super::create_api_key::{value_too_short, MAX_VALUE_CHARS, MIN_VALUE_CHARS};
+// request are answered the same way about a value that is too short to be a key. The
+// NAME's own bound travels with them, for the same reason.
+use super::create_api_key::{bound_name, value_too_short, MAX_VALUE_CHARS, MIN_VALUE_CHARS};
 
 /// The one input format this operation reads, as the modelled `ApiKeysFormat` enum lists
 /// it ([`API_KEYS_FORMAT_VALUES`], `one of: csv`). The boundary validator refuses any
@@ -350,7 +351,10 @@ fn imported_key(
     if name.is_empty() {
         return Err(NAME_REQUIRED.to_string());
     }
-    bound_chars(COLUMN_NAME, name, MAX_STRING_CHARS)?;
+    // The name a row carries is held to the SAME bound `CreateApiKey` holds a name to,
+    // and refused with the same sentence: an API key name is one length whichever call
+    // sets it.
+    bound_name(name)?;
     let description = cell(record, indices, COLUMN_DESCRIPTION);
     bound_chars(COLUMN_DESCRIPTION, description, MAX_STRING_CHARS)?;
     // One cell holding a comma-separated list, so an empty cell names no plan at all.

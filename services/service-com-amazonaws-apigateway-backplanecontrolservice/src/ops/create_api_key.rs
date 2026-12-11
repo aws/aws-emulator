@@ -116,6 +116,35 @@ pub const MAX_VALUE_CHARS: usize = 128;
 /// The shortest caller-supplied `value` AWS accepts; see [`MAX_VALUE_CHARS`].
 pub const MIN_VALUE_CHARS: usize = 20;
 
+/// The longest `name` an API key may carry: 1024 characters. API Gateway admits a name of
+/// exactly that many characters and refuses a longer one, and the model declares no
+/// `@length` on the member, so the bound is enforced here and the refusal names it
+/// ([`name_exceeds_maximum`]).
+///
+/// `pub` because a name reaches this service three ways — created here, replaced through
+/// `UpdateApiKey`'s `/name`, and read from a row of an `ImportApiKeys` payload — and all
+/// three hold it to this one bound rather than keeping a copy of it.
+pub const MAX_NAME_CHARS: usize = 1024;
+
+/// The refusal for an API key `name` past [`MAX_NAME_CHARS`]: one fixed sentence naming
+/// that bound as a constant, which interpolates NOTHING from the request — neither the
+/// rejected name nor its length.
+pub fn name_exceeds_maximum() -> String {
+    format!("Invalid API Key name, can be at most {MAX_NAME_CHARS} characters.")
+}
+
+/// Refuse an API key `name` longer than [`MAX_NAME_CHARS`] characters, however the name
+/// reached the service.
+///
+/// `Err` carries [`name_exceeds_maximum`], for the caller to fix the request from; a
+/// refused name never reaches the store.
+pub fn bound_name(name: &str) -> Result<(), String> {
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(name_exceeds_maximum());
+    }
+    Ok(())
+}
+
 /// The refusal for a caller-supplied `value` shorter than the published minimum: a fixed
 /// sentence naming that bound as a constant, which interpolates NOTHING from the request
 /// — neither the rejected length nor the value itself, which is a secret.
@@ -180,8 +209,12 @@ fn bound_input(input: &CreateApiKeyInput) -> Result<(), String> {
         bound_chars, bound_entries, bound_tag, MAX_COLLECTION_ENTRIES, MAX_STRING_CHARS,
     };
 
+    // `name` carries a bound of its own — API Gateway's published API key name length —
+    // rather than this emulator's generic string guard, and its own refusal sentence.
+    if let Some(name) = &input.name {
+        bound_name(name)?;
+    }
     for (member, value) in [
-        ("name", &input.name),
         ("description", &input.description),
         ("customerId", &input.customer_id),
     ] {
