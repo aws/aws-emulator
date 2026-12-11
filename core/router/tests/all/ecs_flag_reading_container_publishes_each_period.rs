@@ -29,8 +29,12 @@
 //! which series it publishes into and whether the value the selection answered is there to decide
 //! the latency it reports.
 //!
-//! Every wait polls for its CONDITION until a generous deadline passes, so a loaded host looks
-//! again instead of failing, and nothing here asserts on how long anything took.
+//! Every wait polls for its CONDITION until a generous deadline of its own passes, so a loaded host
+//! looks again instead of failing, and nothing here asserts on how long anything took. Every
+//! reading a pass arrives at is waited for that way ([`wait_for_samples`]), because a pass produces
+//! its readings one after another, so whichever of them a barrier ended on, the others are only
+//! reached a gap later and that gap's width is the host's. The only readings taken once are the
+//! NEGATIVE ones, where what is asserted is that no pass ever produced the reading at all.
 //!
 //! Member and doc source: `smithy_query(query="shape", shape="TaskDefinition")` for `taskRoleArn`,
 //! `smithy_query(query="operation", operation="GetParameters")` for the answer's `Parameters` and
@@ -611,6 +615,43 @@ async fn delivered_lines(router: &MultiServiceRouter, arn: &str) -> Vec<String> 
         .collect()
 }
 
+/// Poll the series `metric` of `namespace` until it holds at least `wanted` observations, answering
+/// its samples and the smallest reading among them; the panic carries the container's own lines,
+/// which is what says whether its program is reporting something else.
+///
+/// Polled rather than read once, wherever the reading asserted is one a PASS produces: a pass
+/// publishes its series one after another, so whichever of them a barrier ended on, the others of
+/// that same pass are only reached a gap later, and that gap's width is the host's and not the
+/// rule's. The deadline is only here so a publish that never happens fails the test instead of
+/// hanging it.
+async fn wait_for_samples(
+    router: &MultiServiceRouter,
+    row: &Row,
+    arn: &str,
+    metric: &str,
+    dimensions: Value,
+    at: i64,
+    wanted: f64,
+) -> (f64, Option<f64>) {
+    let case = row.case;
+    let namespace = row.namespace;
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let reading = published(router, case, namespace, metric, dimensions.clone(), at).await;
+        if reading.0 >= wanted {
+            return reading;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected at least {wanted} observation(s) of {metric} under \
+             {dimensions} in {namespace:?}, got {} with the container's own lines {:?}",
+            reading.0,
+            delivered_lines(router, arn).await
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
 /// The value a line `NAME=<value>` carries, and `None` while no line names it.
 fn reported(lines: &[String], name: &str) -> Option<String> {
     lines
@@ -742,34 +783,19 @@ async fn a_long_running_containers_passes_publish_what_its_selected_flag_decided
     }
 
     // The barrier: every row's own series carries an observation per pass, which is what says the
-    // loop is still running and still publishing rather than having published once.
-    let deadline = Instant::now() + DEADLINE;
+    // loop is still running and still publishing rather than having published once. Each row gets
+    // its own deadline, so one row's waiting never spends another's.
     for (row, arn) in &launched {
-        let case = row.case;
-        loop {
-            let (samples, _) = published(
-                &router,
-                case,
-                row.namespace,
-                FLAG_READS,
-                flag_dimensions(row.result),
-                at,
-            )
-            .await;
-            if samples >= WANTED_SAMPLES {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "case {case:?}: expected at least {WANTED_SAMPLES} observation(s) of \
-                 {FLAG_READS} under {RESULT_DIMENSION}={:?} in {:?}, got {samples} with the \
-                 container's own lines {:?}",
-                row.result,
-                row.namespace,
-                delivered_lines(&router, arn).await
-            );
-            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
-        }
+        wait_for_samples(
+            &router,
+            row,
+            arn,
+            FLAG_READS,
+            flag_dimensions(row.result),
+            at,
+            WANTED_SAMPLES,
+        )
+        .await;
     }
 
     for (row, arn) in &launched {
@@ -812,36 +838,46 @@ async fn a_long_running_containers_passes_publish_what_its_selected_flag_decided
         );
 
         // The latency the MODE implies is published only where the mode was read, and the reading
-        // is the one that value decides.
-        let (latency_samples, lowest) = published(
-            &router,
-            case,
-            row.namespace,
-            API_LATENCY,
-            latency_dimensions(),
-            at,
-        )
-        .await;
+        // is the one that value decides. Where there is one to wait for it is WAITED for: a pass
+        // publishes its counter before the latency it implies, so the pass that satisfied the
+        // barrier above need not have reached its latency publish yet. The empty series is read
+        // once instead, because what that asserts is that no pass ever published into it.
         match row.reads_the_flag {
             true => {
-                assert!(
-                    latency_samples >= WANTED_SAMPLES,
-                    "case {case:?}: expected at least {WANTED_SAMPLES} observation(s) of \
-                     {API_LATENCY} in {:?}, got {latency_samples}",
-                    row.namespace
-                );
+                let (latency_samples, lowest) = wait_for_samples(
+                    &router,
+                    row,
+                    arn,
+                    API_LATENCY,
+                    latency_dimensions(),
+                    at,
+                    WANTED_SAMPLES,
+                )
+                .await;
                 assert_eq!(
                     lowest,
                     Some(DEGRADED_LATENCY as f64),
-                    "case {case:?}: expected every reading to be the one the degraded mode \
-                     decides, got {lowest:?} with the container's own lines {lines:?}"
+                    "case {case:?}: expected every one of the {latency_samples} reading(s) to be \
+                     the one the degraded mode decides, got {lowest:?} with the container's own \
+                     lines {lines:?}"
                 );
             }
-            false => assert_eq!(
-                latency_samples, 0.0,
-                "case {case:?}: expected no {API_LATENCY} observation from a task that never \
-                 read the mode, got {latency_samples}"
-            ),
+            false => {
+                let (latency_samples, _) = published(
+                    &router,
+                    case,
+                    row.namespace,
+                    API_LATENCY,
+                    latency_dimensions(),
+                    at,
+                )
+                .await;
+                assert_eq!(
+                    latency_samples, 0.0,
+                    "case {case:?}: expected no {API_LATENCY} observation from a task that never \
+                     read the mode, got {latency_samples}"
+                );
+            }
         }
     }
 }

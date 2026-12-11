@@ -33,7 +33,13 @@
 //! the neighbouring one its program never calls), and a statement taken back altogether.
 //!
 //! Every wait polls for its CONDITION until a generous deadline passes, so a loaded host looks
-//! again instead of failing, and nothing here asserts on how long anything took.
+//! again instead of failing, and nothing here asserts on how long anything took. EVERY reading a
+//! pass arrives at is waited for that way — the counter it publishes, the latency series it
+//! publishes next, and the line it writes about a refused read — because a pass produces them one
+//! after another, so whichever of them a barrier ended on, the others are only reached a gap later
+//! and that gap's width is the host's. The only readings taken once are the NEGATIVE ones, where
+//! what is asserted is that no pass ever produced the reading at all ([`wait_for_samples`] and
+//! [`wait_for_a_refused_read`] hold the positive ones).
 //!
 //! Member and doc source: `smithy_query(query="operation", operation="RunTask")` for
 //! `launchType`/`networkConfiguration`/`count`, `smithy_query(query="shape",
@@ -753,6 +759,32 @@ async fn wait_for_samples(
     }
 }
 
+/// Poll the lines the container of `row`'s task has written until one of them reports its read
+/// REFUSED, in the sentence the CLI words a service's refusal with; `when` says which moment the
+/// refusal is expected from, and is what the panic reports it against.
+///
+/// Polled rather than read once, for the same reason [`wait_for_samples`] is: what a pass writes and
+/// what it publishes arrive one after another as the pass makes them, so a read taken at the instant
+/// another barrier was satisfied can fall between the two — a gap whose width is the HOST's and not
+/// the rule's. The deadline is only here so a refusal that never arrives fails the test instead of
+/// hanging it.
+async fn wait_for_a_refused_read(router: &MultiServiceRouter, row: &Row, arn: &str, when: &str) {
+    let case = row.case;
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let lines = delivered_lines(router, arn).await;
+        if reported_a_refused_read(&lines) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected the container to report the read refused as {REFUSED_READ:?} \
+             {when}, got its own lines {lines:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
 /// Everything a launch below needs, each created through the API of the service that owns it: the
 /// network the Fargate tasks are placed in (with the route off the VPC a task that fetches an image
 /// needs), the log group the containers deliver to, the parameter their programs read, the cluster
@@ -890,30 +922,30 @@ async fn a_running_tasks_next_pass_follows_the_policies_in_force_on_its_role() {
 
         // The latency series carries a reading per pass exactly where the read was served, and the
         // reading is the one the value the account holds decides.
-        let (latency, lowest) = published(
-            &router,
-            case,
-            row.namespace,
-            API_LATENCY,
-            latency_dimensions(),
-            at,
-        )
-        .await;
-        let lines = delivered_lines(&router, arn).await;
         match row.reads_before {
             true => {
-                assert!(
-                    latency >= PASSES_BEFORE_THE_CHANGE,
-                    "case {case:?}: expected at least {PASSES_BEFORE_THE_CHANGE} observation(s) \
-                     of {API_LATENCY} in {:?} before the change, got {latency} with the \
-                     container's own lines {lines:?}",
-                    row.namespace
-                );
+                // Waited for rather than read once: a pass publishes its counter BEFORE the
+                // latency that pass implies, so the very pass that satisfied the barrier above
+                // need not have reached its own latency publish yet when the barrier returned.
+                // How long that gap is, is the host's business, so this looks again for the
+                // CONDITION — one reading per pass — instead of reading the series once.
+                let (latency, lowest) = wait_for_samples(
+                    &router,
+                    row,
+                    arn,
+                    API_LATENCY,
+                    latency_dimensions(),
+                    at,
+                    PASSES_BEFORE_THE_CHANGE,
+                )
+                .await;
+                let lines = delivered_lines(&router, arn).await;
                 assert_eq!(
                     lowest,
                     Some(DEGRADED_LATENCY as f64),
-                    "case {case:?}: expected every reading to be the one the degraded mode \
-                     decides, got {lowest:?} with the container's own lines {lines:?}"
+                    "case {case:?}: expected every one of the {latency} reading(s) to be the one \
+                     the degraded mode decides, got {lowest:?} with the container's own lines \
+                     {lines:?}"
                 );
                 assert!(
                     !reported_a_refused_read(&lines),
@@ -922,15 +954,25 @@ async fn a_running_tasks_next_pass_follows_the_policies_in_force_on_its_role() {
                 );
             }
             false => {
+                // The refusal the container reports is waited for for the same reason: the line a
+                // pass writes about its refused read and the counter that pass publishes arrive
+                // one after the other.
+                wait_for_a_refused_read(&router, row, arn, "while no policy in force allowed it")
+                    .await;
+                let (latency, _) = published(
+                    &router,
+                    case,
+                    row.namespace,
+                    API_LATENCY,
+                    latency_dimensions(),
+                    at,
+                )
+                .await;
                 assert_eq!(
                     latency, 0.0,
                     "case {case:?}: expected no {API_LATENCY} observation from passes that never \
-                     read the mode, got {latency} with the container's own lines {lines:?}"
-                );
-                assert!(
-                    reported_a_refused_read(&lines),
-                    "case {case:?}: expected the container to report the read refused as \
-                     {REFUSED_READ:?}, got its own lines {lines:?}"
+                     read the mode, got {latency} with the container's own lines {:?}",
+                    delivered_lines(&router, arn).await
                 );
             }
         }
@@ -988,20 +1030,7 @@ async fn a_running_tasks_next_pass_follows_the_policies_in_force_on_its_role() {
         } else {
             // A pass whose read is now refused reports that refusal, which it had never reported
             // while the statement was in force.
-            let deadline = Instant::now() + DEADLINE;
-            loop {
-                let lines = delivered_lines(&router, arn).await;
-                if reported_a_refused_read(&lines) {
-                    break;
-                }
-                assert!(
-                    Instant::now() < deadline,
-                    "case {case:?}: expected the container to report the read refused as \
-                     {REFUSED_READ:?} once the statement was taken back, got its own lines \
-                     {lines:?}"
-                );
-                tokio::time::sleep(LOOK_AGAIN_AFTER).await;
-            }
+            wait_for_a_refused_read(&router, row, arn, "once the statement was taken back").await;
         }
     }
 }
