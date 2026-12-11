@@ -31,7 +31,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     call, create_portfolio, create_product_with_info, create_template_bucket,
-    emulator_with_template_services, error_code, first_provisioning_artifact_id, message,
+    emulator_with_identity_services, error_code, first_provisioning_artifact_id, message,
     seed_launch_path, stage_template, staged_template_url, ACCOUNT_ID, DEFAULT_REGION,
     HARNESS_ACCESS_KEY_ID,
 };
@@ -78,23 +78,54 @@ async fn cloudformation(
     action: &str,
     pairs: &[(&str, &str)],
 ) -> (u16, String) {
+    query_call(
+        router,
+        "cloudformation",
+        &format!("https://cloudformation.{DEFAULT_REGION}.amazonaws.com/"),
+        action,
+        "2010-05-15",
+        pairs,
+    )
+    .await
+}
+
+/// Drive one IAM request through the same router: the query protocol that service speaks.
+async fn iam(router: &MultiServiceRouter, action: &str, pairs: &[(&str, &str)]) -> (u16, String) {
+    query_call(
+        router,
+        "iam",
+        "https://iam.amazonaws.com/",
+        action,
+        "2010-05-08",
+        pairs,
+    )
+    .await
+}
+
+/// One form-encoded query-protocol request, as a client's own SDK sends it.
+async fn query_call(
+    router: &MultiServiceRouter,
+    signing_name: &str,
+    endpoint: &str,
+    action: &str,
+    version: &str,
+    pairs: &[(&str, &str)],
+) -> (u16, String) {
     let mut form = ::form_urlencoded::Serializer::new(String::new());
     form.append_pair("Action", action);
-    form.append_pair("Version", "2010-05-15");
+    form.append_pair("Version", version);
     for (key, value) in pairs {
         form.append_pair(key, value);
     }
     let request = ::http::Request::builder()
         .method("POST")
-        .uri(format!(
-            "https://cloudformation.{DEFAULT_REGION}.amazonaws.com/"
-        ))
+        .uri(endpoint)
         .header("content-type", "application/x-www-form-urlencoded")
         .header(
             "authorization",
             format!(
                 "AWS4-HMAC-SHA256 Credential={HARNESS_ACCESS_KEY_ID}/20260101/{DEFAULT_REGION}/\
-                 cloudformation/aws4_request, SignedHeaders=host, Signature=0"
+                 {signing_name}/aws4_request, SignedHeaders=host, Signature=0"
             ),
         )
         .body(bytes::Bytes::from(form.finish()))
@@ -103,6 +134,50 @@ async fn cloudformation(
     let status = response.status().as_u16();
     let read = String::from_utf8_lossy(&response.into_body()).to_string();
     (status, read)
+}
+
+/// The name of the role a self-managed stack set is deployed as, which the `STACKSET`
+/// constraint below names as its `AdminRole`
+/// (`CreateStackSetInput$AdministrationRoleARN`: "if you don't specify an administration
+/// role, CloudFormation uses the `AWSCloudFormationStackSetAdministrationRole` role").
+const ADMINISTRATION_ROLE: &str = "AWSCloudFormationStackSetAdministrationRole";
+
+/// One emulator carrying the services a stack-set launch is made out of, with the
+/// template bucket staged and the administration role the constraint names already held by
+/// the account.
+///
+/// Creating that role is the administrator's own preparation, and part of the setup of
+/// every stack-set launch: CloudFormation deploys a self-managed stack set only as a role
+/// the administrator account really holds, and fails every stack instance of a stack set
+/// whose named role the account's IAM records do not show.
+async fn emulator_with_stackset_roles() -> MultiServiceRouter {
+    let router = emulator_with_identity_services();
+    create_template_bucket(&router).await;
+    let (status, created) = iam(
+        &router,
+        "CreateRole",
+        &[
+            ("RoleName", ADMINISTRATION_ROLE),
+            (
+                "AssumeRolePolicyDocument",
+                &json!({
+                    "Version": "2012-10-17",
+                    "Statement": [{
+                        "Effect": "Allow",
+                        "Principal": {"Service": "cloudformation.amazonaws.com"},
+                        "Action": "sts:AssumeRole",
+                    }],
+                })
+                .to_string(),
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "seed iam:CreateRole({ADMINISTRATION_ROLE}): expected 200, got {status} with {created}"
+    );
+    router
 }
 
 /// The text of the first `<tag>` of an XML body, or `None` when it carries none.
@@ -135,7 +210,7 @@ fn stackset_parameters(accounts: &[&str], regions: &[&str]) -> String {
             "AccountList": accounts,
             "RegionList": regions,
             "AdminRole": format!(
-                "arn:aws:iam::{ACCOUNT_ID}:role/AWSCloudFormationStackSetAdministrationRole"
+                "arn:aws:iam::{ACCOUNT_ID}:role/{ADMINISTRATION_ROLE}"
             ),
             "ExecutionRole": "AWSCloudFormationStackSetExecutionRole",
         },
@@ -394,8 +469,7 @@ const ROWS: &[Row] = &[
 /// Region targeted. A launch no such constraint governs stays the single stack it was.
 #[tokio::test]
 async fn a_stackset_constraint_launches_the_product_as_a_stack_set() {
-    let router = emulator_with_template_services();
-    create_template_bucket(&router).await;
+    let router = emulator_with_stackset_roles().await;
 
     for Row {
         case,
@@ -553,8 +627,7 @@ async fn a_stackset_constraint_launches_the_product_as_a_stack_set() {
 /// what both readers of the provisioned product's outputs report.
 #[tokio::test]
 async fn what_a_stackset_launch_is_offered_is_what_it_deploys_into() {
-    let router = emulator_with_template_services();
-    create_template_bucket(&router).await;
+    let router = emulator_with_stackset_roles().await;
     let case = "a launch governed by a STACKSET constraint";
     let name = "stackset-offered";
     let path = seed_path(
@@ -661,8 +734,7 @@ fn output_value(outputs: &Value, key: &str) -> Option<String> {
 /// is length-constrained by the model, so the bound is the service's to state.
 #[tokio::test]
 async fn a_launch_selecting_more_instances_than_a_stack_set_can_hold_is_refused() {
-    let router = emulator_with_template_services();
-    create_template_bucket(&router).await;
+    let router = emulator_with_stackset_roles().await;
     let case = "a selection past the stack-set instance bound";
     let name = "stackset-oversized";
     let path = seed_path(
@@ -722,8 +794,7 @@ async fn a_launch_selecting_more_instances_than_a_stack_set_can_hold_is_refused(
 /// issued is refused rather than answered with the first page.
 #[tokio::test]
 async fn the_stack_instances_of_a_provisioned_product_are_paged() {
-    let router = emulator_with_template_services();
-    create_template_bucket(&router).await;
+    let router = emulator_with_stackset_roles().await;
     let name = "stackset-paged";
     let path = seed_path(
         &router,
@@ -822,8 +893,7 @@ async fn the_stack_instances_of_a_provisioned_product_are_paged() {
 /// stacks the provisioned product consists of, so CloudFormation stops holding them.
 #[tokio::test]
 async fn terminating_a_stackset_provisioned_product_removes_its_stack_instances() {
-    let router = emulator_with_template_services();
-    create_template_bucket(&router).await;
+    let router = emulator_with_stackset_roles().await;
     let name = "stackset-terminated";
     let case = "a terminated stack-set provisioned product";
     let path = seed_path(

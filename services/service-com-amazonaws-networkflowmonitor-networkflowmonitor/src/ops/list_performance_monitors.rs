@@ -158,13 +158,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // `nextToken` is this listing's own opaque cursor: a token of any other
-        // shape — including one another listing of this service minted — was never
-        // issued here, so it is refused rather than served as "start from the
-        // beginning".
+        let mut state = state.lock();
+        state.settle(::std::time::SystemTime::now());
+
+        // `nextToken` is this listing's own opaque cursor, recognised by the
+        // authenticator this store issued it under: a token of any other shape —
+        // including one another listing of this service minted, and one a caller
+        // composed to look like a cursor of this listing — was never issued here, so
+        // it is refused rather than served as a page.
+        let token_key = state.page_token_key;
         let after = match input.next_token.as_deref() {
             None => None,
             Some(token) => match crate::state::decode_page_token(
+                &token_key,
                 crate::state::PERFORMANCE_MONITORS_PAGE_TAG,
                 token,
             ) {
@@ -177,9 +183,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             },
         };
-
-        let mut state = state.lock();
-        state.settle(::std::time::SystemTime::now());
 
         // The two query filters. Each value is checked against its own enum
         // (`MonitorStatus`, `PerformanceMonitorType`) by the boundary validator, so
@@ -195,6 +198,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let (page, next_token) = crate::state::page(
             matching,
+            &token_key,
             crate::state::PERFORMANCE_MONITORS_PAGE_TAG,
             after.as_deref(),
             input.max_results,

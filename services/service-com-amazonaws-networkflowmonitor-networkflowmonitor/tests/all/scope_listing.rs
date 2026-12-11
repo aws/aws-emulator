@@ -298,6 +298,16 @@ async fn list_scopes_refuses_a_next_token_it_never_issued() {
         ("hex of arbitrary text", hex::encode("zzzz")),
         ("hex of the tag with no key", hex::encode("scopes/1:")),
         (
+            // The combination the rule has always covered: this listing's own tag
+            // in front of a key no page of it ever stopped at.
+            "hex of the tag and a key this listing never issued",
+            hex::encode("scopes/1:zzzzzz"),
+        ),
+        (
+            "hex of the tag and a stored scopeId no page issued",
+            hex::encode(format!("scopes/1:{}", ids[0])),
+        ),
+        (
             "hex of the monitors listing's tag",
             hex::encode(format!("monitors/1:{}", ids[0])),
         ),

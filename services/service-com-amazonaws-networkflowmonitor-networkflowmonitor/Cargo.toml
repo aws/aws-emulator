@@ -21,12 +21,14 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# The workspace's one request-id reporting and one rendering of the envelope an SDK
-# states around a refused call (see `service::sdk_envelope`), rather than a second
-# spelling of either in this crate.
+# The workspace's one request-id reporting, one rendering of the envelope an SDK
+# states around a refused call (see `service::sdk_envelope`), and one authenticated
+# page-token key (see `state::page_token`), rather than a second spelling of any of
+# them in this crate.
 service-common = { path = "../common" }
-# The codec behind this service's opaque `nextToken` (see `state::page_token`):
-# a maintained encoder rather than a hand-rolled one.
+# The codec this service renders its opaque `nextToken` and its `clientToken`
+# fingerprints with (see `state::page_token`, `state::update_fingerprint`): a
+# maintained encoder rather than a hand-rolled one.
 hex = { workspace = true }
 # The digest behind a remembered `clientToken`'s change fingerprint (see
 # `state::update_fingerprint`): a maintained hash rather than a hand-rolled one,

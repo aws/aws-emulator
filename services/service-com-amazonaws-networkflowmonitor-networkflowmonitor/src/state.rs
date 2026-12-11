@@ -31,11 +31,13 @@ use crate::ops::types::{
     ServiceQuotaExceededException, TargetId, TargetResource, UpdateMonitorInput, ValidationException,
 };
 
+mod page_tokens;
 mod performance_monitors;
 mod update_tokens;
 mod query_window;
 pub use query_window::*;
 
+pub use page_tokens::*;
 pub use performance_monitors::*;
 pub use update_tokens::*;
 
@@ -1059,6 +1061,11 @@ pub struct ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
     /// Source of the sequence number behind every minted `scopeId`. Monotonic, so
     /// no two scopes in one store ever share an id.
     pub next_sequence: u64,
+    /// The secret this store's paginated listings authenticate every `nextToken` they
+    /// issue under, and the only thing that can recognise one of them again: a token no
+    /// page of this store handed out resumes no walk here ([`page_token`],
+    /// [`decode_page_token`]).
+    pub page_token_key: PageTokenKey,
 }
 
 impl ComAmazonawsNetworkflowmonitorNetworkflowmonitorState {
@@ -1822,36 +1829,10 @@ pub const MONITORS_PAGE_TAG: &str = "monitors/1:";
 
 /// The same, for `ListScopes`: its own tag, so a token one listing issued never
 /// resumes the other's walk.
+///
+/// A tag names the listing a cursor belongs to; what makes a token one this store
+/// ISSUED is the authenticator it carries ahead of the tag ([`page_token`]).
 pub const SCOPES_PAGE_TAG: &str = "scopes/1:";
-
-/// The `nextToken` that resumes the `tag` listing at `key`.
-///
-/// `nextToken` is a plain `String` in the model with no documented form, so it is
-/// this service's to choose: the hex encoding (the `hex` crate, rather than a
-/// hand-rolled codec) of the listing's tag followed by the key the next page
-/// starts at. The encoding is not a secret and is trivially reversible — it only
-/// keeps a client from treating the token as a resource name and building one
-/// itself; the TAG is what makes a token this listing did not mint unusable. The
-/// service can always resume from a token it issued, including after the resource
-/// the previous page stopped at was deleted, because the cursor is compared as a
-/// lower bound rather than looked up.
-pub fn page_token(tag: &str, key: &str) -> String {
-    ::hex::encode(format!("{tag}{key}"))
-}
-
-/// The key a `nextToken` resumes the `tag` listing at, or `None` when the token is
-/// not one this listing issued.
-///
-/// The tag is what makes that check real: a token has to decode to this listing's
-/// own prefix, so neither a hex string a caller invented nor a token another
-/// listing minted resumes a walk from an arbitrary lower bound.
-pub fn decode_page_token(tag: &str, token: &str) -> Option<String> {
-    let decoded = String::from_utf8(::hex::decode(token).ok()?).ok()?;
-    decoded
-        .strip_prefix(tag)
-        .filter(|key| !key.is_empty())
-        .map(ToString::to_string)
-}
 
 /// One page of a `@paginated` READ whose whole answer is computed complete in a
 /// single page, resolved against the `nextToken` the request carried.
@@ -1864,9 +1845,9 @@ pub fn decode_page_token(tag: &str, token: &str) -> Option<String> {
 /// ANSWERED rather than refused, so a paginating client that hands back a stale
 /// cursor, or replays a saved one, reads its final empty page and stops.
 ///
-/// The LISTINGS of this service are the other case: they mint their own tagged
-/// cursors ([`page_token`]) and so can place a token in a sequence of several
-/// pages, which is why a token they did not issue is still refused there
+/// The LISTINGS of this service are the other case: they mint their own tagged,
+/// authenticated cursors ([`page_token`]) and so can place a token in a sequence of
+/// several pages, which is why a token they did not issue is still refused there
 /// ([`invalid_next_token`]).
 pub fn single_page<T>(rows: Vec<T>, next_token: Option<&str>) -> (Vec<T>, Option<String>) {
     match next_token {
@@ -1877,33 +1858,3 @@ pub fn single_page<T>(rows: Vec<T>, next_token: Option<&str>) -> (Vec<T>, Option
     }
 }
 
-/// One page of a `@paginated` list over key-ordered `(key, item)` pairs: at most
-/// `max_results` items (never more than [`MAX_PAGE_SIZE`]) starting at `after`,
-/// and the token that resumes after them.
-///
-/// An absent `max_results` asks for everything, which this service answers with at
-/// most [`MAX_PAGE_SIZE`] items plus a resume token: no single call returns the
-/// whole store. The returned token is `None` on the last page, so paging through
-/// yields every item exactly once.
-pub fn page<'a, T, I>(
-    items: I,
-    tag: &str,
-    after: Option<&str>,
-    max_results: Option<i32>,
-) -> (Vec<&'a T>, Option<String>)
-where
-    I: Iterator<Item = (&'a String, &'a T)>,
-{
-    let cursor = after.unwrap_or_default().to_string();
-    let mut remaining = items.skip_while(move |(key, _)| key.as_str() < cursor.as_str());
-    // A `maxResults` outside 1..25 is refused by the boundary validator before a
-    // handler runs; the clamp is what makes an ABSENT one a bounded page.
-    let limit = max_results.map_or(MAX_PAGE_SIZE, |value| value.clamp(1, MAX_PAGE_SIZE)) as usize;
-    let page: Vec<&T> = remaining
-        .by_ref()
-        .take(limit)
-        .map(|(_, item)| item)
-        .collect();
-    let next = remaining.next().map(|(key, _)| page_token(tag, key));
-    (page, next)
-}
