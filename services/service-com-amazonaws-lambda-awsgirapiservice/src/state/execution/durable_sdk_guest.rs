@@ -417,17 +417,67 @@ def _jsonable(value):
     return str(value)
 
 
-def _result_payload(value):
-    """The JSON an operation's result is checkpointed as, and no payload for one that is not
-    JSON.
+# The members of the durable SDK's TYPED value — the node a composite checkpointed value is
+# carried in — and the tag each TYPE a value has is named by: a MAP, whose value is the
+# member-name-to-typed-value object, a SEQUENCE, whose value is the list of typed elements, and
+# the scalars a leaf of either is. The tags of a map, of a whole number and of text are the ones
+# a step checkpoint carries; every other type names itself the same way, by the letter its own
+# type begins with.
+_TYPED_TAG = "t"
+_TYPED_VALUE = "v"
+_TAG_MAP = "m"
+_TAG_SEQUENCE = "l"
+_TAG_INTEGER = "i"
+_TAG_TEXT = "s"
+_TAG_FRACTIONAL = "d"
+_TAG_TRUTH = "b"
+_TAG_NOTHING = "n"
 
-    An operation's result payload is "the response payload from the successful operation": the
-    JSON the work returned, and nothing wrapped around it. `StepSucceededDetails$Result` and
-    `ExecutionSucceededDetails$Result` target the SAME shape (`EventResult`), so a step's
-    result is recorded exactly as the execution's own is, and a reader of the history decodes
-    one the way it decodes the other.
+
+def _typed_value(value):
+    """One value as the durable SDK's TYPED value: a node naming the type the value has and
+    carrying the value itself, with every value inside it typed the same way.
+
+    A truth value is read before a whole number, because in this language that is the kind of
+    thing it is, and a value JSON carries no form for is the text form it reaches a document as
+    ([`_jsonable`]).
+    """
+    if value is None:
+        return {_TYPED_TAG: _TAG_NOTHING, _TYPED_VALUE: None}
+    if isinstance(value, bool):
+        return {_TYPED_TAG: _TAG_TRUTH, _TYPED_VALUE: value}
+    if isinstance(value, int):
+        return {_TYPED_TAG: _TAG_INTEGER, _TYPED_VALUE: value}
+    if isinstance(value, float):
+        return {_TYPED_TAG: _TAG_FRACTIONAL, _TYPED_VALUE: value}
+    if isinstance(value, str):
+        return {_TYPED_TAG: _TAG_TEXT, _TYPED_VALUE: value}
+    if isinstance(value, dict):
+        members = {}
+        for member, held in value.items():
+            members[member if isinstance(member, str) else str(member)] = _typed_value(held)
+        return {_TYPED_TAG: _TAG_MAP, _TYPED_VALUE: members}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return {
+            _TYPED_TAG: _TAG_SEQUENCE,
+            _TYPED_VALUE: [_typed_value(held) for held in value],
+        }
+    return _typed_value(_jsonable(value))
+
+
+def _result_payload(value):
+    """The JSON a STEP's result is checkpointed as, and no payload for one that cannot be
+    rendered at all.
+
+    A COMPOSITE result — a map or a sequence — is carried in the durable SDK's TYPED value, the
+    node that names the type of the value and of every value inside it, so a client reading a
+    step checkpoint recovers each member's own type rather than guessing it from the JSON the
+    container flattened to. A SCALAR result is carried as the plain JSON it is, whose own form
+    already states the type it has.
     """
     try:
+        if isinstance(value, (dict, list, tuple, set, frozenset)):
+            return _json.dumps(_typed_value(value), default=_jsonable)
         return _json.dumps(value, default=_jsonable)
     except BaseException:
         return None
