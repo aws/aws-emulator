@@ -33,7 +33,10 @@
 //!   `ResourceNotFoundException`;
 //! * an execution whose armed timeout the clock has already passed is reported
 //!   `TIMED_OUT` — the transition that was due at the deadline, which the device's own
-//!   plane then sees too — while a twin whose deadline is still ahead is untouched;
+//!   plane then sees too — while a twin whose deadline is still ahead is untouched; that
+//!   execution EXPIRED rather than completed, so it reports no `completedAt` and carries
+//!   the service's own reason for the status, while a terminal status a DEVICE reported
+//!   reports the instant of that report and the device's own reason;
 //! * `DeleteCommandExecution` removes a command execution a DEVICE reported the outcome
 //!   of the work for (`SUCCEEDED`, `FAILED`, `REJECTED`) from the shared store, and
 //!   refuses it in every other status it can be read in (`CREATED`, `IN_PROGRESS`,
@@ -55,8 +58,9 @@ use service_com_amazonaws_iot_awsiotservice::state::{
 };
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use service_common::iot_job_executions::{
-    now_epoch_seconds, JobExecutionRecord, JobExecutionStore, STATUS_IN_PROGRESS, STATUS_QUEUED,
-    STATUS_REJECTED, STATUS_TIMED_OUT,
+    now_epoch_seconds, CommandStatusReason, JobExecutionRecord, JobExecutionStore,
+    NO_DEVICE_RESPONSE_REASON_CODE, STATUS_IN_PROGRESS, STATUS_QUEUED, STATUS_REJECTED,
+    STATUS_TIMED_OUT,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -339,6 +343,31 @@ impl Emulator {
             .collect()
     }
 
+    /// Record a reason for the status a seeded execution holds, the way a device's own
+    /// report on the execution's reserved MQTT response topic does — so a case can tell
+    /// a reason a DEVICE gave from the one the SERVICE records when its timer ends the
+    /// execution.
+    fn report_device_reason(
+        &self,
+        thing_name: &str,
+        execution_id: &str,
+        reason_code: &str,
+        reason_description: Option<&str>,
+    ) {
+        let store = self.engine.state::<JobExecutionStore>();
+        let mut store = store.lock();
+        let index = store
+            .execution_index(thing_name, execution_id, None)
+            .unwrap_or_else(|| panic!("the execution {execution_id} was just seeded"));
+        let record = store
+            .record_mut(thing_name, index)
+            .unwrap_or_else(|| panic!("the index of {execution_id} came from this store"));
+        record.command_status_reason = Some(CommandStatusReason {
+            reason_code: reason_code.to_string(),
+            reason_description: reason_description.map(str::to_string),
+        });
+    }
+
     /// The status the SHARED store holds for (thing, execution) — what the device
     /// polling the Jobs data plane would see — or `None` when it holds no such record.
     fn stored_status(&self, thing_name: &str, execution_id: &str) -> Option<String> {
@@ -490,7 +519,7 @@ const READ_CASES: &[ReadCase] = &[
         include_result: None,
     },
     ReadCase {
-        case: "an execution whose timer already moved it, signed for another region",
+        case: "an execution reported timed out by its device, signed for another region",
         execution_id: "exec-timed-out",
         thing_name: "EU-laser_7",
         region: "eu-west-1",
@@ -1120,17 +1149,231 @@ async fn a_due_timeout_is_materialised_before_the_execution_is_reported() {
             "case {case:?}: the shared store must hold the status the deadline \
              decided, got {stored:?}"
         );
-        // A timed-out execution has finished, so it reports when: the deadline it was
-        // stamped at, never the instant it happened to be read at.
+        // A timed-out execution did NOT complete on its device: the deadline passed with
+        // no device-reported outcome, so there is no completion instant to report, and
+        // the reason for the status is the service's own.
         if expected_status == STATUS_TIMED_OUT {
             assert_eq!(
-                reply.instant("completedAt"),
-                instant_of(now + offset),
-                "case {case:?}: a timed-out execution completed at its deadline, \
-                 got {:?}",
-                reply.member("completedAt")
+                (reply.member("completedAt"), reply.member("statusReason")),
+                (
+                    &Value::Null,
+                    &json!({ "reasonCode": NO_DEVICE_RESPONSE_REASON_CODE }),
+                ),
+                "case {case:?}: an execution the cloud timed out reports no completion \
+                 and the service's own reason, got {:?}",
+                reply.body
             );
         }
+    }
+}
+
+/// One row of the cloud-timeout table: what the store holds for the execution when the
+/// read happens, and what the read must report for it.
+struct ExpiryCase {
+    case: &'static str,
+    /// The `JobExecutionStatus` the record holds — the device-facing vocabulary.
+    stored_status: &'static str,
+    /// Whether a device had taken the execution up.
+    started: bool,
+    /// A reason a DEVICE reported for that status, as `(reasonCode, reasonDescription)`.
+    device_reason: Option<(&'static str, Option<&'static str>)>,
+    /// Where the armed command-execution timeout's deadline falls relative to the
+    /// instant of the read, in seconds; `None` arms no timer at all.
+    timeout_offset: Option<i64>,
+    /// The `CommandExecutionStatus` the read must report.
+    expected_status: &'static str,
+    /// Whether the read must report a completion instant.
+    expect_completion: bool,
+    /// The `statusReason` the read must report, as `(reasonCode, reasonDescription)`.
+    expected_reason: Option<(&'static str, Option<&'static str>)>,
+}
+
+/// RULE: a command execution reports a `completedAt` only for a terminal status its
+/// DEVICE reported — the instant of that report — and reports the reason recorded for
+/// the status it holds; an execution the service's own timer ended expired instead of
+/// completing, so it reports NO `completedAt` and the service's own reason for it, that
+/// the device did not respond.
+///
+/// The rows differ along what the rule generalises over: which status the execution is
+/// in when the read happens, whether a device had taken it up, whether a device had
+/// given a reason and whether that reason carried a description, where the armed
+/// deadline falls (long past, one second past, due this second, still ahead, not armed
+/// at all), and whether the terminal status was reached by the device or by the clock.
+#[tokio::test]
+async fn only_a_device_reported_terminal_status_reports_a_completion() {
+    let emulator = Emulator::new();
+    emulator.create_command("cmd-expiry", REGION).await;
+    let command = command_arn(REGION, "cmd-expiry");
+    let now = now_epoch_seconds();
+
+    let cases: [ExpiryCase; 7] = [
+        ExpiryCase {
+            case: "timed out by the cloud before any device took it up",
+            stored_status: STATUS_QUEUED,
+            started: false,
+            device_reason: None,
+            timeout_offset: Some(-3_600),
+            expected_status: STATUS_TIMED_OUT,
+            expect_completion: false,
+            expected_reason: Some((NO_DEVICE_RESPONSE_REASON_CODE, None)),
+        },
+        ExpiryCase {
+            case: "timed out by the cloud after its device took it up",
+            stored_status: STATUS_IN_PROGRESS,
+            started: true,
+            device_reason: None,
+            timeout_offset: Some(-1),
+            expected_status: STATUS_TIMED_OUT,
+            expect_completion: false,
+            expected_reason: Some((NO_DEVICE_RESPONSE_REASON_CODE, None)),
+        },
+        ExpiryCase {
+            // The reason belongs to the status it is reported with, and the status this
+            // execution now holds is the one the cloud's timer reached.
+            case: "timed out by the cloud after its device gave a reason for an earlier status",
+            stored_status: STATUS_IN_PROGRESS,
+            started: true,
+            device_reason: Some(("DEVICE_BUSY", Some("still working"))),
+            timeout_offset: Some(0),
+            expected_status: STATUS_TIMED_OUT,
+            expect_completion: false,
+            expected_reason: Some((NO_DEVICE_RESPONSE_REASON_CODE, None)),
+        },
+        ExpiryCase {
+            case: "still running, its deadline an hour ahead",
+            stored_status: STATUS_QUEUED,
+            started: false,
+            device_reason: None,
+            timeout_offset: Some(3_600),
+            expected_status: STATUS_CREATED,
+            expect_completion: false,
+            expected_reason: None,
+        },
+        ExpiryCase {
+            case: "reported succeeded by its device, with a reason of its own",
+            stored_status: STATUS_SUCCEEDED,
+            started: true,
+            device_reason: Some(("COMPLETED_OK", None)),
+            timeout_offset: Some(3_600),
+            expected_status: STATUS_SUCCEEDED,
+            expect_completion: true,
+            expected_reason: Some(("COMPLETED_OK", None)),
+        },
+        ExpiryCase {
+            case: "reported failed by its device, with a reason and a description",
+            stored_status: STATUS_FAILED,
+            started: true,
+            device_reason: Some(("DEVICE_FAILURE", Some("sensor offline"))),
+            timeout_offset: None,
+            expected_status: STATUS_FAILED,
+            expect_completion: true,
+            expected_reason: Some(("DEVICE_FAILURE", Some("sensor offline"))),
+        },
+        ExpiryCase {
+            case: "rejected by its device, which gave no reason at all",
+            stored_status: STATUS_REJECTED,
+            started: false,
+            device_reason: None,
+            timeout_offset: None,
+            expected_status: STATUS_REJECTED,
+            expect_completion: true,
+            expected_reason: None,
+        },
+    ];
+
+    for (index, row) in cases.iter().enumerate() {
+        let case = row.case;
+        let thing_name = format!("laser-expiry-{index}");
+        let execution_id = format!("exec-expiry-{index}");
+        let created_at = now - 600;
+        let last_updated_at = now - 300;
+        emulator
+            .seed(&Seed {
+                execution_id: &execution_id,
+                thing_name: &thing_name,
+                command_arn: command.clone(),
+                parameters: Value::Null,
+                timeout_seconds: row.timeout_offset.map(|_| 600),
+                timeout_expires_at: row.timeout_offset.map(|offset| now + offset),
+                status: row.stored_status,
+                created_at,
+                started_at: row.started.then_some(created_at + 5),
+                last_updated_at,
+            })
+            .await;
+        if let Some((reason_code, reason_description)) = row.device_reason {
+            emulator.report_device_reason(
+                &thing_name,
+                &execution_id,
+                reason_code,
+                reason_description,
+            );
+        }
+
+        let target = target_arn(REGION, &thing_name);
+        let reply = emulator
+            .get_execution(&execution_id, &target, None, REGION)
+            .await;
+        assert_eq!(
+            (reply.status, reply.member("status")),
+            (200, &json!(row.expected_status)),
+            "case {case:?}: expected 200 and status {:?}, got {reply:?}",
+            row.expected_status
+        );
+
+        // A completion instant exists only for a terminal status the DEVICE reported,
+        // and is the instant of that report; the clock's own move stamps the record at
+        // its DEADLINE, which `lastUpdatedAt` carries instead.
+        let timed_out_at = (row.expected_status == STATUS_TIMED_OUT)
+            .then(|| row.timeout_offset.map(|offset| now + offset))
+            .flatten();
+        assert_eq!(
+            reply.instant("completedAt"),
+            row.expect_completion
+                .then(|| instant_of(last_updated_at))
+                .flatten(),
+            "case {case:?}: completedAt is reported only for a terminal status the \
+             device reported, got {:?}",
+            reply.member("completedAt")
+        );
+        assert_eq!(
+            reply.instant("lastUpdatedAt"),
+            instant_of(timed_out_at.unwrap_or(last_updated_at)),
+            "case {case:?}: lastUpdatedAt is the instant of the last write — the \
+             deadline for a move the clock owed, got {:?}",
+            reply.member("lastUpdatedAt")
+        );
+        let expected_reason = row.expected_reason.map_or(Value::Null, |(code, text)| {
+            let mut reason = json!({ "reasonCode": code });
+            if let Some(text) = text {
+                reason["reasonDescription"] = json!(text);
+            }
+            reason
+        });
+        assert_eq!(
+            reply.member("statusReason"),
+            &expected_reason,
+            "case {case:?}: expected the reason {expected_reason:?}, got {:?}",
+            reply.member("statusReason")
+        );
+
+        // Reading it again answers exactly the same: the only write the read makes is
+        // the transition the clock already owed, which is now recorded.
+        let again = emulator
+            .get_execution(&execution_id, &target, None, REGION)
+            .await;
+        assert_eq!(
+            (again.status, &again.body),
+            (reply.status, &reply.body),
+            "case {case:?}: a second read must answer the first, got {again:?}"
+        );
+        let stored = emulator.stored_status(&thing_name, &execution_id);
+        assert_eq!(
+            stored.as_deref().and_then(command_execution_status),
+            Some(row.expected_status),
+            "case {case:?}: the shared store must hold the status the read reported, \
+             got {stored:?}"
+        );
     }
 }
 

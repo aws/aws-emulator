@@ -511,17 +511,45 @@ pub fn now_epoch_seconds() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// The reason a DEVICE gave for the status it reported for a command execution, as the
-/// store holds it: "provide additional context about the status of a command execution
-/// using a reason code and description" (`iot`: `StatusReason`).
+/// The reason given for the status a command execution holds, as the store holds it:
+/// "provide additional context about the status of a command execution using a reason
+/// code and description" (`iot`: `StatusReason`).
 ///
-/// Both members are the device's own words, kept verbatim: `reason_code` is required of
-/// a reason at all (`StatusReason$reasonCode`) and the description is optional
-/// (`StatusReason$reasonDescription`).
+/// For a status a DEVICE reported, both members are the device's own words, kept
+/// verbatim: `reason_code` is required of a reason at all (`StatusReason$reasonCode`)
+/// and the description is optional (`StatusReason$reasonDescription`). The one reason
+/// the SERVICE itself records is [`CommandStatusReason::no_device_response`], for the
+/// terminal status its own timer reaches.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommandStatusReason {
     pub reason_code: String,
     pub reason_description: Option<String>,
+}
+
+/// The reason code the service records for a command execution its own timer gave up
+/// on: the device was handed the execution and reported no outcome for it before the
+/// deadline, which is what the terminal status then says.
+///
+/// It is SERVICE-authored, which its leading `$` marks — the sigil the IoT planes spell
+/// a service-reserved name with (`$aws/…` topics, the `$next` job id) — and is
+/// therefore deliberately outside what `StatusReason$reasonCode` admits from a DEVICE
+/// (pattern `^[A-Z0-9_-]+$`): no device report can claim it, so a client branching on it
+/// knows the cloud, not the device, ended the execution. Fixed text, carrying no part of
+/// the request or of the stored record.
+pub const NO_DEVICE_RESPONSE_REASON_CODE: &str = "$NO_RESPONSE_FROM_DEVICE";
+
+impl CommandStatusReason {
+    /// The reason the service records when its own timer ends an execution no device
+    /// reported on: [`NO_DEVICE_RESPONSE_REASON_CODE`] and no description, a description
+    /// being "a literal string for devices to optionally provide additional information"
+    /// (`StatusReason$reasonDescription`) and no device having provided one.
+    #[must_use]
+    pub fn no_device_response() -> Self {
+        Self {
+            reason_code: NO_DEVICE_RESPONSE_REASON_CODE.to_string(),
+            reason_description: None,
+        }
+    }
 }
 
 /// One value of the RESULT a device reported for a command execution, as the store holds
@@ -594,13 +622,15 @@ pub struct JobExecutionRecord {
     /// `GetCommandExecution$executionTimeoutSeconds`). `None` for an execution started
     /// without a timeout and for every execution a JOB created.
     pub command_execution_timeout_seconds: Option<i64>,
-    /// What the DEVICE reported alongside the status of a command execution: the reason
-    /// code and description it gave (`iot`: `GetCommandExecution$statusReason`), and
-    /// `None` for an execution whose device has reported none.
+    /// The reason recorded alongside the status of a command execution: the reason code
+    /// and description it was reached with (`iot`: `GetCommandExecution$statusReason`),
+    /// and `None` for an execution holding a status nothing gave a reason for.
     ///
     /// It is written by the device's own report on the execution's reserved MQTT response
     /// topic ([`crate::iot_mqtt_broker::commands`]) and read by the command surface, so
-    /// the reason a reader reports is the reason the device sent.
+    /// the reason a reader reports is the reason the device sent — and by the service's
+    /// own timer, the one writer that records a reason of the service's own
+    /// ([`Self::time_out_if_due`], [`CommandStatusReason::no_device_response`]).
     pub command_status_reason: Option<CommandStatusReason>,
     /// The RESULT the device reported for a command execution (`iot`:
     /// `GetCommandExecution$result`, "the device can use the result field to share
@@ -609,6 +639,17 @@ pub struct JobExecutionRecord {
     ///
     /// Ordered, so one report yields one response whatever order its names arrived in.
     pub command_result: BTreeMap<String, CommandResultValue>,
+    /// Whether the terminal status this execution holds was reached by the SERVICE's own
+    /// timer rather than reported by the device: the deadline passed with no
+    /// device-reported outcome at all ([`Self::time_out_if_due`]).
+    ///
+    /// It is what tells a reader of the command surface that the execution never
+    /// COMPLETED — it expired — so there is no completion instant to report for it
+    /// (`iot`: `GetCommandExecution$completedAt`, `CommandExecutionSummary$completedAt`,
+    /// "the date and time at which the command completed executing on the target
+    /// device"), while a terminal status a device did report leaves it `false` and
+    /// completed when the device said so.
+    pub expired_without_device_report: bool,
     /// `JobExecution$forceCanceled`: "Will be true if the job execution was canceled
     /// with the optional force parameter set to true." `None` until something cancels
     /// the execution, so an execution nobody cancelled reports nothing about a
@@ -666,6 +707,7 @@ impl JobExecutionRecord {
             command_execution_timeout_seconds: None,
             command_status_reason: None,
             command_result: BTreeMap::new(),
+            expired_without_device_report: false,
             force_canceled: None,
             // Stamped by the store when it accepts the record; see the field.
             enqueue_sequence: 0,
@@ -712,6 +754,7 @@ impl JobExecutionRecord {
             command_execution_timeout_seconds: self.command_execution_timeout_seconds,
             command_status_reason: None,
             command_result: BTreeMap::new(),
+            expired_without_device_report: false,
             force_canceled: None,
             // Stamped by the store when it accepts the record; see the field.
             enqueue_sequence: 0,
@@ -776,6 +819,15 @@ impl JobExecutionRecord {
     /// incremented each time they are updated by a device"
     /// (`JobExecution$versionNumber`), and the service's own timer is not a device
     /// update.
+    ///
+    /// The move is recorded as the SERVICE's and not the device's
+    /// ([`Self::expired_without_device_report`]): the deadline passed with no
+    /// device-reported outcome, so the execution expired rather than completed, and for a
+    /// COMMAND execution — the surface that reports a reason for the status an execution
+    /// holds — the reason the service gives is that the device did not respond
+    /// ([`CommandStatusReason::no_device_response`]). That reason is the reason for the
+    /// status THIS move reaches, so it stands in place of any reason a device gave for an
+    /// earlier, non-terminal status of the same execution.
     pub fn time_out_if_due(&mut self, now: i64) -> bool {
         match self.timeout_deadline() {
             Some(deadline) if deadline <= now => {
@@ -783,6 +835,10 @@ impl JobExecutionRecord {
                 self.last_updated_at = deadline;
                 self.step_timeout_expires_at = None;
                 self.execution_timeout_expires_at = None;
+                self.expired_without_device_report = true;
+                if self.is_command_execution() {
+                    self.command_status_reason = Some(CommandStatusReason::no_device_response());
+                }
                 true
             }
             _ => false,
@@ -2292,6 +2348,148 @@ mod tests {
                     (STATUS_QUEUED, soonest),
                     "case {case:?}: an execution whose deadline has not passed is \
                      untouched, got {record:?}"
+                );
+            }
+        }
+    }
+
+    /// One row of the cloud-timeout table: what the record is, what a device had already
+    /// said about it, and where its armed deadline sits.
+    struct ExpiryRow {
+        case: &'static str,
+        /// The command this execution runs, or `None` for a JOB execution.
+        command_arn: Option<&'static str>,
+        /// The status the record holds when the deadline is reached.
+        status: &'static str,
+        /// A reason a device reported for that status, when it reported one.
+        device_reason: Option<CommandStatusReason>,
+        /// The armed deadline, and the instant the record is touched at.
+        deadline: Option<i64>,
+        now: i64,
+        /// Whether the timer moves it.
+        times_out: bool,
+    }
+
+    /// RULE: when the SERVICE's own timer ends an execution, the move is recorded as the
+    /// service's and not the device's — the execution expired without a device-reported
+    /// outcome — and a COMMAND execution carries the service's reason for it, that the
+    /// device did not respond; a record no timer moves keeps whatever the device said.
+    ///
+    /// The rows differ along what the rule generalises over: whether the record is a
+    /// command execution or a job execution, the status it was in when the deadline
+    /// passed, whether a device had already given a reason for that status, which of the
+    /// two timers armed the deadline, and whether the deadline is due at all.
+    #[test]
+    fn an_execution_its_own_timer_ends_expired_without_a_device_report() {
+        let device_reason = CommandStatusReason {
+            reason_code: "DEVICE_BUSY".to_string(),
+            reason_description: Some("still working".to_string()),
+        };
+        let rows: [ExpiryRow; 6] = [
+            ExpiryRow {
+                case: "a command execution no device ever took up",
+                command_arn: Some("arn:aws:iot:us-east-1:000000000000:command/reboot"),
+                status: STATUS_QUEUED,
+                device_reason: None,
+                deadline: Some(2_000),
+                now: 2_000,
+                times_out: true,
+            },
+            ExpiryRow {
+                case: "a command execution a device took up and then went quiet",
+                command_arn: Some("arn:aws:iot:us-east-1:000000000000:command/reboot"),
+                status: STATUS_IN_PROGRESS,
+                device_reason: None,
+                deadline: Some(2_000),
+                now: 99_999,
+                times_out: true,
+            },
+            ExpiryRow {
+                case: "a command execution whose device gave a reason for an earlier status",
+                command_arn: Some("arn:aws:iot:eu-west-1:000000000000:command/collect"),
+                status: STATUS_IN_PROGRESS,
+                device_reason: Some(device_reason.clone()),
+                deadline: Some(2_000),
+                now: 2_001,
+                times_out: true,
+            },
+            ExpiryRow {
+                case: "a command execution whose deadline is still ahead",
+                command_arn: Some("arn:aws:iot:us-east-1:000000000000:command/reboot"),
+                status: STATUS_QUEUED,
+                device_reason: Some(device_reason.clone()),
+                deadline: Some(2_000),
+                now: 1_999,
+                times_out: false,
+            },
+            ExpiryRow {
+                case: "a command execution with no timer armed at all",
+                command_arn: Some("arn:aws:iot:us-east-1:000000000000:command/reboot"),
+                status: STATUS_IN_PROGRESS,
+                device_reason: None,
+                deadline: None,
+                now: 99_999,
+                times_out: false,
+            },
+            ExpiryRow {
+                case: "a job execution, which reports no reason at all",
+                command_arn: None,
+                status: STATUS_QUEUED,
+                device_reason: None,
+                deadline: Some(2_000),
+                now: 2_000,
+                times_out: true,
+            },
+        ];
+
+        for row in rows {
+            let ExpiryRow {
+                case,
+                command_arn,
+                status,
+                device_reason,
+                deadline,
+                now,
+                times_out,
+            } = row;
+            // Both timers are exercised: the step timer the device sets and the
+            // in-progress / command-execution timer, which arm one deadline each.
+            for (timer, step) in [("the step timer", true), ("the execution timer", false)] {
+                let case = format!("{case} ({timer})");
+                let mut record =
+                    JobExecutionRecord::queued("job".to_string(), "thing".to_string(), None, 1_000);
+                record.command_arn = command_arn.map(str::to_string);
+                record.status = status.to_string();
+                record.command_status_reason = device_reason.clone();
+                if step {
+                    record.step_timeout_expires_at = deadline;
+                } else {
+                    record.execution_timeout_expires_at = deadline;
+                }
+
+                let moved = record.time_out_if_due(now);
+                assert_eq!(
+                    moved, times_out,
+                    "case {case:?}: expected time_out_if_due == {times_out}, got {moved} with \
+                     {record:?}"
+                );
+                assert_eq!(
+                    record.expired_without_device_report, times_out,
+                    "case {case:?}: an execution the timer ended expired without a device \
+                     report, one it did not touch did not, got {record:?}"
+                );
+                let expected_reason = if times_out && command_arn.is_some() {
+                    Some(CommandStatusReason {
+                        reason_code: NO_DEVICE_RESPONSE_REASON_CODE.to_string(),
+                        reason_description: None,
+                    })
+                } else {
+                    device_reason.clone()
+                };
+                assert_eq!(
+                    record.command_status_reason, expected_reason,
+                    "case {case:?}: expected the reason {expected_reason:?}, got {:?}",
+                    record.command_status_reason
                 );
             }
         }

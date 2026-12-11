@@ -17,8 +17,10 @@
 //!   `CommandExecutionSummary` — `executionId`, `commandArn`, `targetArn`, `status`,
 //!   `createdAt`, `startedAt` (the device's own start once it has reported one, and
 //!   otherwise the instant the start call started the execution) and `completedAt`
-//!   (only once it finished) — and a stored `QUEUED` execution is reported with the
-//!   status this model names for one created and not yet taken up, `CREATED`;
+//!   (only for a terminal status its DEVICE reported, an execution the cloud's own timer
+//!   ended having expired rather than completed) — and a stored `QUEUED` execution is
+//!   reported with the status this model names for one created and not yet taken up,
+//!   `CREATED`;
 //! * the listing is ordered by the instant the request's time filter selects
 //!   (`startedTimeFilter` -> `startedAt`, `completedTimeFilter` -> `completedAt`),
 //!   descending unless `sortOrder` asks otherwise, with the
@@ -354,8 +356,9 @@ const SEEDS: &[Seed] = &[
     },
     Seed {
         // Still `QUEUED` in the store with a deadline the clock has passed: the
-        // listing must report the `TIMED_OUT` that deadline already decided, and
-        // report the DEADLINE as when it completed.
+        // listing must report the `TIMED_OUT` that deadline already decided. It never
+        // completed on its device — it expired — so it has no completion instant, and is
+        // therefore none of the executions a completed-time window selects.
         execution_id: "exec-timed-out",
         thing: "lister-b",
         command_id: Some(REBOOT),
@@ -531,7 +534,8 @@ async fn every_entry_is_the_stored_execution_projected_newest_first() {
         ),
         (
             // The transition the CLOCK owed at the deadline, reported as of the
-            // deadline and not of this read.
+            // deadline and not of this read. It expired rather than completed on its
+            // device, so it reports no completion instant at all.
             "timed out by its own deadline",
             "exec-timed-out",
             REBOOT,
@@ -539,7 +543,7 @@ async fn every_entry_is_the_stored_execution_projected_newest_first() {
             "TIMED_OUT",
             240,
             Some(240),
-            Some(300),
+            None,
         ),
     ];
 
@@ -800,21 +804,17 @@ async fn each_filter_selects_the_executions_it_names() {
             vec![],
         ),
         (
-            // Ordered by `completedAt`, so only the FINISHED executions are in it, and
+            // Ordered by `completedAt`, so only the executions a DEVICE reported the
+            // outcome of are in it — the one the cloud timed out never completed — and
             // the two that completed in the same second are ordered by enqueue order.
             "a completed-time filter with no bound",
             json!({ "completedTimeFilter": {} }),
-            vec![
-                "exec-timed-out",
-                "exec-failed",
-                "exec-rejected",
-                "exec-succeeded",
-            ],
+            vec!["exec-failed", "exec-rejected", "exec-succeeded"],
         ),
         (
             "completed after an instant",
             json!({ "completedTimeFilter": { "after": minute_form(base + 240) } }),
-            vec!["exec-timed-out", "exec-failed"],
+            vec!["exec-failed"],
         ),
         (
             "completed before an instant, ascending",

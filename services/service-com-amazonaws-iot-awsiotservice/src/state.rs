@@ -4228,13 +4228,17 @@ pub fn command_execution_parameters(
 ///   ([`command_execution_status`]); `None` for a stored status this model cannot name,
 ///   which is a record a command-execution reader reports nothing for (the lister makes
 ///   the same exclusion).
-/// * `statusReason` and `result` are DEVICE-reported ("Your devices can use this
-///   parameter to provide additional context", "The device can use the result field to
-///   share additional details"), so they are reported exactly for an execution whose
-///   device has reported them on the execution's reserved MQTT response topic
-///   (`service_common::iot_mqtt_broker::commands`) and are absent for one that has not.
-///   The result is reported only when the request ASKED for it (`includeResult`), which
-///   is what that member selects; the reason is not behind it.
+/// * `result` is DEVICE-reported ("The device can use the result field to share
+///   additional details"), so it is reported exactly for an execution whose device has
+///   reported one on the execution's reserved MQTT response topic
+///   (`service_common::iot_mqtt_broker::commands`) and is absent for one that has not,
+///   and only when the request ASKED for it (`includeResult`), which is what that member
+///   selects.
+/// * `statusReason` is the reason recorded for the status the execution holds
+///   ([`command_execution_status_reason`]): the device's own words for a status it
+///   reported ("Your devices can use this parameter to provide additional context"), the
+///   service's own for the terminal status its timer reached, and absent for a status
+///   nothing gave a reason for. It is not behind `includeResult`.
 /// * `executionTimeoutSeconds` is the duration the start gave the device, which the
 ///   record keeps for the life of the execution
 ///   ([`JobExecutionRecord::command_execution_timeout_seconds`]).
@@ -4372,23 +4376,33 @@ pub fn command_execution_started_at(record: &JobExecutionRecord) -> i64 {
 /// When a command execution COMPLETED, in epoch seconds, or `None` while it has not.
 ///
 /// `CommandExecutionSummary$completedAt` is "The date and time at which the command
-/// completed executing on the target device", so it exists exactly for an execution
-/// that has reached a status it never leaves, and it is the instant of that last
-/// write: the device's terminal update stamps `last_updated_at`, and an execution the
-/// clock timed out is stamped at its DEADLINE
-/// (`JobExecutionRecord::time_out_if_due`), which is when it completed rather than
-/// when it was next read.
+/// completed executing on the target device", so it exists exactly for an execution the
+/// DEVICE carried to a status it never leaves, and it is the instant of that terminal
+/// update, which stamps `last_updated_at`.
+///
+/// An execution the cloud's own timer ended has none: the device was handed the work and
+/// reported no outcome before the deadline, so the execution EXPIRED rather than
+/// completed on that device and there is no completion to report
+/// ([`JobExecutionRecord::expired_without_device_report`], the one writer of which is
+/// the materialiser of that transition). Its timing is reported by `startedAt` and
+/// `lastUpdatedAt`, which carry the deadline the move was stamped at.
 pub fn command_execution_completed_at(record: &JobExecutionRecord) -> Option<i64> {
+    if record.expired_without_device_report {
+        return None;
+    }
     record.is_terminal().then_some(record.last_updated_at)
 }
 
-/// The device-reported REASON of one command execution as the modelled `StatusReason`,
-/// or `None` for an execution whose device reported none.
+/// The REASON recorded for the status of one command execution as the modelled
+/// `StatusReason`, or `None` for a status nothing gave a reason for.
 ///
 /// "Provide additional context about the status of a command execution using a reason
-/// code and description" — both members are the device's own words as its report on the
-/// execution's reserved MQTT response topic sent them, so nothing is invented for an
-/// execution nobody has reported on.
+/// code and description" — for a status a device reported, both members are the device's
+/// own words as its report on the execution's reserved MQTT response topic sent them, so
+/// nothing is invented for an execution nobody has reported on; for the terminal status
+/// the cloud's own timer reaches it is the service's own reason, that the device did not
+/// respond (`service_common::iot_job_executions::CommandStatusReason::no_device_response`),
+/// with no description, no device having supplied one.
 pub fn command_execution_status_reason(
     record: &JobExecutionRecord,
 ) -> Option<crate::ops::types::StatusReason> {
