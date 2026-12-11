@@ -46,3 +46,20 @@ Everything else in the response matched, including the dashboard's own arn/name/
 2. Replay fixture bcm-dashboards-catalog-get-dashboard, step task#2: GetDashboard with `arn` = the managed Compute entry's published ARN (`arn:aws:bcm-dashboards::<account>:dashboard/managed-b0e4f3ab71454cf48a7d148287222f9d`).
 3. In the 200 response, find the widget whose `id` is 064adb1bb9690bf0fa1c85e9876c9ae4 and compare its `title`, `description` and `configs[0].queryParameters.costAndUsage.filter.and[0]/and[1].dimensions.values` against the recorded response: the SERVICE leg comes back with 12 values instead of the recorded 3 (and with position 1 holding the wrong value), the PURCHASE_TYPE leg's two values both differ, and the title and description are the emulator's own text.
 4. Equivalently: `replay_wire_corpus()` reports this one mismatch cluster (score 98%, 48/49 steps passing).
+
+## Resolution
+
+Both legs of the panel's compound scope now carry the published values, value for value and
+position for position: the SERVICE leg is the three EC2 charges in this panel's own published
+order and the PURCHASE_TYPE leg the two discounted purchase types, seeded in
+`src/state/managed_catalog/scopes.rs` and used by the panel's row in `compute.rs`. The replay
+key for `configs[*].queryParameters.costAndUsage.filter.and[*].dimensions.values[*]` is fixed.
+
+Residual divergence, declined for want of a recording: the `.title` and `.description` keys of
+this panel still differ. Those two members are free prose the service publishes for its own
+panel — the replay withholds the recorded strings, the Smithy model says nothing about the
+catalog's contents and only bounds the text (`WidgetTitle` 2..50, `Description` 1..200), and no
+rule derives them, so they can only be transcribed from a recording this checkout cannot read.
+The prose the panel now carries is this emulator's, written to the reading the record does
+disclose (amortized EC2 cost bought as Savings Plans or Spot, by linked account), as the
+catalog modules' own convention for undisclosed prose states.

@@ -2043,7 +2043,13 @@ fn configs_of(entry: &str, panel: &Value) -> (String, Vec<Value>) {
 
 /// The values of a query's one-dimension filter, or `None` where it carries no filter.
 fn filter_values(query: &Value) -> Option<(String, Vec<String>)> {
-    let dimensions = &query["filter"]["dimensions"];
+    dimension_values(&query["filter"]["dimensions"])
+}
+
+/// A `DimensionValues` as `(dimension key, values)`, or `None` where there is none — the one
+/// reader of that shape, whether it stands as a query's whole filter or as one leg of a
+/// compound scope.
+fn dimension_values(dimensions: &Value) -> Option<(String, Vec<String>)> {
     if dimensions.is_null() {
         return None;
     }
@@ -2374,5 +2380,207 @@ async fn no_two_panels_of_an_entry_publish_the_same_reading() {
     assert_eq!(
         panels, published,
         "case the whole catalog: expected one panel per published id ({published}), got {panels}"
+    );
+}
+
+/// The `SERVICE` dimension values the recorded by-account panel of the compute entry narrows
+/// to, in the order its own filter lists them: the same three EC2 charges as [`EC2_SERVICES`],
+/// which the reservation entry's panels list in an order of their own.
+const EC2_SERVICES_BY_ACCOUNT: [&str; 3] = [
+    "Amazon EC2 Container Registry (ECR)",
+    "Amazon Elastic Compute Cloud - Compute",
+    "EC2 - Other",
+];
+
+/// The `PURCHASE_TYPE` dimension values the recorded by-account panel narrows to, in the order
+/// its own filter lists them: the two discounted ways compute capacity is bought.
+const SAVINGS_PLANS_AND_SPOT_PURCHASE_TYPES: [&str; 2] = ["Savings Plans", "Spot Instances"];
+
+/// One leg of a published compound scope: the `Dimension` it narrows by and the values that
+/// dimension names, in the order the panel's own filter lists them.
+type ScopeLeg = (&'static str, &'static [&'static str]);
+
+/// One panel the record shows scoped by a COMPOUND `and` of one-dimension filters.
+struct CompoundScopedPanel {
+    label: &'static str,
+    /// The resource id of the entry publishing it.
+    entry: &'static str,
+    id: &'static str,
+    /// The legs of its scope, in the order the published expression lists them.
+    legs: &'static [ScopeLeg],
+}
+
+/// The panels the record shows scoped by a COMPOUND `and` of two one-dimension filters.
+///
+/// The two rows differ in every way a scope can: the dimension values themselves, how many
+/// each leg names (a twelve-service family against three charges, one purchase type against
+/// two), and the order the same charges are listed in.
+const COMPOUND_SCOPED_PANELS: [CompoundScopedPanel; 2] = [
+    CompoundScopedPanel {
+        label: "the compute on-demand panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "da7ad4ebb647e09f893b338b1cf42ad4",
+        legs: &[
+            ("SERVICE", &COMPUTE_SERVICES),
+            ("PURCHASE_TYPE", &ON_DEMAND_PURCHASE_TYPE),
+        ],
+    },
+    CompoundScopedPanel {
+        label: "the compute by-account panel",
+        entry: "b0e4f3ab71454cf48a7d148287222f9d",
+        id: "064adb1bb9690bf0fa1c85e9876c9ae4",
+        legs: &[
+            ("SERVICE", &EC2_SERVICES_BY_ACCOUNT),
+            ("PURCHASE_TYPE", &SAVINGS_PLANS_AND_SPOT_PURCHASE_TYPES),
+        ],
+    },
+];
+
+/// The legs of a query's compound `and` scope, each as `(dimension key, values)` in the order
+/// the expression lists them, or `None` where the query is not scoped that way.
+fn and_legs(query: &Value) -> Option<Vec<(String, Vec<String>)>> {
+    let parts = query["filter"]["and"].as_array()?;
+    Some(parts.iter().map(leg_of).collect())
+}
+
+/// One leg of a compound scope, as `(dimension key, values)`. A leg that narrows by no
+/// dimension at all reads back as the unnamed, empty one, which no published row expects.
+fn leg_of(part: &Value) -> (String, Vec<String>) {
+    dimension_values(&part["dimensions"])
+        .unwrap_or_else(|| ("<none>".to_string(), Vec::new()))
+}
+
+/// Every panel of the catalog that reads the part of the bill TWO dimensions pick out at once
+/// publishes that scope as a compound `and`, one leg per dimension, each leg naming exactly
+/// the published values in the published ORDER — the values travel as a modelled list, so a
+/// value's position is published data and not a detail of the serializer — and the panels
+/// scoped that way are exactly the ones the record shows scoped that way.
+///
+/// This is the invariant a scope widened to a whole service family breaks: a client that
+/// copies the published query into a Cost Explorer call of its own would then sum charges the
+/// panel never reported.
+#[tokio::test]
+async fn every_compound_scoped_panel_carries_its_published_legs() {
+    let router = router();
+
+    for CompoundScopedPanel {
+        label,
+        entry,
+        id,
+        legs,
+    } in COMPOUND_SCOPED_PANELS
+    {
+        let panel = widgets_of(&router, entry)
+            .await
+            .into_iter()
+            .find(|panel| panel["id"] == json!(id))
+            .unwrap_or_else(|| {
+                panic!("case {label}: expected the panel published as {id} on entry {entry}")
+            });
+        let (case, configs) = configs_of(entry, &panel);
+        let query = &configs[0]["queryParameters"]["costAndUsage"];
+        let served = and_legs(query).unwrap_or_else(|| {
+            panic!("case {case} ({label}): expected a compound and scope, got {query}")
+        });
+        assert_eq!(
+            served.len(),
+            legs.len(),
+            "case {case} ({label}): expected {} legs, got {served:?}",
+            legs.len()
+        );
+        // The compound scope is the WHOLE filter: an expression carrying legs carries no
+        // one-dimension filter of its own beside them.
+        assert!(
+            filter_values(query).is_none(),
+            "case {case} ({label}): expected the and legs alone, got a one-dimension filter \
+             beside them: {}",
+            query["filter"]
+        );
+        for (position, (served_leg, published)) in served.iter().zip(legs).enumerate() {
+            let (served_key, served_values) = served_leg;
+            let (key, values) = published;
+            assert_eq!(
+                served_key, key,
+                "case {case} ({label}) leg {position}: expected a {key} filter, got a \
+                 {served_key} one naming {served_values:?}"
+            );
+            assert_eq!(
+                served_values.as_slice(),
+                *values,
+                "case {case} ({label}) leg {position}: expected {values:?} in that order, got \
+                 {served_values:?}"
+            );
+        }
+    }
+
+    // The whole class: no other published panel invents a compound scope, and none of the
+    // panels published with one is served without it.
+    let mut compound: BTreeSet<String> = BTreeSet::new();
+    for (entry, panel) in every_published_panel(&router).await {
+        let (case, configs) = configs_of(entry, &panel);
+        for config in configs {
+            for member in QUERY_MEMBERS {
+                if and_legs(&config["queryParameters"][member]).is_some() {
+                    compound.insert(case.clone());
+                }
+            }
+        }
+    }
+    let published: BTreeSet<String> = COMPOUND_SCOPED_PANELS
+        .iter()
+        .map(|panel| format!("entry {} panel {}", panel.entry, panel.id))
+        .collect();
+    assert_eq!(
+        compound, published,
+        "case the whole catalog: expected the panels the record scopes by a compound and, got \
+         {compound:?}"
+    );
+}
+
+/// A panel's filter values are published panel by panel, so two panels narrowed to the very
+/// same charges still carry each one's own order: the compute entry's by-account panel and the
+/// reservation entry's EC2 cost panel both name the three EC2 charges, and each serves them in
+/// the order the record shows for THAT panel.
+#[tokio::test]
+async fn two_panels_narrowed_to_the_same_charges_keep_each_published_order() {
+    let router = router();
+
+    // The by-account panel's SERVICE leg, from the compound scope it publishes.
+    let by_account_entry = COMPOUND_SCOPED_PANELS[1].entry;
+    let by_account_id = COMPOUND_SCOPED_PANELS[1].id;
+    let by_account = widgets_of(&router, by_account_entry)
+        .await
+        .into_iter()
+        .find(|panel| panel["id"] == json!(by_account_id))
+        .unwrap_or_else(|| panic!("case the by-account panel: expected it under {by_account_id}"));
+    let legs = and_legs(&by_account["configs"][0]["queryParameters"]["costAndUsage"])
+        .unwrap_or_else(|| panic!("case the by-account panel: expected its compound scope"));
+    let (_, by_account_services) = &legs[0];
+
+    // The reservation entry's EC2 cost panel, narrowed to the same charges by a filter of its
+    // own — the recorded panel the table above holds to [`EC2_SERVICES`].
+    let ec2_cost = widgets_of(&router, "a8f4e2b1c3d6490ea1b7f5c8d2e94a03")
+        .await
+        .into_iter()
+        .find(|panel| panel["id"] == json!("77e82a3edc9e977a00c56ba2e80842af"))
+        .unwrap_or_else(|| panic!("case the EC2 cost panel: expected it on the reservation entry"));
+    let (_, ec2_cost_services) =
+        filter_values(&ec2_cost["configs"][0]["queryParameters"]["costAndUsage"])
+            .unwrap_or_else(|| panic!("case the EC2 cost panel: expected its SERVICE filter"));
+
+    assert_eq!(
+        by_account_services.as_slice(),
+        EC2_SERVICES_BY_ACCOUNT,
+        "case the by-account panel: expected its own published order, got {by_account_services:?}"
+    );
+    assert_eq!(
+        ec2_cost_services.as_slice(),
+        EC2_SERVICES,
+        "case the EC2 cost panel: expected its own published order, got {ec2_cost_services:?}"
+    );
+    assert_ne!(
+        by_account_services, &ec2_cost_services,
+        "case both panels: the catalog publishes these charges in a different order on each \
+         panel, so one normalised order would be wrong for one of them: {by_account_services:?}"
     );
 }

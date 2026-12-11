@@ -83,6 +83,19 @@ pub(super) const EC2_SERVICES: [&str; 3] = [
     "Amazon Elastic Compute Cloud - Compute",
 ];
 
+/// The `SERVICE` dimension values the compute entry's by-account panel narrows to, in the
+/// order that panel's own recorded filter lists them: the same three EC2 charges as
+/// [`EC2_SERVICES`], whose own order is the one the reservation entry's panels list them in.
+///
+/// A panel publishes its scope as a modelled LIST, so position is part of what it publishes
+/// and two panels narrowed to the same charges can still list them differently — which is why
+/// each order is written out rather than shared.
+pub(super) const EC2_SERVICES_BY_ACCOUNT: [&str; 3] = [
+    "Amazon EC2 Container Registry (ECR)",
+    "Amazon Elastic Compute Cloud - Compute",
+    "EC2 - Other",
+];
+
 /// The instance usage a reservation covers, as the recorded reservation-coverage and
 /// reservation-utilization panels' own filter states it: the compute charge of Amazon EC2
 /// alone.
@@ -122,11 +135,14 @@ pub(super) const SAGEMAKER_SERVICE: [&str; 1] = ["Amazon SageMaker"];
 /// `USAGE_TYPE_GROUP` a bill files them under, which is the value below.
 pub(super) const EC2_RUNNING_HOURS_USAGE_TYPE_GROUP: [&str; 1] = ["EC2: Running Hours"];
 
-/// The `PURCHASE_TYPE` dimension values the commitment panels narrow to, as a bill spells
-/// them — on-demand usage as the recorded on-demand panel's own filter carries it, and both
-/// commitments together for a panel reporting committed spend.
+/// The `PURCHASE_TYPE` dimension values the purchase-scoped panels narrow to, as a bill
+/// spells them and in the order each panel's own recorded filter lists them: on-demand usage
+/// for the panel reporting flexible spend, and the two discounted ways compute capacity is
+/// bought — a Savings Plan and the spot market — for the by-account panel, whose amortized
+/// reading spreads a plan's up-front commitment across the months it covers.
 pub(super) const PURCHASE_TYPE_ON_DEMAND: [&str; 1] = ["On Demand Instances"];
-pub(super) const PURCHASE_TYPE_COMMITTED: [&str; 2] = ["Reserved Instances", "Savings Plans"];
+pub(super) const PURCHASE_TYPE_SAVINGS_PLANS_AND_SPOT: [&str; 2] =
+    ["Savings Plans", "Spot Instances"];
 
 /// The `SAVINGS_PLANS_TYPE` dimension value each kind of Savings Plan is filed under, as the
 /// recorded utilization panels of the commitments carry it.
