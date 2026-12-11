@@ -24,6 +24,12 @@
 //! registration (one resource, so one milestone), and a resource whose owner REFUSED the
 //! work beside one that accepted it — which is the row that pins a milestone to the
 //! outcome the work had rather than to the fact it was asked for.
+//!
+//! Every milestone of one record carries the status of THAT record's work, so a reading
+//! of the list says itself whether the work it reports is still running. That is what
+//! lets the readings here be taken without racing the emulator's clock for the window in
+//! which a stop is still running ([`running_events`]), and it is pinned by a test of its
+//! own below.
 
 use std::time::Instant;
 
@@ -36,7 +42,8 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
 
 use crate::application_lifecycle::REGION;
 use crate::ec2_instance_shutdown::{
-    register_activated, stop, Emulator, POLL_INTERVAL, SETTLE_BUDGET, UNHELD_INSTANCE,
+    await_instance_states, register_activated, stop, Emulator, POLL_INTERVAL, SETTLE_BUDGET,
+    UNHELD_INSTANCE,
 };
 
 /// The `OperationEvents` `ListOperationEvents` reports for `operation_id`, in the order
@@ -65,27 +72,70 @@ fn field(event: &Value, name: &str) -> String {
         .to_string()
 }
 
+/// Whether these milestones include the operation's OWN terminal one: a milestone of the
+/// resource the CALL named that has left `IN_PROGRESS`.
+///
+/// The milestone list is append-only — the operation's `IN_PROGRESS` start stays in it —
+/// so this is what a reading of the list says about whether the work it reports is over,
+/// and it is the one question both the wait for a settled operation and the reading of a
+/// running one are decided by.
+fn reports_own_terminal_milestone(events: &[Value]) -> bool {
+    events.iter().any(|event| {
+        resource_field(event, "ResourceType") == OPERATION_EVENT_RESOURCE_TYPE_APPLICATION
+            && field(event, "Status") != OPERATION_EVENT_STATUS_IN_PROGRESS
+    })
+}
+
 /// Look for the operation `operation_id` to report its OWN terminal milestone, until it
 /// does or [`SETTLE_BUDGET`] has passed, and answer the events reported then.
 ///
-/// The milestone list is append-only — the operation's `IN_PROGRESS` start stays in it —
-/// so what says the work is done is the operation's own milestone leaving `IN_PROGRESS`.
-/// That is the change the emulator's clock owes, so the test looks again for it rather
-/// than waiting a fixed time.
+/// Reaching that milestone is the change the emulator's clock owes, so the test looks
+/// again for it rather than waiting a fixed time.
 async fn await_settled_events(emulator: &Emulator, case: &str, operation_id: &str) -> Vec<Value> {
     let deadline = Instant::now() + SETTLE_BUDGET;
     loop {
         let reported = events(emulator, operation_id).await;
-        if reported.iter().any(|event| {
-            resource_field(event, "ResourceType") == OPERATION_EVENT_RESOURCE_TYPE_APPLICATION
-                && field(event, "Status") != OPERATION_EVENT_STATUS_IN_PROGRESS
-        }) {
+        if reports_own_terminal_milestone(&reported) {
             return reported;
         }
         assert!(
             Instant::now() < deadline,
             "case {case}: expected the operation {operation_id} to report its own terminal \
              milestone, got {reported:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Stop `id` with `flag` and read the milestones of that stop WHILE it is still running,
+/// answering the operation the reading belongs to and the milestones it reported.
+///
+/// A stop's running window closes the moment the clock brings the operation to its
+/// terminal status, so whether a reading taken straight after the call falls inside that
+/// window is a matter of how quickly the host answered two requests — never something a
+/// test may assume. The reading itself says which side of the window it is on
+/// ([`reports_own_terminal_milestone`]), so this asks for ANOTHER stop and reads again
+/// until a reading of a running stop is in hand, or until [`SETTLE_BUDGET`] has passed:
+/// a stop that has already settled leaves the application stopped, which a further stop
+/// is served for, and each stop's milestones are its own record's. Nothing here waits a
+/// fixed time for the window.
+async fn running_events(
+    emulator: &Emulator,
+    case: &str,
+    id: &str,
+    flag: Option<bool>,
+) -> (String, Vec<Value>) {
+    let deadline = Instant::now() + SETTLE_BUDGET;
+    loop {
+        let operation_id = stop(emulator, id, flag).await;
+        let reported = events(emulator, &operation_id).await;
+        if !reports_own_terminal_milestone(&reported) {
+            return (operation_id, reported);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: expected a reading of the stop {operation_id} taken while it was still \
+             running, got {reported:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -224,12 +274,10 @@ async fn reports_one_milestone_per_resource_the_operation_acted_on() {
         }
         register_activated(&emulator, row.id, &system_instance, &components).await;
 
-        let operation_id = stop(&emulator, row.id, row.flag).await;
-
         // While the stop is still running: the work asked of each instance is under way,
         // and the instances the stop reached are exactly the ones the registration
         // associated with the application — each named once.
-        let running = events(&emulator, &operation_id).await;
+        let (operation_id, running) = running_events(&emulator, &case, row.id, row.flag).await;
         let instances = instance_events(&running);
         assert_eq!(
             instances.len(),
@@ -313,13 +361,80 @@ async fn reports_one_milestone_per_resource_the_operation_acted_on() {
         // The milestone is the work's: every instance it reports COMPLETED for really is
         // stopped where that instance's state lives.
         if row.expected_milestones > 0 {
-            let states = emulator.instance_states(&launched).await;
+            // An instance moves on EC2's OWN clock, which is not the clock this service's
+            // operation record settles on, so the test looks again for each instance to be
+            // where its milestone says it is rather than assuming EC2 got there first.
+            let states = await_instance_states(&emulator, &case, &launched, "stopped").await;
             assert!(
                 states.values().all(|state| state == "stopped"),
                 "case {case}: every instance a milestone completed for must be stopped, got {states:?}"
             );
         }
     }
+}
+
+/// A milestone list belongs to ONE operation record: a further stop of the same
+/// application reports milestones of its OWN, each running while that stop is, and the
+/// record of the stop before it keeps reporting exactly what it reported.
+///
+/// That is the rule a reader of a running stop rests on: a stop whose window has closed
+/// is not a reading that has to be raced for, because asking for the stop again gives a
+/// record whose own window is open, and nothing a reader does moves what an earlier
+/// record says.
+#[tokio::test]
+async fn a_further_stop_reports_milestones_of_its_own() {
+    let case = "a stop asked for after the one before it settled";
+    let emulator = Emulator::new();
+    let launched = emulator.launch_running(2).await;
+    let id = "stopped-again";
+    register_activated(&emulator, id, &launched[0], &[("WD1", launched[1].as_str())]).await;
+
+    let first = stop(&emulator, id, Some(true)).await;
+    let settled = await_settled_events(&emulator, case, &first).await;
+    assert_eq!(
+        settled.len(),
+        4,
+        "case {case}: the first stop reports its start, its two instances and its end, got \
+         {settled:?}"
+    );
+
+    // The further stop: its own record, read while it is still running.
+    let (second, running) = running_events(&emulator, case, id, Some(true)).await;
+    assert_ne!(
+        second, first,
+        "case {case}: a further stop files a record of its own, got {second}"
+    );
+    assert_eq!(
+        running.len(),
+        3,
+        "case {case}: a running stop reports its start and one milestone per instance, got \
+         {running:?}"
+    );
+    let named: Vec<String> = instance_events(&running)
+        .iter()
+        .map(|event| resource_field(event, "ResourceArn"))
+        .collect();
+    let expected_named: Vec<String> = launched.iter().map(|id| expected_instance_arn(id)).collect();
+    assert_eq!(
+        named, expected_named,
+        "case {case}: the further stop names the same instances the registration associated, got \
+         {running:?}"
+    );
+    for event in instance_events(&running) {
+        assert_eq!(
+            field(&event, "Status"),
+            OPERATION_EVENT_STATUS_IN_PROGRESS,
+            "case {case}: work asked of an instance again is IN_PROGRESS while it runs, got \
+             {event:?}"
+        );
+    }
+
+    // Reading the further stop changed nothing about the record of the one before it.
+    let reread = events(&emulator, &first).await;
+    assert_eq!(
+        reread, settled,
+        "case {case}: the earlier record reports what it reported, got {reread:?}"
+    );
 }
 
 /// A milestone carries the outcome the work HAD: the instance whose owner refused the
@@ -381,7 +496,9 @@ async fn a_refused_resource_reports_a_failed_milestone() {
         "case {case}: a failed milestone explains its status, got {refused:?}"
     );
 
-    let states = emulator.instance_states(&held).await;
+    // The instance moves on EC2's own clock, not the one this service's operation record
+    // settles on, so the test looks again for it rather than assuming EC2 got there first.
+    let states = await_instance_states(&emulator, case, &held, "stopped").await;
     assert!(
         states.values().all(|state| state == "stopped"),
         "case {case}: the instance a milestone completed for must be stopped, got {states:?}"

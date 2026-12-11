@@ -292,7 +292,13 @@ async fn await_operation_status(
 
 /// Look for every one of `ids` to reach the `InstanceState$Name` `expected`, until they
 /// all do or [`SETTLE_BUDGET`] has passed, and answer the states then reported.
-async fn await_instance_states(
+///
+/// `pub(crate)` because the suite that reads what an operation REPORTS for those
+/// instances (`tests/all/operation_event_resources.rs`) checks the same instance states:
+/// an instance's own move is on EC2's clock, which is a different clock from the one this
+/// service's operation record settles on, so a test that has seen the operation settle
+/// still looks again for the instance rather than assuming EC2 got there first.
+pub(crate) async fn await_instance_states(
     emulator: &Emulator,
     case: &str,
     ids: &[String],
