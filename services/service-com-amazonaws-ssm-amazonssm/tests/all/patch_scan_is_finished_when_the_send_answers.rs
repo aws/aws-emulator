@@ -9,8 +9,8 @@
 //! reports the terminal `Success`, the step that ran and its exit code, and the compliance
 //! that run reported is already the compliance `DescribeInstancePatchStates` and
 //! `DescribePatchGroupState` serve. Only an invocation whose work is still outstanding — a
-//! script the node's agent has yet to run — stays non-terminal until the instant the clock
-//! owes it, which the last test here pins.
+//! script the node's agent is still running — stays non-terminal until the run it is
+//! performing has finished, which the last test here pins.
 //!
 //! This is the ORDERING half of the patch-run rule, beside
 //! [`crate::patch_scan_settles_whatever_baseline_is_in_force`] (which baseline a run is
@@ -23,19 +23,29 @@
 //! The rows differ along what the rule generalises over: the patching OPERATION (`Scan` and
 //! `Install`), how the send ADDRESSES the node (by id and by the tag that names its patch
 //! group), the node's OPERATING SYSTEM (Amazon Linux 2, Amazon Linux 2023 and Windows
-//! Server), and whether the node's patch group has a baseline registered for it at all.
+//! Server), and whether the node's patch group has a baseline registered for it at all. The
+//! OUTSTANDING half's rows differ along the wait their script states and, again, along how
+//! the send addresses the node.
 //!
-//! Nothing here waits a fixed time for the invocation: the read that must see it finished is
-//! the first one after the send. The registration span before it is a stored due instant, so
-//! a case LOOKS AGAIN until the node is registered or a generous deadline passes, and
-//! nothing asserts on elapsed time.
+//! Nothing here waits a fixed time, and no row's outcome depends on how fast the host runs.
+//! The read that must see the patch-baseline run finished is the first one after the send,
+//! which is finished however long that send took. The read that must see a step of the NODE's
+//! agent still outstanding is of a script whose own `sleep` states how long its run takes —
+//! and the time a program takes in a guest is the time it STATED it took, so a wait of
+//! minutes leaves that run outstanding for minutes of any host's clock while costing this one
+//! nothing. The registration span before each send and the move off the status a send answers
+//! with are stored due instants, so a case LOOKS AGAIN until the node is registered and until
+//! its step is reported in flight, or a generous deadline passes, and nothing asserts on
+//! elapsed time.
+
+use std::time::Instant;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ec2_managed_node_registration::{
     create_profile, emulator, image_id, node_when_registered, Grant, Profile, AL2023_PARAMETER,
-    EC2_PRINCIPAL,
+    DEADLINE, EC2_PRINCIPAL, POLL_PAUSE,
 };
 use crate::parameter_store::REGION;
 use crate::patch_group_state_of_launched_nodes::{
@@ -62,10 +72,11 @@ const WINDOWS: &str = "WINDOWS";
 const SCAN: &str = "Scan";
 const INSTALL: &str = "Install";
 
-/// The terminal `CommandInvocationStatus` a run this endpoint performed ends in, and the
-/// statuses of a run that has NOT finished
-/// (`smithy_query(query="shape",shape="CommandInvocationStatus")`).
+/// The terminal `CommandInvocationStatus` a run this endpoint performed ends in, the status of
+/// one the node's agent is still PERFORMING the step of, and the statuses of a run that has NOT
+/// finished (`smithy_query(query="shape",shape="CommandInvocationStatus")`).
 const SUCCESS: &str = "Success";
+const IN_PROGRESS: &str = "InProgress";
 const RUNNING_STATUSES: &[&str] = &["Pending", "InProgress", "Delayed"];
 
 /// The tag key whose value names a node's patch group, in the spelling that carries a space
@@ -75,6 +86,10 @@ const PATCH_GROUP_TAG: &str = "Patch Group";
 
 /// The document whose step the node's AGENT runs, which is the negative half of the rule.
 const SHELL_DOCUMENT: &str = "AWS-RunShellScript";
+
+/// The tag key the OUTSTANDING half's nodes carry, whose value is the fleet one row's send
+/// describes its node by.
+const FLEET_TAG: &str = "Fleet";
 
 /// Send the patch-baseline document to one node for `operation`, as the command id the send
 /// minted — addressed by node id, or by the tag that names the node's patch group.
@@ -317,51 +332,188 @@ async fn a_patch_baseline_run_is_finished_when_the_send_answers() {
     }
 }
 
+/// One row of the OUTSTANDING half: the script a node's agent is handed, whose own `sleep`
+/// states how long its run takes, and how the send addresses the node.
+#[derive(Debug, Clone, Copy)]
+struct Outstanding {
+    case: &'static str,
+    /// The instance profile the row's node runs as, one per row.
+    profile: &'static str,
+    /// The fleet the row's node is tagged into, one per row so a send that describes its node
+    /// by that tag reaches no other row's node.
+    fleet: &'static str,
+    /// The lines of the script, one of which states the wait the run takes.
+    script: &'static [&'static str],
+    /// Whether the send names the node by id rather than describing it by its tag.
+    by_id: bool,
+}
+
+/// The rows of the OUTSTANDING half, each with its own profile, fleet and node.
+///
+/// Every row's script STATES a wait of minutes: "the sleep utility shall suspend execution for
+/// at least the integral number of seconds specified by the time operand", and a guest
+/// performs a program in process and spends none of this host's clock on it, so what the
+/// script states is how long its run took — the invocation is outstanding for that wait
+/// whatever this host was doing meanwhile. The waits stay inside the total one guest program
+/// may state (`::service_common::posix_shell_session::Bounds::sleep_seconds`, 300 seconds), so
+/// no row's wait is cut short to a span a loaded host could reach.
+fn outstanding_rows() -> Vec<Outstanding> {
+    vec![
+        Outstanding {
+            case: "a script whose wait is the first thing it does, addressed by id",
+            profile: "in-flight-on-the-node",
+            fleet: "in-flight-by-id",
+            script: &["sleep 30", "echo patched"],
+            by_id: true,
+        },
+        Outstanding {
+            case: "a script that works, waits and works again, addressed by its tag",
+            profile: "in-flight-by-tag",
+            fleet: "in-flight-by-tag",
+            script: &["echo starting", "sleep 120", "echo patched"],
+            by_id: false,
+        },
+        Outstanding {
+            case: "a script whose wait is the longest one guest program may state",
+            profile: "in-flight-longest-wait",
+            fleet: "in-flight-longest-wait",
+            script: &["sleep 300"],
+            by_id: true,
+        },
+    ]
+}
+
 /// RULE: an invocation whose work is still OUTSTANDING is not reported finished — the step a
-/// node's agent runs is in flight until the instant the clock owes it, which is what makes
-/// the terminal status above a statement about work that was actually performed rather than
-/// a status every send hands out.
+/// node's agent runs is in flight until the run it is performing has finished, which is what
+/// makes the terminal status above a statement about work that was actually performed rather
+/// than a status every send hands out.
 #[tokio::test]
 async fn a_step_the_agent_runs_is_not_finished_when_the_send_answers() {
     let router = emulator();
-    let profile = Profile {
-        name: "in-flight-on-the-node",
-        trusts: EC2_PRINCIPAL,
-        grant: Grant::AwsManaged,
-    };
-    create_profile(&router, &profile).await;
+    let table = outstanding_rows();
+    for row in &table {
+        create_profile(
+            &router,
+            &Profile {
+                name: row.profile,
+                trusts: EC2_PRINCIPAL,
+                grant: Grant::AwsManaged,
+            },
+        )
+        .await;
+    }
+
+    // Launch every row's node first, so the registration spans run side by side.
     let image = image_id(&router, AL2023_PARAMETER).await;
-    let case = "a shell script the node's agent runs";
-    let instance = launch_tagged(&router, case, &image, profile.name, &[]).await;
-    node_when_registered(&router, case, REGION, &instance).await;
+    let mut launched: Vec<String> = Vec::new();
+    for row in &table {
+        launched.push(
+            launch_tagged(
+                &router,
+                row.case,
+                &image,
+                row.profile,
+                &[(FLEET_TAG, row.fleet)],
+            )
+            .await,
+        );
+    }
 
-    let sent = ssm_ok(
-        &router,
-        case,
-        "SendCommand",
-        &json!({
-            "DocumentName": SHELL_DOCUMENT,
-            "InstanceIds": [instance],
-            "Parameters": { "commands": ["echo patched"] },
-        }),
-    )
-    .await;
-    let command_id = sent["Command"]["CommandId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: a send reports a CommandId, got {sent}"))
-        .to_string();
+    for (row, instance) in table.iter().zip(&launched) {
+        let case = row.case;
+        node_when_registered(&router, case, REGION, instance).await;
 
-    let read = invocation(&router, case, &command_id, &instance).await;
-    let status = read["Status"].as_str().unwrap_or_default();
-    assert!(
-        RUNNING_STATUSES.contains(&status),
-        "case {case:?}: expected one of {RUNNING_STATUSES:?} while the step is in flight on \
-         the node, got {read}"
-    );
-    assert_eq!(
-        read["ResponseCode"].as_i64(),
-        Some(-1),
-        "case {case:?}: \"the command hasn't started running on the managed node\" is -1, \
-         got {read}"
-    );
+        let body = if row.by_id {
+            json!({
+                "DocumentName": SHELL_DOCUMENT,
+                "InstanceIds": [instance],
+                "Parameters": { "commands": row.script },
+            })
+        } else {
+            json!({
+                "DocumentName": SHELL_DOCUMENT,
+                "Targets": [{ "Key": format!("tag:{FLEET_TAG}"), "Values": [row.fleet] }],
+                "Parameters": { "commands": row.script },
+            })
+        };
+        let sent = ssm_ok(&router, case, "SendCommand", &body).await;
+        let command_id = sent["Command"]["CommandId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: a send reports a CommandId, got {sent}"))
+            .to_string();
+
+        let read = invocation(&router, case, &command_id, instance).await;
+        let status = read["Status"].as_str().unwrap_or_default();
+        assert!(
+            RUNNING_STATUSES.contains(&status),
+            "case {case:?}: expected one of {RUNNING_STATUSES:?} while the step is in flight on \
+             the node, got {read}"
+        );
+        assert_eq!(
+            read["ResponseCode"].as_i64(),
+            Some(-1),
+            "case {case:?}: \"the command hasn't started running on the managed node\" is -1, \
+             got {read}"
+        );
+        // "If the command hasn't finished running, then this string is empty"
+        // (`GetCommandInvocationResult$StandardOutputContent`), and the same for the window the
+        // run finished in (`ExecutionEndDateTime`): an invocation still performing its step has
+        // produced neither.
+        for member in ["ExecutionEndDateTime", "StandardOutputContent"] {
+            assert_eq!(
+                read[member].as_str(),
+                Some(""),
+                "case {case:?}: expected {member} to be empty while the step is in flight, \
+                 got {read}"
+            );
+        }
+
+        // …and the step really is in flight ON THE NODE rather than an invocation nothing was
+        // delivered to: the node's agent TOOK the script, so "In Progress: The command has been
+        // sent to the managed node but hasn't reached a terminal state" is the status the clock
+        // owes it, at a stored due instant this LOOKS AGAIN until it reaches — of this row's own
+        // send, so no row's window depends on another row's calls. The run itself is still
+        // outstanding there, for the rest of the wait its script stated.
+        let running = invocation_when_in_progress(&router, case, &command_id, instance).await;
+        assert_eq!(
+            running["ResponseCode"].as_i64(),
+            Some(-1),
+            "case {case:?}: a step still being performed has no exit code to report, \
+             got {running}"
+        );
+        assert_eq!(
+            running["ExecutionEndDateTime"].as_str(),
+            Some(""),
+            "case {case:?}: a run that has not finished reports no end, got {running}"
+        );
+    }
+}
+
+/// The invocation of `command_id` on `instance_id`, looked at again until the node's agent is
+/// reported to be PERFORMING its step, or [`DEADLINE`] passes.
+///
+/// The move off the status a send answers with is owed at a stored due instant, so this waits
+/// for that CONDITION rather than for a span: an invocation nothing was delivered to never
+/// reaches it, which is what makes the status asserted on a report of a step in flight on the
+/// node.
+async fn invocation_when_in_progress(
+    router: &MultiServiceRouter,
+    case: &str,
+    command_id: &str,
+    instance_id: &str,
+) -> Value {
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let read = invocation(router, case, command_id, instance_id).await;
+        let status = read["Status"].as_str().unwrap_or_default().to_string();
+        if status == IN_PROGRESS {
+            return read;
+        }
+        assert!(
+            Instant::now() < until,
+            "case {case:?}: expected the invocation of {command_id} on {instance_id} to report \
+             the step being performed on the node, and it stayed {status:?}"
+        );
+        tokio::time::sleep(POLL_PAUSE).await;
+    }
 }

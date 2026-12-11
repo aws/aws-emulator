@@ -2060,3 +2060,111 @@ pub fn command_not_found(command_id: &str) -> String {
 pub fn invocation_not_found(command_id: &str, instance_id: &str) -> String {
     format!("Invocation not found for {command_id}, {instance_id}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The instant a row's agent TOOK its command: a fixed instant rather than one read off a
+    /// clock, so every read below happens at an instant this test names.
+    fn taken_at() -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)
+    }
+
+    /// The invocation one node holds of a command whose agent took the script and ran it, with
+    /// the run stating it took `took`.
+    fn delivered_invocation(took: Duration) -> CommandInvocationRecord {
+        let taken_at = taken_at();
+        let mut invocation = CommandInvocationRecord::pending("i-0123456789abcdef0", None);
+        invocation.delivered(InvocationOutcome {
+            plugin_name: "aws:runShellScript".to_string(),
+            output: vec!["patched".to_string()],
+            errors: Vec::new(),
+            output_ends_with_newline: true,
+            errors_end_with_newline: false,
+            response_code: SUCCESSFUL_RESPONSE_CODE,
+            due_at: run_finishes_at(taken_at, took),
+            taken_at,
+            delivered: true,
+            withheld: false,
+            running_until: None,
+        });
+        invocation
+    }
+
+    /// RULE: an invocation whose run has NOT finished is non-terminal and has no finished step
+    /// to report, and one whose run has finished carries the status its exit code gives it —
+    /// decided by the stored instant that run finishes at, so a read before it reports the work
+    /// outstanding however long the call that started it took.
+    ///
+    /// The rows differ along the time the script STATED its run took: none at all, less than
+    /// the span the move off `Pending` is owed after, and waits well past it.
+    #[test]
+    fn an_invocation_is_non_terminal_until_the_run_it_performs_has_finished() {
+        let rows = [
+            ("a script that stated no time at all", Duration::ZERO),
+            ("a script that stated one second", Duration::from_secs(1)),
+            ("a script that stated half a minute", Duration::from_secs(30)),
+            ("a script that stated five minutes", Duration::from_secs(300)),
+        ];
+        let taken_at = taken_at();
+        // The finest step a read is moved by, so a read just short of an instant is still
+        // short of it.
+        let tick = Duration::from_millis(1);
+        for (case, took) in rows {
+            let finishes_at = run_finishes_at(taken_at, took);
+            for (when, read_at) in [
+                ("the instant the agent took it", taken_at),
+                ("the instant before its run finishes", finishes_at - tick),
+            ] {
+                let mut invocation = delivered_invocation(took);
+                invocation.materialize_due(read_at);
+                assert!(
+                    !is_terminal_status(&invocation.status),
+                    "case {case:?} read at {when}: expected a status of a run that has not \
+                     finished, got {:?}",
+                    invocation.status
+                );
+                assert!(
+                    invocation.ran().is_none(),
+                    "case {case:?} read at {when}: expected no finished step to report, got {:?}",
+                    invocation.ran()
+                );
+            }
+            for (when, read_at) in [
+                ("the instant its run finishes", finishes_at),
+                (
+                    "an hour after its run finished",
+                    finishes_at + Duration::from_secs(3_600),
+                ),
+            ] {
+                let mut invocation = delivered_invocation(took);
+                invocation.materialize_due(read_at);
+                assert_eq!(
+                    invocation.status, INVOCATION_STATUS_SUCCESS,
+                    "case {case:?} read at {when}: expected the status the step's exit code \
+                     gives it, got {:?}",
+                    invocation.status
+                );
+                assert_eq!(
+                    invocation.ran().map(|ran| ran.response_code),
+                    Some(SUCCESSFUL_RESPONSE_CODE),
+                    "case {case:?} read at {when}: expected the step's own exit code, got {:?}",
+                    invocation.ran()
+                );
+            }
+            // A run whose script stated a wait longer than the span the move off `Pending` is
+            // owed after is reported RUNNING for the rest of that wait, rather than finished.
+            if took > INVOCATION_COMPLETES_AFTER {
+                let mut invocation = delivered_invocation(took);
+                invocation.materialize_due(taken_at + INVOCATION_COMPLETES_AFTER);
+                assert_eq!(
+                    invocation.status, INVOCATION_STATUS_IN_PROGRESS,
+                    "case {case:?} read at the span the move off Pending is owed after: \
+                     expected the run to be reported in progress, got {:?}",
+                    invocation.status
+                );
+            }
+        }
+    }
+}
