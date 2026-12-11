@@ -82,6 +82,17 @@ fn expected_missing_configuration_sentence(
     format!("{member} is required when {discriminator} is {value}")
 }
 
+/// How a flow write refuses a configuration member the request carried for a declared
+/// source/target/transformation type that member configures nothing for — the other
+/// direction of the same dependency. Spelled out here, independently of the handler.
+fn expected_unsupported_configuration_sentence(
+    member: &str,
+    discriminator: &str,
+    value: &str,
+) -> String {
+    format!("{member} is not supported when {discriminator} is {value}")
+}
+
 /// How the gateway refuses a call whose `instanceId` names no instance of this account.
 fn expected_authorization_failure(instance_id: &str) -> String {
     format!(
@@ -2590,6 +2601,420 @@ async fn an_update_declaring_a_type_without_its_configuration_is_refused() {
                     expected_configuration(&base, &row.request),
                     "case {case}: the served update must write the end it carries, got {body}"
                 );
+            }
+        }
+    }
+}
+
+/// One row of the mismatched-configuration table: the same mismatch as a whole create body
+/// and as the one end an update carries, with the sentence the write is refused with —
+/// `None` for a row every part of which carries exactly the configuration its declared type
+/// names.
+struct MismatchRow {
+    case: &'static str,
+    create: Value,
+    update: Value,
+    expected: Option<String>,
+}
+
+/// The `sourceType`, `targetType` and `transformationType` values one create body declares,
+/// so the table below is checked against the model's own enums.
+fn declared_types(case: &str, request: &Value) -> Vec<String> {
+    let sources = request
+        .get("sources")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case}: a create body carries `sources`: {request}"));
+    let mut values: Vec<String> = sources
+        .iter()
+        .map(|source| string_of(case, source, "sourceType"))
+        .collect();
+    for (member, discriminator) in [
+        ("target", "targetType"),
+        ("transformation", "transformationType"),
+    ] {
+        let part = request
+            .get(member)
+            .unwrap_or_else(|| panic!("case {case}: a create body carries `{member}`: {request}"));
+        values.push(string_of(case, part, discriminator));
+    }
+    values
+}
+
+/// Assert that each part of a flow a read reported carries exactly the configuration its
+/// declared type names and none that another type's name: one end per source, one per
+/// target, and a transformation configuration only on the type that is configured by one.
+fn assert_one_configuration_per_part(case: &str, flow: &Value) {
+    let sources = flow
+        .get("sources")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {case}: the flow carries `sources`: {flow}"));
+    for source in sources {
+        let declared = string_of(case, source, "sourceType");
+        for (member, configured_type) in [("s3Source", "S3"), ("datasetSource", "DATASET")] {
+            assert_eq!(
+                source.get(member).is_some(),
+                declared == configured_type,
+                "case {case}: a {declared} source carries {member} only if {member} configures \
+                 it, got {source}"
+            );
+        }
+    }
+
+    let target = flow
+        .get("target")
+        .unwrap_or_else(|| panic!("case {case}: the flow carries a `target`: {flow}"));
+    let declared = string_of(case, target, "targetType");
+    for (member, configured_type) in [("s3Target", "S3"), ("datasetTarget", "DATASET")] {
+        assert_eq!(
+            target.get(member).is_some(),
+            declared == configured_type,
+            "case {case}: a {declared} target carries {member} only if {member} configures it, \
+             got {target}"
+        );
+    }
+
+    let transformation = flow
+        .get("transformation")
+        .unwrap_or_else(|| panic!("case {case}: the flow carries a `transformation`: {flow}"));
+    let declared = string_of(case, transformation, "transformationType");
+    assert_eq!(
+        transformation.get("sqlTransformation").is_some(),
+        declared == "SQL",
+        "case {case}: a {declared} transformation carries sqlTransformation only if \
+         sqlTransformation configures it, got {transformation}"
+    );
+}
+
+/// RULE: a declared source, target or transformation type is the discriminator of the
+/// members that configure it, and the dependency runs BOTH ways — so every flow write is
+/// refused `ValidationException` (400) for a configuration member the request carried that
+/// its declared type is not configured by, just as it is for one the declared type is
+/// configured by and the request omitted (which is what a part that does both is told
+/// about). A refused create persists nothing, a refused update changes nothing, and no flow
+/// a write stores reads back with a configuration its declared type does not name.
+#[tokio::test]
+async fn a_configuration_the_declared_type_does_not_configure_is_refused() {
+    let emulator = Emulator::new();
+    let instance_id = emulator.create_instance("mismatched configuration").await;
+
+    let s3_configuration = json!({ "bucketName": "supply-landing", "prefix": "orders/" });
+    let dataset_configuration =
+        json!({ "datasetIdentifier": dataset_identifier(&instance_id, "default", "orders") });
+    let sql_configuration = json!({ "query": "SELECT * FROM orders" });
+    let ok_sources = json!([s3_source("orders", "supply-landing", "orders/", None)]);
+    let ok_target = json!({
+        "targetType": "S3",
+        "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+    });
+    let ok_transformation = json!({ "transformationType": "NONE" });
+
+    // The flow every update row is applied to: each end of its pipeline declared and
+    // configured, so a refused update has something to leave exactly as it was.
+    let base = json!({
+        "sources": ok_sources.clone(),
+        "transformation": ok_transformation.clone(),
+        "target": ok_target.clone(),
+    });
+
+    // One source that carries both ends, in each declared type; one that carries only the
+    // other type's end; both ends on a target, in each declared type; the transformation
+    // configuration on the type that is configured by none; and a served row where each
+    // part carries exactly its own configuration.
+    let both_ended_s3_source = json!({
+        "sourceType": "S3",
+        "sourceName": "orders",
+        "s3Source": s3_configuration.clone(),
+        "datasetSource": dataset_configuration.clone(),
+    });
+    let both_ended_dataset_source = json!({
+        "sourceType": "DATASET",
+        "sourceName": "product",
+        "datasetSource": dataset_configuration.clone(),
+        "s3Source": s3_configuration.clone(),
+    });
+    let rows: Vec<MismatchRow> = vec![
+        MismatchRow {
+            case: "an S3 source carrying a dataset source",
+            create: json!({
+                "sources": [both_ended_s3_source.clone()],
+                "transformation": ok_transformation.clone(),
+                "target": ok_target.clone(),
+            }),
+            update: json!({ "sources": [both_ended_s3_source.clone()] }),
+            expected: Some(expected_unsupported_configuration_sentence(
+                "datasetSource",
+                "sourceType",
+                "S3",
+            )),
+        },
+        MismatchRow {
+            case: "a dataset source carrying an S3 source",
+            create: json!({
+                "sources": [both_ended_dataset_source.clone()],
+                "transformation": ok_transformation.clone(),
+                "target": ok_target.clone(),
+            }),
+            update: json!({ "sources": [both_ended_dataset_source.clone()] }),
+            expected: Some(expected_unsupported_configuration_sentence(
+                "s3Source",
+                "sourceType",
+                "DATASET",
+            )),
+        },
+        MismatchRow {
+            case: "the second of two sources carrying the other type's end",
+            create: json!({
+                "sources": [
+                    s3_source("orders", "supply-landing", "orders/", None),
+                    both_ended_dataset_source.clone(),
+                ],
+                "transformation": ok_transformation.clone(),
+                "target": ok_target.clone(),
+            }),
+            update: json!({
+                "sources": [
+                    s3_source("orders", "supply-landing", "orders/", None),
+                    both_ended_dataset_source.clone(),
+                ],
+            }),
+            expected: Some(expected_unsupported_configuration_sentence(
+                "s3Source",
+                "sourceType",
+                "DATASET",
+            )),
+        },
+        MismatchRow {
+            case: "a dataset source carrying ONLY an S3 source, which is also missing its own",
+            create: json!({
+                "sources": [{
+                    "sourceType": "DATASET",
+                    "sourceName": "product",
+                    "s3Source": s3_configuration.clone(),
+                }],
+                "transformation": ok_transformation.clone(),
+                "target": ok_target.clone(),
+            }),
+            update: json!({
+                "sources": [{
+                    "sourceType": "DATASET",
+                    "sourceName": "product",
+                    "s3Source": s3_configuration.clone(),
+                }],
+            }),
+            // The declared type's own requirement is what such a part is told about.
+            expected: Some(expected_missing_configuration_sentence(
+                "datasetSource",
+                "sourceType",
+                "DATASET",
+            )),
+        },
+        MismatchRow {
+            case: "an S3 target carrying a dataset target",
+            create: json!({
+                "sources": ok_sources.clone(),
+                "transformation": ok_transformation.clone(),
+                "target": {
+                    "targetType": "S3",
+                    "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+                    "datasetTarget": dataset_configuration.clone(),
+                },
+            }),
+            update: json!({
+                "target": {
+                    "targetType": "S3",
+                    "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+                    "datasetTarget": dataset_configuration.clone(),
+                },
+            }),
+            expected: Some(expected_unsupported_configuration_sentence(
+                "datasetTarget",
+                "targetType",
+                "S3",
+            )),
+        },
+        MismatchRow {
+            case: "a dataset target carrying an S3 target",
+            create: json!({
+                "sources": ok_sources.clone(),
+                "transformation": ok_transformation.clone(),
+                "target": {
+                    "targetType": "DATASET",
+                    "datasetTarget": dataset_configuration.clone(),
+                    "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+                },
+            }),
+            update: json!({
+                "target": {
+                    "targetType": "DATASET",
+                    "datasetTarget": dataset_configuration.clone(),
+                    "s3Target": { "bucketName": "supply-exports", "prefix": "orders/" },
+                },
+            }),
+            expected: Some(expected_unsupported_configuration_sentence(
+                "s3Target",
+                "targetType",
+                "DATASET",
+            )),
+        },
+        MismatchRow {
+            case: "a NONE transformation carrying an SQL transformation",
+            create: json!({
+                "sources": ok_sources.clone(),
+                "transformation": {
+                    "transformationType": "NONE",
+                    "sqlTransformation": sql_configuration.clone(),
+                },
+                "target": ok_target.clone(),
+            }),
+            update: json!({
+                "transformation": {
+                    "transformationType": "NONE",
+                    "sqlTransformation": sql_configuration.clone(),
+                },
+            }),
+            expected: Some(expected_unsupported_configuration_sentence(
+                "sqlTransformation",
+                "transformationType",
+                "NONE",
+            )),
+        },
+        MismatchRow {
+            case: "every part carrying exactly the configuration its type names",
+            create: json!({
+                "sources": [dataset_source(
+                    "product",
+                    &dataset_identifier(&instance_id, "default", "orders"),
+                    None,
+                )],
+                "transformation": {
+                    "transformationType": "SQL",
+                    "sqlTransformation": sql_configuration.clone(),
+                },
+                "target": {
+                    "targetType": "DATASET",
+                    "datasetTarget": dataset_configuration.clone(),
+                },
+            }),
+            update: json!({
+                "transformation": {
+                    "transformationType": "SQL",
+                    "sqlTransformation": sql_configuration.clone(),
+                },
+            }),
+            expected: None,
+        },
+    ];
+
+    // Every value of each modelled enum is declared by some row, so a value added to the
+    // model later shows up here as an uncovered one.
+    let covered: BTreeSet<String> = rows
+        .iter()
+        .flat_map(|row| declared_types(row.case, &row.create))
+        .collect();
+    for value in DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES
+        .iter()
+        .chain(DATA_INTEGRATION_FLOW_TARGET_TYPE_VALUES)
+        .chain(DATA_INTEGRATION_FLOW_TRANSFORMATION_TYPE_VALUES)
+    {
+        assert!(
+            covered.contains(*value),
+            "case enum coverage: no row declares the {value} type, covered {covered:?}"
+        );
+    }
+
+    for (index, row) in rows.into_iter().enumerate() {
+        let case = row.case;
+
+        // The CREATE: the mismatch is refused and nothing is persisted under that name.
+        let created = format!("mismatch-create-{index}");
+        let (status, body) = emulator
+            .create_flow(&instance_id, &created, row.create.clone())
+            .await;
+        match &row.expected {
+            Some(sentence) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: the create must be refused, got {status} with {body}"
+                );
+                assert!(
+                    error_type(&body).contains("ValidationException"),
+                    "case {case}: expected a ValidationException envelope, got {body}"
+                );
+                assert_eq!(
+                    &error_message(&body),
+                    sentence,
+                    "case {case}: the refusal must name the configuration and the declared \
+                     type, got {body}"
+                );
+                let (status, body) = emulator.get_flow(&instance_id, &created).await;
+                assert_eq!(
+                    status, 404,
+                    "case {case}: a refused create must persist nothing, got {status} with {body}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected 200, got {status} with {body}"
+                );
+                let (status, body) = emulator.get_flow(&instance_id, &created).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case}: the created flow must be readable, got {status} with {body}"
+                );
+                assert_one_configuration_per_part(case, &flow_of(case, &body));
+            }
+        }
+
+        // The UPDATE: the same mismatch, as the one end an update carries, is refused the
+        // same way and leaves the stored flow exactly as it was.
+        let updated = format!("mismatch-update-{index}");
+        let (status, body) = emulator
+            .create_flow(&instance_id, &updated, base.clone())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the flow to update must be created, got {status} with {body}"
+        );
+        let (_, body) = emulator.get_flow(&instance_id, &updated).await;
+        let before = flow_of(case, &body);
+
+        let (status, body) = emulator
+            .update_flow(&instance_id, &updated, row.update.clone())
+            .await;
+        match &row.expected {
+            Some(sentence) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case}: the update must be refused, got {status} with {body}"
+                );
+                assert!(
+                    error_type(&body).contains("ValidationException"),
+                    "case {case}: expected a ValidationException envelope, got {body}"
+                );
+                assert_eq!(
+                    &error_message(&body),
+                    sentence,
+                    "case {case}: the refusal must name the configuration and the declared \
+                     type, got {body}"
+                );
+                let (status, body) = emulator.get_flow(&instance_id, &updated).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case}: a refused update must leave the flow, got {status} with {body}"
+                );
+                assert_eq!(
+                    flow_of(case, &body),
+                    before,
+                    "case {case}: a refused update must change nothing, got {body}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case}: expected 200, got {status} with {body}"
+                );
+                assert_one_configuration_per_part(case, &flow_of(case, &body));
             }
         }
     }

@@ -210,8 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A declared source, target or transformation type whose configuration the
-        // request omitted describes no end of the pipeline at all, so it is refused with
-        // the modelled 400 rather than stored as a flow that reads or writes nothing.
+        // request omitted describes no end of the pipeline at all, and a configuration it
+        // carried for another type describes an end the declared type says nothing about:
+        // either way the request is refused with the modelled 400 rather than stored as a
+        // flow that reads or writes something its type does not name.
         if let Some(problem) = crate::state::flow_configuration_problem(
             &input.sources,
             &input.transformation,

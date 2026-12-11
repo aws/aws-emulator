@@ -20,6 +20,8 @@ use crate::ops::types::{
     DataIntegrationFlowTargetWire, DataIntegrationFlowTransformation,
     DataIntegrationFlowTriggerOptions, DataLakeDataset, DataLakeDatasetPartitionSpec,
     DataLakeDatasetSchema, DataLakeNamespace, Instance,
+    DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES, DATA_INTEGRATION_FLOW_TARGET_TYPE_VALUES,
+    DATA_INTEGRATION_FLOW_TRANSFORMATION_TYPE_VALUES,
 };
 
 /// The sentence AWS Supply Chain refuses the Product Bill Of Materials (BOM) import API
@@ -1146,59 +1148,101 @@ pub fn unsupported_configuration_message(member: &str, discriminator: &str, valu
     format!("{member} is not supported when {discriminator} is {value}")
 }
 
-/// The first declared flow type whose configuration the request omitted, as the sentence
-/// `ValidationException` reports it — `None` when every declared type carries its
-/// configuration.
+/// Whether one typed part of a request describes exactly the thing its declared type names,
+/// and the sentence the write is refused with when it does not (`ValidationException`, HTTP
+/// 400) — `None` when the declared type carries its own configuration and no other type's.
 ///
-/// Shared by the flow writes so the create and the update refuse the same request the
-/// same way. A type this build does not know (the enums are open on the wire) constrains
-/// nothing, so it is left to the modelled enum constraint rather than guessed at here.
+/// `configurations` names that part's configuration members in the model's member order,
+/// each beside the single type value it configures and whether the request carried it;
+/// `declared_values` is the part's modelled enum. Each `…Type` member is the discriminator
+/// of the siblings that configure it, so the dependency runs BOTH ways and a part is
+/// refused for the configuration its declared type is configured by and does not carry
+/// ([`missing_configuration_message`]) as well as for one it carries that its declared type
+/// is not configured by ([`unsupported_configuration_message`]) — a type value no member in
+/// the list configures therefore admits none of them. The declared type's own requirement
+/// is reported first, so a part that both omits its configuration and carries another's is
+/// told about the one it is missing. A value outside `declared_values` is a type this build
+/// knows no dependency for, so it constrains nothing here and is left to the modelled enum
+/// constraint rather than guessed at.
+fn typed_configuration_problem(
+    discriminator: &str,
+    declared: &str,
+    declared_values: &[&str],
+    configurations: &[(&str, &str, bool)],
+) -> Option<String> {
+    if !declared_values.contains(&declared) {
+        return None;
+    }
+    if let Some((member, _, _)) = configurations
+        .iter()
+        .find(|(_, configured_type, carried)| *configured_type == declared && !*carried)
+    {
+        return Some(missing_configuration_message(member, discriminator, declared));
+    }
+    configurations
+        .iter()
+        .find(|(_, configured_type, carried)| *configured_type != declared && *carried)
+        .map(|(member, _, _)| unsupported_configuration_message(member, discriminator, declared))
+}
+
+/// The first part of a flow's pipeline whose declared type and carried configuration do not
+/// describe one source, target or transformation, as the sentence `ValidationException`
+/// reports it — `None` when every declared type carries its own configuration and nothing
+/// else.
+///
+/// Each part is judged by [`typed_configuration_problem`], which asks both directions of the
+/// type-to-configuration dependency, so a flow neither reads nor writes an end its declared
+/// type says nothing about and no stored flow carries two ends on one source. Shared by the
+/// flow writes so the create and the update refuse the same request the same way.
 pub fn flow_configuration_problem(
     sources: &[DataIntegrationFlowSource],
     transformation: &DataIntegrationFlowTransformation,
     target: &DataIntegrationFlowTarget,
 ) -> Option<String> {
     for source in sources {
-        let missing = match source.source_type.as_str() {
-            FLOW_ENDPOINT_TYPE_S3 => source.s3_source.is_none().then_some("s3Source"),
-            FLOW_ENDPOINT_TYPE_DATASET => {
-                source.dataset_source.is_none().then_some("datasetSource")
-            }
-            _ => None,
-        };
-        if let Some(member) = missing {
-            return Some(missing_configuration_message(
-                member,
-                "sourceType",
-                &source.source_type,
-            ));
+        if let Some(problem) = typed_configuration_problem(
+            "sourceType",
+            &source.source_type,
+            DATA_INTEGRATION_FLOW_SOURCE_TYPE_VALUES,
+            &[
+                ("s3Source", FLOW_ENDPOINT_TYPE_S3, source.s3_source.is_some()),
+                (
+                    "datasetSource",
+                    FLOW_ENDPOINT_TYPE_DATASET,
+                    source.dataset_source.is_some(),
+                ),
+            ],
+        ) {
+            return Some(problem);
         }
     }
 
-    let missing_target = match target.target_type.as_str() {
-        FLOW_ENDPOINT_TYPE_S3 => target.s3_target.is_none().then_some("s3Target"),
-        FLOW_ENDPOINT_TYPE_DATASET => target.dataset_target.is_none().then_some("datasetTarget"),
-        _ => None,
-    };
-    if let Some(member) = missing_target {
-        return Some(missing_configuration_message(
-            member,
-            "targetType",
-            &target.target_type,
-        ));
+    if let Some(problem) = typed_configuration_problem(
+        "targetType",
+        &target.target_type,
+        DATA_INTEGRATION_FLOW_TARGET_TYPE_VALUES,
+        &[
+            ("s3Target", FLOW_ENDPOINT_TYPE_S3, target.s3_target.is_some()),
+            (
+                "datasetTarget",
+                FLOW_ENDPOINT_TYPE_DATASET,
+                target.dataset_target.is_some(),
+            ),
+        ],
+    ) {
+        return Some(problem);
     }
 
-    if transformation.transformation_type == FLOW_TRANSFORMATION_TYPE_SQL
-        && transformation.sql_transformation.is_none()
-    {
-        return Some(missing_configuration_message(
+    typed_configuration_problem(
+        "transformationType",
+        &transformation.transformation_type,
+        DATA_INTEGRATION_FLOW_TRANSFORMATION_TYPE_VALUES,
+        &[(
             "sqlTransformation",
-            "transformationType",
-            &transformation.transformation_type,
-        ));
-    }
-
-    None
+            FLOW_TRANSFORMATION_TYPE_SQL,
+            transformation.sql_transformation.is_some(),
+        )],
+    )
 }
 
 /// How a flow operation refuses a name the addressed instance holds no flow under

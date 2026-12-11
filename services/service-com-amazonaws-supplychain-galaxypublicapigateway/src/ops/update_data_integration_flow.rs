@@ -227,11 +227,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same rule the create applies, over the configuration this flow would END UP
         // with: a declared source, target or transformation type whose configuration is
-        // absent describes no end of the pipeline at all, so it is refused with the
-        // modelled 400 and the stored flow is left exactly as it was. Each end of the
-        // pipeline is optional on this request and required on the create, so one the
-        // request omits is one it asks nothing about and the STORED configuration is what
-        // this flow would end up with for it — judged here, without being written.
+        // absent describes no end of the pipeline at all, and a configuration carried for
+        // another type describes an end the declared type says nothing about, so either is
+        // refused with the modelled 400 and the stored flow is left exactly as it was. Each
+        // end of the pipeline is optional on this request and required on the create, so one
+        // the request omits is one it asks nothing about and the STORED configuration is
+        // what this flow would end up with for it — judged here, without being written.
         if let Some(problem) = crate::state::flow_configuration_problem(
             sources.as_deref().unwrap_or(&record.sources),
             transformation.as_ref().unwrap_or(&record.transformation),
