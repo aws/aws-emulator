@@ -7,10 +7,14 @@
 //! channel a `CreateChannelMembership` just added the caller to is found, and one a
 //! `DeleteChannelMembership` or a `CreateChannelBan` removed them from is not.
 //!
-//! The search runs over the channels the `ChimeBearer` BELONGS to, which is what the model
-//! documents for a user or bot. `EQUALS` matches a channel whose member set is exactly the
-//! requested ARNs, `INCLUDES` one whose member set contains them all, and several fields
-//! all have to match.
+//! The search is SCOPED to the caller the `x-amz-chime-bearer` header names, over the two
+//! scopes the model documents: an ordinary user or bot searches the channels it BELONGS to,
+//! while an identity promoted to `AppInstanceAdmin` over an app instance searches across
+//! ALL of that instance's channels. The promotion is a resource of the Chime SDK Identity
+//! service, read out of the family's shared directory
+//! ([`crate::state::app_instance_admins`]). Within that scope `EQUALS` matches a channel
+//! whose member set is exactly the requested ARNs, `INCLUDES` one whose member set contains
+//! them all, and several fields all have to match.
 //!
 //! ## Shape of an operation
 //!
@@ -220,15 +224,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         let page_size = usize::try_from(requested).unwrap_or(0);
 
+        // The model states the search's SCOPE on the operation itself: a user or bot searches
+        // the channels it belongs to, and an identity in the `AppInstanceAdmin` role searches
+        // across all channels — all the channels of the app instance it was promoted over,
+        // since that is the scope the role is granted in. The promotion is a resource of the
+        // Chime SDK Identity service, which records it in the family's shared directory, so
+        // this service READS the role there rather than measuring it.
+        let admin_directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            SearchChannelsErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
+
         let store = state.lock();
+        // LOCK ORDER: the channel store first, the shared admin directory second
+        // ([`crate::state::app_instance_admins`]).
+        let administrations = admin_directory.lock();
         let token_key = store.page_token_key();
-        // One stable ordered view of the channels the bearer belongs to that match every
+        // One stable ordered view of the channels WITHIN the bearer's scope that match every
         // requested field; the ARN — unique per channel — is what makes successive pages
         // agree.
         let mut view: Vec<&crate::state::ChannelRecord> = store
             .channels
             .values()
-            .filter(|channel| channel.is_member(bearer))
+            .filter(|channel| {
+                channel.is_member(bearer)
+                    || administrations.administers(&channel.app_instance_arn, bearer)
+            })
             .filter(|channel| {
                 input
                     .fields
