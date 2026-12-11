@@ -365,20 +365,52 @@ impl<E: OperationError> Scaffolded<E> {
     }
 }
 
-/// The error body Security Hub CSPM answers with: the error shape's own members, then
-/// the two envelope members no model declares — the exception's name in `Type`, and
-/// this response's own `RequestId`.
+/// One failure of this service, ready to be rendered as the body Security Hub CSPM
+/// answers with: the error shape's own members, then the two envelope members no model
+/// declares — the exception's name in `Type`, and this response's own `RequestId`.
 ///
 /// Stated HERE, on the one error channel every operation of this service returns
 /// through, rather than per handler: the envelope is a property of the service's
 /// failures, not of any one operation, so a handler constructs its modeled error and
 /// nothing else. The status, the `Code`, the `Message` and the `x-amzn-errortype`
 /// header stay with the shape and the protocol renderer that already own them.
-impl<E: OperationError> SerializableStruct for Scaffolded<E> {
+///
+/// It is reachable on its own because a failure this service answers is not always
+/// raised by a handler: a request refused for breaking a constraint the model declares
+/// is answered ahead of one (`crate::service`), and such a refusal carries the same
+/// envelope — so both render through this one type rather than writing the envelope
+/// twice.
+pub struct Enveloped<'e> {
+    /// The error SHAPE's own members, as that shape serializes them.
+    payload: &'e dyn SerializableStruct,
+    /// The exception's name, which the envelope reports in `Type`.
+    shape_name: &'e str,
+}
+
+impl<'e> Enveloped<'e> {
+    /// The failure `payload`, reported as the exception `shape_name` names.
+    pub fn new(payload: &'e dyn SerializableStruct, shape_name: &'e str) -> Self {
+        Self {
+            payload,
+            shape_name,
+        }
+    }
+}
+
+impl SerializableStruct for Enveloped<'_> {
     fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
-        self.payload().serialize_members(s)?;
-        s.write_string(&ERROR_ENVELOPE_TYPE, self.shape_name())?;
+        self.payload.serialize_members(s)?;
+        s.write_string(&ERROR_ENVELOPE_TYPE, self.shape_name)?;
         s.write_string(&ERROR_ENVELOPE_REQUEST_ID, new_request_id().as_str())?;
         Ok(())
+    }
+}
+
+/// A handler-raised failure's body: its own payload in the envelope above, so a modeled
+/// error and a refusal taken ahead of the handler cannot answer in two different
+/// envelopes.
+impl<E: OperationError> SerializableStruct for Scaffolded<E> {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        Enveloped::new(self.payload(), self.shape_name()).serialize_members(s)
     }
 }

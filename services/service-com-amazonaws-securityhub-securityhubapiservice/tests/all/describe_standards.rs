@@ -503,16 +503,19 @@ async fn out_of_range_and_unissued_inputs_are_refused() {
         ("MaxResults at the lower bound", "MaxResults=1".into(), 200, ""),
         ("MaxResults at the upper bound", "MaxResults=100".into(), 200, ""),
         (
+            // A value outside the member's `@range` is refused with the client-input error
+            // THIS operation's model declares, which is `InvalidInputException` (its error
+            // list declares no `ValidationException`) — see `src/service/validation.rs`.
             "MaxResults below the lower bound",
             "MaxResults=0".into(),
             400,
-            "ValidationException",
+            "InvalidInputException",
         ),
         (
             "MaxResults above the upper bound",
             "MaxResults=101".into(),
             400,
-            "ValidationException",
+            "InvalidInputException",
         ),
         (
             "NextToken this operation never issued",

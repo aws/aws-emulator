@@ -8,6 +8,11 @@ build = "build.rs"
 
 [dependencies]
 engine = { workspace = true }
+# The FRONT DOOR every operation is served behind, which answers a value outside a
+# modelled constraint with this service's own `ValidationException`
+# (`service_common::front_door`), and the shared violation walk and member spelling it
+# words that refusal from (`service_common::validation`).
+service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
