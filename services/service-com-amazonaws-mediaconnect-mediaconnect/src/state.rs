@@ -564,6 +564,27 @@ pub fn validation_failed_message(detail: &str) -> String {
     format!("{VALIDATION_FAILED_PREFIX}\n{detail}")
 }
 
+/// The detail a value below a modelled minimum of ONE is refused with, inside the
+/// validation envelope ([`validation_failed_message`]): `'<member>' must be bigger than 0
+/// (value: <value>)`.
+///
+/// A minimum of one admits nothing smaller than one, which for an integer is the
+/// requirement that the value be bigger than zero — and that is how this service states it,
+/// naming the member first and the rejected value last. Both variable parts come from the
+/// REQUEST: `member` is the member as the request spells it (the wire name, which is how a
+/// client recognises what it sent) and `value` is the value it carried, so the sentence is
+/// the same wherever such a member sits and whatever the request addressed.
+///
+/// Every refusal of such a value is worded HERE — the ones the framework's boundary walk
+/// raises reach it through `crate::service::EmulatedService::override_refusal` — so one rule
+/// cannot be worded two ways.
+///
+/// TOTAL for every `member` and `value`, for the same reason as [`not_found_message`]: one
+/// `format!` of borrowed `&str`s.
+pub fn positive_value_detail(member: &str, value: &str) -> String {
+    format!("'{member}' must be bigger than 0 (value: {value})")
+}
+
 /// MediaConnect's `BadRequestException` message for a well-formed request the addressed
 /// resource's STATE refuses: [`BAD_REQUEST_PREFIX`] then `detail`.
 ///

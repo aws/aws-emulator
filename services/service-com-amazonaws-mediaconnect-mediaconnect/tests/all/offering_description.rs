@@ -350,15 +350,25 @@ struct MissingCase {
     case: &'static str,
     /// The `OfferingArn` label the request carries.
     arn: String,
+    /// Whether that label is an offering ARN of the form this service publishes its
+    /// catalogue under — which decides which of the two things resolved nothing, and so
+    /// what the refusal states: the catalogue's answer for an ARN it holds no entry for, the
+    /// identifier itself for a label that addressed no offering at all.
+    addresses_an_offering: bool,
 }
 
 /// DescribeOffering refuses an ARN the catalogue publishes no offering under with the
 /// modelled `NotFoundException` (404) — never with a 501, never with a success and never
-/// with another offering. The rows are the ways an identifier can resolve nothing: a
-/// catalogue id the price list does not hold (one of the published width, and one wider), an
-/// offering id of another form, an ARN carrying an account-id field the published form does
-/// not have, another service's ARN, another resource type of this service, an ARN with a
-/// segment appended or a character changed, and a string that is no ARN at all.
+/// with another offering — and states what resolved nothing inside this service's not-found
+/// envelope: an ARN of the published offering form reached the catalogue lookup, so the
+/// refusal carries the catalogue's own answer (`Offering not found`) and NOTHING from the
+/// request; a label that is no offering ARN addressed no offering and reached no lookup, so
+/// the refusal names the identifier the request carried. The rows are the ways an identifier
+/// can resolve nothing, across both branches: a catalogue id the price list does not hold
+/// (one of the published width, and one wider), an offering id of another form, an ARN
+/// carrying an account-id field the published form does not have, another service's ARN,
+/// another resource type of this service, an ARN with a segment appended or a character
+/// changed, and a string that is no ARN at all.
 #[tokio::test]
 async fn an_unpublished_offering_is_refused_as_not_found() {
     let emulator = Emulator::new();
@@ -384,14 +394,17 @@ async fn an_unpublished_offering_is_refused_as_not_found() {
         MissingCase {
             case: "a catalogue id wider than the published ones",
             arn: offering_arn_of(mc::offering_resource_fragment(&unpublished_id)),
+            addresses_an_offering: true,
         },
         MissingCase {
             case: "a catalogue id of the published width that names no entry",
             arn: offering_arn_of(mc::offering_resource_fragment(&unassigned_id)),
+            addresses_an_offering: true,
         },
         MissingCase {
             case: "an offering id of another form",
             arn: offering_arn_of("offering:1-deadbeef".to_string()),
+            addresses_an_offering: false,
         },
         MissingCase {
             case: "an offering ARN carrying an account-id field",
@@ -403,30 +416,48 @@ async fn an_unpublished_offering_is_refused_as_not_found() {
                     engine::emulator_account_id()
                 ),
             ),
+            addresses_an_offering: false,
         },
         MissingCase {
             case: "another service's ARN",
             arn: published_arn.replace(":mediaconnect:", ":medialive:"),
+            addresses_an_offering: false,
         },
         MissingCase {
             case: "another resource type of this service",
             arn: published_arn.replace(":offering:", ":flow:"),
+            addresses_an_offering: false,
         },
         MissingCase {
             case: "the published ARN with a segment appended",
             arn: format!("{published_arn}:extra"),
+            addresses_an_offering: false,
         },
         MissingCase {
             case: "the published ARN with one character changed",
             arn: format!("{published_arn}x"),
+            addresses_an_offering: false,
         },
         MissingCase {
             case: "an identifier that is no ARN at all",
             arn: "not-an-arn".to_string(),
+            addresses_an_offering: false,
         },
     ];
 
-    for MissingCase { case, arn } in &missing {
+    // Both branches are exercised, so neither wording can pass the table on its own.
+    assert!(
+        missing.iter().any(|row| row.addresses_an_offering)
+            && missing.iter().any(|row| !row.addresses_an_offering),
+        "the table must carry rows of both kinds"
+    );
+
+    for MissingCase {
+        case,
+        arn,
+        addresses_an_offering,
+    } in &missing
+    {
         assert_ne!(
             arn, &published_arn,
             "case {case:?}: the row must address something other than the published offering"
@@ -437,10 +468,26 @@ async fn an_unpublished_offering_is_refused_as_not_found() {
             (404, Some("NotFoundException")),
             "case {case:?}: expected 404 NotFoundException, got {status} {code:?}: {body}"
         );
-        assert!(
-            body["message"].as_str().is_some_and(|m| !m.is_empty()),
-            "case {case:?}: the refusal carries a message, got {body}"
+        let expected = if *addresses_an_offering {
+            "Not found: Offering not found".to_string()
+        } else {
+            format!("Not found: {arn}")
+        };
+        assert_eq!(
+            body["message"].as_str(),
+            Some(expected.as_str()),
+            "case {case:?}: expected {expected:?}, got {body}"
         );
+        if *addresses_an_offering {
+            assert!(
+                !body["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains(arn.as_str()),
+                "case {case:?}: the catalogue's answer echoes nothing from the request, got \
+                 {body}"
+            );
+        }
         assert!(
             body["offering"].is_null(),
             "case {case:?}: a refusal carries no offering, got {body}"

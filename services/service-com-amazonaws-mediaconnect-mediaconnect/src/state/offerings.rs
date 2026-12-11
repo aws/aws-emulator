@@ -238,6 +238,41 @@ pub fn published_offering(region: &str, offering_arn: &str) -> Option<Offering> 
         .find(|offering| offering.offering_arn == offering_arn)
 }
 
+/// The detail a request whose `OfferingArn` IS an offering ARN of the form this service
+/// publishes its catalogue under, but names no entry of it, is refused with — inside the
+/// service's not-found envelope ([`not_found_message`]).
+///
+/// FIXED text, naming the KIND of resource that resolved nothing and nothing else: such a
+/// request reached the catalogue lookup ([`published_offering`]) and the catalogue answered
+/// that it publishes no such offering, so the refusal states that and interpolates nothing
+/// from the request — the entry is the service's own published data rather than anything the
+/// caller named.
+pub const OFFERING_NOT_FOUND_DETAIL: &str = "Offering not found";
+
+/// MediaConnect's `NotFoundException` message for a request whose `OfferingArn` resolved no
+/// published offering ([`published_offering`]).
+///
+/// The ONE wording of that refusal, shared by every operation that addresses an offering, so
+/// a read of the catalogue and a purchase from it cannot word one refusal two ways. The
+/// identifier's FORM decides which of the two things resolved nothing, the way it does for a
+/// `{FlowArn}` label ([`flow_not_found_message`]) — though which branch carries fixed text is
+/// per resource kind, because what the owner of the resource answers is:
+///
+/// * a label that IS an offering ARN this service could have minted
+///   ([`is_mintable_offering_arn`]) addressed a catalogue entry and reached the lookup, which
+///   answered that no such offering is published, so the message carries
+///   [`OFFERING_NOT_FOUND_DETAIL`];
+/// * a label that is no offering ARN at all addressed no offering and reached no lookup, so
+///   there is nothing the catalogue said about it and the message names the identifier the
+///   request carried.
+pub fn offering_not_found_message(offering_arn: &str) -> String {
+    if is_mintable_offering_arn(offering_arn) {
+        not_found_message(OFFERING_NOT_FOUND_DETAIL)
+    } else {
+        not_found_message(offering_arn)
+    }
+}
+
 /// The documented wire form of `Reservation$Start` and `Reservation$End`: "Use the
 /// following format: `YYYY-MM-DDTHH:mm:SSZ`, where `T` and `Z` are literal characters"
 /// (`smithy_query(query="doc",shape="PurchaseOfferingRequest",member="Start")`).

@@ -15,6 +15,9 @@
 //!    `BadRequestException$Message` is `Validation failed:`, a newline, then what was
 //!    unacceptable — whether the refusal came from the framework's constraint walk or from
 //!    a handler.
+//! 3. A page size below the minimum its model declares is refused as the positivity rule
+//!    that minimum is: `'<member>' must be bigger than 0 (value: <value>)` inside that same
+//!    validation envelope, on every operation that binds one.
 //!
 //! Every case drives the real request path (routing, restJson1 deserialization, constraint
 //! validation, handler, serialization) through the harness
@@ -152,6 +155,214 @@ fn labels_outside_the_shape_pattern() -> Vec<(&'static str, String, String)> {
             format!("arn:aws:mediaconnect:{REGION}:{ACCOUNT}:flow:1-0000dead:never-minted"),
         ),
     ]
+}
+
+/// One operation of this service that binds a page size to the query string, with the
+/// maximum that member's modelled `@range` declares.
+struct PageSizeCall {
+    operation: &'static str,
+    method: &'static str,
+    /// The operation's URI, which the page size is appended to as a query parameter.
+    uri: &'static str,
+    /// A body the model accepts for the operation, so the only thing a refusal can be about
+    /// is the page size.
+    body: Option<Value>,
+    /// The maximum the member declares
+    /// (`smithy_query(query="operation",operation="…")`): 1000 on the `MaxResults` shape the
+    /// account-level listings share, 100 on the member the router and endpoint listings
+    /// declare for themselves. The minimum is 1 on every one of them.
+    maximum: i64,
+}
+
+/// Every operation of this service whose input binds `MaxResults` to `maxResults`, read off
+/// the model (`smithy_query(query="operation",operation="ListFlows,ListBridges,\
+/// ListEntitlements,ListGateways,ListGatewayInstances,ListOfferings,ListReservations,\
+/// ListRouterInputs,ListRouterOutputs,ListRouterNetworkInterfaces,ListSourceEndpoints,\
+/// ListDestinationEndpoints")`) — the two page-size members this model declares, across the
+/// listings of every resource kind it holds.
+fn page_size_calls() -> Vec<PageSizeCall> {
+    vec![
+        PageSizeCall {
+            operation: "ListFlows",
+            method: "GET",
+            uri: "/v1/flows",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListBridges",
+            method: "GET",
+            uri: "/v1/bridges",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListEntitlements",
+            method: "GET",
+            uri: "/v1/entitlements",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListGateways",
+            method: "GET",
+            uri: "/v1/gateways",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListGatewayInstances",
+            method: "GET",
+            uri: "/v1/gateway-instances",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListOfferings",
+            method: "GET",
+            uri: "/v1/offerings",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListReservations",
+            method: "GET",
+            uri: "/v1/reservations",
+            body: None,
+            maximum: 1_000,
+        },
+        PageSizeCall {
+            operation: "ListRouterInputs",
+            method: "POST",
+            uri: "/v1/routerInputs",
+            body: None,
+            maximum: 100,
+        },
+        PageSizeCall {
+            operation: "ListRouterOutputs",
+            method: "POST",
+            uri: "/v1/routerOutputs",
+            body: None,
+            maximum: 100,
+        },
+        PageSizeCall {
+            operation: "ListRouterNetworkInterfaces",
+            method: "POST",
+            uri: "/v1/routerNetworkInterfaces",
+            body: None,
+            maximum: 100,
+        },
+        PageSizeCall {
+            operation: "ListSourceEndpoints",
+            method: "POST",
+            uri: "/v1/sourceEndpoints",
+            body: None,
+            maximum: 100,
+        },
+        PageSizeCall {
+            operation: "ListDestinationEndpoints",
+            method: "POST",
+            uri: "/v1/destinationEndpoints",
+            body: None,
+            maximum: 100,
+        },
+    ]
+}
+
+/// A page size below the minimum its model declares is refused as the POSITIVITY rule that
+/// minimum is: `BadRequestException` (400) whose message is this service's validation
+/// envelope and then `'<the member as the request spells it>' must be bigger than 0 (value:
+/// <the value the request carried>)` — never the generic sentence a modelled bound would
+/// otherwise be stated with.
+///
+/// The rows span what the rule generalises over: every operation that binds a page size
+/// (both page-size members of this model, across GET and POST bindings and every resource
+/// kind), and every kind of value below the minimum — zero, just below it, and far below it.
+#[tokio::test]
+async fn a_page_size_below_the_modelled_minimum_states_the_positivity_rule() {
+    let emulator = Emulator::new();
+
+    // Values below the modelled minimum of 1: the bound itself less one, and two further
+    // down, so the refusal is pinned to the rule rather than to one rejected value.
+    for value in ["0", "-1", "-1000"] {
+        for PageSizeCall {
+            operation,
+            method,
+            uri,
+            body,
+            maximum: _,
+        } in page_size_calls()
+        {
+            let uri = format!("{uri}?maxResults={value}");
+            let (status, code, response) = emulator.send(method, &uri, body).await;
+            assert_eq!(
+                (status, code.as_deref()),
+                (400, Some("BadRequestException")),
+                "case {value:?} / {operation}: a page size below the modelled minimum is 400 \
+                 BadRequestException, got {status} {code:?}: {response}"
+            );
+            let expected =
+                format!("Validation failed:\n'maxResults' must be bigger than 0 (value: {value})");
+            assert_eq!(
+                response["message"].as_str(),
+                Some(expected.as_str()),
+                "case {value:?} / {operation}: expected {expected:?}, got {response}"
+            );
+        }
+    }
+}
+
+/// The page-size rule at its published bounds: the minimum and the maximum each member
+/// declares are SERVED, and one past the maximum is refused in this service's validation
+/// envelope — so the positivity wording above is the refusal of a value below the minimum
+/// rather than of any page size at all.
+#[tokio::test]
+async fn each_published_page_size_bound_is_served_and_one_past_the_maximum_is_refused() {
+    let emulator = Emulator::new();
+
+    for PageSizeCall {
+        operation,
+        method,
+        uri,
+        body,
+        maximum,
+    } in page_size_calls()
+    {
+        for served in [1, maximum] {
+            let target = format!("{uri}?maxResults={served}");
+            let (status, code, response) = emulator.send(method, &target, body.clone()).await;
+            assert_eq!(
+                (status, code.as_deref()),
+                (200, None),
+                "case {served} / {operation}: a page size inside the modelled range is served, \
+                 got {status} {code:?}: {response}"
+            );
+        }
+
+        let past = maximum + 1;
+        let target = format!("{uri}?maxResults={past}");
+        let (status, code, response) = emulator.send(method, &target, body).await;
+        assert_eq!(
+            (status, code.as_deref()),
+            (400, Some("BadRequestException")),
+            "case {past} / {operation}: a page size past the modelled maximum is 400 \
+             BadRequestException, got {status} {code:?}: {response}"
+        );
+        let message = response["message"].as_str().unwrap_or_default();
+        let detail = message
+            .strip_prefix(&format!("{}\n", mc::VALIDATION_FAILED_PREFIX))
+            .unwrap_or_default();
+        assert!(
+            !detail.trim().is_empty(),
+            "case {past} / {operation}: the refusal carries the validation envelope and a \
+             detail, got {message:?}"
+        );
+        assert!(
+            !detail.contains("must be bigger than 0"),
+            "case {past} / {operation}: a page size past the maximum broke no positivity rule, \
+             so the refusal must not state one, got {message:?}"
+        );
+    }
 }
 
 /// Create one flow and return `(FlowArn, Name)`.

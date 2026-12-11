@@ -166,8 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identifier — another Region's or account's ARN, another service's, another
         // resource type of this one, an entry this catalogue does not hold, or a string
         // that is no ARN at all — resolves no offering, and the modelled
-        // `NotFoundException` is what says so; its message is derived from the REQUEST,
-        // never from the catalogue.
+        // `NotFoundException` is what says so. Its message is worded by
+        // `crate::state::offering_not_found_message`, which states what resolved nothing: the
+        // catalogue's own answer for an ARN of the published form it holds no entry for, and
+        // the identifier the request carried for a label that addressed no offering at all.
         //
         // Eligibility is NOT read here: "if you have an active reservation ... your account
         // isn't eligible for other offerings" is documented on ListOfferings, scoping what
@@ -176,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(offering) = crate::state::published_offering(&region, &input.offering_arn) else {
             return Err(
                 DescribeOfferingErrorModeled::NotFoundException(NotFoundException {
-                    message: crate::state::not_found_message(&input.offering_arn),
+                    message: crate::state::offering_not_found_message(&input.offering_arn),
                 })
                 .into(),
             );

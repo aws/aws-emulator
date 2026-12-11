@@ -64,16 +64,12 @@ use std::sync::Arc;
 /// two stay per-service until there is a shared home for one of them, because neither
 /// crate may add a module to the other.)
 ///
-/// TOTAL for every `path`: `rsplit` always yields a first item, the filter rejects the
-/// cases with nothing to name, and the re-casing walks `chars()` rather than indexing or
-/// slicing bytes — so no byte offset, `unwrap`/`expect`, parse or arithmetic is reachable,
-/// whatever the path holds (a caller-chosen map key is one of its segments).
+/// TOTAL for every `path`: [`wire_member_name`] is total and the re-casing walks `chars()`
+/// rather than indexing or slicing bytes — so no byte offset, `unwrap`/`expect`, parse or
+/// arithmetic is reachable, whatever the path holds (a caller-chosen map key is one of its
+/// segments).
 fn modelled_member_name(path: &str) -> Option<String> {
-    let segment = path.rsplit('.').next().filter(|segment| {
-        !segment.is_empty()
-            && segment != &"member"
-            && segment.starts_with(|c: char| c.is_ascii_alphabetic())
-    })?;
+    let segment = wire_member_name(path)?;
     let mut name = String::with_capacity(segment.len());
     for (index, c) in segment.chars().enumerate() {
         if index == 0 {
@@ -85,6 +81,34 @@ fn modelled_member_name(path: &str) -> Option<String> {
     Some(name)
 }
 
+/// The member a violation path ends in, spelled the way the REQUEST spells it:
+/// `maxResults` for `maxResults`, `protocol` for `sources.1.member.protocol`.
+///
+/// A violation path is already in the wire's lowerCamel spelling
+/// (`aws_smithy_schema_server::constraints::path::member`), so the member a client named is
+/// the last segment as written. `None` for a path that ends in no member name at all (an
+/// empty path, or one ending in the collection step), where there is nothing to name.
+///
+/// TOTAL for every `path`: `rsplit` always yields a first item and the filter rejects the
+/// cases with nothing to name, with no byte offset, `unwrap`/`expect`, parse or arithmetic
+/// reachable, whatever the path holds (a caller-chosen map key is one of its segments).
+fn wire_member_name(path: &str) -> Option<&str> {
+    path.rsplit('.').next().filter(|segment| {
+        !segment.is_empty()
+            && segment != &"member"
+            && segment.starts_with(|c: char| c.is_ascii_alphabetic())
+    })
+}
+
+/// The modelled minimum this service words a refusal of as a POSITIVITY requirement.
+///
+/// A member whose modelled minimum is one admits nothing smaller than one, which for an
+/// integer is the requirement that its value be bigger than zero — the rule every page-size
+/// member of this service declares — and that is the requirement the refusal states
+/// ([`crate::state::positive_value_detail`]). A minimum that is not that requirement keeps
+/// the framework's own sentence, which states the rule it broke.
+const POSITIVITY_MINIMUM: &str = "1";
+
 /// How this service states ONE violation the framework's constraint walk found, as the
 /// detail of its `Validation failed:` envelope.
 ///
@@ -94,19 +118,36 @@ fn modelled_member_name(path: &str) -> Option<String> {
 /// name comes from the violation's own path, so it is derived from the request: a value
 /// outside `Protocol`'s set reads `Invalid Protocol` wherever in the request it sat.
 ///
+/// A value below a modelled minimum of one ([`POSITIVITY_MINIMUM`]) is stated as the
+/// positivity requirement that minimum is, naming the member the request carried the value
+/// in and the value it carried ([`crate::state::positive_value_detail`]) — both read off the
+/// violation itself, so the sentence is derived from the request wherever such a member
+/// sits.
+///
 /// Every other violation kind keeps the framework's own sentence, which names the member,
 /// the value and the rule it broke: MediaConnect's own wording for those is not known, and
 /// a sentence that states the rule is more use to a caller than a guessed one.
 ///
-/// TOTAL for every violation: `modelled_member_name` is total, `Violation::message` is the
-/// framework's own rendering (which elides the echoed value), and the only other step is a
-/// `format!`.
+/// TOTAL for every violation: `modelled_member_name` and `wire_member_name` are total,
+/// `Violation::message` is the framework's own rendering (which elides the echoed value),
+/// and the only other step is a `format!`.
 fn violation_detail(violation: &Violation) -> String {
     match &violation.kind {
         ViolationKind::EnumValue(_) => match modelled_member_name(&violation.path) {
             Some(member) => format!("Invalid {member}"),
             None => violation.message(),
         },
+        // A `@sensitive` member's violation carries no value (`Violation::value` is `None`),
+        // so there is nothing to state the rejected value with and the framework's sentence,
+        // which names only the path, is what the refusal carries.
+        ViolationKind::MinValue(minimum) if minimum == POSITIVITY_MINIMUM => {
+            match (wire_member_name(&violation.path), violation.value.as_deref()) {
+                (Some(member), Some(value)) => {
+                    crate::state::positive_value_detail(member, value)
+                }
+                _ => violation.message(),
+            }
+        }
         _ => violation.message(),
     }
 }
