@@ -123,6 +123,27 @@ pub(crate) fn instant(
         .min()
 }
 
+/// The instant the LAST event of `logical_id` in `status` carries, or `None` where the log
+/// holds no such event.
+///
+/// The other end of [`instant`]'s reading, for a case about the records a transition made
+/// while it was still in progress rather than about when it was scheduled: a resource is
+/// reported `*_IN_PROGRESS` more than once — the record that opens the transition, and the one
+/// that says the owning service was asked — and the LAST of them is the latest instant at
+/// which the transition was still open.
+pub(crate) fn last_instant(
+    case: &str,
+    events: &[Event],
+    logical_id: &str,
+    status: &str,
+) -> Option<i128> {
+    events
+        .iter()
+        .filter(|event| event.logical_id == logical_id && event.status == status)
+        .map(|event| micros(case, event))
+        .max()
+}
+
 /// The instant a resource's transition was SCHEDULED, which the case requires the log to
 /// carry.
 pub(crate) fn scheduled(

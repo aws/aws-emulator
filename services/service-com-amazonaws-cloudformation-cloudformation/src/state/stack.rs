@@ -1809,9 +1809,9 @@ impl StoredStack {
             walk.compress_into(now, &released);
         }
         let times = walk.times(&released);
-        // (instant, step, the event's place in that step), so the log is appended in the
-        // order the walk did these things.
-        let mut owed: Vec<(SystemTime, usize, usize)> = Vec::new();
+        // One entry per event the walk still owes, ordered as the log appends them
+        // ([`OwedRecord`]).
+        let mut owed: Vec<OwedRecord> = Vec::new();
         for (index, step) in walk.steps.iter().enumerate() {
             let at = times.get(index).copied().unwrap_or_default();
             let count = step.events.len();
@@ -1819,9 +1819,20 @@ impl StoredStack {
                 if event.recorded {
                     continue;
                 }
-                if let Some(when) = due_instant(at.event_at(place, count), now, flush) {
-                    owed.push((when, index, place));
-                }
+                let computed = at.event_at(place, count);
+                let Some(recorded_at) = due_instant(computed, now, flush) else {
+                    continue;
+                };
+                owed.push(OwedRecord {
+                    recorded_at,
+                    walk_at: computed.unwrap_or_else(|| {
+                        recorded_at
+                            + timeline::RECORD_TICK * u32::try_from(place).unwrap_or(u32::MAX)
+                    }),
+                    opens: place == 0,
+                    step: index,
+                    place,
+                });
             }
         }
         owed.sort();
@@ -1831,22 +1842,37 @@ impl StoredStack {
         // graph together: those resources' records report one instant, and
         // `StackEvent$Timestamp` is "Time the status was updated", so that is the instant
         // they carry — the reverse chronological read then reports them in the order the
-        // walk made them ([`RecordedAt`]). Two records are of one level exactly when they
-        // report the same instant, the same step of their resource's transition and the same
-        // pass of the walk; the stack's own CLEANUP PHASE is no part of any of them, since it
-        // OPENS the pass its removals belong to and so happened before them even where the
-        // instants coincide.
+        // walk made them ([`RecordedAt`]). Two records are of one level exactly when the WALK
+        // computed one instant for them, they are recorded at one instant, and they report the
+        // same step of their resource's transition in the same pass of the walk; the stack's
+        // own CLEANUP PHASE is no part of any of them, since it OPENS the pass its removals
+        // belong to and so happened before them even where the instants coincide.
+        //
+        // The walk's own instant is part of that reading, and not only the recorded one,
+        // because an operation that concluded before its walk's span had elapsed records
+        // everything that span still owed at its conclusion: the records of one level are
+        // still one level there, and the records of the level behind it are still the level
+        // behind it, so the log keeps reporting resources the walk acted on together as
+        // acted on together — whose intervals therefore still overlap — rather than one
+        // ordering step apart.
         //
         // Everything else the walk records, it records one after another — a resource
         // finishing and the next pass opening behind it — and those keep an instant each, so
         // nothing in the stream loses the order it happened in.
-        let mut previous: Option<(SystemTime, usize, usize)> = None;
-        for (at, index, place) in owed {
+        let mut previous: Option<(SystemTime, SystemTime, usize, usize)> = None;
+        for record in owed {
+            let OwedRecord {
+                recorded_at: at,
+                walk_at,
+                step: index,
+                place,
+                ..
+            } = record;
             let level = walk
                 .steps
                 .get(index)
                 .filter(|step| !step.cleanup)
-                .map(|step| (at, place, step.pass));
+                .map(|step| (at, walk_at, place, step.pass));
             let recorded_at = match level.is_some() && level == previous {
                 true => RecordedAt::With(at),
                 false => RecordedAt::After(at),
@@ -4915,6 +4941,37 @@ fn installed_resources(
             }
         })
         .collect()
+}
+
+/// One per-resource event a walk still owes, as the log ORDERS it: the fields are compared in
+/// the order they are declared, which is the order the records are appended in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct OwedRecord {
+    /// WHEN the record is recorded: the instant the walk computed for it, or the operation's
+    /// conclusion for one the walk had not reached by then ([`due_instant`]).
+    recorded_at: SystemTime,
+    /// The instant the WALK computed for it, which is what says which records the walk made
+    /// TOGETHER. It differs from [`Self::recorded_at`] exactly where an operation concluded
+    /// before its walk's span had elapsed: every record that span still owed is recorded at
+    /// that one instant, so the recorded instant alone can no longer tell one level of the
+    /// walk from the level behind it.
+    ///
+    /// A record the walk computed NO instant for at all — one behind a gate whose signals have
+    /// not arrived, which an operation that concludes all the same still owes — takes the
+    /// instant it is recorded at plus one [`timeline::RECORD_TICK`] per PLACE, so such a
+    /// record keeps its place inside its resource's own transition (the record that opens a
+    /// transition is never appended after the one that ends it) while the records of one place
+    /// of several such resources are still one level.
+    walk_at: SystemTime,
+    /// Whether the record OPENS its resource's transition, which `false` sorting first makes
+    /// the order between records of one walk instant: what a level FINISHED is appended before
+    /// what finishing it let the walk start on.
+    opens: bool,
+    /// The step of the walk the record belongs to, which is the order the walk reached the
+    /// resources in.
+    step: usize,
+    /// The record's place in that step's own records, which is the order the walk made them.
+    place: usize,
 }
 
 /// The instant a per-resource event the walk owes falls due, or `None` while the walk has
