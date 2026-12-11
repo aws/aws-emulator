@@ -42,6 +42,7 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::db_clusters::assert_own_endpoint_host;
 use crate::db_instances::{
     call, emulator, expect_error, expect_ok, optional_text, text, texts, REGION,
 };
@@ -220,8 +221,8 @@ async fn a_metadata_modify_is_in_force_when_it_answers_and_every_later_call_sees
                 row.case
             );
         }
-        // The writer endpoint is the name the global database mints from the identifier it is
-        // addressed by NOW, so a rename moves its leading label with the record
+        // The writer endpoint is an ADDRESS this emulator answers on and not a name read off
+        // the identifier, so a rename moves no part of it
         // (`global_cluster_writer_endpoint.rs` holds the whole derivation).
         let endpoint = optional_text(&modified, "Endpoint").unwrap_or_else(|| {
             panic!(
@@ -229,13 +230,7 @@ async fn a_metadata_modify_is_in_force_when_it_answers_and_every_later_call_sees
                 row.case
             )
         });
-        assert_eq!(
-            endpoint.split('.').next(),
-            Some(row.stored_as),
-            "case {:?}: expected the stored identifier as the endpoint's leading label, got \
-             {endpoint:?} in {modified}",
-            row.case
-        );
+        assert_own_endpoint_host(row.case, "global writer", &endpoint);
 
         // 2. The report reads the same record back under the stored identifier, and the
         //    identifier a rename moved away from names nothing any more.

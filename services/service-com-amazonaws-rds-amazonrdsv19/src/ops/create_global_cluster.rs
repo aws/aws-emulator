@@ -449,8 +449,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .map(|source| vec![source.arn.clone()])
                 .unwrap_or_default(),
-            // The address this create reached this emulator at, which is the zone the writer
-            // endpoint this global database mints sits in — see
+            // The address this create reached this emulator at, which is the writer endpoint a
+            // global database holding no primary cluster publishes — see
             // [`crate::state::GlobalClusterRecord::writer_endpoint`].
             served_host: crate::state::reached_emulator_host(ctx),
             // Nothing is being applied to a global database this call has just created, so

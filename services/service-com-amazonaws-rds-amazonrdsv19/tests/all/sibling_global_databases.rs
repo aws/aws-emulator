@@ -22,7 +22,7 @@
 //! * such a global database reports only the `GlobalCluster` members its OWN control plane
 //!   publishes: the `EngineLifecycleSupport` and `StorageEncryptionType` of this model are
 //!   members no sibling's `GlobalCluster` has, and so is the `Endpoint` a global database of
-//!   this model mints from its identifier.
+//!   this model publishes for its writer.
 //!
 //! Every call goes over the wire through the harness in `db_instances.rs`, so each
 //! assertion reads the XML this emulator itself answered with.
@@ -31,6 +31,7 @@ use service_com_amazonaws_rds_amazonrdsv19::state::{
     global_cluster_already_exists_message, DOCDB_ENGINE, GLOBAL_CLUSTER_ENGINES, NEPTUNE_ENGINE,
 };
 
+use crate::db_clusters::assert_own_endpoint_host;
 use crate::db_instances::{call, emulator, expect_error, expect_ok, optional_text, subtrees, text};
 
 /// Every engine a global database can be created on at this front door: the Aurora pair
@@ -267,9 +268,9 @@ async fn a_global_database_is_created_on_every_engine_a_control_plane_here_publi
 /// carries any of them (`smithy_query(query="shape",shape="GlobalCluster")` on either
 /// model).
 ///
-/// `Endpoint` is one of them: a global database of this model publishes the writer endpoint it
-/// MINTS from its identifier whatever its membership is, and one of a sibling's engine is a
-/// resource of THAT control plane, whose model carries no such member —
+/// `Endpoint` is one of them: a global database of this model publishes the writer endpoint of
+/// its primary cluster whatever its membership is, and one of a sibling's engine is a resource
+/// of THAT control plane, whose model carries no such member —
 /// `global_cluster_writer_endpoint.rs` pins the derivation.
 const MEMBERS_OF_THIS_MODEL_ALONE: [&str; 3] = [
     "EngineLifecycleSupport",
@@ -320,18 +321,17 @@ async fn a_global_database_reports_only_the_members_its_own_control_plane_publis
                 );
             }
         }
-        // The writer endpoint of a global database of THIS model leads with the identifier it
-        // was created under; a sibling's publishes none at all, which the walk above covered.
+        // The writer endpoint of a global database of THIS model is an ADDRESS this emulator
+        // answers on; a sibling's publishes none at all, which the walk above covered.
         if !a_siblings_engine {
             for (source, body) in [("the create", &created), ("the report", &reported)] {
                 let endpoint = optional_text(body, "Endpoint").unwrap_or_else(|| {
                     panic!("case {engine:?}: {source} must publish a writer endpoint, got {body}")
                 });
-                assert_eq!(
-                    endpoint.split('.').next(),
-                    Some(identifier.as_str()),
-                    "case {engine:?}: {source} must lead the writer endpoint with the \
-                     identifier, got {endpoint:?} in {body}"
+                assert_own_endpoint_host(
+                    &format!("{engine} ({source})"),
+                    "global writer",
+                    &endpoint,
                 );
             }
         }
