@@ -45,7 +45,7 @@ use crate::stream_tags::{
 const MAX_BATCH_RECORDS: usize = 500;
 
 /// One mebibyte, the unit the published write-byte rate is expressed in.
-const MI_B: usize = 1024 * 1024;
+pub(crate) const MI_B: usize = 1024 * 1024;
 
 /// The write bytes one shard holds at once: a second of the published rate plus one record of
 /// the stream's maximum size, which is the capacity the service meters against (the shard has
@@ -68,7 +68,7 @@ fn admitted_at_one_instant(entry_bytes: usize, key_bytes: usize) -> usize {
 
 /// The partition key every entry of a one-shard row carries, so every entry of the batch maps
 /// to the one shard whose quota the row is about.
-const ONE_SHARD_KEY: &str = "one-shard";
+pub(crate) const ONE_SHARD_KEY: &str = "one-shard";
 
 /// A `PutRecords` entry of `bytes` bytes of data under the partition key `key`.
 fn entry(key: &str, bytes: usize) -> Value {
@@ -141,8 +141,16 @@ fn accepted_sequence_numbers(
 }
 
 /// Every record the shard `shard` of `stream` holds, read from the trim horizon through as
-/// many pages as it takes, as (sequence number, data length) pairs.
-async fn stored_records(emulator: &Emulator, case: &str, stream: &str, shard: &str) -> Vec<String> {
+/// many pages as it takes, by the sequence number each was stored under and in write order.
+///
+/// Read by this suite and by [`crate::megabyte_write_burst`], which asserts the same
+/// invariant over a producer's back-to-back writes.
+pub(crate) async fn stored_records(
+    emulator: &Emulator,
+    case: &str,
+    stream: &str,
+    shard: &str,
+) -> Vec<String> {
     let iterator = emulator
         .ok(
             case,

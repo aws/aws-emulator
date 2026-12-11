@@ -101,7 +101,7 @@
 //! the framework's own CBOR codec, through the framework's own RPC protocol and its own
 //! per-request sequence, so an operation behaves identically in the two — and every answer,
 //! a success, a modelled error and a refusal alike, is encoded as the request was
-//! ([`answered_before_the_handler`], [`StatedPerOperation::run`]).
+//! ([`worded_refusal_for`], [`StatedPerOperation::run`]).
 //!
 //! ## This service's fifth edited seam: a value no member could be read from
 //!
@@ -327,12 +327,13 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 /// generated [`ErasedOperation::run`], which owns deserialize -> validate -> handle ->
 /// serialize, telemetry and every modelled error. The violations come from the framework's
 /// own machinery ([`stated_refusal`]), so this cannot refuse a request the framework's own
-/// walk would accept, nor accept one it would refuse. The cost is that a request this wrapper
-/// does not refuse is read twice, once here and once in the operation's own sequence, because
-/// the framework hands no already-built input to an operation. The structurally right place
-/// for the collecting half is the frozen crate — handing a handler, or `override_refusal`,
-/// the input it already built — which `services/common/src/validation.rs` records as the core
-/// seam this re-read exists only until.
+/// walk would accept, nor accept one it would refuse — which is why the wording is reached
+/// FOR a refusal that walk already gave ([`worded_refusal_for`]) rather than ahead of it: a
+/// request the operation serves is then read ONCE, by the operation's own sequence, and only
+/// a refused one is read again to be worded. The structurally right place for the collecting
+/// half is the frozen crate — handing a handler, or `override_refusal`, the input it already
+/// built — which `services/common/src/validation.rs` records as the core seam that re-read
+/// exists only until.
 struct StatedPerOperation<O> {
     operation: O,
     /// This service as the framework's per-request sequence reads it for a request in the
@@ -434,20 +435,28 @@ fn stated_refusal<O: Operation>(
     Some((violations, stated))
 }
 
-/// This service's whole answer to `req` BEFORE the handler runs, for the operation `O` it
-/// was routed to, in the encoding `wire` names — or `None` when nothing refuses it and the
-/// operation is to serve it.
+/// This service's own wording of the refusal `req` earns, for the operation `O` it was
+/// routed to, in the encoding `wire` names — or `None` when the request breaks nothing this
+/// service words a refusal for, so the answer the framework's own walk reached stands.
 ///
-/// The two refusals are different error CLASSES and happen in this order, which is the order
-/// the two layers run in: a value the body could not be read from never becomes a value, so
-/// no constraint on it is ever reached ([`unreadable_values`]); only a body that WAS read has
-/// constraints to break ([`stated_refusal`]). Both are answered in the encoding the request
-/// arrived in, so a client reads its own refusal.
+/// Asked only about a request the framework's walk REFUSED
+/// ([`refused_as_client_error`]): every refusal worded here is one that walk reaches too —
+/// the violations are its own ([`stated_refusal`]) and a value no member can be read from is
+/// a fault its codec raises ([`unreadable_values`]) — so a request it read, validated and
+/// handed to the handler has no refusal to word, and reading its body again to look for one
+/// would be work no answer depends on. That is also what keeps the handler out of it: a
+/// request this answers replaced was never handed to one.
+///
+/// The two refusals are different error CLASSES and are looked for in this order, which is
+/// the order the two layers run in: a value the body could not be read from never becomes a
+/// value, so no constraint on it is ever reached ([`unreadable_values`]); only a body that
+/// WAS read has constraints to break ([`stated_refusal`]). Both are answered in the encoding
+/// the request arrived in, so a client reads its own refusal.
 ///
 /// It takes the definition rather than the service because `&dyn ErasedServiceDefinition` is
 /// not `Sync`: the whole answer is computed in one statement, so nothing non-`Sync` is held
 /// across the await in [`StatedPerOperation::run`].
-fn answered_before_the_handler<O: Operation>(
+fn worded_refusal_for<O: Operation>(
     definition: &dyn ErasedServiceDefinition,
     wire: Wire,
     req: &RtRequest,
@@ -468,6 +477,21 @@ fn answered_before_the_handler<O: Operation>(
     })
 }
 
+/// Whether `answer` REFUSED the request as a client error — the one class of answer the
+/// wording layers above can replace.
+///
+/// Every refusal those layers word is a client error of this api, and the framework answers
+/// the two faults they re-word (a value no member could be read from, a modelled constraint a
+/// value broke) as one in either encoding. So an answer outside that class was reached by a
+/// request neither layer had anything to say about — a request the framework's own walk read
+/// and validated, which is what every success, and every answer a HANDLER computed, is — and
+/// asking them about it would read its body again for a refusal it did not get. The whole
+/// class is taken rather than the one status this api's modelled client errors carry, so a
+/// refusal the framework words with any other client status is still worded here.
+fn refused_as_client_error(answer: &RtResponse) -> bool {
+    answer.status().is_client_error()
+}
+
 impl<O> ErasedOperation for StatedPerOperation<O>
 where
     O: Operation + ErasedOperation,
@@ -483,13 +507,7 @@ where
             // the request — what refuses it, what reads its body, what its answer is encoded
             // as — is that one encoding.
             let wire = Wire::of(req);
-            // The definition is read, used and dropped inside this one statement:
-            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
-            // below would make this future non-`Send`.
-            if let Some(answer) = answered_before_the_handler::<O>(svc.definition(), wire, req) {
-                return answer;
-            }
-            match wire {
+            let answer = match wire {
                 // The framework's own per-request sequence, read in the encoding the caller
                 // asked for: the operation, its state and its modelled errors are the same.
                 Wire::Cbor => {
@@ -501,7 +519,16 @@ where
                 Wire::Json => {
                     void_answers::framed::<O>(self.operation.run(svc, req, ctx).await)
                 }
+            };
+            // The wording layers are asked about an answer that IS a client refusal, and
+            // about no other: everything they can replace is one ([`refused_as_client_error`]).
+            if !refused_as_client_error(&answer) {
+                return answer;
             }
+            // The definition is read, used and dropped inside this one statement:
+            // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across the await
+            // above would make this future non-`Send`.
+            worded_refusal_for::<O>(svc.definition(), wire, req).unwrap_or(answer)
         })
     }
 
