@@ -66,6 +66,12 @@
 //!    `{"message":"Internal server error"}`. Past that precondition the authorizer's own
 //!    function decides, and a DENY is `403` ([`connect_authorizer`]). A route whose type is
 //!    `NONE` is "open access", which is what AWS serves such a handshake anonymously under;
+//! 4b. the API KEY that same route REQUIRES ("specifies whether an API key is required for
+//!    the route", `Route$ApiKeyRequired`) is presented and ADMITS the call: the value the
+//!    api's `ApiKeySelectionExpression` selects out of the handshake has to resolve to an
+//!    ENABLED api key the account associates with this api stage, and a handshake presenting
+//!    none or presenting one nothing admits is `403` `{"message":"Forbidden"}` with nothing
+//!    the route fronts reached ([`api_key`]);
 //! 5. the CONNECTION REQUEST itself is served by the `$connect` route's integration,
 //!    PERFORMED ([`integration`]), and the handshake completes only on a `2xx` reply: a reply
 //!    outside `2xx` refuses the handshake with the status that integration answered and the
@@ -113,6 +119,10 @@
 // `AccessLogSettings` ask for, rendered from the `$context` of that call and delivered to the
 // destination the stage names.
 pub mod access_logs;
+// The API KEY the route serving a connection request REQUIRES of its caller: the value the
+// api's `ApiKeySelectionExpression` selects out of the handshake, and the records of the
+// service that owns api keys and usage plans, which say whether that value admits the call.
+pub mod api_key;
 // How a connection of the api's own socket ENDS: the answer it is given before it does, and
 // the orderly close that follows — so a client reads the answer and then an end of stream
 // rather than a transport error.
@@ -525,6 +535,11 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
+    // The API KEY the connection request's route requires, decided with this service's own
+    // store lock released; see [`api_key_refusal`].
+    if let Some(refused) = api_key_refusal(engine, &offered) {
+        return refused;
+    }
     let socket = apis_socket_location(&offered, req);
     // The two ids every gateway answer about this connection request names it by, kept here
     // because the decision below is performed on the offer itself.
@@ -559,6 +574,37 @@ pub fn serve<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> RtRes
     // A connection request nothing refused is one this endpoint cannot answer `101` to, so it
     // is answered the address that can. See the module docs.
     refusal.unwrap_or_else(|| switch_to_the_apis_socket(&socket))
+}
+
+/// The refusal the API KEY the connection request's route REQUIRES owes this handshake, or
+/// `None` for a route that requires none and for a handshake the records ADMIT
+/// ([`api_key::refusal`]).
+///
+/// Taken with this service's own store lock RELEASED — the offer carries everything read out
+/// of it ([`offered_handshake`]) — because the records asked are another service's: the api
+/// keys and usage plans of the account belong to the control plane that owns them, and that
+/// store is locked and released before this one is locked again (the lock order
+/// [`crate::state::rest_endpoint`] states).
+///
+/// It is answered BEFORE the two awaited steps, so a handshake no key admits reaches neither
+/// the `$connect` route's authorizer nor its integration.
+fn api_key_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    offered: &OfferedHandshake,
+) -> Option<RtResponse> {
+    let required = offered.api_key.as_ref()?;
+    let (status, message) = api_key::refusal(
+        &api_key::ApiKeyRecords::of(engine),
+        required,
+        &offered.connection.api_id,
+        &offered.connection.stage_name,
+    )?;
+    Some(gateway_refusal(
+        status,
+        &message,
+        &offered.connection.connection_id,
+        &offered.request_id,
+    ))
 }
 
 /// The transport this seam performs a connection request over and the runtime it is awaited
@@ -751,6 +797,9 @@ pub async fn serve_with_transport<Eng: Send + Sync + 'static>(
         Ok(offered) => offered,
         Err(answered) => return *answered,
     };
+    if let Some(refused) = api_key_refusal(engine, &offered) {
+        return refused;
+    }
     let socket = apis_socket_location(&offered, req);
     refused_by_the_decision(ctx.callback(), offered)
         .await
@@ -862,6 +911,15 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         Ok(authorizer) => authorizer,
         Err((status, message)) => return Err(refused(status, &message)),
     };
+    // The API KEY that same route REQUIRES of its caller, read off the request under this
+    // same lock: whether the account's records ADMIT the value it presents is asked once this
+    // store's lock is released ([`api_key_refusal`]).
+    let api_key = api_key::required(
+        &resolved.api.api_key_selection_expression,
+        &deployment.configuration,
+        |name: &str| req.headers().get(name).map(str::to_string),
+        req.uri(),
+    );
     // WHO the credential this handshake presented speaks for, which the connection request's
     // own event reports under `requestContext.identity` — the same reading the api's own
     // socket makes of the same credential
@@ -900,6 +958,7 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         admission: dispatch::admission(&deployment.configuration),
         announced: resolved.api.api_endpoint.clone(),
         request_id,
+        api_key,
     })
 }
 
@@ -992,6 +1051,10 @@ struct OfferedHandshake {
     /// answer about it: the event the `$connect` route's integration is handed reports it, and
     /// so does each refusal the two awaited steps produce.
     request_id: String,
+    /// What the route serving the connection request requires of the API KEY its caller
+    /// presents, and the value this handshake presented for it — `None` for a route that
+    /// requires none ([`api_key::required`]).
+    api_key: Option<api_key::RequiredKey>,
 }
 
 /// The answer a handshake the CONNECTION REQUEST refused earns: the status its integration

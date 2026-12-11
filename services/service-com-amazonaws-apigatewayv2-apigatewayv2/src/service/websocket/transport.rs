@@ -142,6 +142,9 @@ pub async fn open_for_api<Eng: Send + Sync + 'static>(
             // taken from the engine here because a connection arriving on this socket has
             // no engine handle of its own.
             principals: crate::service::authorization::PrincipalStores::of(engine),
+            // And the records that say which api key admits a connection request whose route
+            // requires one, taken from the engine for the same reason.
+            api_keys: super::api_key::ApiKeyRecords::of(engine),
         },
         // The CloudWatch store this api's stages publish their own `AWS/ApiGateway` series
         // to. `None` on an engine carrying no CloudWatch: the data plane then serves every
@@ -204,6 +207,11 @@ struct ServedBy {
     /// calls are reported as is the one an operation of this emulator would resolve for the
     /// same credential.
     principals: crate::service::authorization::PrincipalStores,
+    /// The records of the account's API KEYS and USAGE PLANS, which say whether the key a
+    /// connection request presents ADMITS it ([`super::api_key`]): taken from the engine when
+    /// this socket was opened, because a connection arriving on it reaches no engine of its
+    /// own.
+    api_keys: super::api_key::ApiKeyRecords,
 }
 
 impl ServedBy {
@@ -927,7 +935,14 @@ impl Refusal {
 ///    precondition the authorizer's own function decides — a DENY is `403`
 ///    ([`super::connect_authorizer`]), and what it ALLOWS travels with the connection into
 ///    every later call's event;
-/// 4. the CONNECTION REQUEST is served by the `$connect` route's integration, PERFORMED///    ([`super::integration`]), and the handshake completes only on a `2xx` reply. A reply
+/// 3b. the API KEY that same route REQUIRES ("specifies whether an API key is required for
+///    the route", `Route$ApiKeyRequired`) is presented and ADMITS the call: the value the
+///    api's `ApiKeySelectionExpression` selects out of the handshake has to resolve to an
+///    ENABLED api key the account associates with this api stage, and a handshake presenting
+///    none, or one nothing admits, is `403` `{"message":"Forbidden"}` with neither the
+///    authorizer nor the integration reached ([`super::api_key`]);
+/// 4. the CONNECTION REQUEST is served by the `$connect` route's integration, PERFORMED
+///    ([`super::integration`]), and the handshake completes only on a `2xx` reply. A reply
 ///    OUTSIDE `2xx` refuses the handshake with the status that integration answered and the
 ///    body it answered, because `$connect` is where a backend admits or refuses a client; a
 ///    reply naming no status, or none at all, is the gateway's own `500`.
@@ -1026,6 +1041,24 @@ async fn admission(
             Some(offered.connection),
             Refusal::gateway(status, &message),
         );
+    }
+    // And the refusal the API KEY that route REQUIRES owes it: the value the api's
+    // `ApiKeySelectionExpression` selected out of the handshake has to resolve to an enabled
+    // api key the account associates with this api stage ([`super::api_key`]). Asked HERE,
+    // with the store lock of the records above released, because the keys are another
+    // service's records (the lock order `crate::state::rest_endpoint` states) — and before
+    // the authorizer and the `$connect` integration, so a handshake no key admits reaches
+    // neither.
+    if let Some(required) = offered.api_key.as_ref() {
+        if let Some((status, message)) =
+            super::api_key::refusal(&served_by.api_keys, required, api_id, &stage_name)
+        {
+            metrics.served(route, refused_connection(status));
+            return Decided::refused(
+                Some(offered.connection),
+                Refusal::gateway(status, &message),
+            );
+        }
     }
     let mut connection = offered.connection;
     if let Some((authorizer, identity)) = offered.authorizer {
@@ -1197,6 +1230,11 @@ struct Offered {
     /// is answered by the caller rather than here, because a refusal of a resolved stage is
     /// METERED on that stage ([`admission`]).
     unauthorized: Option<super::HandshakeRefusal>,
+    /// What the route serving the connection request requires of the API KEY its caller
+    /// presents, and the value this handshake presented for it — `None` for a route that
+    /// requires none. Whether the account's records ADMIT that value is asked by the caller,
+    /// with this store's lock released ([`super::api_key::refusal`]).
+    api_key: Option<super::api_key::RequiredKey>,
 }
 
 /// Read everything the decision needs out of the store, or the refusal a step that resolves
@@ -1282,6 +1320,12 @@ fn offered(
         per_route_connect: metrics::publishes_per_route(stage, dispatch::CONNECT_ROUTE_KEY)
             .then(|| dispatch::CONNECT_ROUTE_KEY.to_string()),
         unauthorized,
+        api_key: super::api_key::required(
+            &api.api_key_selection_expression,
+            deployed,
+            |name: &str| offer.header(name),
+            &offer.target,
+        ),
     })
 }
 
