@@ -735,6 +735,20 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
         "ServiceDiscovery",
         SdkDiagnostic::Attempts,
     ),
+    // Amazon SNS's SDK names it `Sns` — that model's own `sdkId` (`SNS`,
+    // `smithy_query(query="service_info")` on that service's model) written with only its
+    // initial capitalised, which is the name its SDK client carries, exactly as Amazon SQS's
+    // below is. The shape is the ATTEMPT-counting one, as the recorded `ResourceStatusReason`
+    // of an `AWS::SNS::Topic` whose create the stack's service role is not authorized to make
+    // carries it (in the behavioral corpus `simparity-behavioral-aws-v1`, check
+    // `cloudformation__iam__sns.sns-topic-handler-permission-role-deploys-then-denies-\
+    // without-create-permission`, whose reason reads `Resource handler returned message: "<the
+    // service's sentence> (Service: Sns, Status Code: 403, Request ID: …) (SDK Attempt Count:
+    // …)" (RequestToken: …, HandlerErrorCode: AccessDenied)`). Every resource type this
+    // emulator provisions over this signing name is that service's (a topic, its subscriptions
+    // and the two policy types, [`crate::state::provisioner::application_services`]'s topic
+    // arms).
+    ("sns", "Sns", SdkDiagnostic::Attempts),
     // Amazon SQS's SDK names it `Sqs` — that model's own `sdkId` (`SQS`,
     // `smithy_query(query="service_info")` on that service's model) written with only its
     // initial capitalised, which is the name its SDK client carries, exactly as AWS Step

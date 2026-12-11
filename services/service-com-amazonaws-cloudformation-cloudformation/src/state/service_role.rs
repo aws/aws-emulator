@@ -385,9 +385,15 @@ pub fn refusal(signing_name: &str, operation: &str) -> Option<String> {
 /// template's own: there IAM's default deny holds, so the role has to allow the call (see the
 /// module docs). `action` is the fully qualified IAM action and `resource` the ARN the call
 /// addresses; a call made outside a deployment is judged by nothing, as it is for [`refusal`].
+///
+/// The action the refusal NAMES is spelled as the service that would have refused the call
+/// words an action in its own refusals ([`iam::reported_action`]) — the same wording the
+/// deployment's own calls are reported under ([`reported_action`]), so one call cannot be
+/// refused in two spellings. The decision beneath it is unaffected: IAM compares an action
+/// name without regard to its case.
 pub fn refusal_without_a_grant(action: &str, resource: &str) -> Option<String> {
     let role = ROLE.try_with(Arc::clone).ok()?;
-    role.refusal_without_a_grant(action, resource)
+    role.refusal_without_a_grant(&iam::reported_action(action), resource)
 }
 
 /// What a policy statement's `Resource` element is matched against for the calls about

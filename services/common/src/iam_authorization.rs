@@ -822,8 +822,20 @@ fn covers_namespace(value: &str, namespace: &str) -> bool {
 /// with no entry names an action as its model spells it.
 pub const CASE_FOLDED_ACTION_NAMESPACES: &[&str] = &["sqs"];
 
+/// The action namespaces whose own authorization refusal names the action under a PREFIX
+/// spelled the way that service spells it, paired with that spelling.
+///
+/// The other half of the same wording rule [`CASE_FOLDED_ACTION_NAMESPACES`] states: the case
+/// of an action name is the refusing service's wording and not part of the decision, and where
+/// Amazon SQS folds the whole action, Amazon Simple Notification Service words the NAMESPACE
+/// capitalised and leaves the operation as its model spells it — `SNS:Publish`,
+/// `SNS:CreateTopic` — whatever case the policy that withheld the call used. One entry per
+/// namespace whose refusals are worded that way; a namespace with no entry is named as the
+/// request spelled it.
+pub const REPORTED_ACTION_PREFIXES: &[(&str, &str)] = &[("sns", "SNS")];
+
 /// `action` as the service that refuses it names an action in its OWN authorization refusal
-/// ([`CASE_FOLDED_ACTION_NAMESPACES`]).
+/// ([`CASE_FOLDED_ACTION_NAMESPACES`], [`REPORTED_ACTION_PREFIXES`]).
 ///
 /// Stated here beside the sentences that name an action
 /// ([`not_authorized_by_identity_policy`] and its siblings) and read by both gates that word
@@ -839,7 +851,15 @@ pub fn reported_action(action: &str) -> String {
     {
         return action.to_lowercase();
     }
-    action.to_string()
+    let worded = REPORTED_ACTION_PREFIXES
+        .iter()
+        .find(|(named, _)| named.eq_ignore_ascii_case(namespace))
+        .and_then(|(_, prefix)| {
+            action
+                .split_once(ACTION_SEPARATOR)
+                .map(|(_, operation)| format!("{prefix}{ACTION_SEPARATOR}{operation}"))
+        });
+    worded.unwrap_or_else(|| action.to_string())
 }
 
 /// Whether a statement of the resource-based `document` that is ABOUT `request` narrows its
@@ -3891,16 +3911,17 @@ mod tests {
         }
     }
 
-    /// RULE: a refusal names an action case-folded exactly for the namespaces whose own
-    /// refusals are worded that way, and as it was spelled for every other.
+    /// RULE: a refusal names an action the way the refusing service words it — case-folded for
+    /// the namespaces whose refusals are folded, under that service's own namespace spelling
+    /// for the namespaces that capitalise one — and as it was spelled for every other.
     ///
-    /// The rows span the namespaces on each side of that table, how the action is spelled on
+    /// The rows span the namespaces on each side of both tables, how the action is spelled on
     /// the way in (as the model spells it, already folded, in another case) and a value that is
     /// not a qualified action at all.
     #[test]
     fn an_action_is_reported_as_the_refusing_service_words_it() {
         // (case, the action asked for, the action a refusal names)
-        let rows: [(&str, &str, &str); 7] = [
+        let rows: [(&str, &str, &str); 12] = [
             (
                 "a case-folding service's action as the model spells it",
                 "sqs:CreateQueue",
@@ -3917,6 +3938,26 @@ mod tests {
                 "sqs:sendmessage",
             ),
             (
+                "a namespace-capitalising service's action as the model spells it",
+                "sns:CreateTopic",
+                "SNS:CreateTopic",
+            ),
+            (
+                "another action of that service",
+                "sns:Publish",
+                "SNS:Publish",
+            ),
+            (
+                "the same action already capitalised",
+                "SNS:Publish",
+                "SNS:Publish",
+            ),
+            (
+                "that service's every-action wildcard",
+                "sns:*",
+                "SNS:*",
+            ),
+            (
                 "another service's action, left as it was spelled",
                 "ssm:PutParameter",
                 "ssm:PutParameter",
@@ -3925,6 +3966,11 @@ mod tests {
                 "another service whose name starts the same way",
                 "sqsmessages:Send",
                 "sqsmessages:Send",
+            ),
+            (
+                "another service whose name starts like the capitalising one",
+                "snsmobile:Send",
+                "snsmobile:Send",
             ),
             ("the whole-action wildcard", "*", "*"),
             ("no namespace at all", "CreateQueue", "CreateQueue"),

@@ -107,13 +107,20 @@ enum Transport {
 }
 
 impl Transport {
-    /// The IAM action reaching a provider over this transport performs: `Invoke` "requires
-    /// permission for the `lambda:InvokeFunction` action", and publishing a message to a topic
-    /// requires `sns:Publish`.
-    fn action(self) -> &'static str {
+    /// The IAM action reaching a provider over this transport performs, SPELLED AS THE SERVICE
+    /// THAT WOULD HAVE REFUSED THE CALL words an action in its own refusals, which is what the
+    /// refusal NAMES: `Invoke` "requires permission for the `lambda:InvokeFunction` action" and
+    /// AWS Lambda words it as its model spells it, while publishing a message to a topic
+    /// requires the publish action and Amazon SNS words every action it withholds under the
+    /// capitalised namespace (`SNS:Publish`, as its own `AuthorizationError` sentences do).
+    ///
+    /// The case is a wording choice of the refusing service and no part of the decision — IAM
+    /// compares an action name without regard to its case — which is why the documents of the
+    /// rows below grant and deny the action as a client writes one.
+    fn reported_action(self) -> &'static str {
         match self {
             Self::Function => "lambda:InvokeFunction",
-            Self::Topic => "sns:Publish",
+            Self::Topic => "SNS:Publish",
         }
     }
 
@@ -498,9 +505,10 @@ async fn a_provider_the_service_role_may_not_reach_fails_the_resource_naming_the
         );
 
         // ...and what the resource's own event reports is the unauthorized call: the session
-        // the request would have been made as, the action reaching the provider performs, the
-        // ARN the `ServiceToken` named, and why it was withheld.
-        let action = row.transport.action();
+        // the request would have been made as, the action reaching the provider performs as the
+        // refusing service names one ([`Transport::reported_action`]), the ARN the
+        // `ServiceToken` named, and why it was withheld.
+        let action = row.transport.reported_action();
         let clause = if row.explicit {
             EXPLICIT_DENY.to_string()
         } else {

@@ -496,7 +496,13 @@ async fn a_role_that_does_not_allow_the_provider_call_fails_the_resource_and_rol
         )
         .await;
         let (quoted, class) = quoted_and_class(case, &recorded);
-        let action = row.token.action();
+        // The action the refusal NAMES is spelled as the service that would have refused the
+        // call words an action in its own refusals (`::service_common::iam_authorization`'s
+        // `reported_action`, which Amazon SNS words `SNS:<ApiName>`), so this suite asks the
+        // same question the gate answers rather than spelling a second copy of it — while the
+        // document above grants the action as a client writes it, IAM comparing an action name
+        // without regard to its case.
+        let action = &::service_common::iam_authorization::reported_action(row.token.action());
         let clause = match row.refused_with {
             Some(Clause::ExplicitDeny) => {
                 ::service_common::iam_authorization::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
