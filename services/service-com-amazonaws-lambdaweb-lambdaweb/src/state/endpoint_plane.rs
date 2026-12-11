@@ -74,7 +74,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::SystemTime;
 
 use ::emulator_server::{ListenerConn, ResourceListener, TlsUpgrader};
-use ::sha2::{Digest as _, Sha256};
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::code_package::DeploymentPackage;
@@ -771,10 +770,11 @@ fn addressed(
         .get(endpoint_name)
         .filter(|endpoint| endpoint.state == EndpointState::Active)?;
     // Which revision's share of the traffic this request falls in, drawn from the id of the
-    // response it will be answered under: a value of THIS request's own, so no counter is
-    // bumped by serving it.
+    // response it will be answered under: a value of THIS request's own ([`super::
+    // stable_u64`]), so two requests to one endpoint can fall in two different shares and no
+    // counter is bumped by serving either.
     let serving = endpoint
-        .routed_revision(draw(request_id))
+        .routed_revision(super::stable_u64(request_id))
         .and_then(|revision_id| function.revisions.get(revision_id))
         // "Active: the revision is ready to serve traffic" (`RevisionState`), so a revision
         // that is still building or whose build failed takes none.
@@ -801,18 +801,6 @@ fn addressed(
         key_leg: store.key_leg.clone(),
         serving,
     })
-}
-
-/// One request's draw on the endpoint's revision weights: the first 8 bytes of SHA-256 over
-/// the id of the response it is answered under.
-///
-/// A value of the REQUEST's own, so two requests to one endpoint can fall in two different
-/// shares and serving one changes nothing a later caller sees.
-fn draw(request_id: &str) -> u64 {
-    let digest = Sha256::digest(request_id.as_bytes());
-    let mut head = [0u8; 8];
-    head.copy_from_slice(&digest[..8]);
-    u64::from_be_bytes(head)
 }
 
 /// `response` with the id of the response it is named on it ([`REQUEST_ID_HEADER`]).

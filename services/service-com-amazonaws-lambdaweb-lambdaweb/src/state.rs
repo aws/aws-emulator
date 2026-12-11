@@ -17,8 +17,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use sha2::{Digest, Sha256};
-
 use crate::ops::types::{
     BuildConfig, Filter, FunctionRevisionSummary, FunctionSummary, RevisionError, ServiceConfig,
 };
@@ -71,6 +69,11 @@ pub mod revision_key;
 /// reported with, and the rule a revision's delete follows.
 mod revisions;
 pub use revisions::*;
+
+/// The one 64-bit value this crate derives from a string: what a list cursor validates
+/// its resume key with and what an endpoint's data plane draws a request's share from.
+mod stable_digest;
+pub use stable_digest::*;
 
 /// The tag slice: the tags a web function carries, and the rules the tag
 /// operations hold a key set to.
@@ -956,20 +959,12 @@ pub fn filter_value_message(values: &[&str]) -> String {
 /// at, and that key's index in the listing the cursor was minted from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListCursor {
-    /// The first 8 bytes of SHA-256 over the resume key, so a cursor still finds
+    /// The resume key's own 64-bit value ([`stable_u64`]), so a cursor still finds
     /// its key after the listing shifted.
     pub digest: u64,
     /// The resume key's index when the cursor was minted — the fallback when the
     /// key itself is gone.
     pub offset: usize,
-}
-
-/// The first 8 bytes of SHA-256 over `key`, as the cursor's validator.
-fn key_digest(key: &str) -> u64 {
-    let digest = Sha256::digest(key.as_bytes());
-    let mut head = [0u8; 8];
-    head.copy_from_slice(&digest[..8]);
-    u64::from_be_bytes(head)
 }
 
 /// The opaque `nextToken` for a page that resumes at `key`, the `offset`-th item
@@ -980,7 +975,7 @@ fn key_digest(key: &str) -> u64 {
 /// `NextToken` pattern `^[a-f0-9-]{36}$` demands — 36 characters of lowercase hex
 /// and hyphens.
 pub fn encode_cursor(key: &str, offset: usize) -> String {
-    hex_uuid_shape(key_digest(key), u64::try_from(offset).unwrap_or(u64::MAX))
+    hex_uuid_shape(stable_u64(key), u64::try_from(offset).unwrap_or(u64::MAX))
 }
 
 /// The cursor a `nextToken` carries, or `None` when the token is not one this
@@ -1013,12 +1008,12 @@ pub fn decode_cursor(token: &str) -> Option<ListCursor> {
 pub fn resume_index(cursor: ListCursor, keys: &[&str]) -> usize {
     if keys
         .get(cursor.offset)
-        .is_some_and(|key| key_digest(key) == cursor.digest)
+        .is_some_and(|key| stable_u64(key) == cursor.digest)
     {
         return cursor.offset;
     }
     keys.iter()
-        .position(|key| key_digest(key) == cursor.digest)
+        .position(|key| stable_u64(key) == cursor.digest)
         .unwrap_or_else(|| cursor.offset.min(keys.len()))
 }
 
