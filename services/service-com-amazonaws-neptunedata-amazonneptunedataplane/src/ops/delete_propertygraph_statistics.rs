@@ -4,7 +4,8 @@
 //!
 //! HAND-AUTHORED: the scaffold op-stub generator declined this operation because its
 //! input is `smithy.api#Unit` (see `SKIPPED_STUBS.md`), so the input type, its schema
-//! and the output shapes are declared here rather than under `types/`. Everything else
+//! and this operation's own output shape are declared here rather than under `types/`.
+//! Everything else
 //! follows the generated siblings exactly: the `#[operation_error]` enum, the
 //! `Scaffolded` error channel, the engine-owning struct and the one `impl Operation`.
 //!
@@ -93,13 +94,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-neptunedata-amazonneptu
 #[derive(Debug, Clone, Default)]
 pub struct DeletePropertygraphStatisticsInput {}
 
-/// What a delete reports about the statistics it left behind.
-#[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#DeleteStatisticsValueMap")]
-#[derive(Debug, Clone, Default)]
-pub struct DeleteStatisticsValueMap {
-    pub active: Option<bool>,
-    pub statistics_id: Option<String>,
-}
+// What a delete reports about the statistics it left behind (`DeleteStatisticsValueMap`) is
+// the payload BOTH statistics deletes answer with, so it lives in `types/shared_types`
+// rather than here.
 
 /// This operation's output, as the model declares it.
 #[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#DeletePropertygraphStatisticsOutput")]

@@ -23,10 +23,6 @@
 //! each statistics family (property graph and RDF), each method bound to its route, and each
 //! generation mode a management call can name.
 //!
-//! `DELETE /sparql/statistics` is absent from the routes below because no handler serves
-//! `DeleteSparqlStatistics` yet (`src/ops/SKIPPED_STUBS.md`): it is modelled-but-unwired, so
-//! a request on it never reaches this service's statistics state.
-//!
 //! The RDF statistics family also has a rule of its own under test here: it reports the
 //! characteristic sets of the RDF READING of the stored graph — one signature per distinct set
 //! of predicates a subject carries, where a label is an `rdf:type` statement — which is a
@@ -217,6 +213,12 @@ const STATISTICS_CALLS: &[StatisticsCall] = &[
     StatisticsCall {
         case: "the RDF read",
         method: "GET",
+        route: SPARQL_STATISTICS,
+        mode: None,
+    },
+    StatisticsCall {
+        case: "the RDF delete",
+        method: "DELETE",
         route: SPARQL_STATISTICS,
         mode: None,
     },

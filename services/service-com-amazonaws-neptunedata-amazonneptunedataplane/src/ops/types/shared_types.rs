@@ -354,6 +354,16 @@ pub struct StatisticsSummary {
     pub predicate_count: Option<i32>,
 }
 
+/// What a statistics delete reports about the statistics it left behind: the payload of BOTH
+/// statistics deletes (`DeletePropertygraphStatistics` and `DeleteSparqlStatistics`), each
+/// reporting the record its own family no longer holds.
+#[smithy_macros::smithy(shape = "com.amazonaws.neptunedata#DeleteStatisticsValueMap")]
+#[derive(Debug, Clone, Default)]
+pub struct DeleteStatisticsValueMap {
+    pub active: Option<bool>,
+    pub statistics_id: Option<String>,
+}
+
 /// The statistics themselves, as the model declares them: the payload of BOTH statistics
 /// reads (`GetPropertygraphStatistics` and `GetSparqlStatistics`), each reporting the record
 /// its own family holds.
