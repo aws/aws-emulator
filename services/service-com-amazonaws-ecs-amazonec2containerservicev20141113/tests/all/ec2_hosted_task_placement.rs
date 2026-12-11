@@ -31,6 +31,11 @@
 //! >   private IPv4 address of the container instance that hosts it, on the HOST port its
 //! >   container was bound to.
 //!
+//! 4. > The two hold together: a Cloud Map registry holds an instance for the tasks of its
+//! >   service that are RUNNING and for none that was never placed, so a service whose task no
+//! >   container instance of the cluster has room for publishes nothing and reports none
+//! >   running.
+//!
 //! # What the rows span
 //!
 //! Rule 1: the placement PATH (`RunTask`, `StartTask` naming the host itself, and the service
@@ -39,7 +44,8 @@
 //! stopped). Rule 2: the resource that runs out (CPU and memory), and the reservation against
 //! the host's remainder (less than what is left, exactly what is left, more than what is left,
 //! and more than the host ever had). Rule 3: how the bound host port came about (the ephemeral
-//! port a dynamic mapping is assigned, and a host port the revision declares).
+//! port a dynamic mapping is assigned, and a host port the revision declares). Rule 4: the
+//! resource the host runs out of (CPU and memory), beside the one row it has room for.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -48,8 +54,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    assert_absent, cloud_map, cloud_map_discovered, create_cluster, ec2_element, ec2_form, list,
-    ok, poll_until, string, ACCOUNT, SIGNED_REGION,
+    assert_absent, cloud_map, cloud_map_discovered, cloud_map_instance_count, create_cluster,
+    ec2_element, ec2_form, list, ok, poll_until, string, ACCOUNT, SIGNED_REGION,
 };
 
 /// The cluster every case below launches its capacity into.
@@ -932,5 +938,236 @@ async fn a_registry_publishes_a_host_networked_task_at_its_host_s_address_and_po
                 "case {row:?}: expected {attribute} {expected:?}, got {attributes}"
             );
         }
+    }
+}
+
+/// The Cloud Map service rule 4's services all publish into.
+const REFUSED_REGISTRY: &str = "noroomregistry";
+
+/// The family and the service of rule 4's one PLACEABLE row — the row that proves the
+/// registration path ran at all while the refused rows were standing.
+const PLACEABLE_FAMILY: &str = "noroomfits";
+const PLACEABLE_SERVICE: &str = "noroomfitssvc";
+
+/// One row of rule 4: a revision sized against what the host REGISTERED, the structured code
+/// a run of it earns, and the service of it that therefore has no task to publish.
+struct NoRoom {
+    case: &'static str,
+    family: &'static str,
+    service_name: &'static str,
+    /// The task-level size the revision states, over the host's own registration — read off
+    /// the registration rather than written here, so the row is short of the resource whatever
+    /// the host reported.
+    size: fn(&Capacity) -> Value,
+    /// The `Failure$reason` the run earns: the structured code of the resource that ran out.
+    refused_with: &'static str,
+}
+
+#[tokio::test]
+async fn a_placement_the_cluster_has_no_room_for_publishes_no_registry_instance() {
+    let case = "no room, no registration";
+    let router = emulator();
+    let host = capacity(&router, case).await;
+    let registry_arn = srv_registry(&router, REFUSED_REGISTRY, &host.vpc, case).await;
+
+    // The rows differ along the resource the host runs out of, each stated over the
+    // registration the agent reported rather than over a figure written here.
+    let rows = [
+        NoRoom {
+            case: "more memory than the host registered",
+            family: "noroommem",
+            service_name: "noroommemsvc",
+            size: |host| json!({ "memory": (host.memory + 1024).to_string() }),
+            refused_with: "RESOURCE:MEMORY",
+        },
+        NoRoom {
+            case: "more CPU units than the host registered",
+            family: "noroomcpu",
+            service_name: "noroomcpusvc",
+            size: |host| {
+                json!({
+                    "cpu": (host.cpu + 1024).to_string(),
+                    "memory": CONTAINER_MEMORY.to_string(),
+                })
+            },
+            refused_with: "RESOURCE:CPU",
+        },
+    ];
+
+    for row in &rows {
+        let case = row.case;
+        register_bridge_revision(&router, row.family, (row.size)(&host), 0, case).await;
+
+        // 1. The run answers 200 and places NOTHING: one failure per candidate host, naming
+        //    the host by its id alone and the resource that ran out there.
+        let answered = run_task(&router, row.family, "EC2", json!({}), case).await;
+        assert_eq!(
+            list(&answered, "tasks", case),
+            Vec::<Value>::new(),
+            "case {case:?}: a run no host of the cluster has room for places nothing, got \
+             {answered}"
+        );
+        let failures = list(&answered, "failures", case);
+        assert_eq!(
+            failures.len(),
+            1,
+            "case {case:?}: expected one failure for the one candidate host, got {answered}"
+        );
+        assert_eq!(
+            failures[0]["reason"].as_str(),
+            Some(row.refused_with),
+            "case {case:?}: expected the structured code {:?} of the resource that ran out, got \
+             {}",
+            row.refused_with,
+            failures[0]
+        );
+        assert_eq!(
+            failures[0]["arn"].as_str(),
+            Some(host.failure_arn().as_str()),
+            "case {case:?}: a failure names the host the placement was rejected on, expected {}, \
+             got {}",
+            host.failure_arn(),
+            failures[0]
+        );
+
+        // 2. And a SERVICE of that same revision, with the registry attached, has no task to
+        //    publish — whatever the registry says.
+        ok(
+            &router,
+            "CreateService",
+            json!({
+                "cluster": CLUSTER,
+                "serviceName": row.service_name,
+                "taskDefinition": row.family,
+                "launchType": "EC2",
+                "desiredCount": 1,
+                "serviceRegistries": [{
+                    "registryArn": registry_arn.clone(),
+                    "containerName": CONTAINER,
+                    "containerPort": CONTAINER_PORT,
+                }],
+            }),
+            case,
+        )
+        .await;
+    }
+
+    // The row the host DOES have room for: its task reaches RUNNING and IS published, which
+    // is what makes the refused rows' absence an absence rather than a registration path that
+    // never ran at all.
+    register_bridge_revision(
+        &router,
+        PLACEABLE_FAMILY,
+        json!({ "memory": CONTAINER_MEMORY.to_string() }),
+        0,
+        case,
+    )
+    .await;
+    ok(
+        &router,
+        "CreateService",
+        json!({
+            "cluster": CLUSTER,
+            "serviceName": PLACEABLE_SERVICE,
+            "taskDefinition": PLACEABLE_FAMILY,
+            "launchType": "EC2",
+            "desiredCount": 1,
+            "serviceRegistries": [{
+                "registryArn": registry_arn.clone(),
+                "containerName": CONTAINER,
+                "containerPort": CONTAINER_PORT,
+            }],
+        }),
+        case,
+    )
+    .await;
+    let running = service_task(&router, PLACEABLE_SERVICE, case).await;
+    assert_eq!(
+        running["containerInstanceArn"].as_str(),
+        Some(host.arn.as_str()),
+        "case {case:?}: the task the host had room for runs on it, got {running}"
+    );
+    let discovered = poll_until(
+        case,
+        "the running task to be discoverable in Cloud Map",
+        || async {
+            Value::Array(cloud_map_discovered(&router, NAMESPACE, REFUSED_REGISTRY, case).await)
+        },
+        |instances| {
+            instances
+                .as_array()
+                .is_some_and(|found| !found.is_empty())
+        },
+    )
+    .await;
+    let instances: Vec<Value> = discovered.as_array().cloned().unwrap_or_default();
+
+    // Cloud Map holds an instance for the task that RUNS and for nothing else: a placement
+    // that was refused is no instance, so a client resolving the registry never reaches a task
+    // the cluster had no room for.
+    assert_eq!(
+        instances.len(),
+        1,
+        "case {case:?}: expected the one running task to be the only instance of the registry, \
+         got {instances:?}"
+    );
+    assert_eq!(
+        instances[0]["Attributes"]["ECS_SERVICE_NAME"].as_str(),
+        Some(PLACEABLE_SERVICE),
+        "case {case:?}: expected the instance of {PLACEABLE_SERVICE}, got {}",
+        instances[0]
+    );
+    let counted = cloud_map_instance_count(&router, &registry_arn, case).await;
+    assert_eq!(
+        counted, 1,
+        "case {case:?}: Cloud Map's own count must agree with what it publishes, expected 1, got \
+         {counted}"
+    );
+
+    // And each refused service still reports the task it wants and none running: the shortage
+    // is reported rather than hidden behind a service that claims to be up.
+    for row in &rows {
+        let case = row.case;
+        let described = ok(
+            &router,
+            "DescribeServices",
+            json!({ "cluster": CLUSTER, "services": [row.service_name] }),
+            case,
+        )
+        .await;
+        let service = list(&described, "services", case)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| panic!("case {case:?}: expected the service back, got {described}"));
+        assert_eq!(
+            service["desiredCount"].as_i64(),
+            Some(1),
+            "case {case:?}: the service still wants its task, got {service}"
+        );
+        assert_eq!(
+            service["runningCount"].as_i64(),
+            Some(0),
+            "case {case:?}: a service whose task no host has room for runs none, got {service}"
+        );
+    }
+
+    // Read once more, after every refused service has been read through its own describe: the
+    // registry still publishes the one running task alone, so no refused placement reaches
+    // Cloud Map later either.
+    let again = cloud_map_discovered(&router, NAMESPACE, REFUSED_REGISTRY, case).await;
+    assert_eq!(
+        again.len(),
+        1,
+        "case {case:?}: expected the running task to stay the only instance of the registry, got \
+         {again:?}"
+    );
+    for row in &rows {
+        assert!(
+            !again.iter().any(|instance| {
+                instance["Attributes"]["ECS_SERVICE_NAME"].as_str() == Some(row.service_name)
+            }),
+            "case {:?}: a service whose task was never placed publishes no instance, got {again:?}",
+            row.case
+        );
     }
 }
