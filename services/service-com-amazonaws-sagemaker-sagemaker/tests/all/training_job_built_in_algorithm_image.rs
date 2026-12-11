@@ -15,10 +15,11 @@
 //!   containers from in that Region, is a first-party algorithm image, and an image whose
 //!   family nothing states is reported with no classification;
 //! * the METRIC SET a job is reported with follows from the built-in algorithm the image names,
-//!   keyed by that algorithm: the linear models algorithm's quality and progress metrics — one
-//!   entry per metric per evaluated channel, each read out of the line its container writes it
-//!   on — the gradient-boosted tree algorithm's own metrics for its image, and no set at all for
-//!   a built-in algorithm whose published metrics this service does not carry;
+//!   keyed by that algorithm: the linear models algorithm's quality, progress and throughput
+//!   metrics — one entry per metric per channel its container measures that metric on, each read
+//!   out of the line its container writes it on — the gradient-boosted tree algorithm's own
+//!   metrics for its image, and no set at all for a built-in algorithm whose published metrics
+//!   this service does not carry;
 //! * nothing the job reports about its image is an address or a version this emulator resolved
 //!   for itself: it pulls no image, so no digest path of one is announced.
 
@@ -34,28 +35,40 @@ use crate::training_job_algorithm_image_detail::{
     image_path, specification, FIRST_PARTY_ALGORITHM,
 };
 
-/// The channels the linear models algorithm evaluates and publishes a quality metric per.
-const EVALUATED_CHANNELS: &[&str] = &["train", "validation", "test"];
+/// The channels the linear models algorithm takes data on, in the names that algorithm's own
+/// channel table gives them.
+const CHANNELS: &[&str] = &["train", "validation", "test"];
 
-/// The metrics the linear models algorithm publishes per evaluated channel, with the token its
-/// container logs each one as — wildcarded where the logged token carries a value the run's own
-/// configuration chooses (the beta an F-score was computed for).
+/// The kinds of value a quality line carries: a loss, a score, or neither — which that
+/// container writes as its own `None`.
+const VALUE_KINDS: &[&str] = &["loss", "score", "None"];
+
+/// The expression that reads how far through its work a run is, off that container's own
+/// progress line, which carries neither a channel nor a kind of value.
+const PROGRESS_REGEX: &str = "#progress_metric: host=\\S+, completed (\\S+) %";
+
+/// Metrics the linear models algorithm publishes that a metric set built as the CROSS PRODUCT of
+/// its metric names with its channels could not carry: that algorithm names enough metrics for
+/// the product to be larger than `MetricDefinitionList`'s own `@length 0..40`, so what it
+/// publishes is one entry per metric per channel measured on it — including a metric measured on
+/// one channel and not another.
 ///
-/// Written out here rather than read from `state::builtin_algorithm_metrics`, so a set edited
-/// in the implementation fails this test instead of silently moving with it.
-const LINEAR_MODELS_METRICS: &[(&str, &str)] = &[
-    ("absolute_loss", "absolute_loss"),
-    ("binary_f_beta", "binary_f_\\S+"),
-    ("binary_log_loss", "binary_logloss"),
-    ("dcg", "dcg"),
-    ("mae", "mae"),
-    ("macro_precision", "macro_precision"),
-    ("macro_recall", "macro_recall"),
-    ("mse", "mse"),
-    ("multiclass_accuracy", "multiclass_accuracy"),
-    ("multiclass_balanced_accuracy", "balanced_accuracy"),
-    ("precision", "precision"),
-    ("recall", "recall"),
+/// Written out here rather than read from `state::builtin_algorithm_metrics`, so a set edited in
+/// the implementation fails this test instead of silently moving with it.
+const PUBLISHED_SPOT_CHECKS: &[&str] = &[
+    "train:binary_classification_accuracy",
+    "validation:binary_classification_accuracy",
+    "validation:multiclass_top_k_accuracy",
+    "test:multiclass_top_k_accuracy",
+    "test:macro_f_beta",
+    "test:objective_loss",
+    "test:precision",
+    "validation:binary_balanced_accuracy",
+    "train:absolute_loss",
+    "train:objective_loss",
+    "train:objective_loss:final",
+    "train:progress",
+    "train:throughput",
 ];
 
 /// Create the training job `name` on the image `image` and read it back.
@@ -187,10 +200,50 @@ async fn the_image_classification_follows_the_image_the_path_names() {
     }
 }
 
-/// The expression the linear models algorithm reads the metric `token` of `channel` out of its
-/// logs with, for a metric carrying `kind` as the kind of value its line holds.
-fn linear_models_regex(channel: &str, token: &str, kind: &str) -> String {
-    format!("#quality_metric: host=\\S+, {channel} {token} <{kind}>=(\\S+)")
+/// The token the linear models algorithm's container LOGS a metric as, where that token is not
+/// the metric's own name — wildcarded where it carries a value the run configured into it (the
+/// beta an F-score was computed for, the k a top-k accuracy was computed at, the predictor whose
+/// objective the fit minimises) and shared where one logged token is published under two metric
+/// names (the balanced accuracy of either task family).
+///
+/// Written out here rather than read from `state::builtin_algorithm_metrics`, so a set edited in
+/// the implementation fails this test instead of silently moving with it.
+const LOGGED_TOKENS: &[(&str, &str)] = &[
+    ("binary_f_beta", "binary_f_\\S+"),
+    ("macro_f_beta", "macro_f_\\S+"),
+    ("binary_log_loss", "binary_logloss"),
+    ("binary_balanced_accuracy", "balanced_accuracy"),
+    ("multiclass_balanced_accuracy", "balanced_accuracy"),
+    ("multiclass_top_k_accuracy", "multiclass_top_k_accuracy_\\S+"),
+    ("objective_loss", "\\S+_objective"),
+    ("objective_loss:final", "\\S+_objective"),
+];
+
+/// Whether `regex` reads the metric `metric` of `channel` out of the line the linear models
+/// algorithm's container writes THAT metric on, under the token it logs it as: the quality line a
+/// measurement of the run as a whole is written on, the quality line a per-pass measurement
+/// carries the pass it was taken on, that container's own progress line, or its throughput line.
+fn reads_its_own_token(channel: &str, metric: &str, regex: &str) -> bool {
+    if metric == "progress" {
+        return regex == PROGRESS_REGEX;
+    }
+    if metric == "throughput" {
+        return regex
+            == format!(
+                "#throughput_metric: host=\\S+, {channel} throughput <records/second>=(\\S+)"
+            );
+    }
+    let token = LOGGED_TOKENS
+        .iter()
+        .find(|(name, _)| *name == metric)
+        .map_or(metric, |(_, token)| *token);
+    VALUE_KINDS.iter().any(|kind| {
+        regex == format!("#quality_metric: host=\\S+, {channel} {token} <{kind}>=(\\S+)")
+            || regex
+                == format!(
+                    "#quality_metric: host=\\S+, epoch=\\S+, {channel} {token} <{kind}>=(\\S+)"
+                )
+    })
 }
 
 /// The published set a job on an image is reported with: the linear models algorithm's own, the
@@ -320,39 +373,71 @@ async fn a_job_from_a_published_algorithm_image_reports_that_algorithms_metric_s
             );
             continue;
         }
-        for channel in EVALUATED_CHANNELS {
-            for (metric, token) in LINEAR_MODELS_METRICS {
-                let expected = format!("{channel}:{metric}");
-                let entry = entry_of(&expected).unwrap_or_else(|| {
-                    panic!("case {case:?}: expected the metric {expected:?} in {reported:?}")
+        // Every entry is a `<channel>:<metric>` measurement of a channel that algorithm takes
+        // data on, read off one of the lines its container writes.
+        let mut metrics_of: Vec<(&str, Vec<&str>)> = CHANNELS
+            .iter()
+            .map(|channel| (*channel, Vec::new()))
+            .collect();
+        for entry in reported {
+            let metric = entry
+                .get("Name")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a Name in {entry}"));
+            let regex = entry
+                .get("Regex")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("case {case:?}: expected a Regex in {entry}"));
+            let (channel, metric_name) = metric
+                .split_once(':')
+                .unwrap_or_else(|| panic!("case {case:?}: {metric:?} names no channel"));
+            let held = metrics_of
+                .iter_mut()
+                .find(|(known, _)| *known == channel)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: {metric:?} names no channel that algorithm takes")
                 });
-                let regex = entry
-                    .get("Regex")
-                    .and_then(Value::as_str)
-                    .unwrap_or_else(|| panic!("case {case:?}: expected a Regex in {entry}"));
-                // The value a quality line carries is a loss or a score — or neither, which
-                // the binary log loss's line is written with — so the expression is that
-                // metric's own line with the kind its value is.
-                let kinds = ["loss", "score", "None"];
-                assert!(
-                    kinds
-                        .iter()
-                        .any(|kind| regex == linear_models_regex(channel, token, kind)),
-                    "case {case:?}: {expected:?} must be read out of the quality line the \
-                     container writes it on, got {regex:?}"
-                );
-                assert!(
-                    !regex.is_empty() && regex.len() <= 500,
-                    "case {case:?}: MetricRegex is @length 1..500, got {regex:?}"
-                );
-            }
+            held.1.push(metric);
+            assert!(
+                reads_its_own_token(channel, metric_name, regex),
+                "case {case:?}: {metric:?} must be read out of the line that container writes \
+                 it on, under the token it logs it as, got {regex:?}"
+            );
+            assert!(
+                !regex.is_empty() && regex.len() <= 500,
+                "case {case:?}: MetricRegex is @length 1..500, got {regex:?}"
+            );
         }
-        // The run's own metrics: the objective the fit minimises, the value it ended on, and
-        // how far through the work it is, which that container writes on its progress line.
-        for metric in ["train:objective_loss", "train:objective_loss:final"] {
+        // A channel held out for EVALUATION is measured on the evaluation suite, while the data
+        // being FITTED is measured on the few metrics the fit computes as it goes beside the
+        // metrics of the run itself.
+        let suite_of = |channel: &str| -> Vec<String> {
+            let mut suite: Vec<String> = metrics_of
+                .iter()
+                .find(|(known, _)| known == &channel)
+                .map(|(_, metrics)| {
+                    metrics
+                        .iter()
+                        .filter_map(|metric| metric.split_once(':'))
+                        .map(|(_, metric)| metric.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            suite.sort();
+            suite
+        };
+        assert!(
+            suite_of("train").len() < suite_of("validation").len()
+                && suite_of("train").len() < suite_of("test").len(),
+            "case {case:?}: the data being fitted is measured on fewer metrics than a held-out \
+             channel, got {reported:?}"
+        );
+        // Each of these is published, and a cross product of the algorithm's metric names with
+        // its channels could carry none of them: it would not fit the member that carries it.
+        for metric in PUBLISHED_SPOT_CHECKS {
             assert!(
                 entry_of(metric).is_some(),
-                "case {case:?}: expected {metric} in {reported:?}"
+                "case {case:?}: expected the published metric {metric:?} in {reported:?}"
             );
         }
         let progress = entry_of("train:progress")
@@ -360,14 +445,30 @@ async fn a_job_from_a_published_algorithm_image_reports_that_algorithms_metric_s
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("case {case:?}: expected train:progress in {reported:?}"));
         assert_eq!(
-            progress, "#progress_metric: host=\\S+, completed (\\S+) %",
+            progress, PROGRESS_REGEX,
             "case {case:?}: the run's progress is read off that container's progress line"
         );
-        assert_eq!(
-            reported.len(),
-            EVALUATED_CHANNELS.len() * LINEAR_MODELS_METRICS.len() + 3,
-            "case {case:?}: one entry per metric per evaluated channel beside the run's own \
-             three, got {reported:?}"
+        // The sequence is the ALGORITHM's: the channels interleave, so it is neither grouped by
+        // channel nor the order a sort by name answers with.
+        let sequence: Vec<&str> = reported
+            .iter()
+            .filter_map(|entry| entry.get("Name").and_then(Value::as_str))
+            .collect();
+        let channel_runs = 1 + sequence
+            .windows(2)
+            .filter(|pair| pair[0].split(':').next() != pair[1].split(':').next())
+            .count();
+        assert!(
+            channel_runs > CHANNELS.len(),
+            "case {case:?}: the published sequence interleaves the channels it measures, got \
+             {sequence:?}"
+        );
+        let mut sorted = sequence.clone();
+        sorted.sort_unstable();
+        assert_ne!(
+            sequence, sorted,
+            "case {case:?}: the published sequence is the algorithm's, not the one a sort by \
+             name answers with"
         );
     }
 }

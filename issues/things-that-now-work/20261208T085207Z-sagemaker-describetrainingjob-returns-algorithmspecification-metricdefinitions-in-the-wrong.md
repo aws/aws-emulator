@@ -8,8 +8,34 @@ Issue-Trace-Ids: sagemaker-training-job-hyperparameter-numeric-precision-preserv
 Issue-Shape-Id: com.amazonaws.sagemaker#SageMaker
 Issue-Key: sagemaker|DescribeTrainingJob|2xx->2xx|$.AlgorithmSpecification.MetricDefinitions[*]
 Issue-Commit: 8bc6fcf398f8d850f4cda4da7cfc8d6ce8ac5e87
+Issue-Resolution: FIXED for the rule, with a named residue — the published set is now the algorithm's own ordered sequence (`src/state/builtin_algorithm_metrics.rs`, `LINEAR_MODELS_PUBLISHED`), and the replayed step matches the recorded response at 33 of its 38 positions where it matched 19 before; see "Resolution" below for the five entries that remain.
 
 # sagemaker DescribeTrainingJob returns AlgorithmSpecification.MetricDefinitions in the wrong order
+
+## Resolution — the rule is implemented; five entries remain unstated by any source
+
+The set a built-in algorithm's image is reported with is one static ORDERED table, one row per
+metric per channel its container measures that metric on, naming the token the container logs the
+metric as and which line it writes it on (a quality line, the quality line a per-pass measurement
+carries the pass on, its progress line, its throughput line). It is emitted in that order, with no
+map, set or sort on the path, so the sequence is the algorithm's rather than an artefact of how the
+set is built — which is what the previous cross product of one metric list with the three channel
+names was. The metrics the cross product could not produce are published now
+(`binary_classification_accuracy`, a binary and a multiclass balanced accuracy off the one
+`balanced_accuracy` token, `macro_f_beta`, `multiclass_top_k_accuracy`, a per-channel
+`objective_loss`, `test:precision`, `train:absolute_loss`, `train:throughput`), and the ones it
+invented on channels that container never measures them on are gone.
+
+What remains: the replay key
+`sagemaker|DescribeTrainingJob|2xx->2xx|$.AlgorithmSpecification.MetricDefinitions[*]` still
+diverges on FIVE of the 38 entries — positions 20, 33, 35 and 37, whose metric NAMES nothing
+available states (not the model, not the member's documentation, not that algorithm's published
+metric table), and position 34's expression, whose metric (`train:throughput`) is stated but whose
+logged UNIT is not. The entries standing at those four positions
+(`validation:macro_f_beta`, `validation:mse`, `test:mae`, `test:binary_balanced_accuracy`) are each
+the counterpart of a metric the recording does state on the other channel held out for evaluation,
+which is the symmetry the rest of the set shows; they are flagged as such at the table, and a
+recording that covers those positions would settle them.
 
 > _Note: this issue was identified against the code base at commit `8bc6fcf398f8d850f4cda4da7cfc8d6ce8ac5e87`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

@@ -270,9 +270,10 @@ async fn a_published_expression_reads_the_metric_whatever_the_run_configured() {
             "0.42",
         ),
         (
-            "the multiclass balanced accuracy, logged under its own token",
-            "train:multiclass_balanced_accuracy",
-            "#quality_metric: host=algo-1, train balanced_accuracy <score>=0.75",
+            "the multiclass balanced accuracy, logged under the token the balanced accuracy of \
+             either task family is logged under",
+            "validation:multiclass_balanced_accuracy",
+            "#quality_metric: host=algo-1, validation balanced_accuracy <score>=0.75",
             "0.75",
         ),
         (
@@ -299,6 +300,12 @@ async fn a_published_expression_reads_the_metric_whatever_the_run_configured() {
             "train:progress",
             "#progress_metric: host=algo-1, completed 64.0 %",
             "64.0",
+        ),
+        (
+            "how many records a second the fit consumed of a channel",
+            "train:throughput",
+            "#throughput_metric: host=algo-1, train throughput <records/second>=25000.0",
+            "25000.0",
         ),
     ];
     for (case, metric, line, expected) in rows {
@@ -336,6 +343,11 @@ async fn a_published_expression_reads_the_metric_whatever_the_run_configured() {
             "the F-score against another metric's line",
             "test:binary_f_beta",
             "#quality_metric: host=algo-2, test macro_precision <score>=0.9",
+        ),
+        (
+            "the throughput of a channel against a quality line",
+            "train:throughput",
+            "#quality_metric: host=algo-1, train throughput <records/second>=100.0",
         ),
     ];
     for (case, metric, line) in rejected {
