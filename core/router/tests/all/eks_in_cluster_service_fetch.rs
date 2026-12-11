@@ -208,7 +208,10 @@ fn client_pod(cluster_ip: &str, pod_address: &str) -> Value {
 }
 
 /// The values the client's log carries for `marker`, in the order it wrote them.
-fn reported(log: &str, marker: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the same reason as [`container_log`]: a client pod that makes several
+/// requests reports each one under a marker of its own, and there is one reading of that log.
+pub(crate) fn reported(log: &str, marker: &str) -> Vec<String> {
     log.lines()
         .filter_map(|line| line.strip_prefix(&format!("{marker}:")))
         .map(str::to_string)
@@ -218,7 +221,10 @@ fn reported(log: &str, marker: &str) -> Vec<String> {
 /// A container's LOG as the bytes the subresource answers with: that answer is the text the
 /// container wrote rather than an object, so it is read as text — the one read of this suite
 /// the shared JSON helper cannot make.
-fn container_log(
+///
+/// `pub(crate)` because every suite that reads what a pod's program wrote needs this ONE read
+/// rather than a copy of it.
+pub(crate) fn container_log(
     runtime: &tokio::runtime::Runtime,
     endpoint: &str,
     path: &str,
@@ -267,7 +273,7 @@ fn container_log(
 }
 
 /// The one value it carries for `marker`.
-fn one(log: &str, marker: &str) -> String {
+pub(crate) fn one(log: &str, marker: &str) -> String {
     let held = reported(log, marker);
     assert_eq!(
         held.len(),

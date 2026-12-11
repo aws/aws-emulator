@@ -108,6 +108,26 @@ pub(super) const POD_TEMPLATE_HASH_LABEL: &str = "pod-template-hash";
 /// the length Kubernetes writes it in.
 const POD_TEMPLATE_HASH_LEN: usize = 10;
 
+/// The two conditions a Deployment's own controller maintains — "the latest available
+/// observations of a deployment's current state" — and the reasons it words each of
+/// them with.
+///
+/// `Available` says whether the minimum number of replicas is available; `Progressing`
+/// says whether the revision being rolled out is still being taken up
+/// (`ReplicaSetUpdated`) or has been taken up completely (`NewReplicaSetAvailable`),
+/// which is the observation a client judging a rollout reads.
+pub(super) const AVAILABLE_CONDITION: &str = "Available";
+/// See [`AVAILABLE_CONDITION`].
+pub(super) const PROGRESSING_CONDITION: &str = "Progressing";
+/// See [`AVAILABLE_CONDITION`].
+pub(super) const MINIMUM_REPLICAS_AVAILABLE_REASON: &str = "MinimumReplicasAvailable";
+/// See [`AVAILABLE_CONDITION`].
+pub(super) const MINIMUM_REPLICAS_UNAVAILABLE_REASON: &str = "MinimumReplicasUnavailable";
+/// See [`AVAILABLE_CONDITION`].
+pub(super) const NEW_REPLICA_SET_AVAILABLE_REASON: &str = "NewReplicaSetAvailable";
+/// See [`AVAILABLE_CONDITION`].
+pub(super) const REPLICA_SET_UPDATED_REASON: &str = "ReplicaSetUpdated";
+
 /// The three resources the group serves.
 ///
 /// All of them live in a namespace. The discriminant is part of the key the objects
@@ -642,6 +662,14 @@ impl ClusterObjects {
                 running.len(),
                 ready,
                 updated,
+                // The ReplicaSet of the revision this workload's own template names,
+                // which is the one a Deployment's `Progressing` condition is about.
+                resource.owns_replica_sets().then(|| {
+                    super::kubernetes_deployment_rollout::replica_set_name(
+                        name,
+                        &pod_template_hash(workload.template()),
+                    )
+                }),
             ),
         }))
     }
@@ -1230,6 +1258,11 @@ fn replica_manifest(
 /// (`currentNumberScheduled`, `numberMisscheduled`, `desiredNumberScheduled` and
 /// `numberReady`) are required while the rest are optional — so a client reading a
 /// converged workload finds no `unavailableReplicas` at all rather than a zero one.
+///
+/// `revision` is the ReplicaSet the workload's current pod template is run through,
+/// for the workload resource that owns ReplicaSets: a Deployment's `Progressing`
+/// condition is an observation ABOUT that ReplicaSet, so the sentence it carries names
+/// it.
 fn workload_status(
     resource: WorkloadResource,
     generation: u64,
@@ -1237,6 +1270,7 @@ fn workload_status(
     running: usize,
     ready: usize,
     updated: usize,
+    revision: Option<String>,
 ) -> ::serde_json::Value {
     let unavailable = desired.saturating_sub(ready);
     let mut status = ::serde_json::Map::new();
@@ -1273,17 +1307,50 @@ fn workload_status(
             optional("readyReplicas", ready, &mut status);
             optional("availableReplicas", ready, &mut status);
             optional("unavailableReplicas", unavailable, &mut status);
+            let available = ready >= desired && desired > 0;
+            // A Deployment's own controller maintains TWO observations of it, and
+            // `status.conditions` is "the latest available observations of a
+            // deployment's current state": whether the minimum number of replicas is
+            // AVAILABLE, and whether the deployment is PROGRESSING — which is the one
+            // that says whether the revision it is rolling out is still being taken up
+            // or has been taken up completely. A client judges a rollout by the second
+            // one (its `reason` is what tells a rollout that is advancing from one that
+            // stopped advancing), so a Deployment that reports only the first leaves
+            // that client no observation to read.
+            let mut conditions = vec![::serde_json::json!({
+                "type": AVAILABLE_CONDITION,
+                "status": if available { "True" } else { "False" },
+                "reason": if available {
+                    MINIMUM_REPLICAS_AVAILABLE_REASON
+                } else {
+                    MINIMUM_REPLICAS_UNAVAILABLE_REASON
+                },
+            })];
+            if let Some(revision) = revision {
+                // The revision has been taken up completely once every replica the
+                // Deployment asks for is one of that revision AND available; until then
+                // the ReplicaSet of that revision is still being scaled up. Nothing
+                // here claims a rollout that STOPPED advancing: that is a deadline
+                // passing, and this emulator lets no rollout stall.
+                let progressed = available && updated >= desired;
+                conditions.push(::serde_json::json!({
+                    "type": PROGRESSING_CONDITION,
+                    "status": "True",
+                    "reason": if progressed {
+                        NEW_REPLICA_SET_AVAILABLE_REASON
+                    } else {
+                        REPLICA_SET_UPDATED_REASON
+                    },
+                    "message": if progressed {
+                        format!("ReplicaSet \"{revision}\" has successfully progressed.")
+                    } else {
+                        format!("ReplicaSet \"{revision}\" is progressing.")
+                    },
+                }));
+            }
             status.insert(
                 "conditions".to_string(),
-                ::serde_json::json!([{
-                    "type": "Available",
-                    "status": if ready >= desired && desired > 0 { "True" } else { "False" },
-                    "reason": if ready >= desired && desired > 0 {
-                        "MinimumReplicasAvailable"
-                    } else {
-                        "MinimumReplicasUnavailable"
-                    },
-                }]),
+                ::serde_json::Value::Array(conditions),
             );
         }
         // SOURCE: the members `ReplicaSetStatus` declares. Every pod a ReplicaSet
