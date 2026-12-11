@@ -338,17 +338,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let mut state = store.lock();
             state.settle();
 
+            // A name another cluster already holds is a conflict, and it is decided BEFORE
+            // the remembered `clientToken`: an `@idempotencyToken` replays a call that has
+            // completed, and it never exempts a request from the conflict the state this
+            // service holds states. The message is the service's own fixed sentence: it
+            // names no cluster, so the caller-supplied name is not echoed back in it
+            // (`crate::state::name_already_exists`).
+            if let Some(existing) = state.cluster_ids_by_name.get(&input.cluster_name) {
+                return Err(CreateClusterErrorModeled::ConflictException(
+                    crate::state::name_already_exists(crate::state::CLUSTER, existing),
+                )
+                .into());
+            }
+
             // An `@idempotencyToken` retry returns the first call's result and has no
-            // further effect, rather than creating a second cluster or conflicting on the
-            // name that call took. What the token is remembered with is the resource the
-            // first call MINTED — the `clusterName` it created the cluster under — so only a
-            // request asking for that same cluster is that retry: one naming another cluster
-            // conflicts rather than being answered with the first call's cluster while
-            // creating nothing. The remembered entry is never overwritten, so the token names
-            // the FIRST call's cluster for as long as that cluster is there to be replayed;
-            // once it is gone the entry is remembering nothing it can answer with, so it is
-            // dropped and this request is a create of its own
-            // (`crate::state::remembered_create_retry`).
+            // further effect, rather than creating a second cluster. What the token is
+            // remembered with is the resource the first call MINTED — the `clusterName` it
+            // created the cluster under — so only a request asking for that same cluster is
+            // that retry: one naming another cluster conflicts rather than being answered
+            // with the first call's cluster while creating nothing. The remembered entry is
+            // never overwritten, so the token names the FIRST call's cluster for as long as
+            // that cluster is there to be replayed; once it is gone the entry is remembering
+            // nothing it can answer with, so it is dropped and this request is a create of
+            // its own (`crate::state::remembered_create_retry`).
             match state.remembered_create_retry(
                 Self::NAME,
                 input.client_token.as_ref(),
@@ -382,18 +394,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {}
             }
 
-            // A name another cluster already holds is a conflict. The message is the
-            // service's own fixed sentence: it names no cluster, so the caller-supplied
-            // name is not echoed back in it.
-            if let Some(existing) = state.cluster_ids_by_name.get(&input.cluster_name) {
-                return Err(CreateClusterErrorModeled::ConflictException(ConflictException {
-                    message: "A cluster with the name you specified already exists.".to_string(),
-                    resource_id: existing.clone(),
-                    resource_type: "cluster".to_string(),
-                })
-                .into());
-            }
-
             // The store's ceiling, answered the way PCS answers a reached cluster quota.
             if state.clusters.len() >= crate::state::MAX_CLUSTERS {
                 return Err(CreateClusterErrorModeled::ServiceQuotaExceededException(
@@ -425,6 +425,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 compute_node_groups: std::collections::HashMap::new(),
                 queues: std::collections::HashMap::new(),
                 pending: Some(crate::state::PendingChange::Activate),
+                // Owed from the instant this call answers: a created cluster is reported
+                // CREATING by the call that created it and ACTIVE from the next request on.
+                pending_due: None,
             };
 
             // The Slurm keys this cluster is owed: the shared Slurm key every cluster has,

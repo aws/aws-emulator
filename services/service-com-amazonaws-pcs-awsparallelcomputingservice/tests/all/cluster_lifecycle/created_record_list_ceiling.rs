@@ -413,7 +413,7 @@ async fn a_create_is_refused_one_entry_past_the_ceiling() {
             row.member
         );
         let expected = format!(
-            "1 validation error(s) detected: Value at '{}' failed to satisfy constraint: \
+            "1 validation error detected: Value at '{}' failed to satisfy constraint: \
              Member must have length less than or equal to {MAX_STORED_LIST_ENTRIES}",
             row.member
         );

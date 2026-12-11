@@ -15,20 +15,29 @@
 //! that presents no token, or another token, is an update of its own and is answered on the
 //! state it finds, and a token an accepted update used for ANOTHER cluster conflicts.
 //!
+//! The token never exempts a request from the cluster's own STATUS, though: "You can only
+//! update clusters that are in ACTIVE, UPDATE_FAILED, or SUSPENDED state"
+//! (`UpdateCluster`'s own documentation), and the status an accepted update records outlives
+//! the call that recorded it, so a retry — or any further update — that arrives while the
+//! first is still being applied is refused with the modelled `ConflictException` naming the
+//! status it found.
+//!
 //! The suites are tables. Their rows differ along what the rule generalises over: which
 //! members the update carries, how a retry's body differs from the body of the call its
 //! token named, the form the call addresses the cluster by (the generated id or the name,
-//! the two forms `ClusterIdentifier` allows) and the length of the token at both of
-//! `SBClientToken`'s published bounds.
+//! the two forms `ClusterIdentifier` allows), the length of the token at both of
+//! `SBClientToken`'s published bounds, and whether the second call arrives while the first
+//! change is still being applied or once it has fallen due.
 //!
-//! Nothing here waits on the wall clock: a transition this service owes is materialised
-//! before the next request is answered.
+//! Nothing here sleeps for a span or asserts on elapsed time: where a case needs the change
+//! an update recorded to have fallen due, it waits for the CONDITION a later caller reads
+//! (`crate::cluster_lifecycle::settled_cluster`).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_cluster, emulator, stored_cluster};
+use crate::cluster_lifecycle::{call, create_cluster, emulator, settled_cluster};
 
 /// The release every cluster here is created on, and the one an update moves it to: "You
 /// can only update to a newer version" (`UpdateSchedulerRequest$version`), so the second
@@ -151,9 +160,36 @@ async fn a_retry_with_the_same_client_token_replays_the_update() {
              {first}"
         );
 
-        // Byte-identical retries: each answers the STORED cluster rather than applying the
-        // change again, which — for an update naming a release — would be refused, since
-        // the cluster is already on it.
+        // While the change the first call recorded is still being applied, a retry is
+        // refused on the cluster's own status: a token replays a call that has COMPLETED.
+        // A row carrying NO member asked for no change, so that cluster is still ACTIVE and
+        // has nothing to refuse a retry about.
+        if members != "nothing" {
+            let (status, refused) = call(&router, "UpdateCluster", &body).await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&refused).as_str(),
+                    refused["message"].as_str()
+                ),
+                (
+                    CLIENT_ERROR_STATUS,
+                    "ConflictException",
+                    Some(
+                        "AWS PCS can't update the cluster you specified because its status \
+                         is UPDATING. It must be in ACTIVE, SUSPENDED or UPDATE_FAILED \
+                         state."
+                    )
+                ),
+                "case {case}: expected a retry while the first change is being applied to \
+                 be refused, got {status} with {refused}"
+            );
+        }
+
+        // Once that change has fallen due, byte-identical retries each answer the STORED
+        // cluster rather than applying the change again, which — for an update naming a
+        // release — would be refused, since the cluster is already on it.
+        let settled = left_by_the_update(&router, &case, &id).await;
         for attempt in 1..=2 {
             let (status, replayed) = call(&router, "UpdateCluster", &body).await;
             assert_eq!(
@@ -162,12 +198,7 @@ async fn a_retry_with_the_same_client_token_replays_the_update() {
                  {status} with {replayed}"
             );
             assert_eq!(
-                (
-                    replayed["cluster"]["id"].as_str(),
-                    replayed["cluster"]["scheduler"]["version"].as_str(),
-                    replayed["cluster"]["status"].as_str()
-                ),
-                (Some(id.as_str()), Some(expected_version), Some("ACTIVE")),
+                replayed["cluster"], settled,
                 "case {case}, retry {attempt}: expected the stored cluster, settled and \
                  not moved again, got {replayed}"
             );
@@ -200,10 +231,10 @@ fn update_carrying(cluster: &str, members: Value, token: &str) -> Value {
 }
 
 /// The result the accepted update left, which is what a retry of it owes its caller: the
-/// stored cluster, settled, read back through the shared reader
-/// ([`crate::cluster_lifecycle::stored_cluster`]).
+/// stored cluster, once the change that update recorded has fallen due
+/// ([`crate::cluster_lifecycle::settled_cluster`]).
 async fn left_by_the_update(router: &MultiServiceRouter, case: &str, identifier: &str) -> Value {
-    let cluster = stored_cluster(router, identifier).await;
+    let cluster = settled_cluster(router, identifier).await;
     assert_eq!(
         cluster["status"].as_str(),
         Some("ACTIVE"),
@@ -355,16 +386,24 @@ async fn a_retry_replays_whichever_form_addresses_the_same_cluster() {
 
 #[tokio::test]
 async fn an_update_without_that_token_is_applied_on_the_state_it_finds() {
-    // The rows: what the SECOND update presents. None of them is a retry of the first
-    // call — the SDK generates a fresh token per call when the caller supplies none — so
-    // each is answered on the state it finds, which is a cluster already on the release
-    // the call names, and "You can only update to a newer version".
+    // The rows: what the SECOND update presents, and whether it arrives while the first
+    // change is still being applied or once it has fallen due. None of them is a retry of
+    // the first call — the SDK generates a fresh token per call when the caller supplies
+    // none — so each is answered on the state it finds: the cluster's own status while the
+    // first change is in flight, and once it has settled a cluster already on the release
+    // the call names, which "You can only update to a newer version" refuses.
     let rows = [
-        ("no token at all", None),
-        ("another token", Some("upd-0002".to_string())),
-        ("a token of the maximum length", Some(longest_token())),
+        ("no token at all", None, false),
+        ("another token", Some("upd-0002".to_string()), false),
+        ("a token of the maximum length", Some(longest_token()), false),
+        ("no token at all, once the change fell due", None, true),
+        (
+            "another token, once the change fell due",
+            Some("upd-0002".to_string()),
+            true,
+        ),
     ];
-    for (case, second_token) in rows {
+    for (case, second_token, once_due) in rows {
         let router = emulator();
         let id = active_cluster(&router, case, "fresh-update-cluster").await;
 
@@ -378,6 +417,9 @@ async fn an_update_without_that_token_is_applied_on_the_state_it_finds() {
             status, 200,
             "case {case}: the first update must be served, got {status} with {first}"
         );
+        if once_due {
+            left_by_the_update(&router, case, &id).await;
+        }
 
         let (status, again) = call(
             &router,
@@ -385,9 +427,14 @@ async fn an_update_without_that_token_is_applied_on_the_state_it_finds() {
             &update_cluster(&id, "scheduler", second_token.as_deref()),
         )
         .await;
+        let expected = if once_due {
+            "ValidationException"
+        } else {
+            "ConflictException"
+        };
         assert_eq!(
             (status, error_code(&again).as_str()),
-            (CLIENT_ERROR_STATUS, "ValidationException"),
+            (CLIENT_ERROR_STATUS, expected),
             "case {case}: expected an update presenting no retry of the first call to be \
              answered on the state it finds, got {status} with {again}"
         );

@@ -408,6 +408,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The cluster this create is scoped to, and the group its name would take: both are
+        // read before the remembered `clientToken` is consulted, because a create is decided
+        // on the state this service holds first — an `@idempotencyToken` replays a call that
+        // has completed, and it never exempts a request from a conflict that state states.
+        let Some(cluster) = state.clusters.get(&cluster_id) else {
+            return Err(CreateComputeNodeGroupErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the cluster disappeared while it was being read".to_string(),
+                },
+            )
+            .into());
+        };
+
+        // PCS adds a compute node group to a cluster that is ACTIVE; one that is still
+        // provisioning, or on its way out, cannot take one.
+        if cluster.status != crate::state::STATUS_ACTIVE {
+            return Err(CreateComputeNodeGroupErrorModeled::ConflictException(
+                crate::state::cluster_not_active(&cluster.id),
+            )
+            .into());
+        }
+
+        // A name another group of this cluster already holds is a conflict: the name
+        // identifies the group inside its cluster, so a second group cannot take it
+        // (`crate::state::name_already_exists`).
+        if let Some(existing) = cluster
+            .compute_node_groups
+            .values()
+            .find(|group| group.name == input.compute_node_group_name)
+            .map(|group| group.id.clone())
+        {
+            return Err(CreateComputeNodeGroupErrorModeled::ConflictException(
+                crate::state::name_already_exists(crate::state::COMPUTE_NODE_GROUP, &existing),
+            )
+            .into());
+        }
+
         // An `@idempotencyToken` retry returns the first call's result and has no
         // further effect. What the token is remembered with is the resource the first
         // call MINTED — the cluster and the `computeNodeGroupName` it created the group
@@ -464,33 +501,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // PCS adds a compute node group to a cluster that is ACTIVE; one that is still
-        // provisioning, or on its way out, cannot take one.
-        if cluster.status != crate::state::STATUS_ACTIVE {
-            return Err(CreateComputeNodeGroupErrorModeled::ConflictException(
-                crate::state::cluster_not_active(&cluster.id),
-            )
-            .into());
-        }
-
-        if let Some(existing) = cluster
-            .compute_node_groups
-            .values()
-            .find(|group| group.name == input.compute_node_group_name)
-        {
-            return Err(CreateComputeNodeGroupErrorModeled::ConflictException(
-                ConflictException {
-                    // The service's own fixed sentence for a name already taken, in the
-                    // form it uses for a cluster: it echoes no caller-supplied value.
-                    message: "A compute node group with the name you specified already exists."
-                        .to_string(),
-                    resource_id: existing.id.clone(),
-                    resource_type: crate::state::COMPUTE_NODE_GROUP.resource_type.to_string(),
-                },
-            )
-            .into());
-        }
 
         // The cluster's ceiling, answered the way PCS answers a reached compute node
         // group quota for a cluster.
@@ -560,6 +570,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             error_info: Vec::new(),
             tags: input.tags.unwrap_or_default(),
             pending: Some(crate::state::PendingChange::Activate),
+            // Owed from the instant this call answers (see `crate::state::PendingChange`).
+            pending_due: None,
         };
         cluster.compute_node_groups.insert(id.clone(), record);
         state.remember_create(

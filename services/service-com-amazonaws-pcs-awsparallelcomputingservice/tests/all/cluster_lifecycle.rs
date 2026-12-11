@@ -9,9 +9,10 @@
 //! others.
 //!
 //! WHEN a lifecycle transition becomes observable is its own suite, in the submodule
-//! below (`tests/all/cluster_lifecycle/settles_on_the_next_request.rs`): a transition this
-//! service owes is materialised before the NEXT request is answered, so the tests here
-//! never wait on the wall clock for one.
+//! below (`tests/all/cluster_lifecycle/settles_on_the_next_request.rs`): the transition a
+//! CREATE owes is materialised before the NEXT request is answered, so nothing here waits
+//! for one, while an update's and a delete's fall due a span later — the waits below look
+//! for the CONDITION each brings about ([`poll_until`]) rather than sleeping for that span.
 
 // `tests/all/cluster_lifecycle.rs` is itself loaded by `#[path]` from `tests/all.rs`, so
 // a submodule of it is looked up beside it rather than in a directory named after it: the
@@ -71,6 +72,8 @@ mod created_record_list_ceiling;
 // the same way.
 #[path = "cluster_lifecycle/control_plane_subnet_maximum.rs"]
 mod control_plane_subnet_maximum;
+
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
@@ -228,6 +231,76 @@ pub(crate) async fn stored_cluster(router: &MultiServiceRouter, identifier: &str
     read["cluster"].clone()
 }
 
+/// How long a wait below looks for the condition a transition the clock owes brings about
+/// before it calls the emulator broken. Generous on purpose — far longer than any span this
+/// service holds a resource for — so the speed of the host running these tests never decides
+/// the outcome.
+pub(crate) const OWED_TRANSITION_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How often such a wait looks again.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+/// Call `operation` until `ready` holds of its answer, and hand that answer back.
+///
+/// Waits for the CONDITION a later caller reads rather than for a span to pass, and bounds
+/// itself by [`OWED_TRANSITION_DEADLINE`]; nothing here asserts on elapsed time.
+pub(crate) async fn poll_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    request: &Value,
+    ready: impl Fn(u16, &Value) -> bool,
+) -> (u16, Value) {
+    let deadline = Instant::now() + OWED_TRANSITION_DEADLINE;
+    loop {
+        let (status, body) = call(router, operation, request).await;
+        if ready(status, &body) {
+            return (status, body);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: {operation} {request} never answered what this test waits for, \
+             last answer {status} with {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Wait until the cluster `identifier` names reports `ACTIVE` — the status a cluster
+/// reaches once the transition a create or an update owes it has fallen due — and hand back
+/// the cluster as `GetCluster` reports it then.
+pub(crate) async fn settled_cluster(router: &MultiServiceRouter, identifier: &str) -> Value {
+    let (_, read) = poll_until(
+        router,
+        identifier,
+        "GetCluster",
+        &json!({"clusterIdentifier": identifier}),
+        |status, body| status == 200 && body["cluster"]["status"] == json!("ACTIVE"),
+    )
+    .await;
+    read["cluster"].clone()
+}
+
+/// Wait until `operation` reports the resource `request` names as GONE — the modelled
+/// `ResourceNotFoundException`, which is what a resource whose removal has fallen due earns.
+pub(crate) async fn settled_removal(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    request: &Value,
+) {
+    let (status, body) = poll_until(router, case, operation, request, |status, body| {
+        status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+    })
+    .await;
+    assert_eq!(
+        (status, body["__type"].as_str()),
+        (CLIENT_ERROR_STATUS, Some("ResourceNotFoundException")),
+        "case {case}: expected {operation} {request} to report the resource gone, got \
+         {status} with {body}"
+    );
+}
+
 /// Create a cluster and answer its id. The request that follows the create observes it
 /// `ACTIVE`, so there is nothing to wait for.
 async fn active_cluster(router: &MultiServiceRouter, name: &str) -> String {
@@ -355,9 +428,8 @@ async fn a_cluster_round_trips_through_create_get_list_and_delete() {
         "case ListClusters: expected the summary to carry the stored id, got {listed}"
     );
 
-    // Delete reports DELETING on the record it moves, and the removal it owes is
-    // materialised before the next request is answered: the read that follows the delete
-    // is already a miss, by either identifier form.
+    // Delete reports DELETING on the record it moves, and the removal it owes falls due a
+    // span later: the read that waits for that removal is a miss, by either identifier form.
     let (status, deleted) = call(
         &router,
         "DeleteCluster",
@@ -365,18 +437,20 @@ async fn a_cluster_round_trips_through_create_get_list_and_delete() {
     )
     .await;
     assert_eq!(status, 200, "case DeleteCluster: got {deleted}");
+    assert_eq!(
+        deleted,
+        json!({}),
+        "case DeleteCluster: expected the empty success, got {deleted}"
+    );
 
     for identifier in [id.as_str(), "demo-cluster"] {
-        let (status, gone) = call(
+        settled_removal(
             &router,
+            &format!("GetCluster {identifier} after the delete came due"),
             "GetCluster",
             &json!({"clusterIdentifier": identifier}),
         )
         .await;
-        assert_eq!(
-            status, CLIENT_ERROR_STATUS,
-            "case GetCluster {identifier} after the delete came due: got {gone}"
-        );
     }
     let (status, empty) = call(&router, "ListClusters", &json!({})).await;
     assert_eq!(status, 200, "case ListClusters after delete: got {empty}");
@@ -867,32 +941,46 @@ async fn list_clusters_pages_through_every_cluster_at_every_page_size() {
 }
 
 #[tokio::test]
-async fn an_idempotency_token_replays_the_first_create_instead_of_conflicting() {
+async fn a_create_whose_name_is_taken_conflicts_whatever_token_it_carries() {
     let router = emulator();
 
-    // Rows: the operation, its first request, and a retry of it. A retry carrying the
-    // same `clientToken` returns the first call's resource and has no further effect.
+    // Rows: each create that mints a named resource, its first request, and a repeat of it
+    // carrying the SAME `clientToken` and a fresh one. A create is decided on the state the
+    // service holds, so a name already taken conflicts either way and nothing is created a
+    // second time.
     let cluster_token = "cluster-token-0001";
     let mut first_cluster = create_cluster("demo-cluster", "SMALL");
     first_cluster["clientToken"] = json!(cluster_token);
 
     let (status, created) = call(&router, "CreateCluster", &first_cluster).await;
     assert_eq!(status, 200, "case first CreateCluster: got {created}");
-    let (status, replayed) = call(&router, "CreateCluster", &first_cluster).await;
-    assert_eq!(status, 200, "case CreateCluster retry: got {replayed}");
-    assert_eq!(
-        replayed["cluster"]["id"], created["cluster"]["id"],
-        "case CreateCluster retry: expected the first call's cluster, got {replayed}"
-    );
-
-    // A DIFFERENT token on the same name is a genuine second create, so it conflicts.
     let mut other = create_cluster("demo-cluster", "SMALL");
     other["clientToken"] = json!("cluster-token-0002");
-    let (status, conflict) = call(&router, "CreateCluster", &other).await;
-    assert_eq!(
-        status, CLIENT_ERROR_STATUS,
-        "case CreateCluster with a new token on a taken name: got {status} {conflict}"
-    );
+    for (case, request) in [
+        ("the same token", &first_cluster),
+        ("a fresh token", &other),
+    ] {
+        let (status, conflict) = call(&router, "CreateCluster", request).await;
+        assert_eq!(
+            (
+                status,
+                conflict["__type"].as_str(),
+                conflict["message"].as_str()
+            ),
+            (
+                CLIENT_ERROR_STATUS,
+                Some("ConflictException"),
+                Some("A cluster with the name you specified already exists.")
+            ),
+            "case CreateCluster repeated with {case}: expected the service's own conflict, \
+             got {status} with {conflict}"
+        );
+        assert_eq!(
+            conflict["resourceId"], created["cluster"]["id"],
+            "case CreateCluster repeated with {case}: expected the refusal to name the \
+             cluster already holding it, got {conflict}"
+        );
+    }
 
     let cluster_id = created["cluster"]["id"]
         .as_str()
@@ -903,28 +991,44 @@ async fn an_idempotency_token_replays_the_first_create_instead_of_conflicting() 
     first_group["clientToken"] = json!("group-token-0001");
     let (status, group) = call(&router, "CreateComputeNodeGroup", &first_group).await;
     assert_eq!(status, 200, "case first CreateComputeNodeGroup: got {group}");
-    let (status, group_retry) = call(&router, "CreateComputeNodeGroup", &first_group).await;
+    let (status, group_again) = call(&router, "CreateComputeNodeGroup", &first_group).await;
     assert_eq!(
-        status, 200,
-        "case CreateComputeNodeGroup retry: got {group_retry}"
-    );
-    assert_eq!(
-        group_retry["computeNodeGroup"]["id"], group["computeNodeGroup"]["id"],
-        "case CreateComputeNodeGroup retry: expected the first call's group, got {group_retry}"
+        (
+            status,
+            group_again["__type"].as_str(),
+            group_again["message"].as_str()
+        ),
+        (
+            CLIENT_ERROR_STATUS,
+            Some("ConflictException"),
+            Some("A compute node group with the name you specified already exists in the \
+                  provided cluster.")
+        ),
+        "case CreateComputeNodeGroup repeated: expected the service's own conflict, got \
+         {status} with {group_again}"
     );
 
     let mut first_queue = create_queue(&cluster_id, "demo-queue", &["demo-cng"]);
     first_queue["clientToken"] = json!("queue-token-0001");
     let (status, queue) = call(&router, "CreateQueue", &first_queue).await;
     assert_eq!(status, 200, "case first CreateQueue: got {queue}");
-    let (status, queue_retry) = call(&router, "CreateQueue", &first_queue).await;
-    assert_eq!(status, 200, "case CreateQueue retry: got {queue_retry}");
+    let (status, queue_again) = call(&router, "CreateQueue", &first_queue).await;
     assert_eq!(
-        queue_retry["queue"]["id"], queue["queue"]["id"],
-        "case CreateQueue retry: expected the first call's queue, got {queue_retry}"
+        (
+            status,
+            queue_again["__type"].as_str(),
+            queue_again["message"].as_str()
+        ),
+        (
+            CLIENT_ERROR_STATUS,
+            Some("ConflictException"),
+            Some("A queue already exists in a cluster.")
+        ),
+        "case CreateQueue repeated: expected the service's own conflict, got {status} with \
+         {queue_again}"
     );
 
-    // One cluster, one group, one queue — the retries created nothing.
+    // One cluster, one group, one queue — the refused repeats created nothing.
     let (status, listed) = call(&router, "ListClusters", &json!({})).await;
     assert_eq!(status, 200, "case ListClusters: got {listed}");
     assert_eq!(
@@ -943,6 +1047,18 @@ async fn an_idempotency_token_replays_the_first_create_instead_of_conflicting() 
         queues["queues"].as_array().map(Vec::len),
         Some(1),
         "case ListQueues: expected exactly one queue, got {queues}"
+    );
+    let (status, groups) = call(
+        &router,
+        "ListComputeNodeGroups",
+        &json!({"clusterIdentifier": &cluster_id}),
+    )
+    .await;
+    assert_eq!(status, 200, "case ListComputeNodeGroups: got {groups}");
+    assert_eq!(
+        groups["computeNodeGroups"].as_array().map(Vec::len),
+        Some(1),
+        "case ListComputeNodeGroups: expected exactly one group, got {groups}"
     );
 }
 

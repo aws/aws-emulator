@@ -60,6 +60,11 @@ mod quota_sentences;
 #[path = "refusal_wording/tag_ceiling.rs"]
 mod tag_ceiling;
 
+// What a value outside a bound the MODEL declares is refused with — the clause the
+// boundary walk's refusal is stated in — is its own suite, declared the same way.
+#[path = "refusal_wording/boundary_constraint_clauses.rs"]
+mod boundary_constraint_clauses;
+
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -310,7 +315,7 @@ async fn a_member_constraint_violation_is_stated_in_the_standard_framing() {
              ValidationException, got {status} with {refused}"
         );
         let expected = format!(
-            "1 validation error(s) detected: Value at '{member}' failed to satisfy constraint: \
+            "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
              {constraint}"
         );
         assert_eq!(

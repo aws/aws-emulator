@@ -64,7 +64,7 @@ mod direct_setting_members;
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 
-use crate::cluster_lifecycle::{call, emulator};
+use crate::cluster_lifecycle::{call, emulator, settled_cluster};
 
 /// Values that LABEL a scheduler release, so the service carries on with them.
 ///
@@ -393,16 +393,11 @@ async fn update_cluster_applies_every_newer_scheduler_release_label() {
             "case update to {version}: got {updated}"
         );
 
-        let (status, settled) =
-            call(&router, "GetCluster", &json!({"clusterIdentifier": &id})).await;
-        assert_eq!(status, 200, "case read back {version}: got {settled}");
+        // Waiting for the change this update recorded to fall due is what leaves the
+        // cluster ready for the next row's update.
+        let settled = settled_cluster(&router, &id).await;
         assert_eq!(
-            settled["cluster"]["status"],
-            json!("ACTIVE"),
-            "case read back {version}: expected the cluster to settle back, got {settled}"
-        );
-        assert_eq!(
-            settled["cluster"]["scheduler"]["version"],
+            settled["scheduler"]["version"],
             json!(version),
             "case read back {version}: expected the updated version to persist, got {settled}"
         );
@@ -487,19 +482,13 @@ async fn update_cluster_persists_the_slurm_options_the_request_carries() {
             "case scaleDownIdleTime {seconds}: expected the transient status, got {updated}"
         );
 
-        let (status, settled) =
-            call(&router, "GetCluster", &json!({"clusterIdentifier": name})).await;
-        assert_eq!(status, 200, "case scaleDownIdleTime {seconds}: got {settled}");
+        // Waiting for the change this update recorded to fall due leaves the cluster ready
+        // for the next row's update.
+        let settled = settled_cluster(&router, name).await;
         assert_eq!(
-            settled["cluster"]["slurmConfiguration"]["scaleDownIdleTimeInSeconds"],
+            settled["slurmConfiguration"]["scaleDownIdleTimeInSeconds"],
             json!(seconds),
             "case scaleDownIdleTime {seconds}: expected the value to persist, got {settled}"
-        );
-        assert_eq!(
-            settled["cluster"]["status"],
-            json!("ACTIVE"),
-            "case scaleDownIdleTime {seconds}: expected the cluster to settle back, got \
-             {settled}"
         );
     }
 
@@ -540,8 +529,7 @@ async fn update_cluster_persists_the_slurm_options_the_request_carries() {
     .await;
     assert_eq!(status, 200, "case accounting on: got {updated}");
 
-    let (status, settled) = call(&router, "GetCluster", &json!({"clusterIdentifier": name})).await;
-    assert_eq!(status, 200, "case accounting on: got {settled}");
+    let settled = json!({"cluster": settled_cluster(&router, name).await});
     let slurm = &settled["cluster"]["slurmConfiguration"];
     assert_eq!(
         slurm["accounting"],
@@ -638,6 +626,9 @@ async fn update_cluster_refuses_a_cluster_it_cannot_find_or_cannot_update() {
         .as_str()
         .unwrap_or_default()
         .to_string();
+    // The change that update recorded has to fall due before the cluster takes another:
+    // "You can only update clusters that are in ACTIVE, UPDATE_FAILED, or SUSPENDED state".
+    settled_cluster(&router, &id).await;
     let (status, by_id) = call(
         &router,
         "UpdateCluster",

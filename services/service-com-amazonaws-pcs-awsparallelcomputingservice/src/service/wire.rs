@@ -58,6 +58,7 @@ use aws_smithy_runtime_api::http::{Request, Response};
 use aws_smithy_schema::serde::{SerializableStruct, ShapeDeserializer};
 use aws_smithy_schema::{Schema, ShapeId};
 use aws_smithy_schema_server::protocol::{ProtocolError, ServerProtocol};
+use aws_smithy_schema_server::{Violation, ViolationKind};
 use service_common::date_time_json::DateTimeAwsJson;
 
 /// The HTTP status every CLIENT error of this service is answered with.
@@ -92,6 +93,31 @@ pub fn error_status(modelled_status: u16) -> u16 {
         400..=499 => CLIENT_ERROR_STATUS,
         other => other,
     }
+}
+
+/// Whether the clause stating `violation` withholds the value the request carried.
+///
+/// THE RULE: a PCS constraint-violation clause about a value's SIZE or MAGNITUDE — the
+/// `@length` of a string, list or map, and the `@range` of a number — names the member path
+/// and the requirement and states no value: `Value at '<member>' failed to satisfy
+/// constraint: Member must have length greater than or equal to <min>`. The requirement
+/// already states the bound that was broken, and the refusals this service's own handlers
+/// word state the same clause with no value in it
+/// (`crate::state::constraint_violations`), so a value echoed back by one half of the
+/// service and withheld by the other would be two wordings for one failure.
+///
+/// Every other constraint class keeps the framework's own clause, value half included:
+/// nothing recorded of this service shows its words for them, and the framework's is what
+/// AWS states for a value outside an enum's set or a `@pattern`.
+#[must_use]
+pub fn withholds_the_submitted_value(violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::MinLength(_)
+            | ViolationKind::MaxLength(_)
+            | ViolationKind::MinValue(_)
+            | ViolationKind::MaxValue(_)
+    )
 }
 
 /// `resp` as this service answers a refusal of the caller: its sentence in the member

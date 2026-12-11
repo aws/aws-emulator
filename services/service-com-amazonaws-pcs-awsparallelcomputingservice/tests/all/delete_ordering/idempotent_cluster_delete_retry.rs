@@ -11,10 +11,12 @@
 //! (`smithy_query(query="doc",shape="DeleteClusterRequest",member="clientToken")`, the
 //! same sentence on `DeleteComputeNodeGroupRequest$clientToken`). A retry presenting the
 //! token an ACCEPTED delete used is therefore answered with that call's empty success,
-//! whichever form it addresses the resource by, and changes nothing — while a request that
-//! presents no token, or another token, is a delete of its own and is answered on the
-//! state it finds, and a token an accepted delete used for ANOTHER resource conflicts
-//! rather than silently skipping that resource's delete.
+//! whichever form it addresses the resource by, and changes nothing — and so is a delete
+//! that arrives while the resource is still on its way out carrying no token or another
+//! one, because the delete that accepted it already decided the outcome. Once the removal
+//! that delete owed has fallen due the resource is one the service cannot find, and every
+//! further delete of it is the modelled not-found. A token an accepted delete used for
+//! ANOTHER resource conflicts rather than silently skipping that resource's delete.
 //!
 //! The suites are tables. Their rows differ along what the rule generalises over: the form
 //! each call addresses the cluster and the group by (the generated id or the name, the two
@@ -24,14 +26,17 @@
 //! the name the first delete freed belongs to a resource created after it is the subject of
 //! [`crate::delete_ordering::delete_token_resource_identity`].
 //!
-//! Nothing here waits on the wall clock: a transition this service owes is materialised
-//! before the next request is answered.
+//! Nothing here sleeps for a span or asserts on elapsed time: where a case needs a
+//! transition the clock owes, it waits for the CONDITION a later caller reads
+//! (`crate::cluster_lifecycle::settled_removal`).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, emulator};
+use crate::cluster_lifecycle::{
+    call, create_cluster, create_compute_node_group, emulator, settled_removal,
+};
 
 /// How a call addresses a resource: by the id PCS generated for it, or by the name its
 /// create chose — the two forms `ClusterIdentifier` and `ComputeNodeGroupIdentifier` both
@@ -218,29 +223,22 @@ async fn a_retry_with_the_same_client_token_replays_the_cluster_delete() {
         let (status, first) = call(&router, "DeleteCluster", &body).await;
         assert_empty_success(&case, status, &first);
 
-        // The removal the accepted delete owed is materialised before the next request is
-        // answered, so a retry can only be answered from the remembered token.
-        let (status, gone) = call(
-            &router,
-            "GetCluster",
-            &json!({"clusterIdentifier": cluster.as_addressed(cluster_address)}),
-        )
-        .await;
-        assert_eq!(
-            (status, error_code(&gone).as_str()),
-            (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected the cluster to be gone after its delete, got {status} \
-             with {gone}"
-        );
-
-        // Byte-identical retries: each returns the first call's result, however many
-        // times it is repeated.
+        // Byte-identical retries while the cluster is still on its way out: each returns
+        // the first call's result, however many times it is repeated.
         for attempt in 1..=2 {
             let (status, replayed) = call(&router, "DeleteCluster", &body).await;
             assert_empty_success(&format!("{case}, retry {attempt}"), status, &replayed);
         }
 
-        // And the retry had no additional effect: the service holds no cluster at all.
+        // And the retries had no additional effect: the removal the first call owed falls
+        // due and the service holds no cluster at all.
+        settled_removal(
+            &router,
+            &case,
+            "GetCluster",
+            &json!({"clusterIdentifier": cluster.as_addressed(cluster_address)}),
+        )
+        .await;
         let (status, listed) = call(&router, "ListClusters", &json!({})).await;
         assert_eq!(
             (status, listed["clusters"].as_array().map(Vec::len)),
@@ -255,7 +253,8 @@ async fn a_retry_with_the_same_client_token_replays_the_cluster_delete() {
 async fn a_cluster_delete_without_that_token_reports_the_cluster_gone() {
     // The rows: what the SECOND delete presents. None of them is a retry of the first
     // call — the SDK generates a fresh token per call when the caller supplies none — so
-    // each is answered on the state it finds, which no longer holds the cluster.
+    // each is answered on the state it finds: the empty success while the cluster is still
+    // on its way out, and the modelled not-found once it is gone.
     let rows = [
         ("no token at all", None),
         ("another token", Some("tok-0002".to_string())),
@@ -273,17 +272,27 @@ async fn a_cluster_delete_without_that_token_reports_the_cluster_gone() {
         .await;
         assert_empty_success(case, status, &first);
 
-        let (status, again) = call(
+        let second = delete_cluster(&cluster.id, second_token.as_deref());
+        let (status, again) = call(&router, "DeleteCluster", &second).await;
+        assert_empty_success(
+            &format!("{case}, while the cluster is leaving"),
+            status,
+            &again,
+        );
+
+        settled_removal(
             &router,
-            "DeleteCluster",
-            &delete_cluster(&cluster.id, second_token.as_deref()),
+            case,
+            "GetCluster",
+            &json!({"clusterIdentifier": &cluster.id}),
         )
         .await;
+        let (status, gone) = call(&router, "DeleteCluster", &second).await;
         assert_eq!(
-            (status, error_code(&again).as_str()),
+            (status, error_code(&gone).as_str()),
             (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected a delete presenting no retry of the first call to \
-             report the cluster gone, got {status} with {again}"
+            "case {case}: expected a delete of the cluster once it is gone to report it \
+             gone, got {status} with {gone}"
         );
     }
 }
@@ -372,31 +381,27 @@ async fn a_retry_with_the_same_client_token_replays_the_group_delete() {
         let (status, first) = call(&router, "DeleteComputeNodeGroup", &body).await;
         assert_empty_success(&case, status, &first);
 
-        // A group this service is taking out is reported DELETED for one request before the
-        // record is forgotten, so this retry lands while the record is still there and the
-        // next one lands once it is gone: both answer the first call's result.
+        // A group this service is taking out is reported DELETING and then DELETED before
+        // the record is forgotten, so this retry lands while the record is still there and
+        // the next one lands once it is gone: the first answers the first call's result and
+        // the second is the modelled not-found.
         let (status, replayed) = call(&router, "DeleteComputeNodeGroup", &body).await;
         let still_reported = format!("{case}, retry while still reported");
         assert_empty_success(&still_reported, status, &replayed);
 
-        let (status, gone) = call(
-            &router,
-            "GetComputeNodeGroup",
-            &json!({
-                "clusterIdentifier": cluster.as_addressed(cluster_address),
-                "computeNodeGroupIdentifier": group.as_addressed(group_address),
-            }),
-        )
-        .await;
+        let read = json!({
+            "clusterIdentifier": cluster.as_addressed(cluster_address),
+            "computeNodeGroupIdentifier": group.as_addressed(group_address),
+        });
+        settled_removal(&router, &case, "GetComputeNodeGroup", &read).await;
+
+        let (status, gone) = call(&router, "DeleteComputeNodeGroup", &body).await;
         assert_eq!(
             (status, error_code(&gone).as_str()),
             (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected the group to be gone after its delete, got {status} \
-             with {gone}"
+            "case {case}: expected a retry once the group is gone to report it gone, got \
+             {status} with {gone}"
         );
-
-        let (status, replayed) = call(&router, "DeleteComputeNodeGroup", &body).await;
-        assert_empty_success(&format!("{case}, retry once gone"), status, &replayed);
 
         // And the retries had no additional effect: the cluster holds no group, and it is
         // still there itself.
@@ -426,24 +431,24 @@ async fn a_group_delete_without_that_token_is_answered_on_the_state_it_finds() {
     // The rows: how far the service has carried the delete it owes by the time a second
     // delete that is NO retry arrives — one landing while the group is still reported on
     // its way out, and one landing after the record is gone — paired with what that second
-    // call presents.
+    // call presents. A group already being taken out has nothing left for a second delete to
+    // do, so it answers the empty success; once the record is gone the group is one the
+    // service cannot find.
     let rows = [
-        ("no token at all, group still reported", None, 0, "ConflictException"),
+        ("no token at all, group still reported", None, false),
         (
             "another token, group still reported",
             Some("tok-0002".to_string()),
-            0,
-            "ConflictException",
+            false,
         ),
-        ("no token at all, group gone", None, 1, "ResourceNotFoundException"),
+        ("no token at all, group gone", None, true),
         (
             "a token of the maximum length, group gone",
             Some(longest_token()),
-            1,
-            "ResourceNotFoundException",
+            true,
         ),
     ];
-    for (case, second_token, intervening_reads, expected) in rows {
+    for (case, second_token, once_gone) in rows {
         let router = emulator();
         let cluster = active_cluster(&router, case, "group-fresh-cluster").await;
         let group = active_group(&router, case, &cluster.name, "fresh-group").await;
@@ -456,16 +461,17 @@ async fn a_group_delete_without_that_token_is_answered_on_the_state_it_finds() {
         .await;
         assert_empty_success(case, status, &first);
 
-        // Each request carries the delete one step further: the record is reported DELETED
-        // by the first and forgotten by the second.
-        for _ in 0..intervening_reads {
-            let (status, _) = call(
+        if once_gone {
+            settled_removal(
                 &router,
-                "GetCluster",
-                &json!({"clusterIdentifier": &cluster.id}),
+                case,
+                "GetComputeNodeGroup",
+                &json!({
+                    "clusterIdentifier": &cluster.id,
+                    "computeNodeGroupIdentifier": &group.id,
+                }),
             )
             .await;
-            assert_eq!(status, 200, "case {case}: the cluster must still read back");
         }
 
         let (status, again) = call(
@@ -474,12 +480,16 @@ async fn a_group_delete_without_that_token_is_answered_on_the_state_it_finds() {
             &delete_group(&cluster.id, &group.id, second_token.as_deref()),
         )
         .await;
-        assert_eq!(
-            (status, error_code(&again).as_str()),
-            (CLIENT_ERROR_STATUS, expected),
-            "case {case}: expected a delete presenting no retry of the first call to be \
-             answered {expected}, got {status} with {again}"
-        );
+        if once_gone {
+            assert_eq!(
+                (status, error_code(&again).as_str()),
+                (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+                "case {case}: expected a delete of the gone group to report it gone, got \
+                 {status} with {again}"
+            );
+        } else {
+            assert_empty_success(case, status, &again);
+        }
     }
 }
 
@@ -595,17 +605,12 @@ async fn a_token_another_operation_used_is_a_cluster_delete_of_its_own() {
     .await;
     assert_empty_success(case, status, &deleted);
 
-    let (status, gone) = call(
+    settled_removal(
         &router,
+        case,
         "GetCluster",
         &json!({"clusterIdentifier": &cluster_id}),
     )
     .await;
-    assert_eq!(
-        (status, error_code(&gone).as_str()),
-        (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-        "case {case}: expected the delete to have been carried out rather than replayed \
-         as the create, got {status} with {gone}"
-    );
 }
 

@@ -82,6 +82,7 @@ pub mod service_principal_call;
 pub mod instance_profile;
 
 use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
 
 use ::aws_smithy_types::DateTime;
 
@@ -131,8 +132,36 @@ pub const STATUS_UPDATING: &str = "UPDATING";
 /// in ACTIVE, UPDATE_FAILED, or SUSPENDED state" (`UpdateCluster`'s own documentation).
 ///
 /// This is the first half of that note's precondition; the second half is about the
-/// cluster's children and is answered by [`ClusterRecord::non_active_child`].
-pub const UPDATABLE_CLUSTER_STATUSES: &[&str] = &[STATUS_ACTIVE, "UPDATE_FAILED", "SUSPENDED"];
+/// cluster's children and is answered by [`ClusterRecord::non_active_child`]. The ORDER is
+/// the one the service's own refusal lists them in ([`cluster_not_updatable`]), which is
+/// what that sentence is built from, so the set a client reads back and the set this gate
+/// applies are one value.
+pub const UPDATABLE_CLUSTER_STATUSES: &[&str] = &[STATUS_ACTIVE, "SUSPENDED", "UPDATE_FAILED"];
+
+/// How long a cluster applying an `UpdateCluster` keeps reporting [`STATUS_UPDATING`]
+/// before the transition that update owes falls due.
+///
+/// PCS applies a cluster change in the background and reports the cluster `UPDATING` while
+/// it does — "You can only update clusters that are in ACTIVE, UPDATE_FAILED, or SUSPENDED
+/// state" (`UpdateCluster`'s own documentation), so a caller that issues a second update
+/// before the first has been applied is refused ([`cluster_not_updatable`]). That refusal
+/// exists only if the transient status OUTLIVES the call that recorded it, so the span is
+/// never zero: the real service takes minutes, and this is a span short enough that a
+/// workflow waiting a change out converges at once and long enough that a client acting
+/// immediately after an update still observes it. Stored as a due INSTANT on the record
+/// ([`ClusterRecord::pending_due`]) and never slept for.
+pub const UPDATE_SETTLES_AFTER: Duration = Duration::from_secs(2);
+
+/// How long a resource a delete has ACCEPTED stays on its way out — [`STATUS_DELETING`],
+/// and then [`STATUS_DELETED`] for the one resource whose status enum declares it — before
+/// the next step that delete owes falls due.
+///
+/// The same reason [`UPDATE_SETTLES_AFTER`] is not zero: the transient status is what the
+/// next caller is answered by. A retry of the delete that accepted the resource replays
+/// that call's empty success while the resource is still on its way out, and is refused as
+/// not-found once the record is gone, which is the window the real service's own minutes of
+/// `DELETING` give a retrying client.
+pub const DELETE_SETTLES_AFTER: Duration = Duration::from_secs(2);
 
 /// How a scheduler release is LABELLED: the `major.minor` of a Slurm release, optionally
 /// with its patch component — `SchedulerRequest$version` is "the version of the specified
@@ -287,15 +316,6 @@ pub const MIN_SUBNET_IDS: usize = 1;
 /// control-plane placement holds it to ([`documented_list_maximum_violation`]).
 pub const MAX_CONTROL_PLANE_SUBNET_IDS: usize = 1;
 
-/// The fewest compute node groups a stored queue assigns jobs to: "You must associate 1 or
-/// more compute node groups with the queue" (`CreateQueue`'s own documentation, which states
-/// the requirement the member's traits do not carry — `ComputeNodeGroupConfigurationList` is
-/// an unbounded list of a structure whose one member is optional). It is the service's rule
-/// about the QUEUE, so every path that writes a queue's association set holds it
-/// ([`queue_association_violation`]) and none of them can store a queue that assigns jobs to
-/// nothing.
-pub const MIN_QUEUE_ASSOCIATIONS: usize = 1;
-
 /// The most tags one PCS resource holds, matching AWS's resource-tagging limit of 50
 /// tags per resource. Checked through [`tag_quota_violation`] on every path that writes
 /// tags — the `tags` a create carries, and the set a `TagResource` would LEAVE BEHIND, so
@@ -311,22 +331,37 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 pub const MAX_REMEMBERED_CLIENT_TOKENS: usize = 1024;
 
 /// A lifecycle transition this service owes a resource, materialised by the settle pass
-/// at the top of the NEXT request.
+/// at the top of a later request.
 ///
-/// PCS decides the outcome of a create, an update or a delete when it accepts the call:
+/// PCS decides the OUTCOME of a create, an update or a delete when it accepts the call:
 /// that call answers the transient status the real service reports (`CREATING`,
-/// `UPDATING`, `DELETING`), and the change it owes is due from the instant it answers.
-/// No span of the emulator's own is interposed, so a client whose polling interval is
-/// sized against the minutes the real service spends provisioning observes the settled
-/// resource on its FIRST probe instead of paying one whole interval per transition, and a
-/// workflow that chains several lifecycle waits converges as fast as the service can
-/// answer.
+/// `UPDATING`, `DELETING`), and the change it owes is recorded on the record together with
+/// the instant it falls DUE ([`ClusterRecord::pending_due`], and the same member on the two
+/// child records). Nothing is slept for: a transition is materialised by the first request
+/// to arrive once it is due.
 ///
-/// What keeps that exact: every handler calls
+/// Two spans the service holds a resource for, and why each is what it is:
+///
+/// * a resource being PROVISIONED is owed its settled status from the instant the create
+///   answers, so a client whose polling interval is sized against the minutes the real
+///   service spends provisioning observes the settled resource on its FIRST probe instead
+///   of paying one whole interval per transition, and a workflow that chains several
+///   lifecycle waits converges as fast as the service can answer;
+/// * a resource APPLYING A CHANGE ([`UPDATE_SETTLES_AFTER`]) or ON ITS WAY OUT
+///   ([`DELETE_SETTLES_AFTER`]) keeps the transient status the call recorded for a span,
+///   because that status is what the next caller is ANSWERED BY: a second update is refused
+///   while the first is being applied ([`cluster_not_updatable`]), and a retry of the delete
+///   that accepted a resource is replayed while that resource is still on its way out and
+///   refused as not-found once it is gone
+///   ([`ComAmazonawsPcsAwsparallelcomputingserviceState::remembered_delete`]). Neither
+///   answer exists if the status does not outlive the call that recorded it, so neither span
+///   is zero.
+///
+/// What keeps every span exact: every handler calls
 /// [`ComAmazonawsPcsAwsparallelcomputingserviceState::settle`] as its first act on this
 /// store, before it owes anything of its own, so a change owed during one request is
 /// never materialised by that same request — the call that starts a transition still
-/// reports the transient status, and the request that follows it sees the settled one.
+/// reports the transient status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PendingChange {
     /// `CREATING` (or `UPDATING`) -> [`STATUS_ACTIVE`].
@@ -378,6 +413,11 @@ pub struct ClusterRecord {
     pub queues: HashMap<String, QueueRecord>,
     /// The transition this service owes this cluster, if any.
     pub pending: Option<PendingChange>,
+    /// When the transition in [`Self::pending`] falls DUE, for one the service holds the
+    /// cluster's transient status through; `None` is owed from the instant the call that
+    /// started it answered, which is what a CREATE owes (see [`PendingChange`] for the two
+    /// spans and why each is what it is).
+    pub pending_due: Option<Instant>,
 }
 
 /// A persisted compute node group, stored under its parent cluster.
@@ -441,6 +481,9 @@ pub struct ComputeNodeGroupRecord {
     pub tags: HashMap<String, String>,
     /// The transition this service owes this group, if any.
     pub pending: Option<PendingChange>,
+    /// When that transition falls DUE, read the way
+    /// [`ClusterRecord::pending_due`] is.
+    pub pending_due: Option<Instant>,
 }
 
 /// A persisted queue, stored under its parent cluster.
@@ -472,6 +515,8 @@ pub struct QueueRecord {
     pub tags: HashMap<String, String>,
     /// The transition this service owes this queue, if any.
     pub pending: Option<PendingChange>,
+    /// When that transition falls DUE, read the way [`ClusterRecord::pending_due`] is.
+    pub pending_due: Option<Instant>,
 }
 
 impl ClusterRecord {
@@ -641,7 +686,11 @@ impl ClusterRecord {
     fn settle(&mut self) -> bool {
         self.compute_node_groups.retain(|_, group| !group.settle());
         self.queues.retain(|_, queue| !queue.settle());
-        let removable = apply_pending(&mut self.pending, &mut self.status, &mut self.modified_at);
+        let removable = apply_pending(
+            &mut self.pending,
+            &mut self.pending_due,
+            &mut self.status,
+        );
         // A cluster that has finished provisioning publishes the scheduler endpoints its
         // own configuration enables. Derived from the stored record, so recomputing it
         // is idempotent: a read can never change what a later caller sees.
@@ -649,6 +698,36 @@ impl ClusterRecord {
             self.endpoints = self.scheduler_endpoints();
         }
         removable
+    }
+
+    /// Record that this cluster is APPLYING a change: the status PCS reports while it does,
+    /// and the transition back to [`STATUS_ACTIVE`] that change owes, due
+    /// [`UPDATE_SETTLES_AFTER`] from now.
+    ///
+    /// The one write path for an accepted `UpdateCluster`, so the status a concurrent caller
+    /// is refused by ([`cluster_not_updatable`]) and the status this cluster reports cannot
+    /// disagree.
+    pub fn applying_an_update(&mut self) {
+        self.status = STATUS_UPDATING.to_string();
+        self.modified_at = now_date_time();
+        self.pending = Some(PendingChange::Activate);
+        self.pending_due = Some(Instant::now() + UPDATE_SETTLES_AFTER);
+    }
+
+    /// Whether this cluster is already on its way out, so a delete of it has nothing left
+    /// to accept and the operations that need it settled refuse it.
+    pub fn is_being_deleted(&self) -> bool {
+        self.status == STATUS_DELETING
+    }
+
+    /// Record that this cluster is ON ITS WAY OUT, the way
+    /// [`QueueRecord::being_deleted`] records it for a queue — straight to its removal,
+    /// because `ClusterStatus` declares no `DELETED` member either.
+    pub fn being_deleted(&mut self) {
+        self.status = STATUS_DELETING.to_string();
+        self.modified_at = now_date_time();
+        self.pending = Some(PendingChange::Remove);
+        self.pending_due = Some(Instant::now() + DELETE_SETTLES_AFTER);
     }
 
     /// The scheduler endpoints this cluster publishes.
@@ -753,7 +832,26 @@ impl ComputeNodeGroupRecord {
 
     /// Apply the transition this service owes this group; `true` means removal.
     fn settle(&mut self) -> bool {
-        apply_pending(&mut self.pending, &mut self.status, &mut self.modified_at)
+        apply_pending(
+            &mut self.pending,
+            &mut self.pending_due,
+            &mut self.status,
+        )
+    }
+
+    /// Record that this group is ON ITS WAY OUT: the status PCS reports while it is being
+    /// taken out, and the step the delete owes, due [`DELETE_SETTLES_AFTER`] from now.
+    ///
+    /// The one write path for an accepted `DeleteComputeNodeGroup`, so what the group
+    /// reports while it leaves and what a retry of that delete is answered with cannot
+    /// disagree.
+    pub fn being_deleted(&mut self) {
+        self.status = STATUS_DELETING.to_string();
+        self.modified_at = now_date_time();
+        // A compute node group is the one resource whose status enum declares DELETED, so
+        // its removal is owed one step later ([`STATUS_DELETED`]).
+        self.pending = Some(PendingChange::MarkDeleted);
+        self.pending_due = Some(Instant::now() + DELETE_SETTLES_AFTER);
     }
 
     /// Whether this group is already on its way out, so it blocks no delete of the
@@ -812,7 +910,22 @@ impl QueueRecord {
 
     /// Apply the transition this service owes this queue; `true` means removal.
     fn settle(&mut self) -> bool {
-        apply_pending(&mut self.pending, &mut self.status, &mut self.modified_at)
+        apply_pending(
+            &mut self.pending,
+            &mut self.pending_due,
+            &mut self.status,
+        )
+    }
+
+    /// Record that this queue is ON ITS WAY OUT, the way
+    /// [`ComputeNodeGroupRecord::being_deleted`] records it for a group — and straight to
+    /// its removal, because `QueueStatus` declares no `DELETED` member
+    /// ([`STATUS_DELETED`]).
+    pub fn being_deleted(&mut self) {
+        self.status = STATUS_DELETING.to_string();
+        self.modified_at = now_date_time();
+        self.pending = Some(PendingChange::Remove);
+        self.pending_due = Some(Instant::now() + DELETE_SETTLES_AFTER);
     }
 
     /// Whether this queue is already on its way out, so it blocks neither the delete of
@@ -852,14 +965,10 @@ pub struct RememberedCreate {
 }
 
 impl RememberedCreate {
-    /// Whether `identifier` names the resource this entry was remembered for, for an
-    /// identifier that resolves to NO stored resource — by the generated id, or by the name
-    /// a remembered delete also kept. While a resource holds the identifier, which resource
-    /// a request addresses is that resource and not the text
-    /// ([`ComAmazonawsPcsAwsparallelcomputingserviceState::remembered_delete`]): a name is
-    /// reusable, so matching it as text would answer for whichever resource holds it now.
-    fn names(&self, identifier: &str) -> bool {
-        self.resource_id == identifier || self.resource_name.as_deref() == Some(identifier)
+    /// Whether this entry was remembered for the resource `resource_id`, whichever form a
+    /// request addressed it by.
+    fn is_for(&self, resource_id: &str) -> bool {
+        self.resource_id == resource_id
     }
 }
 
@@ -1137,34 +1246,35 @@ impl ComAmazonawsPcsAwsparallelcomputingserviceState {
 
     /// How a retry of `operation` presenting `token` on the resource `identifier` names
     /// inside `cluster_id` must be answered, or `None` when the request is no retry of a
-    /// remembered delete — none has used that token, or the entry no longer identifies the
-    /// resource it was remembered for — so it is a delete of its own.
+    /// remembered delete — none has used that token, or the resource that delete took out is
+    /// no longer there to answer for — so it is a delete of its own.
     ///
     /// A replay is owed only to a request addressing the resource the remembered call
-    /// ACTUALLY deleted, and which resource a request addresses is decided by `resolve`:
-    /// how an identifier of the kind this operation deletes is resolved, right now, to the
-    /// id of the resource holding it ([`Self::cluster_id_for`] for a cluster, the cluster's
-    /// own child lookup for a queue or a compute node group). Three cases follow:
+    /// ACTUALLY deleted, and only while this service STILL HOLDS that resource: which
+    /// resource a request addresses is decided by `resolve` — how an identifier of the kind
+    /// this operation deletes is resolved, right now, to the id of the resource holding it
+    /// ([`Self::cluster_id_for`] for a cluster, the cluster's own child lookup for a queue or
+    /// a compute node group), and a resolved resource is one the service holds. Three cases
+    /// follow:
     ///
     /// * it resolves to the resource that delete took out — by the generated id, or by a
     ///   name that is still the one that resource carries — so the request is that call
-    ///   again: replay.
-    /// * it resolves to nothing, the case the entry keeps both forms for
-    ///   ([`RememberedCreate::resource_name`]): either form replays, and anything else
-    ///   names another resource, so it conflicts the way a reused create token does.
-    /// * it resolves to a resource the remembered call never acted on. A NAME is reusable,
-    ///   so once a resource created after that delete holds the name the entry kept, the
-    ///   entry can no longer tell that call's retry from a delete of the resource now
-    ///   holding the name: it is stale, and is dropped so the request is answered on the
-    ///   state this service holds, exactly as a create token whose resource is gone is
-    ///   ([`Self::remembered_action`]). Otherwise the token was used on a resource that is
-    ///   still identifiable and this request is not asking for it, which conflicts.
-    ///
-    /// The staleness is what a deterministic token needs — one derived from the resource's
-    /// name rather than generated per call, as provisioning tools send on every
-    /// delete/recreate/delete cycle: without it the first delete's success would be
-    /// replayed for every later delete of that name and the resource the caller named
-    /// would never be taken out.
+    ///   again: replay. A resource on its way out still resolves (`DELETING`, and `DELETED`
+    ///   for the one request a compute node group is reported in), which is the window a
+    ///   retry of an accepted delete arrives in.
+    /// * the resource that delete took out is GONE. The token is then remembering nothing
+    ///   this service can answer for: a delete's own success is the resource's absence, and
+    ///   once the record has been forgotten the resource the caller names is one the service
+    ///   cannot find — which is what the model declares `ResourceNotFoundException` for.
+    ///   The entry is dropped and the request is answered on the state this service holds,
+    ///   exactly as a create token whose resource is gone is ([`Self::remembered_action`]).
+    ///   This is also what a deterministic token needs — one derived from the resource's name
+    ///   rather than generated per call, as provisioning tools send on every
+    ///   delete/recreate/delete cycle: without it the first delete's success would be
+    ///   replayed for every later delete of that name and the resource the caller named would
+    ///   never be taken out.
+    /// * the resource is still held but this request does not address it: the token was used
+    ///   on another resource, which conflicts the way a reused create token does.
     pub fn remembered_delete(
         &mut self,
         operation: &str,
@@ -1179,19 +1289,10 @@ impl ComAmazonawsPcsAwsparallelcomputingserviceState {
         if remembered.cluster_id.as_deref() != cluster_id {
             return Some(RememberedDelete::Conflict(remembered));
         }
-        let replays = match resolve(self, identifier) {
-            Some(addressed) => addressed == remembered.resource_id,
-            None => remembered.names(identifier),
-        };
-        if replays {
+        if resolve(self, identifier).is_some_and(|addressed| remembered.is_for(&addressed)) {
             return Some(RememberedDelete::Replay);
         }
-        let name_reused = remembered
-            .resource_name
-            .as_deref()
-            .and_then(|name| resolve(self, name))
-            .is_some_and(|holder| holder != remembered.resource_id);
-        if name_reused {
+        if !self.holds_remembered(&remembered) {
             self.forget(operation, token);
             return None;
         }
@@ -1331,25 +1432,36 @@ fn control_plane_ipv6(seq: u64) -> String {
     format!("fd00::{seq:x}")
 }
 
-/// Apply the transition this service owes one record; `true` means the record is owed
-/// removal and its owner should drop it.
+/// Apply the transition this service owes one record, if it is DUE; `true` means the
+/// record is owed removal and its owner should drop it.
+///
+/// `pending_due` is the instant the transition falls due ([`PendingChange`]); until then
+/// nothing is applied, so the status the call that started it recorded is what a caller
+/// arriving in the meantime reads.
+///
+/// `modified_at` is NOT touched: the call that started the transition recorded when the
+/// resource last changed, and materialising the change that call already decided is not a
+/// second change — a client that reads the resource back after its own write has to see the
+/// instant that write reported, whichever request happens to settle it.
 ///
 /// Shared by all three record types so a new [`PendingChange`] variant cannot end up
 /// handled three different ways.
 fn apply_pending(
     pending: &mut Option<PendingChange>,
+    pending_due: &mut Option<Instant>,
     status: &mut String,
-    modified_at: &mut DateTime,
 ) -> bool {
+    if pending_due.is_some_and(|due| Instant::now() < due) {
+        return false;
+    }
+    *pending_due = None;
     match pending.take() {
         Some(PendingChange::Activate) => {
             *status = STATUS_ACTIVE.to_string();
-            *modified_at = now_date_time();
             false
         }
         Some(PendingChange::MarkDeleted) => {
             *status = STATUS_DELETED.to_string();
-            *modified_at = now_date_time();
             *pending = Some(PendingChange::Remove);
             false
         }
@@ -1561,11 +1673,13 @@ pub fn constraint_violations(violations: &[(&str, String)]) -> ValidationExcepti
         })
         .collect();
     ValidationException {
-        message: format!(
-            "{} validation error(s) detected: {}",
-            clauses.len(),
-            clauses.join("; ")
-        ),
+        // The ENVELOPE is the one every AWS constraint refusal is stated in, taken from the
+        // tree's single reading of it (`service_common::validation_message::envelope_over`)
+        // rather than spelled here: that is what keeps a refusal this handler words and one
+        // the boundary walk words — `1 validation error detected: `, and the plural and
+        // separator a second clause brings — the same sentence. `None` only for no clause at
+        // all, which no caller of this function states.
+        message: ::service_common::validation_message::envelope_over(&clauses).unwrap_or_default(),
         reason: "fieldValidationFailed".to_string(),
         field_list: Some(
             violations
@@ -1694,6 +1808,61 @@ pub fn not_active(kind: ResourceKind, resource_id: &str) -> ConflictException {
     }
 }
 
+/// The modelled `ConflictException` (HTTP 409) `UpdateCluster` refuses a cluster whose
+/// status it cannot be applied from with.
+///
+/// THE RULE: "You can only update clusters that are in ACTIVE, UPDATE_FAILED, or SUSPENDED
+/// state" (`UpdateCluster`'s own documentation), so a cluster in any other status — one
+/// still provisioning, one already applying a change, one on its way out — is one no update
+/// starts from. The sentence names the status the cluster IS in, read off the stored
+/// record, and the statuses an update does start from, listed from
+/// [`UPDATABLE_CLUSTER_STATUSES`]; nothing of the request is echoed in it, and the cluster
+/// is named by `resourceId` the way every other refusal of this service names its resource.
+pub fn cluster_not_updatable(cluster_id: &str, status: &str) -> ConflictException {
+    let (last, leading) = match UPDATABLE_CLUSTER_STATUSES.split_last() {
+        Some((last, leading)) => (*last, leading.join(", ")),
+        None => ("", String::new()),
+    };
+    ConflictException {
+        message: format!(
+            "AWS PCS can't update the cluster you specified because its status is {status}. \
+             It must be in {leading} or {last} state."
+        ),
+        resource_id: cluster_id.to_string(),
+        resource_type: CLUSTER.resource_type.to_string(),
+    }
+}
+
+/// The modelled `ConflictException` (HTTP 409) a CREATE whose name is already held by a
+/// resource of `kind` in the same scope is refused with — an account and Region for a
+/// cluster, the parent cluster for a queue and a compute node group.
+///
+/// THE RULE: a PCS resource name identifies the resource inside its scope — it is the other
+/// form every `*Identifier` member resolves ([`ClusterRecord::compute_node_group`]) — so a
+/// second resource cannot take a name one already holds, and the model names exactly that
+/// among `ConflictException`'s examples ("A cluster with the same name already exists", "A
+/// queue already exists in a cluster"). Stated once here so every create refuses a taken
+/// name in the service's own FIXED sentence for that kind of resource, which echoes no
+/// caller-supplied value: the resource already holding the name is named by `resourceId`.
+pub fn name_already_exists(kind: ResourceKind, resource_id: &str) -> ConflictException {
+    let message = if kind == QUEUE {
+        // The queue's sentence is the model's own example for it, which names no name.
+        "A queue already exists in a cluster.".to_string()
+    } else if kind == COMPUTE_NODE_GROUP {
+        format!(
+            "A {} with the name you specified already exists in the provided cluster.",
+            kind.noun
+        )
+    } else {
+        format!("A {} with the name you specified already exists.", kind.noun)
+    };
+    ConflictException {
+        message,
+        resource_id: resource_id.to_string(),
+        resource_type: kind.resource_type.to_string(),
+    }
+}
+
 /// The modelled `ConflictException` (HTTP 409) for a request whose `@idempotencyToken` a
 /// previous call of the same operation already used for ANOTHER resource, so the request
 /// is not a retry of that call: `verb` is what the operation does ("create", "update",
@@ -1817,29 +1986,17 @@ pub fn control_plane_subnet_violation(entries: usize) -> Option<ValidationExcept
 ///
 /// `ComputeNodeGroupConfiguration$computeNodeGroupId` is optional, so an entry that omits it
 /// names no group and associates none — it is the named entries that make up the queue's
-/// association set, and they are what [`queue_association_violation`] counts and what the
-/// handlers resolve against the cluster.
+/// association set, and they are the ones the handlers resolve against the cluster.
+///
+/// How many of them a stored queue has to hold is NOT a question this service asks:
+/// `ComputeNodeGroupConfigurationList` carries no `@length`, and the member is not
+/// `@required` on either write path, so a queue that assigns jobs to nothing is a queue the
+/// service stores — the association set is what `UpdateQueue` is for.
 pub fn associated_compute_node_groups(configurations: &[ComputeNodeGroupConfiguration]) -> usize {
     configurations
         .iter()
         .filter(|configuration| configuration.compute_node_group_id.is_some())
         .count()
-}
-
-/// The constraint clause a queue's `computeNodeGroupConfigurations` failed, or `None` when
-/// the service accepts the association set it writes.
-///
-/// A queue assigns jobs to compute node groups, and the service requires at least
-/// [`MIN_QUEUE_ASSOCIATIONS`] of them, so a list that names none — however it manages that:
-/// no entries at all, or entries that name no group — is one no queue can be stored with.
-/// Stated once here so every path that WRITES that set (a create, and an update that carries
-/// the member) refuses the same lists in the same words; a request that OMITS the member on
-/// an update writes nothing and leaves the stored set alone, so it is never asked.
-pub fn queue_association_violation(
-    configurations: &[ComputeNodeGroupConfiguration],
-) -> Option<String> {
-    (associated_compute_node_groups(configurations) < MIN_QUEUE_ASSOCIATIONS)
-        .then(|| length_at_least_constraint(MIN_QUEUE_ASSOCIATIONS))
 }
 
 /// The modelled `ValidationException` a scaling configuration the cluster could never
@@ -2378,6 +2535,26 @@ pub fn decode_page_token(kind: &str, token: &str) -> Option<u64> {
     let bytes = hex::decode(token).ok()?;
     let decoded = String::from_utf8(bytes).ok()?;
     decoded.strip_prefix(&format!("{kind}#"))?.parse().ok()
+}
+
+/// The modelled `ValidationException` (HTTP 400) a listing refuses a `nextToken` it did
+/// not issue with.
+///
+/// THE RULE: a pagination token is OPAQUE and means something only to the listing that
+/// handed it out ([`decode_page_token`]), so a value no page of this listing was issued
+/// under names no page and the request is refused rather than silently served as a first
+/// page. The refusal is the service's own FIXED sentence about the token: `nextToken` is a
+/// plain `String` in the model, carrying no trait a value could fail, so this is not a
+/// member-constraint violation ([`constraint_violations`]) and nothing of the request is
+/// echoed in it. `reason` is the one member of `ValidationExceptionReason` left for a
+/// request that is invalid for a reason no field constraint states, and no `fieldList`
+/// travels with it for the same reason.
+pub fn invalid_page_token() -> ValidationException {
+    ValidationException {
+        message: "The pagination token you provided is invalid.".to_string(),
+        reason: "other".to_string(),
+        field_list: None,
+    }
 }
 
 /// The opaque `nextToken` that resumes a listing of `kind` after sequence `seq`.

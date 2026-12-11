@@ -4,32 +4,36 @@
 //! every lifecycle wait before them has settled. Driven over the awsJson1_0 wire through
 //! the same router the emulator serves from.
 //!
-//! RULE under test: a lifecycle transition this service owes a resource is materialised
-//! before the NEXT request is answered, so a client that probes a `Get*` first and looks
-//! again only on a miss spends exactly ONE probe per wait, however many waits its workflow
+//! RULE under test: the transition a CREATE owes a resource is materialised before the
+//! NEXT request is answered, so a client that probes a `Get*` first and looks again only on
+//! a miss spends exactly ONE probe per create wait, however many creates its workflow
 //! chains. A workflow therefore reaches its tail, where every resource whose removal the
-//! service already owed is gone: each operation naming one is refused the modelled
+//! service has carried out is gone: each operation naming one is refused the modelled
 //! `ResourceNotFoundException`, stating this service's fixed sentence for that KIND of
 //! resource, carrying the identifier as the request supplied it in `resourceId` and the
 //! kind of identifier in `resourceType`, the listings no longer hold it, and the cluster
-//! that held them can then be deleted and disappears in turn.
+//! that held them can then be deleted and disappears in turn. A removal falls due a span
+//! after the delete that accepted it (`DELETE_SETTLES_AFTER`), so the teardown's waits are
+//! waits for a CONDITION rather than probes a transition can be withheld from.
 //!
 //! The sibling suite (`settles_on_the_next_request.rs`) states WHEN a single transition
 //! becomes observable, and owns the one-request reader these tests poll through
 //! ([`super::settles_on_the_next_request::observe`]). What these tests add is what a client
 //! polling at the intervals the real service's provisioning time calls for depends on: that
-//! no probe is wasted, so a chain of waits converges and the legs AFTER the last of them
-//! are reachable at all.
+//! no probe of a create's wait is wasted, so a chain of those waits converges and the legs
+//! AFTER the last of them are reachable at all.
 //!
-//! Nothing here sleeps and nothing asserts on elapsed time. A wait is counted in PROBES —
-//! the unit a transition withheld from the next request costs a caller a whole polling
-//! interval of.
+//! Nothing here sleeps for a span or asserts on elapsed time. A create's wait is counted in
+//! PROBES — the unit a transition withheld from the next request costs a caller a whole
+//! polling interval of — and a removal's is waited out by looking again for the condition.
 //!
 //! The rows span what the rule generalises over: how many compute node groups and queues
 //! the cluster holds, so the number of chained waits differs per row; the form each call
 //! addresses a resource by (its generated id or its name, the two forms the `*Identifier`
 //! patterns admit); and, for the tail, every operation that names a child by its
 //! identifier.
+
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
@@ -39,7 +43,42 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::settles_on_the_next_request::observe;
-use super::{call, create_cluster, create_compute_node_group, create_queue, emulator};
+use super::{
+    call, create_cluster, create_compute_node_group, create_queue, emulator,
+    OWED_TRANSITION_DEADLINE,
+};
+
+/// How long this suite pauses between the probes of a wait whose transition falls due a
+/// span after the call that started it.
+const PROBE_PAUSE: Duration = Duration::from_millis(20);
+
+/// Probe `operation` until it reports what `settled` accepts, for a wait on a transition
+/// that falls DUE a span after the call that started it.
+///
+/// Bounded by [`OWED_TRANSITION_DEADLINE`] — far longer than that span — so the speed of
+/// the host never decides the outcome, and counted in nothing: what the rows below count is
+/// the probes a CREATE's wait costs.
+async fn await_observed(
+    router: &MultiServiceRouter,
+    case: &str,
+    wait: &str,
+    operation: &str,
+    member: &str,
+    request: &Value,
+    settled: impl Fn(Option<&str>) -> bool,
+) {
+    let deadline = Instant::now() + OWED_TRANSITION_DEADLINE;
+    loop {
+        if settled(observe(router, case, operation, member, request).await.as_deref()) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case}: {wait} never settled, probing {operation} {request}"
+        );
+        tokio::time::sleep(PROBE_PAUSE).await;
+    }
+}
 
 /// The most probes one wait is given before the test gives up. Generous on purpose: a
 /// transition settling several requests late would still be observed, so a failure reports
@@ -128,13 +167,6 @@ fn gone(observed: Option<&str>) -> bool {
     observed.is_none()
 }
 
-/// Whether a probe reports a compute node group taken out: `ComputeNodeGroupStatus` is the
-/// one of this service's three status enums that declares [`STATUS_DELETED`], so a client
-/// tearing a group down waits for "gone or `DELETED`".
-fn gone_or_deleted(observed: Option<&str>) -> bool {
-    gone(observed) || observed == Some(STATUS_DELETED)
-}
-
 /// Refuse-and-check: `operation` is refused the modelled not-found for `kind`, naming
 /// `identifier` exactly as the request supplied it.
 async fn assert_not_found(
@@ -189,12 +221,12 @@ async fn listed(
 }
 
 /// RULE: a workflow that builds a cluster's hierarchy and tears it down again pays ONE
-/// probe per lifecycle wait — the probe issued straight after the call that starts the
+/// probe per CREATE wait — the probe issued straight after the call that starts the
 /// transition — and the legs after its last wait are reached: re-deleting a child the
 /// service has already taken out is refused the modelled not-found, and the cluster's own
 /// delete is then served.
 #[tokio::test]
-async fn a_build_then_teardown_workflow_costs_one_probe_per_wait_and_reaches_its_tail() {
+async fn a_build_then_teardown_workflow_costs_one_probe_per_create_and_reaches_its_tail() {
     // Rows: how many compute node groups and queues the cluster holds — so the row's
     // workflow chains 2 + 2 * (groups + queues) waits — and the form every call in it
     // addresses a resource by.
@@ -345,15 +377,15 @@ async fn a_build_then_teardown_workflow_costs_one_probe_per_wait_and_reaches_its
         }
 
         // Teardown, in dependency order: the queues first, then the groups they assigned
-        // jobs to.
+        // jobs to. Each removal falls due a span after the delete that accepted it, so these
+        // waits look again for the condition rather than counting probes.
         for (queue_ref, read_queue) in &queues {
             let (status, deleted) = call(&router, "DeleteQueue", read_queue).await;
             assert_eq!(
                 status, 200,
                 "case {case}: DeleteQueue {read_queue} got {status} with {deleted}"
             );
-            waits += 1;
-            probes += probes_until(
+            await_observed(
                 &router,
                 case,
                 "the queue disappearing",
@@ -382,15 +414,14 @@ async fn a_build_then_teardown_workflow_costs_one_probe_per_wait_and_reaches_its
                 status, 200,
                 "case {case}: DeleteComputeNodeGroup {read_group} got {status} with {deleted}"
             );
-            waits += 1;
-            probes += probes_until(
+            await_observed(
                 &router,
                 case,
                 "the compute node group disappearing",
                 "GetComputeNodeGroup",
                 "computeNodeGroup",
                 read_group,
-                gone_or_deleted,
+                gone,
             )
             .await;
             assert_not_found(
@@ -411,8 +442,7 @@ async fn a_build_then_teardown_workflow_costs_one_probe_per_wait_and_reaches_its
             status, 200,
             "case {case}: DeleteCluster got {status} with {deleted}"
         );
-        waits += 1;
-        probes += probes_until(
+        await_observed(
             &router,
             case,
             "the cluster disappearing",
@@ -425,8 +455,8 @@ async fn a_build_then_teardown_workflow_costs_one_probe_per_wait_and_reaches_its
 
         assert_eq!(
             probes, waits,
-            "case {case}: expected each of the workflow's {waits} waits to settle on its \
-             first probe, got {probes} probes"
+            "case {case}: expected each of the workflow's {waits} create waits to settle on \
+             its first probe, got {probes} probes"
         );
     }
 }
@@ -501,12 +531,22 @@ async fn every_operation_naming_a_removed_child_is_refused_the_same_not_found() 
             "queueIdentifier": &queue_ref,
         });
 
-        // The queue's delete is accepted, so its removal is owed from the next request on.
+        // The queue's delete is accepted, so its removal falls due a span later.
         let (status, deleted) = call(&router, "DeleteQueue", &read_queue).await;
         assert_eq!(
             status, 200,
             "case {case}: DeleteQueue got {status} with {deleted}"
         );
+        await_observed(
+            &router,
+            case,
+            "the queue disappearing",
+            "GetQueue",
+            "queue",
+            &read_queue,
+            gone,
+        )
+        .await;
 
         // Rows: every operation that names a queue by `queueIdentifier` — the reader, the
         // update and the delete. Each is refused the same way, so what a client reads off
@@ -528,26 +568,33 @@ async fn every_operation_naming_a_removed_child_is_refused_the_same_not_found() 
             "case {case}: expected ListQueues to have dropped the queue it no longer holds"
         );
 
-        // The compute node group: its own status enum declares DELETED, so the request after
-        // its delete reports that, and the record is forgotten by the one after.
+        // The compute node group: its own status enum declares DELETED, so it is reported
+        // that on its way out, and the record is forgotten once the removal falls due.
         let (status, deleted) = call(&router, "DeleteComputeNodeGroup", &read_group).await;
         assert_eq!(
             status, 200,
             "case {case}: DeleteComputeNodeGroup got {status} with {deleted}"
         );
-        assert_eq!(
-            observe(
-                &router,
-                case,
-                "GetComputeNodeGroup",
-                "computeNodeGroup",
-                &read_group
-            )
-            .await
-            .as_deref(),
-            Some(STATUS_DELETED),
-            "case {case}: expected the group DELETED on the request that follows its delete"
-        );
+        await_observed(
+            &router,
+            case,
+            "the compute node group being reported DELETED",
+            "GetComputeNodeGroup",
+            "computeNodeGroup",
+            &read_group,
+            |observed| observed == Some(STATUS_DELETED),
+        )
+        .await;
+        await_observed(
+            &router,
+            case,
+            "the compute node group disappearing",
+            "GetComputeNodeGroup",
+            "computeNodeGroup",
+            &read_group,
+            gone,
+        )
+        .await;
         for operation in [
             "GetComputeNodeGroup",
             "UpdateComputeNodeGroup",
@@ -583,10 +630,15 @@ async fn every_operation_naming_a_removed_child_is_refused_the_same_not_found() 
             status, 200,
             "case {case}: DeleteCluster got {status} with {deleted}"
         );
-        assert_eq!(
-            observe(&router, case, "GetCluster", "cluster", &read_cluster).await,
-            None,
-            "case {case}: expected the cluster gone on the request that follows its delete"
-        );
+        await_observed(
+            &router,
+            case,
+            "the cluster disappearing",
+            "GetCluster",
+            "cluster",
+            &read_cluster,
+            gone,
+        )
+        .await;
     }
 }

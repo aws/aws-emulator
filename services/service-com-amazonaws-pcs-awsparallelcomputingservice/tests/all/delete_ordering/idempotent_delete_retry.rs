@@ -11,23 +11,29 @@
 //! (`smithy_query(query="doc",shape="DeleteQueueRequest",member="clientToken")`). A retry
 //! presenting the token an ACCEPTED delete used is therefore answered with that call's
 //! empty success, whichever form it addresses the cluster and the queue by, and changes
-//! nothing — while a request that presents no token, or another token, is a delete of its
-//! own and is answered on the state it finds, and a token an accepted delete used for
-//! ANOTHER queue conflicts rather than silently skipping that queue's delete.
+//! nothing — and so is a delete that arrives while the queue is still on its way out
+//! carrying no token or another one, because the delete that accepted it already decided
+//! the outcome. Once the removal that delete owed has fallen due the queue is one the
+//! service cannot find, and every further delete of it is the modelled not-found. A token an
+//! accepted delete used for ANOTHER queue conflicts rather than silently skipping that
+//! queue's delete.
 //!
 //! The suites are tables. Their rows differ along what the rule generalises over: the form
 //! each call addresses the cluster and the queue by (the generated id or the name, the two
 //! forms the `*Identifier` patterns allow), and the length of the token itself at both of
 //! `SBClientToken`'s published bounds.
 //!
-//! Nothing here waits on the wall clock: a transition this service owes is materialised
-//! before the next request is answered.
+//! Nothing here sleeps for a span or asserts on elapsed time: where a case needs a
+//! transition the clock owes, it waits for the CONDITION a later caller reads
+//! (`crate::cluster_lifecycle::settled_removal`).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, create_queue, emulator};
+use crate::cluster_lifecycle::{
+    call, create_cluster, create_compute_node_group, create_queue, emulator, settled_removal,
+};
 
 /// How a call addresses a resource: by the id PCS generated for it, or by the name its
 /// create chose — the two forms `ClusterIdentifier` and `QueueIdentifier` both allow
@@ -86,8 +92,7 @@ fn longest_token() -> String {
     token
 }
 
-/// The compute node group every queue here assigns jobs to: a queue is stored only with an
-/// association, so each cluster this suite builds holds one and each queue names it.
+/// The compute node group every queue here assigns jobs to.
 const ASSOCIATED_GROUP: &str = "retry-nodes";
 
 /// A `DeleteQueue` request for `queue` of `cluster`, carrying `token` when the case
@@ -190,26 +195,34 @@ async fn a_retry_with_the_same_client_token_replays_the_delete() {
         let (status, first) = call(&router, "DeleteQueue", &body).await;
         assert_empty_success(&case, status, &first);
 
-        // The queue the accepted delete owed is gone by the next request, so a retry can
-        // only be answered from the remembered token.
+        // Byte-identical retries: each returns the first call's result, however many
+        // times it is repeated, while the queue is still on its way out.
         let read = json!({
             "clusterIdentifier": cluster.as_addressed(cluster_address),
             "queueIdentifier": queue.as_addressed(queue_address),
         });
-        let (status, gone) = call(&router, "GetQueue", &read).await;
+        let (status, leaving) = call(&router, "GetQueue", &read).await;
         assert_eq!(
-            (status, error_code(&gone).as_str()),
-            (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected the queue to be gone after its delete, got {status} \
-             with {gone}"
+            (status, leaving["queue"]["status"].as_str()),
+            (200, Some("DELETING")),
+            "case {case}: expected the queue to report the status its delete recorded, got \
+             {status} with {leaving}"
         );
-
-        // Byte-identical retries: each returns the first call's result, however many
-        // times it is repeated.
         for attempt in 1..=2 {
             let (status, replayed) = call(&router, "DeleteQueue", &body).await;
             assert_empty_success(&format!("{case}, retry {attempt}"), status, &replayed);
         }
+
+        // And the retries had no additional effect: the removal the first call owed falls
+        // due, after which the queue is one the service cannot find.
+        settled_removal(&router, &case, "GetQueue", &read).await;
+        let (status, gone) = call(&router, "DeleteQueue", &body).await;
+        assert_eq!(
+            (status, error_code(&gone).as_str()),
+            (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+            "case {case}: expected a delete of the queue once it is gone to be the \
+             modelled not-found, got {status} with {gone}"
+        );
 
         // And the retry had no additional effect: the cluster still holds no queue, and it
         // is still there itself.
@@ -235,7 +248,8 @@ async fn a_retry_with_the_same_client_token_replays_the_delete() {
 async fn a_delete_without_that_token_reports_the_queue_gone() {
     // The rows: what the SECOND delete presents. None of them is a retry of the first
     // call — the SDK generates a fresh token per call when the caller supplies none — so
-    // each is answered on the state it finds, which no longer holds the queue.
+    // each is answered on the state it finds: the empty success while the queue is still on
+    // its way out, and the modelled not-found once it is gone.
     let rows = [
         ("no token at all", None),
         ("another token", Some("tok-0002".to_string())),
@@ -254,17 +268,23 @@ async fn a_delete_without_that_token_reports_the_queue_gone() {
         .await;
         assert_empty_success(case, status, &first);
 
-        let (status, again) = call(
+        let second = delete_queue(&cluster.id, &queue.id, second_token.as_deref());
+        let (status, again) = call(&router, "DeleteQueue", &second).await;
+        assert_empty_success(&format!("{case}, while the queue is leaving"), status, &again);
+
+        settled_removal(
             &router,
-            "DeleteQueue",
-            &delete_queue(&cluster.id, &queue.id, second_token.as_deref()),
+            case,
+            "GetQueue",
+            &json!({"clusterIdentifier": cluster.id, "queueIdentifier": queue.id}),
         )
         .await;
+        let (status, gone) = call(&router, "DeleteQueue", &second).await;
         assert_eq!(
-            (status, error_code(&again).as_str()),
+            (status, error_code(&gone).as_str()),
             (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected a delete presenting no retry of the first call to \
-             report the queue gone, got {status} with {again}"
+            "case {case}: expected a delete of the queue once it is gone to report it \
+             gone, got {status} with {gone}"
         );
     }
 }
@@ -370,16 +390,11 @@ async fn a_token_another_operation_used_is_a_delete_of_its_own() {
     .await;
     assert_empty_success(case, status, &deleted);
 
-    let (status, gone) = call(
+    settled_removal(
         &router,
+        case,
         "GetQueue",
         &json!({"clusterIdentifier": cluster.name, "queueIdentifier": queue_id}),
     )
     .await;
-    assert_eq!(
-        (status, error_code(&gone).as_str()),
-        (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-        "case {case}: expected the delete to have been carried out rather than replayed \
-         as the create, got {status} with {gone}"
-    );
 }

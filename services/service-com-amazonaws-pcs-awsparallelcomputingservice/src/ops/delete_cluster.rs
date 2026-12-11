@@ -222,6 +222,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
 
+            // A cluster this service is ALREADY taking out has nothing more for this call to
+            // do: the delete that accepted it decided the outcome, released the secrets its
+            // keys lived in and recorded the removal it owes, so this one answers that same
+            // empty success and changes nothing — whatever token it carries. Once the record
+            // is gone the cluster is one this service cannot find, which is the not-found
+            // above.
+            if cluster.is_being_deleted() {
+                return Ok(DeleteClusterOutput {});
+            }
+
             // "You must delete all queues and compute node groups associated with the cluster
             // first": a cluster that still holds either is in an unstable state to delete.
             if cluster.blocking_children() > 0 {
@@ -231,8 +241,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            // Only a settled cluster can be deleted; one still provisioning, or already on
-            // its way out, conflicts.
+            // Every other unsettled status is an operation of the cluster's own in flight:
+            // one still provisioning, or applying a change, cannot be taken out yet.
             if cluster.status != crate::state::STATUS_ACTIVE {
                 return Err(DeleteClusterErrorModeled::ConflictException(
                     crate::state::cluster_not_active(&cluster.id),
@@ -240,11 +250,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            // PCS reports a cluster as DELETING until it is gone; the service owes the
-            // removal from the next request on.
-            cluster.status = crate::state::STATUS_DELETING.to_string();
-            cluster.modified_at = crate::state::now_date_time();
-            cluster.pending = Some(crate::state::PendingChange::Remove);
+            // PCS reports a cluster as DELETING while it is being taken out, and keeps
+            // reporting it until the removal falls due
+            // (`crate::state::ClusterRecord::being_deleted`).
+            cluster.being_deleted();
             let cluster_id = cluster.id.clone();
             let cluster_name = cluster.name.clone();
             let cluster_arn = cluster.arn.clone();

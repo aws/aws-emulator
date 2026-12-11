@@ -23,7 +23,9 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 
-use crate::cluster_lifecycle::{call, create_cluster, create_compute_node_group, emulator};
+use crate::cluster_lifecycle::{
+    call, create_cluster, create_compute_node_group, emulator, settled_cluster,
+};
 
 /// The launch template `crate::cluster_lifecycle::create_compute_node_group` names, which a
 /// group running in the caller's own mode reports back.
@@ -527,11 +529,12 @@ async fn an_update_replaces_the_job_submit_plugins_a_cluster_runs() {
              {updated}"
         );
 
-        // The next read answers the stored record — and settles the cluster back to ACTIVE
+        // The next read answers the stored record — and waits for the cluster to be ready
         // for the row that follows.
-        let (status, read) = call(&router, "GetCluster", &json!({"clusterIdentifier": name})).await;
-        assert_eq!(status, 200, "case {case}: GetCluster got {status} with {read}");
-        let reported = &read["cluster"]["slurmConfiguration"]["jobSubmitPlugins"];
+        // Waiting for the change this update recorded to fall due answers the stored record
+        // and leaves the cluster ready for the row that follows.
+        let read = settled_cluster(&router, name).await;
+        let reported = &read["slurmConfiguration"]["jobSubmitPlugins"];
         assert_eq!(
             reported, expected,
             "case {case}: expected the read to report {expected}, got {reported:?} in {read}"

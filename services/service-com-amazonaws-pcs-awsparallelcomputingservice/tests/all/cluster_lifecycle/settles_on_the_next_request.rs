@@ -3,15 +3,18 @@
 //! WHEN a PCS lifecycle transition becomes observable, end to end over the awsJson1_0 wire
 //! through the same router the emulator serves from.
 //!
-//! RULE under test: a transition this service owes a resource is due from the instant the
-//! call that starts it answers, and is materialised before the NEXT request is answered.
-//! The call that starts it still reports the transient status the real service reports
-//! (`CREATING`, `UPDATING`, `DELETING`), and the first probe a caller issues after it
-//! already reports the settled resource — `ACTIVE`, `DELETED` where the status enum
-//! declares it, or gone. Nothing is deferred behind wall-clock time, so a client whose
-//! polling interval is sized against the minutes the real service takes never pays an
-//! interval for a transition this emulator has already decided, and a workflow that chains
-//! several lifecycle waits converges in one probe per wait.
+//! RULE under test: a transition this service owes a resource is recorded by the call that
+//! starts it — that call still reports the transient status the real service reports
+//! (`CREATING`, `UPDATING`, `DELETING`) — and is materialised by the first request to arrive
+//! once it falls DUE. A create's is due from the instant it answers, so the first probe a
+//! caller issues after it already reports the settled resource: a client whose polling
+//! interval is sized against the minutes the real service takes never pays an interval for a
+//! transition this emulator has already decided, and a workflow that chains several creates
+//! converges in one probe per wait. An UPDATE's and a DELETE's fall due a span later
+//! (`UPDATE_SETTLES_AFTER`, `DELETE_SETTLES_AFTER`), because the status each records is what
+//! the next caller is ANSWERED BY: a second update is refused while the first is being
+//! applied, and a retry of the delete that accepted a resource is replayed while that
+//! resource is still on its way out.
 //!
 //! What that does NOT change: a resource the service has not finished provisioning (or is
 //! taking out) still refuses the operations that need it settled, with the modelled
@@ -21,7 +24,8 @@
 //! records.
 //!
 //! Every suite builds its own engine, so the state one writes is invisible to the others,
-//! and nothing here sleeps: there is nothing to wait for.
+//! and nothing here sleeps for a span or asserts on elapsed time: a wait is for the
+//! CONDITION a later caller reads (`crate::cluster_lifecycle::poll_until`).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
@@ -33,6 +37,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::{
     call, create_cluster, create_compute_node_group, create_queue, emulator, emulator_with_engine,
+    poll_until,
 };
 
 /// One probe: the status `operation` reports for the resource `request` names, or `None`
@@ -81,10 +86,10 @@ fn update_cluster(identifier: &str, seconds: i64) -> Value {
 }
 
 /// RULE: every transition this service owes — a create's, an update's and a delete's, on
-/// each of the three resources PCS holds — is settled by the request that follows the call
-/// that started it, while that call itself still reports the transient status.
+/// each of the three resources PCS holds — is recorded by the call that starts it, which
+/// still reports the transient status, and is materialised once it falls due.
 #[tokio::test]
-async fn every_owed_transition_is_settled_by_the_request_that_follows_it() {
+async fn every_owed_transition_is_settled_once_it_falls_due() {
     // Rows: how every call addresses the resources it names — the generated `pcs_...` id or
     // the caller-chosen name, the two forms `ClusterIdentifier`,
     // `ComputeNodeGroupIdentifier` and `QueueIdentifier` each allow.
@@ -212,8 +217,8 @@ async fn every_owed_transition_is_settled_by_the_request_that_follows_it() {
              create"
         );
 
-        // An update is owed the settled status the same way: UPDATING in the update's own
-        // answer, ACTIVE on the next request.
+        // An update records UPDATING in its own answer and keeps reporting it until the
+        // transition it owes falls due; the probe that waits for that reports ACTIVE again.
         let (status, updated) =
             call(&router, "UpdateCluster", &update_cluster(&cluster_ref, 600)).await;
         assert_eq!(
@@ -229,59 +234,78 @@ async fn every_owed_transition_is_settled_by_the_request_that_follows_it() {
             observe(&router, case, "GetCluster", "cluster", &read_cluster)
                 .await
                 .as_deref(),
-            Some(STATUS_ACTIVE),
-            "case {case}: expected the cluster to be ACTIVE again on the request that \
-             follows its update"
+            Some(STATUS_UPDATING),
+            "case {case}: expected the cluster to keep reporting the status its update \
+             recorded until that update falls due"
+        );
+        let (_, settled) = poll_until(
+            &router,
+            case,
+            "GetCluster",
+            &read_cluster,
+            |status, body| status == 200 && body["cluster"]["status"] == json!(STATUS_ACTIVE),
+        )
+        .await;
+        assert_eq!(
+            settled["cluster"]["status"],
+            json!(STATUS_ACTIVE),
+            "case {case}: expected the cluster ACTIVE again once its update fell due, got \
+             {settled}"
         );
 
-        // A delete answers an empty body, and the removal it owes is materialised before
-        // the next request: the queue is already gone for the probe that follows it.
+        // A delete answers an empty body, and the queue keeps reporting DELETING until the
+        // removal it owes falls due.
         let (status, deleted) = call(&router, "DeleteQueue", &read_queue).await;
         assert_eq!(
             status, 200,
             "case {case}: DeleteQueue got {status} with {deleted}"
         );
         assert_eq!(
-            observe(&router, case, "GetQueue", "queue", &read_queue).await,
-            None,
-            "case {case}: expected the queue to be gone on the request that follows its \
-             delete"
+            observe(&router, case, "GetQueue", "queue", &read_queue)
+                .await
+                .as_deref(),
+            Some(STATUS_DELETING),
+            "case {case}: expected the queue to report the status its delete recorded"
         );
+        poll_until(&router, case, "GetQueue", &read_queue, |status, body| {
+            status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+        })
+        .await;
 
         // The compute node group is the one resource whose status enum declares DELETED, so
-        // its delete owes that status on the next request and the removal on the one after.
+        // its delete walks it out through that status before the record is forgotten.
         let (status, deleted) = call(&router, "DeleteComputeNodeGroup", &read_group).await;
         assert_eq!(
             status, 200,
             "case {case}: DeleteComputeNodeGroup got {status} with {deleted}"
         );
+        let (_, leaving) = poll_until(
+            &router,
+            case,
+            "GetComputeNodeGroup",
+            &read_group,
+            |status, body| {
+                status != 200 || body["computeNodeGroup"]["status"] != json!(STATUS_DELETING)
+            },
+        )
+        .await;
         assert_eq!(
-            observe(
-                &router,
-                case,
-                "GetComputeNodeGroup",
-                "computeNodeGroup",
-                &read_group
-            )
-            .await
-            .as_deref(),
-            Some(STATUS_DELETED),
-            "case {case}: expected the compute node group to be DELETED on the request that \
-             follows its delete"
+            leaving["computeNodeGroup"]["status"],
+            json!(STATUS_DELETED),
+            "case {case}: expected the compute node group to be reported DELETED on its way \
+             out, got {leaving}"
         );
-        assert_eq!(
-            observe(
-                &router,
-                case,
-                "GetComputeNodeGroup",
-                "computeNodeGroup",
-                &read_group
-            )
-            .await,
-            None,
-            "case {case}: expected the compute node group to be forgotten on the request \
-             after the one that reported it DELETED"
-        );
+        poll_until(
+            &router,
+            case,
+            "GetComputeNodeGroup",
+            &read_group,
+            |status, body| {
+                status == CLIENT_ERROR_STATUS
+                    && body["__type"] == json!("ResourceNotFoundException")
+            },
+        )
+        .await;
 
         // And the cluster, whose status enum declares no DELETED: DELETING, then gone.
         let (status, deleted) = call(&router, "DeleteCluster", &read_cluster).await;
@@ -290,20 +314,26 @@ async fn every_owed_transition_is_settled_by_the_request_that_follows_it() {
             "case {case}: DeleteCluster got {status} with {deleted}"
         );
         assert_eq!(
-            observe(&router, case, "GetCluster", "cluster", &read_cluster).await,
-            None,
-            "case {case}: expected the cluster to be gone on the request that follows its \
-             delete"
+            observe(&router, case, "GetCluster", "cluster", &read_cluster)
+                .await
+                .as_deref(),
+            Some(STATUS_DELETING),
+            "case {case}: expected the cluster to report the status its delete recorded"
         );
+        poll_until(&router, case, "GetCluster", &read_cluster, |status, body| {
+            status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+        })
+        .await;
     }
 }
 
-/// RULE, chained: every wait in a workflow that builds and tears a hierarchy down is
-/// settled on its FIRST probe — the probe issued immediately after the call, which is where
-/// a client written against the real service would otherwise sleep a whole polling interval
-/// before looking again. Each [`observe`] below is that one probe.
+/// RULE, chained: every CREATE in a workflow that builds a hierarchy is settled on its
+/// FIRST probe — the probe issued immediately after the call, which is where a client
+/// written against the real service would otherwise sleep a whole polling interval before
+/// looking again. Each [`observe`] below is that one probe; the teardown's removals fall due
+/// a span later, which the polls wait for.
 #[tokio::test]
-async fn a_chained_workflow_sees_each_wait_settled_on_its_first_probe() {
+async fn a_chained_workflow_sees_each_create_settled_on_its_first_probe() {
     // Rows: how many compute node groups and queues the cluster holds, so the number of
     // lifecycle waits the workflow chains differs per row.
     let rows: &[(&str, usize, usize)] = &[
@@ -396,21 +426,19 @@ async fn a_chained_workflow_sees_each_wait_settled_on_its_first_probe() {
             queues.push(read);
         }
 
-        // Teardown, in dependency order. Each delete's first probe already reports the
-        // resource settled: gone, or DELETED for the compute node group, whose status enum
-        // is the one that declares that member.
+        // Teardown, in dependency order. Each delete records the transient status its
+        // resource reports until the removal it owes falls due, which the polls wait for.
         for read in &queues {
             let (status, deleted) = call(&router, "DeleteQueue", read).await;
             assert_eq!(
                 status, 200,
                 "case {case}: DeleteQueue {read} got {status} with {deleted}"
             );
-            assert_eq!(
-                observe(&router, case, "GetQueue", "queue", read).await,
-                None,
-                "case {case}: expected the queue {read} gone on the first probe after its \
-                 delete"
-            );
+            poll_until(&router, case, "GetQueue", read, |status, body| {
+                status == CLIENT_ERROR_STATUS
+                    && body["__type"] == json!("ResourceNotFoundException")
+            })
+            .await;
         }
         for read in &groups {
             let (status, deleted) = call(&router, "DeleteComputeNodeGroup", read).await;
@@ -418,13 +446,22 @@ async fn a_chained_workflow_sees_each_wait_settled_on_its_first_probe() {
                 status, 200,
                 "case {case}: DeleteComputeNodeGroup {read} got {status} with {deleted}"
             );
+            let (_, leaving) = poll_until(
+                &router,
+                case,
+                "GetComputeNodeGroup",
+                read,
+                |status, body| {
+                    status != 200
+                        || body["computeNodeGroup"]["status"] != json!(STATUS_DELETING)
+                },
+            )
+            .await;
             assert_eq!(
-                observe(&router, case, "GetComputeNodeGroup", "computeNodeGroup", read)
-                    .await
-                    .as_deref(),
-                Some(STATUS_DELETED),
-                "case {case}: expected the compute node group {read} DELETED on the first \
-                 probe after its delete"
+                leaving["computeNodeGroup"]["status"],
+                json!(STATUS_DELETED),
+                "case {case}: expected the compute node group {read} DELETED on its way \
+                 out, got {leaving}"
             );
         }
         let (status, deleted) = call(&router, "DeleteCluster", &read_cluster).await;
@@ -432,11 +469,10 @@ async fn a_chained_workflow_sees_each_wait_settled_on_its_first_probe() {
             status, 200,
             "case {case}: DeleteCluster got {status} with {deleted}"
         );
-        assert_eq!(
-            observe(&router, case, "GetCluster", "cluster", &read_cluster).await,
-            None,
-            "case {case}: expected the cluster gone on the first probe after its delete"
-        );
+        poll_until(&router, case, "GetCluster", &read_cluster, |status, body| {
+            status == CLIENT_ERROR_STATUS && body["__type"] == json!("ResourceNotFoundException")
+        })
+        .await;
     }
 }
 
@@ -499,30 +535,52 @@ async fn a_cluster_that_is_not_settled_refuses_what_needs_it_active() {
             ),
         ];
         for (operation, request) in &gated {
-            let (status, refused) = call(&router, operation, request).await;
+            let (status, answered) = call(&router, operation, request).await;
+            // A DELETE of a cluster that is ALREADY on its way out has nothing left to do,
+            // so it answers the empty success rather than refusing.
+            if *operation == "DeleteCluster" && held == STATUS_DELETING {
+                assert_eq!(
+                    (status, &answered),
+                    (200, &json!({})),
+                    "case {held}/{operation}: expected the empty success for a cluster \
+                     already being taken out, got {status} with {answered}"
+                );
+                continue;
+            }
             assert_eq!(
                 status, CLIENT_ERROR_STATUS,
                 "case {held}/{operation}: expected the client-error status, got {status} \
-                 with {refused}"
+                 with {answered}"
             );
             assert_eq!(
-                refused["__type"],
+                answered["__type"],
                 json!("ConflictException"),
-                "case {held}/{operation}: expected a conflict, got {refused}"
+                "case {held}/{operation}: expected a conflict, got {answered}"
             );
+            // `UpdateCluster` states the statuses an update DOES start from and the one the
+            // cluster is in, which is the sentence its own documentation's precondition
+            // carries; every other operation states the service's shorter sentence.
+            let expected = if *operation == "UpdateCluster" {
+                format!(
+                    "AWS PCS can't update the cluster you specified because its status is \
+                     {held}. It must be in ACTIVE, SUSPENDED or UPDATE_FAILED state."
+                )
+            } else {
+                "A cluster isn't in ACTIVE status.".to_string()
+            };
             assert_eq!(
-                refused["message"],
-                json!("A cluster isn't in ACTIVE status."),
-                "case {held}/{operation}: expected the service's own sentence, got {refused}"
+                answered["message"],
+                json!(expected),
+                "case {held}/{operation}: expected the service's own sentence, got {answered}"
             );
             assert_eq!(
                 (
-                    refused["resourceId"].as_str(),
-                    refused["resourceType"].as_str()
+                    answered["resourceId"].as_str(),
+                    answered["resourceType"].as_str()
                 ),
                 (Some(cluster_id.as_str()), Some("cluster")),
                 "case {held}/{operation}: expected the refusal to name the cluster, got \
-                 {refused}"
+                 {answered}"
             );
         }
 

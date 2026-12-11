@@ -61,7 +61,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::MAX_TAGS_PER_RESOURCE;
 
-use super::cluster_lifecycle::{call, emulator};
+use super::cluster_lifecycle::{call, emulator, poll_until, settled_removal};
 
 /// The fixed tail of the sentence IAM states a refusal it cannot decide the question on
 /// with: the resource may not exist, a policy may deny the action, or no policy may grant
@@ -656,10 +656,10 @@ async fn a_cluster_scoped_delete_is_refused_by_what_its_cluster_identifier_resol
 
     // And a child that IS there deletes, so the refusals above are the cluster boundary and
     // not a delete that never works: the queue addressed by the cluster's name, the compute
-    // node group by its generated id. The removal each delete owes is materialised before
-    // the next request is answered, so the read that FOLLOWS it reports the settled child —
-    // gone for a queue, and `DELETED` for a compute node group, the one resource whose
-    // status enum declares that member.
+    // node group by its generated id. Each delete records the transient status its child
+    // reports and the removal falls due a span later, so the wait that follows reports the
+    // settled child — gone for a queue, and `DELETED` on the way out for a compute node
+    // group, the one resource whose status enum declares that member.
     for (operation, request, reader, member, settled) in [
         (
             "DeleteQueue",
@@ -684,20 +684,20 @@ async fn a_cluster_scoped_delete_is_refused_by_what_its_cluster_identifier_resol
             status, 200,
             "case {operation} of a child the cluster holds: got {status} with {deleted}"
         );
-        let (status, read) = call(&router, reader, &request).await;
         match settled {
-            Some(expected) => assert_eq!(
-                (status, read[member]["status"].as_str()),
-                (200, Some(expected)),
-                "case {operation}: expected the child reported {expected} on the request \
-                 that follows the delete, got {status} with {read}"
-            ),
-            None => assert_eq!(
-                (status, error_code(&read).as_str()),
-                (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-                "case {operation}: expected the child gone on the request that follows the \
-                 delete, got {status} with {read}"
-            ),
+            Some(expected) => {
+                let (_, read) = poll_until(&router, operation, reader, &request, |status, body| {
+                    status != 200 || body[member]["status"] != json!("DELETING")
+                })
+                .await;
+                assert_eq!(
+                    read[member]["status"].as_str(),
+                    Some(expected),
+                    "case {operation}: expected the child reported {expected} on its way \
+                     out, got {read}"
+                );
+            }
+            None => settled_removal(&router, operation, reader, &request).await,
         }
     }
 

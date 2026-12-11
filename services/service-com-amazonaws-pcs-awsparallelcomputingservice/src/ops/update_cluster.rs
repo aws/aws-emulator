@@ -269,6 +269,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
 
+            // "You can only update clusters that are in ACTIVE, UPDATE_FAILED, or SUSPENDED
+            // state": one still provisioning, one already applying a change, or one on its
+            // way out conflicts — and that is decided BEFORE the remembered `clientToken`,
+            // because an `@idempotencyToken` replays a call that has COMPLETED and never
+            // exempts a request from the conflict the cluster's own status states. The
+            // status an update records outlives the call that recorded it
+            // (`crate::state::UPDATE_SETTLES_AFTER`), so the caller that retries while the
+            // first update is still being applied is the caller this refusal is for.
+            let Some(cluster) = state.clusters.get(&cluster_id) else {
+                return Err(UpdateClusterErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: "the cluster disappeared while it was being read".to_string(),
+                    },
+                )
+                .into());
+            };
+            if !crate::state::UPDATABLE_CLUSTER_STATUSES.contains(&cluster.status.as_str()) {
+                return Err(UpdateClusterErrorModeled::ConflictException(
+                    crate::state::cluster_not_updatable(&cluster.id, &cluster.status),
+                )
+                .into());
+            }
+
+            // "All associated resources (queues and compute node groups) must be in ACTIVE
+            // state before you can update the cluster": a stored child the service is still
+            // settling — one provisioning, updating, suspended, failed, or on its way out and
+            // still reported — conflicts too, and the refusal names that child. Refused
+            // before the record is touched, so the cluster is left exactly as it was.
+            if let Some((kind, child_id)) = cluster.non_active_child() {
+                return Err(UpdateClusterErrorModeled::ConflictException(
+                    crate::state::not_active(kind, &child_id),
+                )
+                .into());
+            }
+
             // An `@idempotencyToken` retry returns the first call's result and has NO further
             // effect, so the stored cluster is answered without applying the change a second
             // time — and without moving the status again, which is what a second application
@@ -315,27 +350,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             };
 
-            // "You can only update clusters that are in ACTIVE, UPDATE_FAILED, or SUSPENDED
-            // state": one still provisioning, already updating, or on its way out conflicts.
-            if !crate::state::UPDATABLE_CLUSTER_STATUSES.contains(&cluster.status.as_str()) {
-                return Err(UpdateClusterErrorModeled::ConflictException(
-                    crate::state::cluster_not_active(&cluster.id),
-                )
-                .into());
-            }
-
-            // "All associated resources (queues and compute node groups) must be in ACTIVE
-            // state before you can update the cluster": a stored child the service is still
-            // settling — one provisioning, updating, suspended, failed, or on its way out and
-            // still reported — conflicts too, and the refusal names that child. Refused
-            // before the record is touched, so the cluster is left exactly as it was.
-            if let Some((kind, child_id)) = cluster.non_active_child() {
-                return Err(UpdateClusterErrorModeled::ConflictException(
-                    crate::state::not_active(kind, &child_id),
-                )
-                .into());
-            }
-
             // "The scheduler version to update the cluster to. You can only update to a newer
             // version" (`UpdateSchedulerRequest$version`): the requested release is compared
             // with the one the cluster is ON, and an update that would leave it on the same
@@ -363,11 +377,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 changed = true;
             }
             if changed {
-                // PCS reports a cluster as UPDATING while it applies the change; the service
-                // owes it ACTIVE again from the next request on.
-                cluster.status = crate::state::STATUS_UPDATING.to_string();
-                cluster.modified_at = crate::state::now_date_time();
-                cluster.pending = Some(crate::state::PendingChange::Activate);
+                // PCS reports a cluster as UPDATING while it applies the change, and keeps
+                // reporting it until that transition falls due, so a caller that issues a
+                // second update in the meantime is refused by the status this call recorded
+                // (`crate::state::ClusterRecord::applying_an_update`).
+                cluster.applying_an_update();
             }
 
             // The Slurm keys this cluster is owed once the change has been applied: a cluster

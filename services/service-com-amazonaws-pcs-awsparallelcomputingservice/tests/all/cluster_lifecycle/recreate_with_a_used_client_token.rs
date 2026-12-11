@@ -21,24 +21,21 @@
 //! along what the rule generalises over: WHICH create the token was used by, and whether
 //! the resource the token was used for is still stored when the token comes back.
 //!
-//! Nothing here waits on the wall clock: a removal this service owes is materialised by
-//! the requests that follow the delete, which is what the poll below looks for.
+//! Nothing here sleeps for a span or asserts on elapsed time: the removal a delete owes
+//! falls due a span later, which the wait below looks for the CONDITION of
+//! (`crate::cluster_lifecycle::settled_removal`).
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::{call, create_cluster, create_compute_node_group, create_queue, emulator};
+use super::{
+    call, create_cluster, create_compute_node_group, create_queue, emulator, settled_removal,
+};
 
 /// A token of a length `SBClientToken` admits
 /// (`smithy_query(query="shape",shape="SBClientToken")`: `@length(min: 8, max: 100)`).
 const TOKEN: &str = "recreate-token-0001";
-
-/// How many requests a case gives this service to materialise a removal it owes. A record
-/// on its way out is taken through at most its `DELETING`/`DELETED` statuses and then
-/// dropped, so two requests are enough; the bound is generous so a case cannot fail for
-/// being one request short.
-const SETTLING_REQUESTS: usize = 16;
 
 /// The wire error code of a failure body (`__type`, without its namespace).
 fn error_code(body: &Value) -> String {
@@ -242,23 +239,7 @@ async fn delete_and_await_removal(
         "case {case}: {} must be accepted, got {status} {deleted}",
         create.deleter
     );
-    for _ in 0..SETTLING_REQUESTS {
-        let (status, read) = call(router, create.reader, &body).await;
-        if (status, error_code(&read).as_str()) == (CLIENT_ERROR_STATUS, "ResourceNotFoundException")
-        {
-            return;
-        }
-        assert_eq!(
-            status, 200,
-            "case {case}: {} while the record is settling: got {status} {read}",
-            create.reader
-        );
-    }
-    panic!(
-        "case {case}: expected {} to stop resolving {identifier} within {SETTLING_REQUESTS} \
-         requests",
-        create.reader
-    );
+    settled_removal(router, case, create.reader, &body).await;
 }
 
 #[tokio::test]
@@ -326,24 +307,25 @@ async fn a_create_token_whose_resource_was_deleted_creates_again() {
             "case {case}: expected the read to answer the recreated resource, got {read}"
         );
 
-        // And the token now names what it created: a retry of THAT call replays the new
-        // resource and creates nothing further.
-        let (status, replayed) = call(
+        // And the name the recreated resource now holds is its own: a further create of it,
+        // with the same token or any other, is refused the conflict that name earns rather
+        // than creating a second resource.
+        let (status, refused) = call(
             &router,
             create.operation,
             &create_request(create, cluster.as_deref(), create.first_name, TOKEN),
         )
         .await;
         assert_eq!(
-            status, 200,
-            "case {case}: expected the retry to replay the recreated resource, got {status} \
-             {replayed}"
+            (status, error_code(&refused).as_str()),
+            (CLIENT_ERROR_STATUS, "ConflictException"),
+            "case {case}: expected the taken name to conflict, got {status} {refused}"
         );
         assert_eq!(
-            replayed[create.member]["id"].as_str(),
+            refused["resourceId"].as_str(),
             Some(second_id.as_str()),
-            "case {case}: expected the retry to answer the resource the token now names, \
-             got {replayed}"
+            "case {case}: expected the refusal to name the resource now holding the name, \
+             got {refused}"
         );
 
         let (status, listed) = call(&router, create.lister, &list_request(cluster.as_deref())).await;

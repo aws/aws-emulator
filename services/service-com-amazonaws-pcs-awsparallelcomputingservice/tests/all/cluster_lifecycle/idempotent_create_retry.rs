@@ -6,19 +6,20 @@
 //!
 //! RULE under test: a `clientToken` replay answers "the result from the original
 //! successful request" and has "no additional effect"
-//! (`smithy_query(query="doc",shape="CreateQueueRequest",member="clientToken")`), so a
-//! retry is the first call only when it asks for the SAME resource that call minted — the
-//! same `@required` name, in the same parent. A request that reuses a token while naming
-//! another resource is a different request: it is refused with the modelled
-//! `ConflictException` naming the resource the token was used for, and neither the
-//! remembered resource nor the one it asked for is reported as created.
+//! (`smithy_query(query="doc",shape="CreateQueueRequest",member="clientToken")`), and it
+//! never exempts a request from a conflict the STATE this service holds states. A create is
+//! therefore decided on that state first: a request asking for a name a resource of its
+//! scope already holds is refused with the modelled `ConflictException` naming that
+//! resource, whether or not it presents the token the first call used, and a request that
+//! reuses a token while naming ANOTHER resource is refused with the conflict naming the
+//! resource the token was used for. Either way nothing is created a second time.
 //!
 //! The suites are tables over the three creates that mint a named resource
 //! (`CreateCluster`, `CreateComputeNodeGroup`, `CreateQueue`). Their rows differ along
 //! what the rule generalises over: HOW the retry's name differs from the first call's
 //! (another name, the same name in another case, one character more, a prefix) — names
-//! are case-sensitive and compared whole — and, for the replaying suite, what the retry
-//! changes BESIDES the name, which a replay has no additional effect for.
+//! are case-sensitive and compared whole — and, for the repeating suite, what the repeat
+//! changes BESIDES the name it asks for.
 //!
 //! Nothing here waits on the wall clock: a transition this service owes is materialised
 //! before the next request is answered.
@@ -288,10 +289,11 @@ async fn a_create_token_replayed_under_another_name_conflicts_and_creates_nothin
 }
 
 #[tokio::test]
-async fn a_create_token_replayed_under_the_same_name_replays_the_first_call() {
-    // Rows: what the retry changes BESIDES the name it asks for. A retry that asks for
-    // the same resource replays the first call's result and has no additional effect,
-    // whatever else it carries.
+async fn a_create_token_repeated_under_the_same_name_conflicts_on_the_name() {
+    // Rows: what the repeat changes BESIDES the name it asks for. A create is decided on the
+    // state the service holds, so a repeat asking for a name the first call took conflicts on
+    // that name — whatever else it carries, and whether or not it presents the first call's
+    // token — and creates nothing.
     let variants: [RetryVariant; 3] = [
         ("the request verbatim", |_| {}),
         ("a tag the first call did not carry", |retry| {
@@ -307,7 +309,7 @@ async fn a_create_token_replayed_under_the_same_name_replays_the_first_call() {
     for create in CREATES {
         for (difference, vary) in variants {
             let (router, cluster) = harness(create).await;
-            let case = format!("{} retried with {difference}", create.operation);
+            let case = format!("{} repeated with {difference}", create.operation);
 
             let mut first = request(create, cluster.as_deref(), create.first_name);
             first["clientToken"] = json!(TOKEN);
@@ -318,21 +320,20 @@ async fn a_create_token_replayed_under_the_same_name_replays_the_first_call() {
             let mut retry = request(create, cluster.as_deref(), create.first_name);
             retry["clientToken"] = json!(TOKEN);
             vary(&mut retry);
-            let (status, replayed) = call(&router, create.operation, &retry).await;
-            assert_eq!(status, 200, "case {case}: retry: got {status} {replayed}");
-            let replayed = replayed[create.member].clone();
+            let (status, refused) = call(&router, create.operation, &retry).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                (CLIENT_ERROR_STATUS, "ConflictException"),
+                "case {case}: expected the taken name to conflict, got {status} {refused}"
+            );
             assert_eq!(
                 (
-                    replayed["id"].as_str(),
-                    replayed["name"].as_str(),
-                    replayed["arn"].as_str()
+                    refused["resourceId"].as_str(),
+                    refused["resourceType"].as_str()
                 ),
-                (
-                    created["id"].as_str(),
-                    created["name"].as_str(),
-                    created["arn"].as_str()
-                ),
-                "case {case}: expected the first call's resource, got {replayed}"
+                (created["id"].as_str(), Some(create.resource_type)),
+                "case {case}: expected the refusal to name the resource already holding \
+                 the name, got {refused}"
             );
 
             let (status, listed) = call(&router, create.lister, &list_request(cluster.as_deref()))
@@ -341,7 +342,25 @@ async fn a_create_token_replayed_under_the_same_name_replays_the_first_call() {
             assert_eq!(
                 listed[create.listed_member].as_array().map(Vec::len),
                 Some(1 + pre_existing(create)),
-                "case {case}: expected the replay to have created nothing, got {listed}"
+                "case {case}: expected the refused repeat to have created nothing, got \
+                 {listed}"
+            );
+            // And the first call's resource is untouched: a conflict changes nothing.
+            let (status, read) = call(
+                &router,
+                create.reader,
+                &read_request(
+                    create,
+                    cluster.as_deref(),
+                    created["id"].as_str().unwrap_or_default(),
+                ),
+            )
+            .await;
+            assert_eq!(
+                (status, read[create.member]["name"].as_str()),
+                (200, created["name"].as_str()),
+                "case {case}: expected the first call's resource to read back unchanged, \
+                 got {status} {read}"
             );
         }
     }

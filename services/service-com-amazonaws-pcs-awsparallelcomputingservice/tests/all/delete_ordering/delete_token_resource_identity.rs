@@ -10,12 +10,13 @@
 //! (`smithy_query(query="doc",shape="DeleteClusterRequest",member="clientToken")`, the same
 //! sentence on `DeleteQueueRequest$clientToken` and
 //! `DeleteComputeNodeGroupRequest$clientToken`), so the replay is owed only to a request
-//! addressing the resource that delete ACTUALLY took out. A resource is that one by the id
-//! PCS generated for it; a NAME is reusable, so a request whose identifier resolves to a
-//! resource the remembered delete never acted on is a delete of its own and takes that
-//! resource out, while a request addressing the deleted resource — by an identifier no
-//! stored resource holds any more — still replays the first call's empty success and
-//! changes nothing.
+//! addressing the resource that delete ACTUALLY took out, and only while this service still
+//! holds that resource. A resource is that one by the id PCS generated for it; a NAME is
+//! reusable, so a request whose identifier resolves to a resource the remembered delete
+//! never acted on is a delete of its own and takes that resource out, while a request
+//! addressing the deleted resource — by an identifier no stored resource holds any more —
+//! is the not-found the model declares, because a delete's own result is the resource's
+//! absence and there is nothing left to replay.
 //!
 //! The suites are tables over all three deletes that take a named resource out
 //! (`DeleteCluster`, `DeleteComputeNodeGroup`, `DeleteQueue`), so the rule is checked
@@ -25,22 +26,17 @@
 //! `*Identifier` patterns allow), and the length of the token itself at both of
 //! `SBClientToken`'s published bounds.
 //!
-//! Nothing here waits on the wall clock: every removal this service owes is materialised by
-//! the requests that follow the delete, which is what the polls below look for.
+//! Nothing here sleeps for a span or asserts on elapsed time: a case that needs a removal
+//! this service owes waits for the CONDITION a later caller reads, which is what the polls
+//! below look for.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{
-    call, create_cluster, create_compute_node_group, create_queue, emulator,
+    call, create_cluster, create_compute_node_group, create_queue, emulator, settled_removal,
 };
-
-/// How many requests a case gives this service to materialise a removal it owes. A record on
-/// its way out is taken through at most its `DELETING`/`DELETED` statuses and then dropped,
-/// so two requests are enough; the bound is generous so a case cannot fail for being one
-/// request short, and it counts REQUESTS rather than any amount of time.
-const SETTLING_REQUESTS: usize = 32;
 
 /// The compute node group the queue rows assign jobs to: a queue is stored only with an
 /// association, so its cluster is given this group up front.
@@ -226,9 +222,8 @@ fn assert_empty_success(case: &str, operation: &str, status: u16, body: &Value) 
 /// Read the resource `identifier` names back until this service no longer holds it, so the
 /// name it was created under is free for a resource created again.
 ///
-/// Each request is what materialises the removal already owed, so this looks again for the
-/// CONDITION rather than waiting for any amount of time, and its deadline is a generous
-/// number of reads.
+/// Waits for that CONDITION rather than for any amount of time
+/// (`crate::cluster_lifecycle::settled_removal`).
 async fn await_forgotten(
     router: &MultiServiceRouter,
     delete: Delete,
@@ -237,20 +232,7 @@ async fn await_forgotten(
     case: &str,
 ) {
     let body = addressed(delete, cluster, identifier, None);
-    let mut last = Value::Null;
-    for _ in 0..SETTLING_REQUESTS {
-        let (status, read) = call(router, delete.reader, &body).await;
-        if (status, error_code(&read).as_str()) == (CLIENT_ERROR_STATUS, "ResourceNotFoundException")
-        {
-            return;
-        }
-        last = read;
-    }
-    panic!(
-        "case {case}: expected {} to stop resolving {identifier} within \
-         {SETTLING_REQUESTS} requests, last {last}",
-        delete.reader
-    );
+    settled_removal(router, case, delete.reader, &body).await;
 }
 
 /// How the later call presenting the first delete's token addresses a resource.
@@ -312,19 +294,25 @@ async fn a_delete_token_reaches_only_the_resource_its_call_took_out() {
                 &addressed(delete, cluster.as_deref(), &identifier, Some(&token)),
             )
             .await;
-            assert_empty_success(&case, delete.operation, status, &answered);
 
             match addressed_by {
                 // The resource the call named is taken out: the token the first delete used
                 // is answerable for nothing the service still holds, so this is a delete of
                 // its own and not a replay that leaves the resource behind.
                 Addressed::ReusedName | Addressed::NewId => {
+                    assert_empty_success(&case, delete.operation, status, &answered);
                     await_forgotten(&router, delete, cluster.as_deref(), &second_id, &case).await;
                 }
-                // A retry addressing the resource that delete took out replays its empty
-                // success and has no further effect: the resource created again stays as it
-                // was.
+                // The resource that delete took out is GONE, so there is nothing left for
+                // the token to answer for: the call is refused as the not-found the model
+                // declares, and the resource created again stays as it was.
                 Addressed::DeletedId => {
+                    assert_eq!(
+                        (status, error_code(&answered).as_str()),
+                        (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+                        "case {case}: expected a delete naming the resource that is gone to \
+                         report it gone, got {status} with {answered}"
+                    );
                     let (status, read) = call(
                         &router,
                         delete.reader,
@@ -338,8 +326,8 @@ async fn a_delete_token_reaches_only_the_resource_its_call_took_out() {
                             read[delete.member]["status"].as_str()
                         ),
                         (200, Some(second_id.as_str()), Some("ACTIVE")),
-                        "case {case}: expected the replay to leave the resource created \
-                         again alone, got {status} with {read}"
+                        "case {case}: expected the refused call to leave the resource \
+                         created again alone, got {status} with {read}"
                     );
                 }
             }
@@ -349,10 +337,11 @@ async fn a_delete_token_reaches_only_the_resource_its_call_took_out() {
 
 #[tokio::test]
 async fn a_token_whose_delete_was_carried_out_again_replays_that_call() {
-    // Once the token's entry names the SECOND delete, a retry of that call is what replays:
-    // the token is answerable for the resource it last took out, whichever form the retry
-    // addresses it by. The rows: each delete, retried by the id its call named and by the
-    // name, at one of the two published token lengths.
+    // Once the token's entry names the SECOND delete, a retry of that call is what replays,
+    // for as long as the resource that delete took out is still on its way out: the token is
+    // answerable for the resource it last took out, whichever form the retry addresses it by,
+    // and for nothing once that resource is gone. The rows: each delete, retried by the id
+    // its call named and by the name, at one of the two published token lengths.
     for delete in DELETES {
         for (retry_by_name, token) in [(false, shortest_token()), (true, longest_token())] {
             let case = format!(
@@ -380,22 +369,29 @@ async fn a_token_whose_delete_was_carried_out_again_replays_that_call() {
             )
             .await;
             assert_empty_success(&case, delete.operation, status, &carried_out);
-            await_forgotten(&router, delete, cluster.as_deref(), &second_id, &case).await;
 
-            // The retry of THAT delete: answered with its empty success rather than a
-            // refusal, by either form it may address the resource by.
+            // The retry of THAT delete, while the resource it took out is still on its way
+            // out: answered with its empty success rather than a refusal, by either form it
+            // may address the resource by.
             let identifier = if retry_by_name {
                 delete.name.to_string()
             } else {
                 second_id.clone()
             };
-            let (status, replayed) = call(
-                &router,
-                delete.operation,
-                &addressed(delete, cluster.as_deref(), &identifier, Some(&token)),
-            )
-            .await;
+            let retry = addressed(delete, cluster.as_deref(), &identifier, Some(&token));
+            let (status, replayed) = call(&router, delete.operation, &retry).await;
             assert_empty_success(&case, delete.operation, status, &replayed);
+
+            // And once the removal that delete owed has fallen due, the same retry is the
+            // not-found the model declares: a token outlives no resource.
+            await_forgotten(&router, delete, cluster.as_deref(), &second_id, &case).await;
+            let (status, gone) = call(&router, delete.operation, &retry).await;
+            assert_eq!(
+                (status, error_code(&gone).as_str()),
+                (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
+                "case {case}: expected the retry to report the resource gone once it is, \
+                 got {status} with {gone}"
+            );
         }
     }
 }

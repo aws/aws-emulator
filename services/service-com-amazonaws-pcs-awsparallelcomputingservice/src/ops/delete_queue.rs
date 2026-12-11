@@ -272,8 +272,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // Only a settled queue can be deleted: one still provisioning, or already on its
-        // way out, has an operation of its own in flight.
+        // A queue this service is ALREADY taking out has nothing more for this call to do:
+        // the delete that accepted it decided the outcome, so this one answers that same
+        // empty success and changes nothing — whatever token it carries, which is why a
+        // caller that retries a delete without its original token is answered the same way
+        // as one that replays it. Once the record is gone the queue is one this service
+        // cannot find, which is the not-found above.
+        if queue.is_being_deleted() {
+            return Ok(DeleteQueueOutput {});
+        }
+
+        // Every other unsettled status is an operation of this queue's own in flight: one
+        // still provisioning, or applying a change, cannot be taken out yet.
         if queue.status != crate::state::STATUS_ACTIVE {
             return Err(DeleteQueueErrorModeled::ConflictException(
                 crate::state::not_active(crate::state::QUEUE, &queue.id),
@@ -281,11 +291,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // PCS reports the queue as DELETING until it is gone; the service owes the
-        // removal from the next request on.
-        queue.status = crate::state::STATUS_DELETING.to_string();
-        queue.modified_at = crate::state::now_date_time();
-        queue.pending = Some(crate::state::PendingChange::Remove);
+        // PCS reports the queue as DELETING while it is being taken out, and keeps
+        // reporting it until the removal falls due, so a retry of this delete is answered
+        // the way the real service answers one (`crate::state::QueueRecord::being_deleted`).
+        queue.being_deleted();
         let queue_name = queue.name.clone();
         // Remembered only now that the delete has been ACCEPTED: a retry replays a call
         // that completed successfully, so a refused delete leaves its token free.

@@ -10,9 +10,9 @@
 //! groups associated with the cluster before you can delete the cluster"
 //! (`DeleteCluster`) — and a delete attempted out of that order is refused with
 //! `ConflictException` while the resource it names stays exactly as it was. A
-//! delete made in order is accepted, and the removal it owes is materialised before the
-//! next request is answered, so the read that follows it answers
-//! `ResourceNotFoundException` and the listing has dropped it. Every refusal of a client
+//! delete made in order is accepted, and the removal it owes falls due a span later, after
+//! which a read of the resource answers `ResourceNotFoundException` and the listing has
+//! dropped it. Every refusal of a client
 //! carries one status, the service's [`CLIENT_ERROR_STATUS`], and names its class in the
 //! body.
 //!
@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::cluster_lifecycle::{call, emulator};
+use super::cluster_lifecycle::{call, emulator, poll_until, settled_removal};
 
 /// A delete that is RETRIED under the idempotency token the first one carried, rather than
 /// re-sent as a delete of its own: the same `DeleteQueue` path this suite drives, read
@@ -351,16 +351,9 @@ async fn a_dependent_resource_blocks_the_delete_until_it_is_gone() {
                 "case {case}: expected DeleteQueue {body} to succeed, got {status} with \
                  {deleted}"
             );
-            // The removal the delete owed is materialised before the next request is
-            // answered, so the read that follows it is already a miss.
-            let (status, read) = call(&router, "GetQueue", &body).await;
-            assert_eq!(
-                (status, error_code(&read).as_str()),
-                (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-                "case {case}: expected the queue to be gone on the request after its \
-                 delete, got {status} with {read}"
-            );
-            // Deleting it again names a queue the cluster no longer holds.
+            // The removal the delete owed falls due a span later, and from then on the
+            // queue is one the cluster no longer holds — for a read and for a delete alike.
+            settled_removal(&router, case, "GetQueue", &body).await;
             let (status, again) = call(&router, "DeleteQueue", &body).await;
             assert_eq!(
                 (status, error_code(&again).as_str()),
@@ -388,24 +381,26 @@ async fn a_dependent_resource_blocks_the_delete_until_it_is_gone() {
             "case {case}: expected DeleteComputeNodeGroup to succeed once no queue depends \
              on it, got {status} with {deleted}"
         );
-        // The group's delete has come due by the next request: the one resource of the
-        // three whose status enum declares DELETED is reported DELETED before it is
-        // forgotten.
-        let (status, read) = call(&router, "GetComputeNodeGroup", &delete_group).await;
+        // The group walks out through the one status of the three resources' enums that
+        // declares DELETED, and is then forgotten.
+        let (_, read) = poll_until(
+            &router,
+            case,
+            "GetComputeNodeGroup",
+            &delete_group,
+            |status, body| {
+                status != 200 || body["computeNodeGroup"]["status"] != json!("DELETING")
+            },
+        )
+        .await;
         assert_eq!(
-            (status, read["computeNodeGroup"]["status"].as_str()),
-            (200, Some("DELETED")),
-            "case {case}: expected the group to be reported DELETED on the request after \
-             its delete, got {status} with {read}"
+            read["computeNodeGroup"]["status"].as_str(),
+            Some("DELETED"),
+            "case {case}: expected the group to be reported DELETED on its way out, got \
+             {read}"
         );
 
-        let (status, gone) = call(&router, "GetComputeNodeGroup", &delete_group).await;
-        assert_eq!(
-            (status, error_code(&gone).as_str()),
-            (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected the group to be gone once its removal came due, got \
-             {status} with {gone}"
-        );
+        settled_removal(&router, case, "GetComputeNodeGroup", &delete_group).await;
         let (status, listed) = call(
             &router,
             "ListComputeNodeGroups",
@@ -429,13 +424,7 @@ async fn a_dependent_resource_blocks_the_delete_until_it_is_gone() {
             "case {case}: expected DeleteCluster to succeed once the cluster is empty, got \
              {status} with {deleted}"
         );
-        let (status, gone) = call(&router, "GetCluster", &cluster_body).await;
-        assert_eq!(
-            (status, error_code(&gone).as_str()),
-            (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected the cluster to be gone on the request after its delete, \
-             got {status} with {gone}"
-        );
+        settled_removal(&router, case, "GetCluster", &cluster_body).await;
     }
 }
 
@@ -481,17 +470,16 @@ async fn deleting_the_hierarchy_back_to_back_is_served() {
     }
 
     // All three removals were owed from the deletes that started them, so every read of
-    // them is a miss. The CLUSTER is gone too, and every read here names it by the
-    // GENERATED ID it was minted with, so each is the cluster's own not-found rather than a
-    // refusal about the caller.
-    for (operation, body, expected_code) in [
+    // them is a miss once each falls due. The CLUSTER is gone too, and every read here names
+    // it by the GENERATED ID it was minted with, so each is the cluster's own not-found
+    // rather than a refusal about the caller.
+    for (operation, body) in [
         (
             "GetQueue",
             json!({
                 "clusterIdentifier": cluster.id.clone(),
                 "queueIdentifier": queue.id.clone(),
             }),
-            "ResourceNotFoundException",
         ),
         (
             "GetComputeNodeGroup",
@@ -499,21 +487,13 @@ async fn deleting_the_hierarchy_back_to_back_is_served() {
                 "clusterIdentifier": cluster.id.clone(),
                 "computeNodeGroupIdentifier": group.id.clone(),
             }),
-            "ResourceNotFoundException",
         ),
         (
             "GetCluster",
             json!({"clusterIdentifier": cluster.id.clone()}),
-            "ResourceNotFoundException",
         ),
     ] {
-        let (status, gone) = call(&router, operation, &body).await;
-        assert_eq!(
-            (status, error_code(&gone).as_str()),
-            (CLIENT_ERROR_STATUS, expected_code),
-            "case {case}: expected {operation} to report the resource gone, got {status} \
-             with {gone}"
-        );
+        settled_removal(&router, case, operation, &body).await;
     }
 }
 
@@ -741,15 +721,9 @@ async fn a_queue_cannot_reference_a_compute_node_group_whose_delete_was_accepted
              with {listed}"
         );
 
-        // The group's removal has come due meanwhile: the reference the refused create would
+        // The group's removal falls due meanwhile: the reference the refused create would
         // have stored would now resolve to nothing.
-        let (status, gone) = call(&router, "GetComputeNodeGroup", &delete_group).await;
-        assert_eq!(
-            (status, error_code(&gone).as_str()),
-            (CLIENT_ERROR_STATUS, "ResourceNotFoundException"),
-            "case {case}: expected the group to be gone once its removal came due, got \
-             {status} with {gone}"
-        );
+        settled_removal(&router, case, "GetComputeNodeGroup", &delete_group).await;
 
         // The same create against the cluster's ACTIVE groups alone is served and reads
         // back, so the refusal is keyed on the accepted delete rather than on naming a

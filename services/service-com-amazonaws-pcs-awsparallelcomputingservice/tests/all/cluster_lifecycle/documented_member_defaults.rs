@@ -38,7 +38,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, create_compute_node_group, emulator};
+use crate::cluster_lifecycle::{call, create_compute_node_group, emulator, settled_cluster};
 
 /// The `NetworkType` member the request's documentation names as the default
 /// (`NetworkingRequest$networkType`), spelled as `NetworkType` spells it
@@ -472,21 +472,16 @@ async fn an_idle_time_outside_the_members_published_range_is_refused_on_both_pat
     );
 }
 
-/// The Slurm configuration `GetCluster` reports for `identifier`, once the transitions the
-/// service owes have been materialised by this very read.
+/// The Slurm configuration `GetCluster` reports for `identifier`, once the change the
+/// previous call recorded has fallen due — which is also what leaves the cluster ready for
+/// the next update.
 async fn stored_slurm_configuration(
     router: &MultiServiceRouter,
     case: &str,
     identifier: &str,
 ) -> Value {
-    let (status, read) = call(
-        router,
-        "GetCluster",
-        &json!({"clusterIdentifier": identifier}),
-    )
-    .await;
-    assert_eq!(status, 200, "case {case:?}: GetCluster got {status} with {read}");
-    read["cluster"]["slurmConfiguration"].clone()
+    let _ = case;
+    settled_cluster(router, identifier).await["slurmConfiguration"].clone()
 }
 
 #[tokio::test]
@@ -570,8 +565,8 @@ async fn an_update_leaves_every_documented_slurm_member_set() {
             "case {case:?}: expected the update to answer {expected}, got {updated}"
         );
 
-        // The read settles the cluster back to ACTIVE, so the next row starts from a cluster
-        // an update can be served against without anything waiting on the wall clock.
+        // Waiting for the change this update recorded to fall due leaves the cluster ready
+        // for the next row's update.
         let stored = stored_slurm_configuration(&router, case, name).await;
         assert_eq!(
             stored, expected,

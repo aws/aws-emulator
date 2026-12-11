@@ -23,7 +23,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{
     call, create_cluster, create_compute_node_group, create_queue, emulator, emulator_with_engine,
-    stored_cluster,
+    settled_removal, stored_cluster,
 };
 
 /// The value the cluster of each case starts out with, so a refusal that stored something
@@ -362,8 +362,15 @@ async fn an_update_is_refused_while_a_deleted_compute_node_group_is_still_report
          nothing, got {read}"
     );
 
-    // The record is forgotten the request after that, and then the cluster holds no child
-    // at all: the same update is served.
+    // Once the removal that delete owed has fallen due the cluster holds no child at all:
+    // the same update is served.
+    settled_removal(
+        &router,
+        "update once the group is gone",
+        "GetComputeNodeGroup",
+        &read_group,
+    )
+    .await;
     let (status, served) = call(
         &router,
         "UpdateCluster",

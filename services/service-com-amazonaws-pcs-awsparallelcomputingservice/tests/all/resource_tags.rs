@@ -37,6 +37,8 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT
 use service_com_amazonaws_pcs_awsparallelcomputingservice::state::MAX_TAGS_PER_RESOURCE;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cluster_lifecycle::settled_removal;
+
 /// The region these tests sign for, which every ARN they read carries.
 const REGION: &str = crate::cluster_lifecycle::REGION;
 
@@ -692,6 +694,15 @@ async fn the_tagging_operations_refuse_an_arn_no_resource_carries() {
     .await;
     assert_eq!(status, 200, "case DeleteCluster: got {body}");
 
+    // The cluster's removal falls due a span after the delete that accepted it; once it
+    // has, the ARN names no resource this service holds.
+    settled_removal(
+        &router,
+        "a deleted cluster",
+        "GetCluster",
+        &json!({"clusterIdentifier": "gone-cluster"}),
+    )
+    .await;
     let (status, body) = call(
         &router,
         "ListTagsForResource",

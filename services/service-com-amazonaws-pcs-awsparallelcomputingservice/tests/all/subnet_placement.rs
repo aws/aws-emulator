@@ -80,7 +80,7 @@ const SUBNETS_ABSENT: &str = "AWS PCS couldn't find 1 or more of the subnets you
 /// EXISTENCE row naming more than one control-plane subnet is answered with instead.
 fn more_than_one_control_plane_subnet() -> String {
     format!(
-        "1 validation error(s) detected: Value at 'networking.subnetIds' failed to satisfy \
+        "1 validation error detected: Value at 'networking.subnetIds' failed to satisfy \
          constraint: Member must have length less than or equal to {}",
         service_com_amazonaws_pcs_awsparallelcomputingservice::state::MAX_CONTROL_PLANE_SUBNET_IDS
     )

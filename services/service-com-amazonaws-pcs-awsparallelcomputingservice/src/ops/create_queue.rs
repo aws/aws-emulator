@@ -279,6 +279,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateQueueErrorModeled::ServiceQuotaExceededException(refusal).into());
         }
 
+        // The cluster this create is scoped to, and the queue its name would take: both are
+        // read before the remembered `clientToken` is consulted, because a create is decided
+        // on the state this service holds first — an `@idempotencyToken` replays a call that
+        // has completed, and it never exempts a request from a conflict that state states.
+        let Some(cluster) = state.clusters.get(&cluster_id) else {
+            return Err(CreateQueueErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the cluster disappeared while it was being read".to_string(),
+                },
+            )
+            .into());
+        };
+
+        // PCS adds a queue to a cluster that is ACTIVE; one that is still provisioning,
+        // or on its way out, cannot take one.
+        if cluster.status != crate::state::STATUS_ACTIVE {
+            return Err(CreateQueueErrorModeled::ConflictException(
+                crate::state::cluster_not_active(&cluster.id),
+            )
+            .into());
+        }
+
+        // A name another queue of this cluster already holds is a conflict: the name
+        // identifies the queue inside its cluster, so a second queue cannot take it
+        // (`crate::state::name_already_exists`).
+        if let Some(existing) = cluster
+            .queues
+            .values()
+            .find(|queue| queue.name == input.queue_name)
+            .map(|queue| queue.id.clone())
+        {
+            return Err(CreateQueueErrorModeled::ConflictException(
+                crate::state::name_already_exists(crate::state::QUEUE, &existing),
+            )
+            .into());
+        }
+
         // An `@idempotencyToken` retry returns the first call's result and has no
         // further effect. What the token is remembered with is the resource the first
         // call MINTED — the cluster and the `queueName` it created the queue under — so
@@ -336,30 +373,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // PCS adds a queue to a cluster that is ACTIVE; one that is still provisioning,
-        // or on its way out, cannot take one.
-        if cluster.status != crate::state::STATUS_ACTIVE {
-            return Err(CreateQueueErrorModeled::ConflictException(
-                crate::state::cluster_not_active(&cluster.id),
-            )
-            .into());
-        }
-
-        if let Some(existing) = cluster
-            .queues
-            .values()
-            .find(|queue| queue.name == input.queue_name)
-        {
-            return Err(CreateQueueErrorModeled::ConflictException(ConflictException {
-                // The service's own fixed sentence for this conflict (the model lists it
-                // as a `ConflictException` example): it echoes no caller-supplied value.
-                message: "A queue already exists in a cluster.".to_string(),
-                resource_id: existing.id.clone(),
-                resource_type: crate::state::QUEUE.resource_type.to_string(),
-            })
-            .into());
-        }
-
         // The cluster's ceiling, answered the way PCS answers a reached queue quota.
         if cluster.queues.len() >= crate::state::MAX_QUEUES_PER_CLUSTER {
             return Err(CreateQueueErrorModeled::ServiceQuotaExceededException(
@@ -368,25 +381,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A queue assigns jobs to compute node groups of its own cluster, so the set this
-        // create would store has to hold at least `MIN_QUEUE_ASSOCIATIONS` of them ("You
-        // must associate 1 or more compute node groups with the queue" — this operation's
-        // own documentation), and each group it names has to be one the cluster holds: a
-        // configuration naming one the cluster does not hold — or one whose delete this
-        // service has already accepted, and therefore is not going to hold — cannot be
-        // stored either, because such a reference would dangle as soon as the record is
-        // forgotten, and no later call could repair it.
+        // A queue assigns jobs to compute node groups of its own cluster, and each group a
+        // configuration names has to be one the cluster holds: a configuration naming one
+        // the cluster does not hold — or one whose delete this service has already accepted,
+        // and therefore is not going to hold — cannot be stored, because such a reference
+        // would dangle as soon as the record is forgotten and no later call could repair it.
         //
-        // Both questions are asked HERE, after the cluster this create is scoped to has
+        // HOW MANY groups the set names is not asked at all:
+        // `ComputeNodeGroupConfigurationList` carries no `@length` and the member is not
+        // `@required`, so a queue that assigns jobs to nothing is one the service stores and
+        // `UpdateQueue` is how its associations are given to it later.
+        //
+        // The question is asked HERE, after the cluster this create is scoped to has
         // resolved, so a request naming a cluster this service does not hold is still
         // answered about that cluster rather than about its association list.
         let configurations = input.compute_node_group_configurations.unwrap_or_default();
-        if let Some(constraint) = crate::state::queue_association_violation(&configurations) {
-            return Err(CreateQueueErrorModeled::ValidationException(
-                crate::state::field_validation("computeNodeGroupConfigurations", constraint),
-            )
-            .into());
-        }
         for configuration in &configurations {
             let Some(named) = configuration.compute_node_group_id.as_deref() else {
                 continue;
@@ -425,6 +434,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             error_info: Vec::new(),
             tags: input.tags.unwrap_or_default(),
             pending: Some(crate::state::PendingChange::Activate),
+            // Owed from the instant this call answers (see `crate::state::PendingChange`).
+            pending_due: None,
         };
         cluster.queues.insert(id.clone(), record);
         state.remember_create(

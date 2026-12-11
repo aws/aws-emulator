@@ -21,7 +21,7 @@ use serde_json::json;
 use service_com_amazonaws_pcs_awsparallelcomputingservice::service::wire::CLIENT_ERROR_STATUS;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, emulator};
+use crate::cluster_lifecycle::{call, emulator, settled_cluster};
 
 /// The service's fixed sentence for a scheduler version it will not move a cluster to.
 const UNSUPPORTED_VERSION: &str = "AWS PCS doesn't support the scheduler version you provided.";
@@ -130,18 +130,11 @@ async fn update_cluster_moves_a_cluster_to_a_newer_scheduler_release() {
             "case {case}: expected the transient status, got {updated}"
         );
 
-        let (status, settled) =
-            call(&router, "GetCluster", &json!({"clusterIdentifier": &id})).await;
-        assert_eq!(status, 200, "case {case}: GetCluster got {settled}");
+        let settled = settled_cluster(&router, &id).await;
         assert_eq!(
-            settled["cluster"]["scheduler"]["version"],
+            settled["scheduler"]["version"],
             json!(requested),
             "case {case}: expected {requested} to persist, got {settled}"
-        );
-        assert_eq!(
-            settled["cluster"]["status"],
-            json!("ACTIVE"),
-            "case {case}: expected the cluster to settle back, got {settled}"
         );
     }
 }

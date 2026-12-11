@@ -6,7 +6,8 @@
 //! The rule under test: a handler materialises every lifecycle transition this service
 //! already owed BEFORE it reads anything out of this store, so no answer is built from a
 //! record a previous request already obliged this service to have forgotten. A cluster whose
-//! `DeleteCluster` has been accepted is such a record, and the placement comparison a
+//! `DeleteCluster` has been accepted and whose removal has fallen due is such a record, and
+//! the placement comparison a
 //! compute node group create or update makes — "The subnets must be in the same VPC as the
 //! cluster" (`CreateComputeNodeGroupRequest$subnetIds`,
 //! `UpdateComputeNodeGroupRequest$subnetIds`) — reads the cluster's own control-plane
@@ -38,7 +39,7 @@ use super::{
     cluster_names, create_cluster, create_subnet, create_vpc, emulator_with_ec2,
     unresolvable_subnet, SUBNETS_ABSENT, VPC_CIDR,
 };
-use crate::cluster_lifecycle::call;
+use crate::cluster_lifecycle::{call, settled_removal};
 use crate::cluster_scoped_refusals::{assert_cluster_not_found, error_code, not_authorized};
 
 /// Assert `refused` is the refusal the FORM of `identifier` earns for a cluster that cannot
@@ -165,8 +166,9 @@ async fn a_group_create_on_a_cluster_whose_removal_is_due_is_refused_about_the_c
             .unwrap_or_default()
             .to_string();
 
-        // Accepted, so the removal is owed from this instant on. The child create below is
-        // the NEXT request, which is the one that owes it.
+        // Accepted, so the removal it owes falls due a span later. Waiting for that is what
+        // puts the store in the state this rule is about: a record this service is obliged
+        // to have forgotten by the time the child create below reads anything.
         let (status, deleted) = call(
             &router,
             "DeleteCluster",
@@ -174,6 +176,13 @@ async fn a_group_create_on_a_cluster_whose_removal_is_due_is_refused_about_the_c
         )
         .await;
         assert_eq!(status, 200, "case {case}: setup DeleteCluster got {deleted}");
+        settled_removal(
+            &router,
+            case,
+            "GetCluster",
+            &json!({"clusterIdentifier": &cluster_id}),
+        )
+        .await;
 
         let identifier = if *by_id { cluster_id } else { name.clone() };
         let (status, refused) = call(
@@ -289,6 +298,15 @@ async fn a_group_update_on_a_cluster_whose_removal_is_due_is_refused_about_the_c
         let (status, body) = call(&router, operation, &request).await;
         assert_eq!(status, 200, "setup: {operation} got {body}");
     }
+    // Waiting for the cluster's removal to fall due is what puts the store in the state
+    // this rule is about.
+    settled_removal(
+        &router,
+        "the deleted cluster",
+        "GetCluster",
+        &json!({"clusterIdentifier": &cluster_id}),
+    )
+    .await;
 
     // (case, whether the update names the cluster by its GENERATED ID, the subnets it names,
     // whether EC2 holds every one of them)

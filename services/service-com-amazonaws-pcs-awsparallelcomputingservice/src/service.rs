@@ -113,16 +113,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) to let this service
+        // reword it. What this service words differently is the VALUE half of a clause
+        // about a value's SIZE or MAGNITUDE — a `@length` or a `@range` — which it states
+        // with the member path and the requirement alone and no echo of what the request
+        // carried, exactly as the refusals its handlers word do
+        // (`crate::state::constraint_violations`). Everything else — the envelope, the
+        // member paths, every other requirement and the error code — stays the
+        // framework's, so the two cannot drift.
+        ::service_common::validation_message::aws_validation_refusal_withholding_violations(
+            refusal,
+            wire::withholds_the_submitted_value,
+        )
     }
 
     fn override_routing_error(

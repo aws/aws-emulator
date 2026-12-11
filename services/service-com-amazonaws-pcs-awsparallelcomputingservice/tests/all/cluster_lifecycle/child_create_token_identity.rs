@@ -7,12 +7,13 @@
 //! RULE under test: a `clientToken` retry "return[s] the result from the original
 //! successful request" and has "no additional effect"
 //! (`smithy_query(query="doc",shape="CreateComputeNodeGroupRequest",member="clientToken")`,
-//! the same sentence on `CreateQueueRequest$clientToken`), so a request is that retry only
-//! when it asks for the resource the first call MINTED — the same `@required` name inside
-//! the same parent cluster. A request that carries the token while naming any other
-//! resource is a different request: it is refused with the modelled `ConflictException`
-//! naming the resource the token was used for, and nothing is stored for the name it asked
-//! for.
+//! the same sentence on `CreateQueueRequest$clientToken`), and it never exempts a request
+//! from a conflict the STATE this service holds states. A request that carries the token
+//! while naming any other resource is a different request: it is refused with the modelled
+//! `ConflictException` naming the resource the token was used for, and nothing is stored
+//! for the name it asked for. One asking for the resource the first call MINTED — the same
+//! `@required` name inside the same parent cluster — is refused with the conflict that
+//! taken name earns instead, and creates nothing either.
 //!
 //! The suites are tables over the two creates that mint a resource INSIDE a cluster
 //! (`CreateComputeNodeGroup`, `CreateQueue`), so the rule is checked wherever it holds and
@@ -20,7 +21,7 @@
 //! generalises over: WHICH half of the resource's identity the retry changes — the name,
 //! the parent cluster, or both.
 //!
-//! Nothing here waits on the wall clock: a transition this service owes is materialised
+//! Nothing here waits on the wall clock: the transition a create owes is materialised
 //! before the next request is answered.
 
 use serde_json::{json, Value};
@@ -292,12 +293,13 @@ async fn a_create_token_naming_another_child_conflicts_and_creates_nothing() {
 }
 
 #[tokio::test]
-async fn a_create_token_naming_the_same_child_replays_the_first_call() {
-    // The other side of the same rule: the retry that asks for the resource the first call
-    // minted — the same name in the same cluster — is answered with that resource and
-    // creates nothing, in either cluster.
+async fn a_create_token_naming_the_same_child_conflicts_on_the_name() {
+    // The other side of the same rule: the repeat that asks for the resource the first call
+    // minted — the same name in the same cluster — is decided on the state this service
+    // holds, so it is refused with the conflict that name earns and creates nothing, in
+    // either cluster.
     for create in CREATES {
-        let case = format!("{} retried for the same resource", create.operation);
+        let case = format!("{} repeated for the same resource", create.operation);
         let (router, first_cluster, second_cluster) = harness(create, &case).await;
 
         let (status, created) = call(
@@ -309,32 +311,32 @@ async fn a_create_token_naming_the_same_child_replays_the_first_call() {
         assert_eq!(status, 200, "case {case}: first call: got {status} {created}");
         let created = created[create.member].clone();
 
-        let (status, replayed) = call(
+        let (status, refused) = call(
             &router,
             create.operation,
             &create_request(create, &first_cluster, create.first_name, TOKEN),
         )
         .await;
-        assert_eq!(status, 200, "case {case}: retry: got {status} {replayed}");
-        let replayed = replayed[create.member].clone();
+        assert_eq!(
+            (status, error_code(&refused).as_str()),
+            (CLIENT_ERROR_STATUS, "ConflictException"),
+            "case {case}: expected the taken name to conflict, got {status} {refused}"
+        );
         assert_eq!(
             (
-                replayed["id"].as_str(),
-                replayed["name"].as_str(),
-                replayed["arn"].as_str()
+                refused["resourceId"].as_str(),
+                refused["resourceType"].as_str()
             ),
-            (
-                created["id"].as_str(),
-                created["name"].as_str(),
-                created["arn"].as_str()
-            ),
-            "case {case}: expected the first call's resource, got {replayed}"
+            (created["id"].as_str(), Some(create.resource_type)),
+            "case {case}: expected the refusal to name the resource already holding the \
+             name, got {refused}"
         );
 
         assert_eq!(
             listed(&router, create, &first_cluster, &case).await.len(),
             1,
-            "case {case}: expected the replay to have created nothing in {first_cluster}"
+            "case {case}: expected the refused repeat to have created nothing in \
+             {first_cluster}"
         );
         assert!(
             listed(&router, create, &second_cluster, &case)

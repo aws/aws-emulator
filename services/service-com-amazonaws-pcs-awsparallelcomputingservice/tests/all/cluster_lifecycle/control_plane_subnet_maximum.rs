@@ -149,7 +149,7 @@ async fn a_cluster_is_created_over_at_most_the_documented_number_of_subnets() {
                 "case {case:?}: expected the create to be refused, got {status} with {body}"
             );
             let expected = format!(
-                "1 validation error(s) detected: Value at 'networking.subnetIds' failed to \
+                "1 validation error detected: Value at 'networking.subnetIds' failed to \
                  satisfy constraint: {}",
                 length_clause(MAX_CONTROL_PLANE_SUBNET_IDS)
             );

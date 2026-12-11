@@ -220,10 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(seq) => Some(seq),
                 None => {
                     return Err(ListComputeNodeGroupsErrorModeled::ValidationException(
-                        crate::state::field_validation(
-                            "nextToken",
-                            "Member must be a token this listing issued".to_string(),
-                        ),
+                        crate::state::invalid_page_token(),
                     )
                     .into())
                 }

@@ -22,7 +22,7 @@ use service_com_amazonaws_pcs_awsparallelcomputingservice::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{call, emulator};
+use crate::cluster_lifecycle::{call, emulator, settled_cluster};
 
 /// Purge times the member admits: (case, the value).
 ///
@@ -73,22 +73,18 @@ fn create_cluster(name: &str, purge_time: Option<i32>) -> Value {
 }
 
 /// The purge time `GetCluster` reports for `identifier`, and the cluster's status, once the
-/// transitions the service owes have been materialised by this very read.
+/// change the previous call recorded has fallen due — which is also what leaves the cluster
+/// ready for the next update.
 async fn stored_purge_time(
     router: &MultiServiceRouter,
     case: &str,
     identifier: &str,
 ) -> (Value, Value) {
-    let (status, body) = call(
-        router,
-        "GetCluster",
-        &json!({"clusterIdentifier": identifier}),
-    )
-    .await;
-    assert_eq!(status, 200, "case {case:?}: GetCluster got {body}");
+    let _ = case;
+    let cluster = settled_cluster(router, identifier).await;
     (
-        body["cluster"]["slurmConfiguration"]["accounting"]["defaultPurgeTimeInDays"].clone(),
-        body["cluster"]["status"].clone(),
+        cluster["slurmConfiguration"]["accounting"]["defaultPurgeTimeInDays"].clone(),
+        cluster["status"].clone(),
     )
 }
 
@@ -97,7 +93,7 @@ async fn stored_purge_time(
 fn assert_excluded_value_refusal(case: &str, status: u16, refused: &Value) {
     let constraint = format!("Member must not have value equal to {EXCLUDED_PURGE_TIME_IN_DAYS}");
     let expected = format!(
-        "1 validation error(s) detected: Value at '{PURGE_TIME_MEMBER}' failed to satisfy \
+        "1 validation error detected: Value at '{PURGE_TIME_MEMBER}' failed to satisfy \
          constraint: {constraint}"
     );
     assert_eq!(

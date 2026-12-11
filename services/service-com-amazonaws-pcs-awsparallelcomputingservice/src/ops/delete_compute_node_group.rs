@@ -212,15 +212,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An `@idempotencyToken` retry returns the first call's result and has NO further
         // effect, so a delete that already used this token is replayed with its empty
-        // success — BEFORE the group is looked up, because the group the first call took
-        // out is exactly what a retry can no longer find, and while it is still on its way
-        // out it is no longer `ACTIVE` either. The token is remembered with the group that
-        // call deleted, so the same token naming another group is a conflict rather than a
-        // second delete; a request carrying no token is no retry at all (the SDK generates
-        // a fresh one per call), so it is answered on its own. WHICH group the identifier
-        // addresses is resolved through the cluster, so a group created under a deleted
-        // group's name is a group of its own rather than the one the remembered token took
-        // out.
+        // success — but only while this service STILL HOLDS the group that call took out:
+        // the group is reported `DELETING` and then `DELETED` on its way out, which is the
+        // window a retry of an accepted delete arrives in, and once the record has been
+        // forgotten the group the caller names is one the service cannot find, which is what
+        // the model declares `ResourceNotFoundException` for. The token is remembered with
+        // the group that call deleted, so the same token naming another group is a conflict
+        // rather than a second delete; a request carrying no token is no retry at all (the
+        // SDK generates a fresh one per call), so it is answered on its own. WHICH group the
+        // identifier addresses is resolved through the cluster, so a group created under a
+        // deleted group's name is a group of its own rather than the one the remembered token
+        // took out (`crate::state::remembered_delete`).
         match state.remembered_delete(
             Self::NAME,
             input.client_token.as_ref(),
@@ -290,8 +292,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // Only a settled group can be deleted: one still provisioning, or already on its
-        // way out, has an operation of its own in flight.
+        // A group this service is ALREADY taking out has nothing more for this call to do:
+        // the delete that accepted it decided the outcome, so this one answers that same
+        // empty success and changes nothing — whatever token it carries, which is why a
+        // caller that retries a delete without its original token is answered the same way
+        // as one that replays it. Once the record is gone the group is one this service
+        // cannot find, which is the not-found above.
+        if group.is_being_deleted() {
+            return Ok(DeleteComputeNodeGroupOutput {});
+        }
+
+        // Every other unsettled status is an operation of this group's own in flight: one
+        // still provisioning, or applying a change, cannot be taken out yet.
         if group.status != crate::state::STATUS_ACTIVE {
             return Err(DeleteComputeNodeGroupErrorModeled::ConflictException(
                 crate::state::not_active(crate::state::COMPUTE_NODE_GROUP, &group.id),
@@ -299,12 +311,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // PCS reports the group as DELETING until the delete comes due, then DELETED for
-        // one request before the record is forgotten (see
-        // [`crate::state::STATUS_DELETED`]).
-        group.status = crate::state::STATUS_DELETING.to_string();
-        group.modified_at = crate::state::now_date_time();
-        group.pending = Some(crate::state::PendingChange::MarkDeleted);
+        // PCS reports the group as DELETING while it is being taken out, then DELETED, each
+        // until the next step falls due (see
+        // `crate::state::ComputeNodeGroupRecord::being_deleted`).
+        group.being_deleted();
         let group_name = group.name.clone();
         // Remembered only now that the delete has been ACCEPTED: a retry replays a call
         // that completed successfully, so a refused delete leaves its token free.
