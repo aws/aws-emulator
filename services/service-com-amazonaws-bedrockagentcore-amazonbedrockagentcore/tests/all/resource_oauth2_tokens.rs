@@ -641,7 +641,8 @@ async fn each_refusal_names_what_the_request_got_wrong() {
         SystemTime::now(),
         SystemTime::now() + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
         9_999,
-    );
+    )
+    .expect("a signed token");
 
     let cases: Vec<(&str, Value, u16, &str, Option<&str>)> = vec![
         (

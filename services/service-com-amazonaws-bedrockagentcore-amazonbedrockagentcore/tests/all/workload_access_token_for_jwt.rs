@@ -100,12 +100,14 @@ fn presented(claims: &Value) -> String {
     )
 }
 
-/// The claims of the compact JWS `token`, read back through the tree's own reader of a token
-/// this service minted.
+/// The claims of the compact JWS `token`, read back through the tree's own VERIFICATION of a
+/// compact JWS (RFC 7515 §5.2): a token this plane minted is signed, so its signature is
+/// checked against the key set this plane publishes for the tokens it mints.
 fn claims_of(case: &str, token: &str) -> Value {
-    let read = service_common::jwt::read_unsecured(token).unwrap_or_else(|defect| {
-        panic!("case {case:?}: expected a minted compact JWS, got {token:?} ({defect})")
-    });
+    let read = service_common::jwt::verify(token, &agentcore::state::identity_token_key_set())
+        .unwrap_or_else(|defect| {
+            panic!("case {case:?}: expected a signed minted compact JWS, got {token:?} ({defect})")
+        });
     Value::Object(read.claims)
 }
 

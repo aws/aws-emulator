@@ -157,6 +157,12 @@ pub use presented_user_tokens::*;
 mod workload_identity_tokens;
 pub use workload_identity_tokens::*;
 
+/// The keys this plane SIGNS the tokens it mints with: [`signed_identity_token`], the one
+/// assembly of a token of this plane, and [`identity_token_key_set`], the public key set a
+/// verifier checks one against.
+mod identity_token_signing;
+pub use identity_token_signing::*;
+
 /// Whether the WORKLOAD IDENTITY a call names is one the caller's account holds:
 /// [`workload_identity_held_by_caller`], the gate every mint of this plane takes before it
 /// reads anything the request presents.
@@ -2833,18 +2839,24 @@ pub fn memory_arn(region: &str, memory_id: &str) -> String {
 /// Mint a workload access token for `workload_name`, acting on behalf of `user_id` when
 /// the issuing call named one, valid from `issued_at` until `expires_at`.
 ///
-/// The token is an UNSECURED JWS in compact serialization (RFC 7515 §6, "Using the
-/// Algorithm none"): `base64url(header) '.' base64url(claims) '.'`, with an empty
-/// signature segment. AWS signs its workload access tokens with a key pair whose public
-/// half the identity plane publishes; this emulator holds no such key pair, so it issues
-/// the form RFC 7515 defines for a JWS that carries no signature rather than filling the
-/// third segment with bytes that would only look like one.
+/// The token is a SIGNED JWS in compact serialization (RFC 7515 §3.1):
+/// `base64url(header) '.' base64url(claims) '.' base64url(signature)`, signed with the key
+/// the issuing authority of `region` holds and publishes ([`signed_identity_token`]). The
+/// token is the credential the caller presents back as `workloadIdentityToken`, and every
+/// consumer of a JWT reads `alg` and `kid` out of its header and checks the signature
+/// against the issuer's published key — so the unsecured form of RFC 7515 §6, whose third
+/// segment is empty, is not issued: a client that refuses it rejects the token before it is
+/// ever presented.
+///
+/// `None` when nothing could be signed, in which case the caller issues no token and answers
+/// its own server error rather than handing out a value no key signed.
 ///
 /// Every claim is computed from the request and from this service's state: the issuing
 /// authority for the region the request was signed for, the workload identity the
 /// `workloadName` addresses as the audience, the user as the subject, the validity window
 /// the issuance was recorded with, and a `jti` taken from the engine-wide sequence so two
 /// tokens minted in one second are never the same token.
+#[must_use]
 pub fn mint_workload_access_token(
     region: &str,
     workload_name: &str,
@@ -2852,7 +2864,7 @@ pub fn mint_workload_access_token(
     issued_at: SystemTime,
     expires_at: SystemTime,
     seq: u64,
-) -> String {
+) -> Option<String> {
     let claims = ::serde_json::json!({
         "iss": workload_access_token_issuer(region),
         "aud": workload_identity_arn(region, workload_name),
@@ -2862,19 +2874,17 @@ pub fn mint_workload_access_token(
         "exp": unix_seconds(expires_at),
         "jti": format!("{seq:016x}"),
     });
-    let header = ::serde_json::json!({ "alg": UNSECURED_TOKEN_ALGORITHM, "typ": "JWT" });
-    // The segment coding is the tree's ONE base64url encoder, beside the reader that
+    // The assembly and the signature are the plane's one signer, beside the reader that
     // reads a minted token back, so the form this service issues cannot drift from the
     // form that reader accepts.
-    format!(
-        "{}.{}.",
-        ::service_common::jwt::encode_base64url(header.to_string().as_bytes()),
-        ::service_common::jwt::encode_base64url(claims.to_string().as_bytes())
-    )
+    signed_identity_token(region, &claims, WORKLOAD_ACCESS_TOKEN_HEADER_TYPE)
 }
 
-/// The `alg` of an unsecured JWS, which carries no signature (RFC 7515 §6).
-const UNSECURED_TOKEN_ALGORITHM: &str = "none";
+/// The message a mint answers its modelled server error with when the token could not be
+/// signed at all: the key the issuing authority signs with could not be produced, so there is
+/// nothing to issue. No token is handed out and no issuance is recorded.
+pub const TOKEN_COULD_NOT_BE_SIGNED: &str =
+    "the issuing authority of this region holds no signing key, so no token was issued";
 
 /// `time` as whole seconds since the epoch, which is how a token claim carries an instant
 /// (RFC 7519 §2's NumericDate).

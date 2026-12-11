@@ -508,6 +508,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetResourceOauth2
                     None => crate::state::workload_access_token_issuer(region),
                 };
                 let token = crate::state::mint_resource_oauth2_token(
+                    region,
                     &crate::state::ResourceOauth2TokenIssuer {
                         issuer: &issuer,
                         client_id: provider.client_id.as_deref(),
@@ -516,7 +517,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> GetResourceOauth2
                     now,
                     expires_at,
                     seq,
-                );
+                )
+                // A token this plane could not SIGN is not issued at all: the credential the
+                // workload presents to the resource is read as a JWT, and one carrying no
+                // signature is one such a reader rejects.
+                .ok_or_else(|| internal(crate::state::TOKEN_COULD_NOT_BE_SIGNED))?;
                 store.resource_oauth2_tokens.record(
                     grant.clone(),
                     crate::state::IssuedResourceOauth2Token {

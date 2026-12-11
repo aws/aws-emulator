@@ -38,11 +38,14 @@
 //!
 //! AWS obtains it from the provider's authorization server. This emulator makes no outbound
 //! connection, so it MINTS the token itself, exactly as this plane mints a workload access
-//! token ([`super::mint_workload_access_token`]): an unsecured JWS whose every claim is
+//! token ([`super::mint_workload_access_token`]): a SIGNED compact JWS whose every claim is
 //! computed from the request and from stored state — the authorization server the provider is
 //! configured against as the issuer, the subject the grant acts for, the scopes the request
-//! asked for, the recipients it named, and the window the issuance was recorded with. Nothing
-//! is signed, and nothing here reports a token as signed.
+//! asked for, the recipients it named, and the window the issuance was recorded with. It is
+//! signed by the key this plane publishes for the Region the call was signed for
+//! ([`super::signed_identity_token`]), because the token is a CREDENTIAL the workload presents
+//! to the resource, and a consumer that reads a JWT refuses one whose header names the
+//! unsecured algorithm of RFC 7515 §6 or whose signature segment is empty.
 //!
 //! The registry is bounded by the window of each issuance and by
 //! [`MAX_ISSUED_RESOURCE_OAUTH2_TOKENS`], both materialised on the WRITE path, so the tokens a
@@ -453,14 +456,20 @@ pub struct ResourceOauth2TokenIssuer<'a> {
     pub client_id: Option<&'a str>,
 }
 
-/// Mint the resource access token for `grant`, valid from `issued_at` until `expires_at`.
+/// Mint the resource access token for `grant`, valid from `issued_at` until `expires_at` and
+/// signed by the key this plane publishes for `region`.
 ///
-/// The token is an UNSECURED JWS in compact serialization (RFC 7515 §6, "Using the Algorithm
-/// none"): `base64url(header) '.' base64url(claims) '.'`, with an empty signature segment —
-/// the same form this plane's workload access tokens take
-/// ([`super::mint_workload_access_token`]), and for the same reason: the authorization server
-/// that signs one in AWS is not reachable from this emulator, so the form RFC 7515 defines for
-/// a JWS carrying no signature is issued rather than bytes that would only look like one.
+/// The token is a SIGNED JWS in compact serialization (RFC 7515 §3.1) — the same form this
+/// plane's workload access tokens take ([`super::mint_workload_access_token`]), and for the
+/// same reason: it is a credential the workload presents to the resource, and every consumer
+/// of a JWT reads `alg` and `kid` out of the header and checks the signature, so a token
+/// carrying none is one such a consumer rejects before it is ever presented. The authorization
+/// server that signs one in AWS is not reachable from this emulator, so the signature is this
+/// plane's own ([`super::signed_identity_token`]), over the header naming the media type
+/// RFC 9068 registers for an access token in JWT form.
+///
+/// `None` when nothing could be signed, in which case the caller issues no token and answers
+/// its own server error rather than handing out a value no key signed.
 ///
 /// Every claim is computed from the request and from stored state, and each is the one RFC 9068
 /// §2.2 names for an OAuth 2.0 access token: the issuing authorization server, the recipients,
@@ -469,12 +478,13 @@ pub struct ResourceOauth2TokenIssuer<'a> {
 /// tokens minted in one second are never the same token.
 #[must_use]
 pub fn mint_resource_oauth2_token(
+    region: &str,
     issuer: &ResourceOauth2TokenIssuer<'_>,
     grant: &ResourceOauth2Grant,
     issued_at: SystemTime,
     expires_at: SystemTime,
     seq: u64,
-) -> String {
+) -> Option<String> {
     let mut claims = ::serde_json::json!({
         "iss": issuer.issuer,
         "sub": grant.subject(),
@@ -499,13 +509,12 @@ pub fn mint_resource_oauth2_token(
             members.insert("client_id".to_string(), ::serde_json::json!(client_id));
         }
     }
-    let header = ::serde_json::json!({ "alg": "none", "typ": "at+jwt" });
-    // The segment coding is the tree's ONE base64url encoder, the same one the workload
-    // access token mint beside this encodes with.
-    format!(
-        "{}.{}.",
-        ::service_common::jwt::encode_base64url(header.to_string().as_bytes()),
-        ::service_common::jwt::encode_base64url(claims.to_string().as_bytes())
+    // The assembly and the signature are the plane's one signer, the same one the workload
+    // access token mint beside this is signed through.
+    super::signed_identity_token(
+        region,
+        &claims,
+        super::RESOURCE_ACCESS_TOKEN_HEADER_TYPE,
     )
 }
 
@@ -700,7 +709,7 @@ mod tests {
         );
     }
 
-    /// RULE: a minted token is an unsecured compact JWS whose claims are the grant, the window
+    /// RULE: a minted token is a SIGNED compact JWS whose claims are the grant, the window
     /// and the issuer it was minted from — one recipient as a string, several as an array.
     #[test]
     fn a_minted_token_carries_the_grant_it_was_issued_under() {
@@ -721,6 +730,7 @@ mod tests {
         );
 
         let token = mint_resource_oauth2_token(
+            "us-east-1",
             &ResourceOauth2TokenIssuer {
                 issuer: "https://auth.partner.example",
                 client_id: Some("client-1"),
@@ -729,15 +739,27 @@ mod tests {
             now,
             expires_at,
             7,
-        );
+        )
+        .expect("case \"the form\": a token is signed");
         assert_eq!(
             token.split('.').count(),
             3,
             "case \"the form\": expected three compact-JWS segments, got {token:?}"
         );
+        // A SIGNED compact JWS: the reading that refuses an unsecured one accepts it, and its
+        // signature verifies against the key set this plane publishes.
+        let read = jwt::read(&token)
+            .unwrap_or_else(|defect| panic!("case \"the form\": it does not read: {defect}"));
+        assert_eq!(
+            read.header.get("typ").and_then(::serde_json::Value::as_str),
+            Some(super::super::RESOURCE_ACCESS_TOKEN_HEADER_TYPE),
+            "case \"the form\": expected the media type of an access token, got {:?}",
+            read.header
+        );
         assert!(
-            token.ends_with('.'),
-            "case \"the form\": expected an empty signature segment, got {token:?}"
+            jwt::verify(&token, &super::super::identity_token_key_set()).is_ok(),
+            "case \"the form\": expected the token to verify against the published key set, got \
+             {token:?}"
         );
         let read = claims(&token);
         assert_eq!(
@@ -767,6 +789,7 @@ mod tests {
         );
 
         let token = mint_resource_oauth2_token(
+            "us-east-1",
             &ResourceOauth2TokenIssuer {
                 issuer: "https://auth.partner.example",
                 client_id: None,
@@ -775,7 +798,8 @@ mod tests {
             now,
             expires_at,
             8,
-        );
+        )
+        .expect("case \"several recipients\": a token is signed");
         let read = claims(&token);
         assert_eq!(
             read["aud"],
@@ -790,6 +814,7 @@ mod tests {
         // of each.
         assert_ne!(
             mint_resource_oauth2_token(
+                "us-east-1",
                 &ResourceOauth2TokenIssuer {
                     issuer: "https://auth.partner.example",
                     client_id: None,
@@ -798,7 +823,8 @@ mod tests {
                 now,
                 expires_at,
                 9,
-            ),
+            )
+            .expect("case \"two mints\": a token is signed"),
             token,
             "case \"two mints\": expected two distinct tokens"
         );

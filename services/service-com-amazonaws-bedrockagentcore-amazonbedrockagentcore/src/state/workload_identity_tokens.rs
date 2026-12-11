@@ -80,7 +80,8 @@ mod tests {
             issued_at,
             expires_at,
             seq,
-        );
+        )
+        .expect("a signed token");
         registry.record(
             token.clone(),
             IssuedWorkloadAccessToken {
@@ -158,7 +159,8 @@ mod tests {
                     now,
                     now + Duration::from_secs(900),
                     99,
-                ),
+                )
+                .expect("a signed token"),
             ),
             (
                 "three segments that are not base64url JSON",

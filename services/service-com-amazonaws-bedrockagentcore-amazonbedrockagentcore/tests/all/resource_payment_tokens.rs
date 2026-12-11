@@ -763,7 +763,8 @@ async fn a_provider_the_account_does_not_hold_answers_the_one_miss_sentence() {
         SystemTime::now(),
         SystemTime::now() + Duration::from_secs(900),
         4_242,
-    );
+    )
+    .expect("a signed token");
     for (case, presented) in [
         ("a token of this plane's form that it never issued", unissued),
         ("a value that is no token at all", "not-a-token".to_string()),

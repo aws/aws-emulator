@@ -129,9 +129,11 @@ fn segment(case: &str, which: &str, encoded: &str) -> Value {
 }
 
 /// The JOSE header and the claim set of a compact JWS, with its three `.`-separated
-/// segments checked (RFC 7515 §3.1): an unsecured JWS carries an empty signature segment.
-/// The same token must also be readable by the tree's own reader of a token a service
-/// minted itself, so the issued form cannot drift from the form that reader accepts.
+/// segments checked (RFC 7515 §3.1): a SIGNED JWS populates every one of them, including the
+/// signature. The same token must also be readable by the tree's own reading of a compact
+/// JWS — the one that REFUSES an unsecured token — and its signature must verify against the
+/// key set this plane publishes, so the issued form cannot drift from the form a consumer of
+/// the token accepts.
 fn read_token(case: &str, token: &str) -> (Value, Value) {
     let parts: Vec<&str> = token.split('.').collect();
     assert_eq!(
@@ -139,15 +141,20 @@ fn read_token(case: &str, token: &str) -> (Value, Value) {
         3,
         "case {case:?}: expected three '.'-separated segments, got {token:?}"
     );
-    assert_eq!(
-        parts.get(2).copied().unwrap_or("x"),
-        "",
-        "case {case:?}: expected an unsecured JWS with an empty signature segment, got {token:?}"
+    assert!(
+        parts.iter().all(|part| !part.is_empty()),
+        "case {case:?}: expected a signed JWS with every segment populated, got {token:?}"
     );
-    let read = service_common::jwt::read_unsecured(token);
+    let read = service_common::jwt::read(token);
     assert!(
         read.is_ok(),
         "case {case:?}: expected the minted token to be readable as a compact JWS, got {read:?}"
+    );
+    let verified = service_common::jwt::verify(token, &agentcore::state::identity_token_key_set());
+    assert!(
+        verified.is_ok(),
+        "case {case:?}: expected the minted token to verify against the published key set, got \
+         {verified:?}"
     );
     (
         segment(case, "header", parts.first().copied().unwrap_or_default()),
@@ -273,8 +280,9 @@ async fn a_minted_token_names_the_workload_and_user_the_request_asked_for() {
         let (header, claims) = read_token(case, &token);
         assert_eq!(
             text(&header, "alg"),
-            "none",
-            "case {case:?}: expected an unsecured JWS header, got {header:?}"
+            agentcore::state::IDENTITY_TOKEN_SIGNING_ALGORITHM,
+            "case {case:?}: expected a header naming the algorithm it was signed under, got \
+             {header:?}"
         );
         assert_eq!(
             text(&claims, "iss"),
@@ -587,8 +595,9 @@ async fn a_token_minted_for_the_workload_itself_names_no_user() {
         let (header, claims) = read_token(case, &token);
         assert_eq!(
             text(&header, "alg"),
-            "none",
-            "case {case:?}: expected an unsecured JWS header, got {header:?}"
+            agentcore::state::IDENTITY_TOKEN_SIGNING_ALGORITHM,
+            "case {case:?}: expected a header naming the algorithm it was signed under, got \
+             {header:?}"
         );
         assert_eq!(
             text(&claims, "iss"),
@@ -819,7 +828,8 @@ fn aged_issuance(engine: &engine::InMemoryEngine, workload: &str, user: &str) ->
         issued_at,
         expires_at,
         11,
-    );
+    )
+    .expect("a signed token");
     let state = agentcore::state::service_state(engine).expect("the service state");
     state.lock().workload_access_tokens.record(
         token.clone(),
@@ -841,6 +851,7 @@ fn unissued_token(workload: &str, user: &str) -> String {
         issued_at + agentcore::state::WORKLOAD_ACCESS_TOKEN_TTL,
         4_242,
     )
+    .expect("a signed token")
 }
 
 /// A token this plane has just minted is ACCEPTED by the plane's first-party

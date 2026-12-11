@@ -210,7 +210,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The window AWS publishes no length for, so the store's own: a token obtained now
         // stops resolving once the clock passes it, with no call needed to make it so.
         let expires_at = issued_at + crate::state::WORKLOAD_ACCESS_TOKEN_TTL;
-        // This call acts for the workload itself, so the token names no user.
+        // This call acts for the workload itself, so the token names no user. A token this
+        // service could not SIGN is not issued at all: the credential it hands back is read as
+        // a JWT by whatever presents it, and one carrying no signature is one such a reader
+        // rejects.
         let token = crate::state::mint_workload_access_token(
             &region,
             &input.workload_name,
@@ -218,7 +221,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             issued_at,
             expires_at,
             seq,
-        );
+        )
+        .ok_or_else(|| {
+            GetWorkloadAccessTokenErrorModeled::InternalServerException(InternalServerException {
+                message: Some(crate::state::TOKEN_COULD_NOT_BE_SIGNED.to_string()),
+            })
+        })?;
         // Obtaining a token is what this operation DOES, so the issuance is written: the
         // registry is what lets this service resolve a token it minted back to the workload
         // it names.

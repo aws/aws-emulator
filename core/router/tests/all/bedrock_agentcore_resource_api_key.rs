@@ -373,7 +373,8 @@ impl Emulator {
             issued_at,
             expires_at,
             7,
-        );
+        )
+        .expect("a signed token");
         let state =
             data_plane::state::service_state(&*self.engine).expect("the data plane's own store");
         state.lock().workload_access_tokens.record(
@@ -413,6 +414,7 @@ pub(crate) fn token_minted_nowhere(region: &str, user: Option<&str>, seq: u64) -
         issued_at + Duration::from_secs(900),
         seq,
     )
+    .expect("a signed token")
 }
 
 /// A token of the right FORM that this emulator never issued: the identity plane's own mint
@@ -427,6 +429,7 @@ fn unissued_token() -> String {
         issued_at + Duration::from_secs(900),
         4_242,
     )
+    .expect("a signed token")
 }
 
 /// How the provider under test keeps its key, which is what each row of the success table
