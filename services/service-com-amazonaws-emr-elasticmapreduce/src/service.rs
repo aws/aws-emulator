@@ -290,6 +290,27 @@ fn cluster_id_refusal_of(operation: &str) -> fn(&str) -> InvalidRequestException
     }
 }
 
+/// The operations that word a value outside the value set of one of their OWN enum-valued
+/// input members themselves: the member, then the value the request sent, quoted.
+///
+/// RECORDED for the on-cluster application-UI read, whose `OnClusterAppUIType` outside the
+/// listed values is refused under the generic validator's code with that sentence — the same
+/// `<thing> '<value>' is not valid.` tail that surface states an unresolvable cluster id and
+/// an unusable target resource with ([`crate::state::not_valid_message`]). Which sentence an
+/// operation words is a per-OPERATION fact here as it is for every other table above: the
+/// collection-valued filters enumerate their rejected values, the Studio/notebook plane states
+/// its backend's own sentence, and a metric alarm's members are stated in prose.
+///
+/// Sorted, which [`words_its_own_enum_member`] relies on for `binary_search` and
+/// `the_operations_that_word_their_own_enum_member_are_sorted` pins.
+const WORDS_ITS_OWN_ENUM_MEMBER: &[&str] = &["GetOnClusterAppUIPresignedURL"];
+
+/// Whether `operation` words a value outside one of its own enum-valued input members
+/// itself.
+fn words_its_own_enum_member(operation: &str) -> bool {
+    WORDS_ITS_OWN_ENUM_MEMBER.binary_search(&operation).is_ok()
+}
+
 /// The per-operation facts [`EmulatedService::override_refusal`] needs, which the
 /// framework hands it neither of: it is called with the refusal alone, with no request
 /// and no operation.
@@ -305,6 +326,9 @@ struct ServedOperation {
     /// Whether it is served by the Studio/notebook backend, which words every refusal it
     /// raises its own way ([`editors_plane`]).
     editors_plane: bool,
+    /// Whether it words a value outside one of its own enum-valued input members itself
+    /// ([`WORDS_ITS_OWN_ENUM_MEMBER`]).
+    words_its_own_enum_member: bool,
 }
 
 impl ServedOperation {
@@ -315,6 +339,7 @@ impl ServedOperation {
             resolves_cluster_id: resolves_cluster_id(operation),
             cluster_id_refusal: cluster_id_refusal_of(operation),
             editors_plane: editors_plane::on_editors_plane(operation),
+            words_its_own_enum_member: words_its_own_enum_member(operation),
         }
     }
 }
@@ -842,6 +867,39 @@ fn rejected_enum_values_refusal(violations: &[Violation]) -> Option<InvalidReque
     })
 }
 
+/// The sentence an operation that words its own enum member ([`WORDS_ITS_OWN_ENUM_MEMBER`])
+/// states for a value outside that member's value set: the member as the model spells it,
+/// then the value the request sent, quoted, through the tail every quoted-value sentence of
+/// this service ends in ([`crate::state::not_valid_message`]).
+///
+/// `None` for an operation that does not word its own, and for a refusal whose undeclared
+/// value is not carried by a SINGLE-valued member of the operation's own input shape: the
+/// rejected values of a collection-valued filter are enumerated instead
+/// ([`rejected_values_message`]), and a value carried inside a nested request structure is the
+/// generic validator's.
+fn own_enum_member_message(served: ServedOperation, violations: &[Violation]) -> Option<String> {
+    if !served.words_its_own_enum_member {
+        return None;
+    }
+    violations
+        .iter()
+        .filter(|violation| matches!(violation.kind, ViolationKind::EnumValue(_)))
+        .find_map(|violation| {
+            // A member of the input shape itself: a path with no step in it at all, which is
+            // what tells it from one element of a collection of that shape
+            // (`clusterStates.1.member`).
+            if violation.path.contains('.') {
+                return None;
+            }
+            let value = violation.value.as_deref()?;
+            Some(format!(
+                "{} {}",
+                opening(&violation.path),
+                crate::state::not_valid_message(value)
+            ))
+        })
+}
+
 /// The refusal the served operation would have answered for the `JobFlowRole` the request
 /// carries, when that value is one it cannot launch a cluster with. `None` when the
 /// operation resolves no instance profile, when the request carries no `JobFlowRole` — the
@@ -1012,6 +1070,25 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // answers it, under the generic code — which is what EMR is recorded answering
         // for `GetManagedScalingPolicy` called with no `ClusterId`.
         let absent = absent_member_refusal(served, violations);
+        // An operation that words a value outside one of its own enum-valued members itself
+        // states that sentence, under the identity Amazon EMR keeps for a refusal it does not
+        // answer its own error for. It stands behind the absent-member sentence above, which
+        // is the refusal of a member the request did not carry at all.
+        if absent.is_none() {
+            if let Some(message) = own_enum_member_message(served, violations) {
+                // Nothing is left for `OperationScopedRefusal` to re-serialize: this envelope
+                // carries the whole refusal, exactly as the framework's own does.
+                remember_framework_refusal(FrameworkRefusal {
+                    refused: true,
+                    on_cluster_id: false,
+                    chosen: None,
+                });
+                return Some(Refused {
+                    code: VALIDATION_EXCEPTION.to_string(),
+                    message,
+                });
+            }
+        }
         let chosen = served
             .models_client_error
             .then(|| {
@@ -1089,9 +1166,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
 #[cfg(test)]
 mod tests {
+    use ::smithy_server_runtime::{Violation, ViolationKind};
+
     use super::{
-        member_words, models_invalid_request_exception, structure_steps, ServedOperation,
-        NO_INVALID_REQUEST_EXCEPTION, RESOLVES_CLUSTER_ID,
+        member_words, models_invalid_request_exception, own_enum_member_message, structure_steps,
+        ServedOperation, NO_INVALID_REQUEST_EXCEPTION, RESOLVES_CLUSTER_ID,
+        WORDS_ITS_OWN_ENUM_MEMBER,
     };
 
     /// Each operation words a `ClusterId` it cannot use through the surface it reaches a
@@ -1132,6 +1212,78 @@ mod tests {
                 refusal.message
             );
         }
+    }
+
+    /// An undeclared value of an operation's OWN enum-valued member, on an operation that
+    /// words that refusal itself: the member in the casing the model spells it, the value the
+    /// request sent, quoted, and the tail every quoted-value sentence of this service ends
+    /// in. Rows span the values a caller sends outside such a set and the positions a value
+    /// sits in: a member of the input shape itself, one element of a collection of it, and a
+    /// member of a nested structure — the last two being other surfaces' sentences, which
+    /// this one does not state.
+    #[test]
+    fn an_operation_that_words_its_own_enum_member_names_the_member_and_the_value() {
+        let enum_violation = |path: &str, value: &str| Violation {
+            path: path.to_string(),
+            kind: ViolationKind::EnumValue(vec!["ResourceManager".to_string()]),
+            value: Some(value.to_string()),
+            sensitive: false,
+        };
+        let served = ServedOperation::of("GetOnClusterAppUIPresignedURL");
+        let cases: [(&str, &str, Option<&str>); 6] = [
+            (
+                "onClusterAppUIType",
+                "ResourceManagerUI",
+                Some("OnClusterAppUIType 'ResourceManagerUI' is not valid."),
+            ),
+            (
+                "onClusterAppUIType",
+                "resourcemanager",
+                Some("OnClusterAppUIType 'resourcemanager' is not valid."),
+            ),
+            (
+                "onClusterAppUIType",
+                "",
+                Some("OnClusterAppUIType '' is not valid."),
+            ),
+            ("clusterStates.1.member", "NOPE", None),
+            ("instanceFleet.instanceFleetType", "WORKER", None),
+            (
+                "autoScalingPolicy.rules.1.member.trigger.cloudWatchAlarmDefinition.\
+                 comparisonOperator",
+                "EQUAL",
+                None,
+            ),
+        ];
+        for (path, value, expected) in cases {
+            let said = own_enum_member_message(served, &[enum_violation(path, value)]);
+            assert_eq!(
+                said.as_deref(),
+                expected,
+                "case ({path:?}, {value:?}): expected {expected:?}, got {said:?}"
+            );
+        }
+
+        // An operation that does NOT word its own states nothing here, whatever the member.
+        let other = ServedOperation::of("ListInstances");
+        let said = own_enum_member_message(other, &[enum_violation("instanceFleetType", "WORKER")]);
+        assert_eq!(
+            said, None,
+            "case \"ListInstances\": an operation that words no enum member of its own states \
+             nothing, got {said:?}"
+        );
+    }
+
+    /// The table is searched with `binary_search`, so it must be sorted and hold no
+    /// duplicate.
+    #[test]
+    fn the_operations_that_word_their_own_enum_member_are_sorted() {
+        assert!(
+            WORDS_ITS_OWN_ENUM_MEMBER
+                .windows(2)
+                .all(|pair| pair[0] < pair[1]),
+            "case {WORDS_ITS_OWN_ENUM_MEMBER:?}: the table must be sorted and hold no duplicate"
+        );
     }
 
     /// The table is searched with `binary_search`, so it must be sorted and hold no

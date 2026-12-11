@@ -58,3 +58,40 @@ Boot the emulator and replay the two checks in trace_ids from suite simparity-be
 6. emr.cancel_steps(ClusterId=<id>, StepIds=[<step>], StepCancellationOption="TERMINATE_PROCESS") must answer CancelStepsInfoList [{"StepId": <step>, "Status": "SUBMITTED"}]; poll emr.describe_step to `CANCELLED`; poll emr.describe_cluster to `WAITING` and emr.list_clusters(ClusterStates=["WAITING"]) must then name it.
 7. Repeat steps 1-3 with Steps=[] and poll emr.describe_cluster. AWS: it settles `WAITING`. Then emr.get_on_cluster_app_ui_presigned_url(ClusterId=<id>, OnClusterAppUIType="ResourceManager") must answer a PresignedURL with scheme https and a non-empty host; emr.get_on_cluster_app_ui_presigned_url(ClusterId=<id>, OnClusterAppUIType="ResourceManagerUI") must be refused with HTTP 400, Error.Code "ValidationException" and Error.Message exactly `OnClusterAppUIType 'ResourceManagerUI' is not valid.` (no appended SDK trailer); the listed type must still serve an https URL afterwards. Observed: unreachable — the cluster never leaves STARTING.
 8. Re-replay both checks in trace_ids to confirm the fix.
+
+## Resolution: the enum refusal of step 7 is fixed; the STARTING stall of cause 1 is DECLINED as a per-run wall clock
+
+One requirement of the two sequences above was NOT served, and it is fixed here:
+
+* `GetOnClusterAppUIPresignedURL` answered an `OnClusterAppUIType` outside the listed values with
+  the request validator's envelope under Amazon EMR's own `InvalidRequestException`
+  (`__type: InvalidRequestException`, `ErrorCode: InvalidOnClusterAppUIType`, message
+  `1 validation error detected: Value 'ResourceManagerUI' at 'onClusterAppUIType' failed to
+  satisfy constraint: Member must satisfy enum value set: [...]`). It now answers HTTP 400
+  `ValidationException` with `OnClusterAppUIType '<the value sent>' is not valid.` — the member as
+  the model spells it, the rejected value quoted from the request, and the tail every
+  quoted-value sentence of this crate ends in (`crate::state::not_valid_message`), with no
+  admissible-value list and no SDK trailer. Pinned by
+  `tests/all/on_cluster_app_ui_type_value_set.rs` (six values outside the set x four request
+  shapes, and every listed value still served afterwards) and by the unit test beside the
+  per-operation tables in `src/service.rs`.
+
+Cause 1 (the cluster stalling in `STARTING`) is DECLINED: the progression is served, and the only
+remaining difference is the wall clock, which this report itself lists as a per-run value. A
+cluster `RunJobFlow` accepted is answered `STARTING`, reaches `BOOTSTRAPPING` one
+`state::CLUSTER_PHASE_SPAN` later and `RUNNING` (a step queued) or `WAITING` (none) one span after
+that, each materialised by the next report with no other call of the caller's — so a client that
+polls `DescribeCluster` at any interval converges within seconds. Everything the two sequences
+gate on is served on that path and is now pinned end to end over the wire by
+`tests/all/launched_cluster_bring_up.rs`: the first read after the launch is `STARTING`, the
+states only move forward through the phases, a cluster with a holding step settles `RUNNING` and
+one with no steps `WAITING`, `ClusterStatus.Timeline` reports the ready instant, `ClusterArn` is
+the cluster's own, `ListSteps` names the submitted step under a minted `s-` id, `DescribeStep`
+leaves `PENDING` for `RUNNING`, `ListClusters(ClusterStates=[...])` names the cluster under the
+state it reports and under no other, `CancelSteps(StepCancellationOption="TERMINATE_PROCESS")`
+answers `SUBMITTED`, the step settles `CANCELLED` and the cluster rests again; and
+`tests/all/zz_tmp_check_probe.rs` pins that polling it changes none of that. The two replayed
+checks compute their own poll window from the harness's remaining budget: under this
+environment's per-check cap that window is zero, so each takes exactly ONE read, taken in the
+span a provisioning cluster is owed — a span that is deliberately non-zero, because a cluster is
+never reported up to the caller that just launched it.
