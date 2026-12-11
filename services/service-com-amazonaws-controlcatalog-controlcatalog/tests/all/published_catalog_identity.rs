@@ -100,6 +100,8 @@ const SECURE_DEVELOPMENT_LIFECYCLE: &str = "Secure development lifecycle and cha
 const BUSINESS_CONTINUITY_AND_RECOVERY: &str = "Business continuity and recovery";
 /// The name of the domain the data-classification objective below belongs to.
 const DATA_PROTECTION: &str = "Data protection";
+/// The name of the domain the identity-management objective below belongs to.
+const IDENTITY_AND_ACCESS_MANAGEMENT: &str = "Identity and access management";
 
 /// Library entries whose published identity the catalog records, spanning all three kinds
 /// the library listings serve and, within the objectives and common controls, entries under
@@ -435,6 +437,26 @@ pub(crate) const PUBLISHED_ENTRIES: &[PublishedEntry] = &[
              throughout their lifecycle, from creation to destruction, to minimize the risk \
              of data loss, corruption, or compromise.",
         ),
+    },
+    // Two further objectives a recorded `ListObjectives` response identifies and names
+    // under two different domains, and whose paragraph it does not quote in full: the
+    // de-identification objective of the data protection domain and the identity-management
+    // objective of the identity and access management domain. Their `description` is `None`
+    // for that reason — the rows pin the published IDENTITY, which is what a client joins
+    // on, and the test above still requires a description of some kind.
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "3azzgv15si1e2ccfnil9nev0p",
+        name: "Data anonymization, tokenization, masking, and redaction",
+        domain: Some(DATA_PROTECTION),
+        description: None,
+    },
+    PublishedEntry {
+        kind: OBJECTIVE,
+        identifier: "8z4woj2af765fxhlxc1cn7u4y",
+        name: "Identity management",
+        domain: Some(IDENTITY_AND_ACCESS_MANAGEMENT),
+        description: None,
     },
     // The common controls the catalog publishes under those two objectives: the three of
     // the encryption objective, which a recorded `ListCommonControls` page names without
@@ -1195,6 +1217,46 @@ async fn every_published_library_entry_is_served_under_its_published_arn() {
     }
 }
 
+/// A published entry's NAME is never served under an identifier of this project's making:
+/// the entry the library publishes under a name is the one served under that name, and the
+/// ARN it is served under carries the library's own identifier for it.
+///
+/// This is the other direction of the identity rule from the test above, and the one a
+/// per-row lookup by ARN cannot see: a library entry served under a derived identifier
+/// still comes back with the published name on it, and a client that reads the name and
+/// stores the ARN beside it holds an identifier that resolves nowhere. The rows are every
+/// objective and common-control row of the published-identity table — the domain set is
+/// pinned as a whole by the sibling ontology suite — so the check spans both kinds, the
+/// objectives of five domains, and entries whose published paragraph this project holds as
+/// well as entries it does not. Walked in the listing's own page and one item per page.
+#[tokio::test]
+async fn no_published_name_is_served_under_a_derived_identifier() {
+    let emulator = Emulator::new();
+
+    for page_size in [None, Some(1u32)] {
+        let listings = taxonomy_listings(&emulator, page_size).await;
+
+        for row in PUBLISHED_ENTRIES
+            .iter()
+            .filter(|row| row.kind == OBJECTIVE || row.kind == COMMON_CONTROL)
+        {
+            let case = format!("{} {:?} maxResults={page_size:?}", row.kind, row.name);
+            let published = catalog_kind_arn(row.kind, row.identifier);
+            let carrying: Vec<&String> = listings[row.kind]
+                .iter()
+                .filter(|(_, entry)| entry["Name"].as_str() == Some(row.name))
+                .map(|(arn, _)| arn)
+                .collect();
+            assert_eq!(
+                carrying,
+                vec![&published],
+                "case {case}: the published name must be served under {published} and \
+                 nothing else, got {carrying:?}"
+            );
+        }
+    }
+}
+
 /// Every recorded published entry is enumerated by its listing, with the catalog's own
 /// name and published paragraph, at every page size the listing is walked with.
 ///
@@ -1893,7 +1955,7 @@ struct PublishedParentage {
     common_controls: &'static [&'static str],
 }
 
-/// Published links a client walks downward, spanning four domains, objectives with and
+/// Published links a client walks downward, spanning five domains, objectives with and
 /// without a recorded common-control set, and child counts from none recorded to four.
 const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
     PublishedParentage {
@@ -1959,6 +2021,20 @@ const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
     PublishedParentage {
         domain: "884eyhr622uy73h6i1mjb9lfb",
         objective: "bfdbiwlvw3h0qvaeom9s1hrha",
+        common_controls: &[],
+    },
+    // The de-identification objective of the same domain, and the identity-management
+    // objective of a fifth domain: the published common-control set of neither is recorded
+    // here, and the walk still has to reach the objective from the domain ARN a client
+    // harvested.
+    PublishedParentage {
+        domain: "884eyhr622uy73h6i1mjb9lfb",
+        objective: "3azzgv15si1e2ccfnil9nev0p",
+        common_controls: &[],
+    },
+    PublishedParentage {
+        domain: "avh1ncrx6oyndrbsv0rfywvat",
+        objective: "8z4woj2af765fxhlxc1cn7u4y",
         common_controls: &[],
     },
 ];

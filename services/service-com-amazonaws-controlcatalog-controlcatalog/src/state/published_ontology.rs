@@ -637,6 +637,42 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the de-identification of sensitive data — anonymizing,
+            // tokenizing, masking and redacting it — as an objective of this domain in its
+            // own right, under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS
+            // below, under the library's own name for THAT identifier, and in the domain the
+            // library publishes it under: a recorded `ListObjectives` page carries all
+            // three. Its paragraph is the library's as that page quotes it, which is clipped
+            // after the subject the objective covers, so nothing beyond the clause the
+            // library states is served here.
+            //
+            // Its published common-control set is not recorded in this project, so the
+            // entries below are the records this table can name for the objective's own
+            // subjects, written in its voice and served under identifiers minted from their
+            // slugs; no record is authored here for an identifier the library assigns and
+            // this crate does not hold.
+            (
+                "data-anonymization-tokenization-masking-and-redaction",
+                "Data anonymization, tokenization, masking, and redaction",
+                "This control objective focuses on data anonymization, tokenization, masking, and redaction to protect sensitive data.",
+                &[
+                    (
+                        "data-anonymization",
+                        "Data anonymization",
+                        "Transform personal data so that the individual it describes can no longer be identified from it.",
+                    ),
+                    (
+                        "data-tokenization",
+                        "Data tokenization",
+                        "Replace a sensitive value with a token, and keep the mapping back to it under separate control.",
+                    ),
+                    (
+                        "data-masking-and-redaction",
+                        "Data masking and redaction",
+                        "Hide or remove sensitive values in the copies, interfaces and documents that have no need of them.",
+                    ),
+                ],
+            ),
         ],
     ),
     (
@@ -698,9 +734,17 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                     ),
                 ],
             ),
+            // The library publishes the management of digital identities as an objective of
+            // this domain, under the identifier recorded in PUBLISHED_CATALOG_IDENTIFIERS
+            // below and under the library's own name for THAT identifier: a recorded
+            // `ListObjectives` page carries both, and the domain it carries for it is this
+            // one. The slug stays as it is — it never appears on the wire, and it is the
+            // hash input for the entries this table records no published identifier for —
+            // and the paragraph is this table's own, which is all an entry whose published
+            // paragraph this crate does not hold can be served with.
             (
                 "identity-lifecycle-management",
-                "Identity lifecycle management",
+                "Identity management",
                 "Create, change and remove identities in step with the roles the people and workloads hold.",
                 &[
                     (
@@ -1611,6 +1655,11 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
     (OBJECTIVE, "data-integrity", "b25jm3r1yz5pci8y4xkc95aeu"),
     (
         OBJECTIVE,
+        "data-anonymization-tokenization-masking-and-redaction",
+        "3azzgv15si1e2ccfnil9nev0p",
+    ),
+    (
+        OBJECTIVE,
         "data-lifecycle-management",
         "dn3wq6cvz5qfa1wjmjmtq6daq",
     ),
@@ -1628,6 +1677,14 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         OBJECTIVE,
         "data-backup-and-recovery",
         "520c82jer41cccy0v1yk0y2b4",
+    ),
+    // The objective the library publishes under the identity and access management domain
+    // for the management of digital identities, which it publishes as "Identity
+    // management".
+    (
+        OBJECTIVE,
+        "identity-lifecycle-management",
+        "8z4woj2af765fxhlxc1cn7u4y",
     ),
     // The objectives the library publishes under the business continuity and recovery
     // domain.

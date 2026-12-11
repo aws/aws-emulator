@@ -119,3 +119,46 @@ No status or error-code divergence is involved here: the HTTP status is 200 as m
 2. Replay the wire fixture corpus (trace set simparity-wire-aws-v1); fixture controlcatalog-catalog-list-objectives, step task#1 drives controlcatalog ListObjectives (POST /objectives) with no filter.
 3. Compare the response's Objectives list against the recorded one: the emulator answers 200 but the set of Arn values does not intersect the published catalog for ~70 entries, and objective arn:aws:controlcatalog:::objective/14qj3s9axkdma059lhktc14dx carries a different Description.
 4. Equivalently, by hand: POST /objectives against the emulator and look for arn:aws:controlcatalog:::objective/3azzgv15si1e2ccfnil9nev0p or .../8z4woj2af765fxhlxc1cn7u4y in Objectives — neither is present, while entries with hex-style ids such as .../03e1b5972efd4eeaae13002f7 are. Then take any Domain ARN from the response and pass it as ObjectiveFilter.Domains: the filter selects over domain ARNs that are likewise not the published ones.
+
+## Resolution
+
+The rule applied: the Control Catalog is an Amazon Web Services-owned, account- and
+Region-independent read-only publication, so the opaque identifier a domain, objective or
+common-control ARN carries is assigned by the publication and derivable from nothing in the
+request — every entry whose published identifier this emulator holds is therefore served
+under THAT identifier, with the publication's own name and its published owning domain, and
+never under one derived here.
+
+Applied in `src/state/published_ontology.rs`, the one table the three ontology listings are
+seeded from, to both entries of this cluster whose published identity (identifier, name and
+owning domain) a source in this checkout states:
+
+- `objective/3azzgv15si1e2ccfnil9nev0p` ("Data anonymization, tokenization, masking, and
+  redaction", data protection domain) is now published, under the identifier, the name and
+  the domain this report quotes, with the paragraph as this report quotes it — the quote is
+  clipped after the subject the objective covers, so nothing beyond the clause the
+  publication states is served — and with the common controls this table can name for the
+  objective's own subjects in its own voice.
+- `objective/8z4woj2af765fxhlxc1cn7u4y` ("Identity management", identity and access
+  management domain): the objective about managing identities is served under the
+  publication's identifier and its published name, so the derived hex ARN it used to carry
+  is gone from both the unfiltered listing and the domain-filtered one.
+
+Both are pinned in the owning crate's `tests/all/published_catalog_identity.rs`, whose
+`no_published_name_is_served_under_a_derived_identifier` additionally checks, over every
+published objective and common control the crate records, that a published name is served
+under the published ARN and under nothing else.
+
+NOT fixed, because it is Amazon Web Services-published content that neither this report nor
+any file in this checkout quotes, and that cannot be written without inventing it: the
+paragraph of `objective/14qj3s9axkdma059lhktc14dx` ("Change management") and the name,
+paragraph and owning domain behind the further published objective ARNs the key list carries
+without a quote. `Name` and `Description` are both required on `ObjectiveSummary`, so an
+objective known by its ARN alone has nothing to be served with. The entries still served
+under a derived identifier are the other side of that same gap and cannot be dropped: the
+published controls of this catalog carry `COMMON_CONTROL` mappings onto the common controls
+those objectives hold, and the seed's referential-closure requirement in `src/state.rs`
+together with the crate's coverage suites require every published domain to carry objectives
+and every objective the common controls that meet it, so removing them would leave
+`ListControlMappings` with targets no listing resolves and domains with an empty objective
+page.
