@@ -24,6 +24,9 @@
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
+    JSONATA_STRING_ONLY_MESSAGE, MALFORMED_JSONATA_STRING_MESSAGE,
+};
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     INVALID_STATE_MACHINE_DEFINITION, VALIDATION_RESULT_FAIL, VALIDATION_RESULT_OK,
 };
@@ -104,14 +107,11 @@ fn wrong_shape_message(member: &str, shape: &str) -> String {
     format!("'{member}' must be {shape} or a JSONata expression")
 }
 
-/// What a diagnostic says about such a member holding a STRING that is no expression:
-/// the text, quoted, and the form an embedded expression takes — the one sentence this
-/// service states every value that is no expression by.
-fn not_an_expression_message(text: &str) -> String {
-    format!(
-        "'{text}' is not a JSONata expression: an expression is the whole value of the field, \
-         opened with '{{%' and closed with '%}}'"
-    )
+/// What a diagnostic says about such a member holding a STRING that opens no expression
+/// at all: that only an embedded expression is permitted there — all fixed text, so the
+/// literal the field holds is not quoted back.
+fn not_an_expression_message() -> String {
+    JSONATA_STRING_ONLY_MESSAGE.to_string()
 }
 
 /// A sentence as one subject of a refusal, at the member's own location.
@@ -130,22 +130,22 @@ struct Row {
 
 /// A member of a declared shape holding neither that shape nor an expression is refused
 /// where the definition is submitted, stating at the member itself what is wrong with
-/// the value it holds: a STRING is only ever the expression it is written as, so it is
-/// stated by the sentence every value that is no expression is stated by, and a value of
-/// another JSON type by the shape the language declares.
+/// the value it holds: a STRING is only ever the expression it is written as, so such a
+/// member holding one that opens no expression at all is stated as permitting only those,
+/// and a value of another JSON type by the shape the language declares.
 #[tokio::test]
 async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
     let rows: Vec<Row> = vec![
         Row {
             case: "Arguments as a literal string",
             definition: task_with_arguments(json!("plain")),
-            sentence: not_an_expression_message("plain"),
+            sentence: not_an_expression_message(),
             location: "/States/T/Arguments",
         },
         Row {
             case: "Arguments as a string that opens no expression at all",
             definition: task_with_arguments(json!("$states.input")),
-            sentence: not_an_expression_message("$states.input"),
+            sentence: not_an_expression_message(),
             location: "/States/T/Arguments",
         },
         Row {
@@ -163,13 +163,13 @@ async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
         Row {
             case: "ItemSelector as a literal string",
             definition: map_with("ItemSelector", json!("plain")),
-            sentence: not_an_expression_message("plain"),
+            sentence: not_an_expression_message(),
             location: "/States/M/ItemSelector",
         },
         Row {
             case: "Items as a literal string",
             definition: map_with("Items", json!("plain")),
-            sentence: not_an_expression_message("plain"),
+            sentence: not_an_expression_message(),
             location: "/States/M/Items",
         },
         Row {
@@ -181,7 +181,7 @@ async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
         Row {
             case: "Condition as a literal string",
             definition: choice_with_condition(json!("plain")),
-            sentence: not_an_expression_message("plain"),
+            sentence: not_an_expression_message(),
             location: "/States/C/Choices[0]/Condition",
         },
         Row {
@@ -243,30 +243,27 @@ async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
 /// (opened and never closed, closed without being opened, text outside the marks).
 #[tokio::test]
 async fn a_malformed_expression_at_such_a_member_is_reported_once() {
-    // (case, the definition, the location, the text the diagnostic quotes)
-    let rows: Vec<(&str, Value, &str, &str)> = vec![
+    // (case, the definition, the location)
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "Arguments opened and never closed",
             task_with_arguments(json!("{% $states.input")),
             "/States/T/Arguments",
-            "{% $states.input",
         ),
         (
             "Items closed without being opened",
             map_with("Items", json!("$states.input %}")),
             "/States/M/Items",
-            "$states.input %}",
         ),
         (
             "Condition with text outside the marks",
             choice_with_condition(json!("value: {% true %}")),
             "/States/C/Choices[0]/Condition",
-            "value: {% true %}",
         ),
     ];
 
     let emulator = Emulator::new();
-    for (case, definition, location, text) in rows {
+    for (case, definition, location) in rows {
         let validated = validate(
             &emulator,
             case,
@@ -288,9 +285,10 @@ async fn a_malformed_expression_at_such_a_member_is_reported_once() {
             "case {case:?}: expected exactly one diagnostic at {location:?}, got {validated:?}"
         );
         assert!(
-            members(&validated, "message").contains(&not_an_expression_message(text)),
-            "case {case:?}: expected the diagnostic to state {:?}, got {validated:?}",
-            not_an_expression_message(text)
+            members(&validated, "message")
+                .contains(&MALFORMED_JSONATA_STRING_MESSAGE.to_string()),
+            "case {case:?}: expected the diagnostic to state \
+             {MALFORMED_JSONATA_STRING_MESSAGE:?}, got {validated:?}"
         );
     }
 }

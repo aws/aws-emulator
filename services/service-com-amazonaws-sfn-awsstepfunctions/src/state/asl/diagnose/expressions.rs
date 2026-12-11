@@ -77,7 +77,7 @@ pub(super) fn diagnose_jsonata_state(
         // marks. A member whose value NAMES something — a state, a type, a language, a
         // comment — holds no expression at all, so its text is left as written.
         if !NAMING_MEMBERS.contains(&member.as_str()) {
-            for (field, text) in malformed_expressions(
+            for field in malformed_expressions(
                 value,
                 &nested_at(here, format_args!("/{shown}")),
                 into.order(),
@@ -85,7 +85,7 @@ pub(super) fn diagnose_jsonata_state(
                 into.push(error(
                     SCHEMA_VALIDATION_FAILED,
                     at(here, &format!("/{shown}{field}")),
-                    malformed_expression_message(&text),
+                    MALFORMED_JSONATA_STRING_MESSAGE,
                 ));
             }
         }
@@ -274,16 +274,17 @@ impl DeclaredShape {
     ///
     /// The sentence a defect is stated by is the one its own value calls for. A STRING at
     /// such a member is only ever the expression it is written as — a string carrying no
-    /// expression is a literal, which is of none of these shapes — so it is stated by the
-    /// sentence this service states every value that is no expression by
-    /// ([`malformed_expression_message`]); a value of any OTHER JSON type is judged by the
-    /// SHAPE the language declares ([`Self::message`]).
+    /// expression is a literal, which is of none of these shapes — so it is stated as the
+    /// member permitting only such expressions ([`JSONATA_STRING_ONLY_MESSAGE`]), which is
+    /// a different condition from a wrapper the definition opened and did not close
+    /// ([`MALFORMED_JSONATA_STRING_MESSAGE`]); a value of any OTHER JSON type is judged by
+    /// the SHAPE the language declares ([`Self::message`]).
     pub(super) fn unsatisfied(self, member: &str, value: &Value) -> Option<String> {
         if let Some(text) = value.as_str() {
             if crate::state::jsonata::is_expression(text) || is_malformed_expression(text) {
                 return None;
             }
-            return Some(malformed_expression_message(&echoed(text)));
+            return Some(JSONATA_STRING_ONLY_MESSAGE.to_string());
         }
         (!self.admits(value)).then(|| self.message(member))
     }
@@ -348,7 +349,7 @@ pub(super) const CONDITION_MEMBER: &str = "Condition";
 
 /// Every FIELD inside `value` whose text CARRIES the marks a JSONata expression is
 /// embedded between without BEING one such expression: the path from the member that
-/// carries `value` down to that field, paired with the text itself.
+/// carries `value` down to that field.
 ///
 /// The language embeds an expression as the WHOLE value of a field, opened with `{%`
 /// and closed with `%}` — so text that opens one and does not close it, closes one it
@@ -358,21 +359,23 @@ pub(super) const CONDITION_MEMBER: &str = "Condition";
 /// expression INSIDE a well-formed pair.
 ///
 /// The list is in the order the definition writes those fields, read off `order` for
-/// the member at `member_at`, exactly as [`fields_reading`]'s is.
+/// the member at `member_at`, exactly as [`fields_reading`]'s is. The offending TEXT is
+/// not carried out of the walk: every such field is stated by fixed text
+/// ([`MALFORMED_JSONATA_STRING_MESSAGE`]), which quotes no caller value.
 pub(super) fn malformed_expressions(
     value: &Value,
     member_at: &str,
     order: &MemberOrder,
-) -> Vec<(String, String)> {
-    let mut found = Vec::new();
+) -> Vec<String> {
+    let mut found: Vec<(String, ())> = Vec::new();
     walk_fields(vec![(String::new(), value, false)], |path, text, _| {
         if is_malformed_expression(text) {
-            found.push((path.to_string(), echoed(text)));
+            found.push((path.to_string(), ()));
         }
     });
     found.sort();
     order.paths(member_at, &mut found);
-    found
+    found.into_iter().map(|(path, ())| path).collect()
 }
 
 /// Whether `text` carries the marks an embedded JSONata expression is delimited by
@@ -395,20 +398,6 @@ pub(super) fn is_malformed_expression(text: &str) -> bool {
 /// The marks the Amazon States Language embeds a JSONata expression between.
 pub(super) const EXPRESSION_OPEN: &str = "{%";
 pub(super) const EXPRESSION_CLOSE: &str = "%}";
-
-/// What a diagnostic says about a value that is no embedded JSONata expression: the
-/// text, quoted, and the form an embedded expression takes.
-///
-/// The one sentence every such value is stated by — the text that carries the marks
-/// without being one expression ([`malformed_expressions`]) and the literal string
-/// written at a member whose value the language evaluates
-/// ([`DeclaredShape::unsatisfied`]) — so one rule is not worded two ways.
-pub(super) fn malformed_expression_message(text: &str) -> String {
-    format!(
-        "'{text}' is not a JSONata expression: an expression is the whole value of the field, \
-         opened with '{EXPRESSION_OPEN}' and closed with '{EXPRESSION_CLOSE}'"
-    )
-}
 
 /// Visit every string `roots` carries, with the path from its root down to it and
 /// whether it is the value of a JSONPath reference field (a member whose name ends in

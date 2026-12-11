@@ -128,15 +128,18 @@ pub const VARIABLE_COUNT_LIMIT_EXCEEDED: &str = "VARIABLE_COUNT_LIMIT_EXCEEDED";
 pub const MAX_ASSIGNED_VARIABLES: usize = 50;
 
 /// What a diagnostic says about a block of assignments past [`MAX_ASSIGNED_VARIABLES`]:
-/// the bound the block broke, and nothing else.
+/// the STATE whose block broke the bound, how many variables that block assigned, and
+/// the bound itself.
 ///
-/// Worded as the schema's other bounds are ([`maximum_value_message`]): WHICH block
-/// carried too many is what the diagnostic's own location names, and how many it carried
-/// is the caller's own document.
-pub fn variable_count_limit_message() -> String {
+/// The two values are read off the submitted definition — the name the state is declared
+/// under (clipped by [`echoed`], a caller value quoted inside a sentence) and the number
+/// of names the block declares — so a definition of several states tells the caller which
+/// one overran and by how much, rather than only restating the quota.
+pub fn variable_count_limit_message(state: &str, assigned: usize) -> String {
     format!(
-        "The maximum number of variables that can be assigned in a state is \
-         {MAX_ASSIGNED_VARIABLES}."
+        "State '{}' assigned {assigned} variables. A state can assign a maximum of \
+         {MAX_ASSIGNED_VARIABLES} variables.",
+        echoed(state)
     )
 }
 
@@ -151,10 +154,12 @@ pub const DUPLICATE_VARIABLE_NAME: &str = "DUPLICATE_VARIABLE_NAME";
 /// the other variable of it.
 ///
 /// The name is the caller's own, so it is clipped by [`echoed`]; WHICH block assigned it
-/// a second time is what the diagnostic's own location names.
+/// a second time, and under which key, is what the diagnostic's own location names — the
+/// pointer runs down to the KEY rather than stopping at the block, so a block of several
+/// assignments says which one of them collided.
 pub fn duplicate_variable_name_message(name: &str) -> String {
     format!(
-        "Variable '{}' is already defined in an enclosing scope.",
+        "The variable name '{}' was already defined in a parent scope.",
         echoed(name)
     )
 }
@@ -1869,6 +1874,30 @@ pub const ERROR_NAME_MESSAGE: &str = "'ErrorEquals' must name errors as strings"
 /// at.
 pub const MISSING_END_STATE_MESSAGE: &str = "Workflow has no terminal state";
 
+/// What a diagnostic says about a field whose text CARRIES the marks an embedded JSONata
+/// expression is delimited by without being one whole expression between them
+/// ([`is_malformed_expression`]): the FORM such a string takes, and nothing else.
+///
+/// All fixed text: the offending value is the caller's own and is not quoted into the
+/// sentence, so the diagnostic neither echoes the submitted expression back nor grows
+/// with it. WHICH field carried it is what the diagnostic's own location names.
+///
+/// Told apart from [`JSONATA_STRING_ONLY_MESSAGE`], which is the other way a string
+/// fails to be an expression: this one is a wrapper the definition OPENED and did not
+/// close (or closed where it opened nothing, or wrote text outside), that one a value
+/// carrying no wrapper at all.
+pub const MALFORMED_JSONATA_STRING_MESSAGE: &str = "JSONata string must start with {% and end with %}";
+
+/// What a diagnostic says about a plain string written at a member whose only STRING
+/// form is an embedded JSONata expression: that such a member permits only those, and
+/// nothing else.
+///
+/// All fixed text, for the reason [`MALFORMED_JSONATA_STRING_MESSAGE`] records. A string
+/// that opens no expression at all is the literal it is written as, and a literal is of
+/// none of the shapes such a member declares ([`DeclaredShape`]).
+pub const JSONATA_STRING_ONLY_MESSAGE: &str =
+    "Only JSONata strings starting with {% and ending with %} are permitted";
+
 /// What a diagnostic says about a variable a JSONata expression reads and the scope
 /// reaching it may not hold: the variable, quoted.
 ///
@@ -1878,15 +1907,36 @@ pub fn possibly_undefined_variable_message(name: &str) -> String {
 }
 
 /// What a diagnostic says about a variable a field the language RESOLVES a path at
-/// names and the scope reaching that field may not hold: the REFERENCE as the field
-/// wrote it (`$name`, which is how the JSONPath half of the language spells a variable
-/// read), quoted, and that it is not defined.
+/// names and the scope reaching that field may not hold: the variable's NAME, without
+/// the sigil a read spells it with, the FIELD that referenced it, and that it is not
+/// defined.
 ///
-/// RECORDED text, and the counterpart of [`possibly_undefined_variable_message`]: that
-/// one is about a read a run may or may not resolve, and this one about a path there is
-/// nothing to resolve against.
-pub fn undefined_variable_message(name: &str) -> String {
-    format!("The variable '${}' is not defined.", echoed(name))
+/// The counterpart of [`possibly_undefined_variable_message`]: that one is about a read
+/// a run may or may not resolve, and this one about a path there is nothing to resolve
+/// against. It names the referencing field because several fields of one state can
+/// reference different variables and the diagnostic is located at the OBJECT that
+/// carries the field, so the field is what attributes the problem; both values are the
+/// caller's own, so each is clipped by [`echoed`].
+pub fn undefined_variable_message(name: &str, field: &str) -> String {
+    format!(
+        "Variable '{}' referenced in the field '{}' is not defined.",
+        echoed(name),
+        echoed(field)
+    )
+}
+
+/// The field a read was written at, split out of the path the walk reports that read
+/// under: the pointer of the OBJECT carrying the field (relative to the state, so empty
+/// for a member of the state itself) and the NAME of the member that carried it.
+///
+/// What tells a diagnostic's `location` from the field its sentence names: the location
+/// resolves the node the field was written in and the sentence attributes the problem to
+/// the field, so a state several of whose fields read different variables earns one
+/// diagnostic per field without the location having to carry it.
+fn referencing_field(field: &str) -> (&str, &str) {
+    field
+        .rsplit_once('/')
+        .map_or(("", field), |(container, member)| (container, member))
 }
 
 /// What a diagnostic says about an `Assign` block whose KEY is not a name a state could
@@ -2832,7 +2882,7 @@ fn diagnose_state<'a>(
     // a name the language admits for a variable, a block assigns no more variables than
     // one state may, and no name it assigns is one the scope AROUND this state machine
     // assigns too — which is what `scopes.outer` is.
-    diagnose_assignments(state, state_type, &here, scopes.outer, into);
+    diagnose_assignments(name, state, state_type, &here, scopes.outer, into);
     // One diagnostic per FIELD that reads a variable the scope reaching it may not
     // hold, which is the granularity `location` documents
     // (`/States/<StateName>/<FieldName>`), reported in the order the state writes those
@@ -2857,10 +2907,16 @@ fn diagnose_state<'a>(
             continue;
         }
         if reference_field && !scopes.may_hold(declared, &read) {
+            // The ERROR is attributed by its SENTENCE and located at the object that
+            // carries the field: the last segment of the field's own path is the member
+            // that referenced the variable, so the sentence names it and the location
+            // resolves the node — a state, a `Choice` rule, a payload template — that
+            // member was written in.
+            let (container, member) = referencing_field(&field);
             into.push(error(
                 UNDEFINED_VARIABLE,
-                at(&here, &field),
-                undefined_variable_message(&read),
+                at(&here, container),
+                undefined_variable_message(&read, member),
             ));
             continue;
         }

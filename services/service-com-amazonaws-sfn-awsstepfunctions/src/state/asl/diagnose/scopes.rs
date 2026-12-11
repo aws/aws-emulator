@@ -420,8 +420,10 @@ pub(super) struct Assignments {
 ///
 /// A block declares at most [`MAX_ASSIGNED_VARIABLES`] variables, which is the count one
 /// state assigns: a block past it is reported under the service's own code for that
-/// quota ([`VARIABLE_COUNT_LIMIT_EXCEEDED`]).
+/// quota ([`VARIABLE_COUNT_LIMIT_EXCEEDED`]), stating the state `state_name` whose block
+/// broke the bound and how many variables that block assigned.
 pub(super) fn diagnose_assignments(
+    state_name: &str,
     state: &Map<String, Value>,
     state_type: &str,
     here: &str,
@@ -449,7 +451,7 @@ pub(super) fn diagnose_assignments(
             into.push(error(
                 VARIABLE_COUNT_LIMIT_EXCEEDED,
                 at(&at_block, ""),
-                variable_count_limit_message(),
+                variable_count_limit_message(state_name, assigned.len()),
             ));
         }
         for name in into.order().names(&at_block, assigned) {
@@ -461,9 +463,15 @@ pub(super) fn diagnose_assignments(
                     invalid_variable_name_message(declared),
                 ));
             } else if outer.chain_declares(declared) {
+                // Located at the KEY, not at the block that carries it: a block
+                // assigning several names is one node of the submitted document, so the
+                // pointer runs down to the member that collided and a caller reading the
+                // location finds the assignment to remove. The segment is the key as the
+                // definition WROTE it — the reference-field suffix included — since that
+                // is what resolves in the document.
                 into.push(error(
                     DUPLICATE_VARIABLE_NAME,
-                    at(&at_block, ""),
+                    at(&at_block, &format!("/{}", echoed(name))),
                     duplicate_variable_name_message(declared),
                 ));
             }

@@ -26,7 +26,9 @@
 
 use serde_json::{json, Value};
 
-use service_com_amazonaws_sfn_awsstepfunctions::state::asl::UNDEFINED_VARIABLE;
+use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
+    undefined_variable_message, UNDEFINED_VARIABLE,
+};
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     VALIDATION_RESULT_FAIL, VALIDATION_RESULT_OK,
 };
@@ -78,21 +80,24 @@ fn assigning_then_choosing(variable: &str, rules: Value) -> Value {
 }
 
 /// What a diagnostic says about a variable such a field names and the scope may not
-/// hold.
-fn not_defined(name: &str) -> String {
-    format!("The variable '${name}' is not defined.")
+/// hold: the name without the sigil a read spells it with, and the rule member that
+/// referenced it.
+fn not_defined(name: &str, field: &str) -> String {
+    undefined_variable_message(name, field)
 }
 
 /// A `Choice` rule naming a variable nothing in scope assigns is refused where the
 /// definition is submitted, at the rule member that names it.
 #[tokio::test]
 async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member() {
-    // (case, the definition, the location the diagnostic is reported at)
-    let rows: Vec<(&str, Value, &str)> = vec![
+    // (case, the definition, the location the diagnostic is reported at, the rule member
+    // its sentence names)
+    let rows: Vec<(&str, Value, &str, &str)> = vec![
         (
             "the value a rule's comparator tests",
             choosing(json!([{ "Variable": "$missing", "StringEquals": "y", "Next": "Done" }])),
-            "/States/Route/Choices[0]/Variable",
+            "/States/Route/Choices[0]",
+            "Variable",
         ),
         (
             "a numeric comparator's own operand",
@@ -101,7 +106,8 @@ async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member()
                 "NumericEqualsPath": "$missing",
                 "Next": "Done",
             }])),
-            "/States/Route/Choices[0]/NumericEqualsPath",
+            "/States/Route/Choices[0]",
+            "NumericEqualsPath",
         ),
         (
             "a timestamp comparator's own operand",
@@ -110,7 +116,8 @@ async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member()
                 "TimestampGreaterThanPath": "$missing",
                 "Next": "Done",
             }])),
-            "/States/Route/Choices[0]/TimestampGreaterThanPath",
+            "/States/Route/Choices[0]",
+            "TimestampGreaterThanPath",
         ),
         (
             "the second rule of the same state",
@@ -118,7 +125,8 @@ async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member()
                 { "Variable": "$.n", "NumericEquals": 1, "Next": "Done" },
                 { "Variable": "$missing", "StringEquals": "y", "Next": "Done" },
             ])),
-            "/States/Route/Choices[1]/Variable",
+            "/States/Route/Choices[1]",
+            "Variable",
         ),
         (
             "a rule nested in an And",
@@ -129,7 +137,8 @@ async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member()
                 ],
                 "Next": "Done",
             }])),
-            "/States/Route/Choices[0]/And[1]/Variable",
+            "/States/Route/Choices[0]/And[1]",
+            "Variable",
         ),
         (
             "a rule nested in an Or",
@@ -137,7 +146,8 @@ async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member()
                 "Or": [{ "Variable": "$missing", "StringEquals": "y" }],
                 "Next": "Done",
             }])),
-            "/States/Route/Choices[0]/Or[0]/Variable",
+            "/States/Route/Choices[0]/Or[0]",
+            "Variable",
         ),
         (
             "a rule nested in a Not",
@@ -145,13 +155,14 @@ async fn a_choice_rule_naming_an_unassigned_variable_is_refused_at_that_member()
                 "Not": { "Variable": "$missing", "StringEquals": "y" },
                 "Next": "Done",
             }])),
-            "/States/Route/Choices[0]/Not/Variable",
+            "/States/Route/Choices[0]/Not",
+            "Variable",
         ),
     ];
 
     let emulator = Emulator::new();
-    for (index, (case, definition, location)) in rows.iter().enumerate() {
-        let sentence = not_defined("missing");
+    for (index, (case, definition, location, field)) in rows.iter().enumerate() {
+        let sentence = not_defined("missing", field);
         let (status, code, message) =
             created(&emulator, &format!("rule-scope-{index}"), definition).await;
         assert_eq!(

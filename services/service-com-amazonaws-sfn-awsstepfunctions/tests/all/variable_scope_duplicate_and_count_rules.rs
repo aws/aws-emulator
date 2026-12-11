@@ -11,13 +11,16 @@
 //!    state's branch — assigns in a scope of its own, so a name it assigns that a scope
 //!    around it assigns too stands for two different variables: the definition is
 //!    refused where it is submitted (`DUPLICATE_VARIABLE_NAME`) instead of being created
-//!    with both. The chain of scopes a name is looked for in stops where inheritance
+//!    with both. The diagnostic is located at the `Assign` KEY that collided, so a block
+//!    of several assignments says which one of them did. The chain of scopes a name is
+//!    looked for in stops where inheritance
 //!    does, so a processor whose items are child workflow executions — which begin with
 //!    no variables at all — may assign any name, and two scopes neither of which
 //!    encloses the other (two branches of one `Parallel`) may each assign the same name;
 //! 2. one block of assignments declares at most `MAX_ASSIGNED_VARIABLES` variables, and
 //!    a block past that bound is reported under the service's own code for the quota
-//!    (`VARIABLE_COUNT_LIMIT_EXCEEDED`), at the block that carries it.
+//!    (`VARIABLE_COUNT_LIMIT_EXCEEDED`), at the block that carries it, stating the state
+//!    it was written in and how many variables it assigned.
 //!
 //! Both rules hold at every position the language declares assignments at — a state's
 //! own `Assign`, a `Catch` catcher's and a `Choice` rule's — and at every depth a
@@ -104,8 +107,8 @@ async fn created(emulator: &Emulator, name: &str, definition: &Value) -> (u16, S
 // Rule 1: one name, two scopes
 // ---------------------------------------------------------------------------
 
-/// A name a nested state machine assigns that a scope around it assigns too is refused
-/// at the block that assigns it a second time, wherever that block sits — and a name no
+/// A name a nested state machine assigns that a scope around it assigns too is refused at
+/// the KEY that assigns it a second time, wherever that block sits — and a name no
 /// enclosing scope holds is not.
 #[tokio::test]
 async fn a_name_two_scopes_assign_is_refused_at_the_nested_block() {
@@ -133,7 +136,7 @@ async fn a_name_two_scopes_assign_is_refused_at_the_nested_block() {
                     },
                 }),
             ),
-            Some("/States/P/Branches[0]/States/Inner/Assign".to_string()),
+            Some("/States/P/Branches[0]/States/Inner/Assign/total".to_string()),
         ),
         (
             "an inline Map processor's state reassigning what the Map state assigns",
@@ -154,7 +157,7 @@ async fn a_name_two_scopes_assign_is_refused_at_the_nested_block() {
                     },
                 }),
             ),
-            Some("/States/M/ItemProcessor/States/Inner/Assign".to_string()),
+            Some("/States/M/ItemProcessor/States/Inner/Assign/total".to_string()),
         ),
         (
             // Each item of a DISTRIBUTED processor "starts a child workflow execution",
@@ -205,7 +208,7 @@ async fn a_name_two_scopes_assign_is_refused_at_the_nested_block() {
                     },
                 }),
             ),
-            Some("/States/P/Branches[0]/States/T/Catch[0]/Assign".to_string()),
+            Some("/States/P/Branches[0]/States/T/Catch[0]/Assign/total".to_string()),
         ),
         (
             "a Choice rule's block inside an Iterator reassigning an outer name",
@@ -232,7 +235,7 @@ async fn a_name_two_scopes_assign_is_refused_at_the_nested_block() {
                     },
                 }),
             ),
-            Some("/States/M/Iterator/States/Route/Choices[0]/Assign".to_string()),
+            Some("/States/M/Iterator/States/Route/Choices[0]/Assign/total".to_string()),
         ),
         (
             "a branch nested two levels deep reassigning the outermost name",
@@ -260,7 +263,8 @@ async fn a_name_two_scopes_assign_is_refused_at_the_nested_block() {
                 }),
             ),
             Some(
-                "/States/P/Branches[0]/States/M/ItemProcessor/States/Deep/Assign".to_string(),
+                "/States/P/Branches[0]/States/M/ItemProcessor/States/Deep/Assign/total"
+                    .to_string(),
             ),
         ),
         (
@@ -388,7 +392,7 @@ async fn a_duplicate_variable_name_is_refused_at_create() {
         "expected 400 InvalidDefinition, got {status} {code} with message {message:?}"
     );
     let stated = format!(
-        "{DUPLICATE_VARIABLE_NAME}: {} at /States/P/Branches[0]/States/Inner/Assign",
+        "{DUPLICATE_VARIABLE_NAME}: {} at /States/P/Branches[0]/States/Inner/Assign/total",
         duplicate_variable_name_message("total")
     );
     assert!(
@@ -423,6 +427,11 @@ async fn a_duplicate_variable_name_is_refused_at_create() {
 // Rule 2: how many variables one block assigns
 // ---------------------------------------------------------------------------
 
+/// One row of the table below: what makes it different, the definition, and — for a row
+/// the bound refuses — the location of the block, the state the diagnostic names and the
+/// count it states.
+type CountRow = (&'static str, Value, Option<(String, &'static str, usize)>);
+
 /// A block of assignments is admitted up to the count one state may assign and reported
 /// one past it, at the block that carries it, wherever that block sits.
 #[tokio::test]
@@ -431,8 +440,10 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
 
     // The rows differ along the COUNT the block declares (far below the bound, exactly
     // on it, one past it, far past it) and along the POSITION of the block (a state's
-    // own, a catcher's, a `Choice` rule's, one inside a nested state machine).
-    let rows: Vec<(&str, Value, Option<String>)> = vec![
+    // own, a catcher's, a `Choice` rule's, one inside a nested state machine). A row the
+    // bound refuses carries the location of the block, the STATE the diagnostic names and
+    // the count it states.
+    let rows: Vec<CountRow> = vec![
         (
             "a state's own block well inside the bound",
             machine(
@@ -467,7 +478,11 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
                     },
                 }),
             ),
-            Some("/States/S/Assign".to_string()),
+            Some((
+                "/States/S/Assign".to_string(),
+                "S",
+                MAX_ASSIGNED_VARIABLES + 1,
+            )),
         ),
         (
             "a state's own block far past the bound",
@@ -481,7 +496,11 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
                     },
                 }),
             ),
-            Some("/States/S/Assign".to_string()),
+            Some((
+                "/States/S/Assign".to_string(),
+                "S",
+                MAX_ASSIGNED_VARIABLES * 2,
+            )),
         ),
         (
             "a catcher's block one past the bound",
@@ -501,7 +520,11 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
                     "Done": { "Type": "Succeed" },
                 }),
             ),
-            Some("/States/T/Catch[0]/Assign".to_string()),
+            Some((
+                "/States/T/Catch[0]/Assign".to_string(),
+                "T",
+                MAX_ASSIGNED_VARIABLES + 1,
+            )),
         ),
         (
             "a Choice rule's block one past the bound",
@@ -521,7 +544,11 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
                     "Done": { "Type": "Succeed" },
                 }),
             ),
-            Some("/States/Route/Choices[0]/Assign".to_string()),
+            Some((
+                "/States/Route/Choices[0]/Assign".to_string(),
+                "Route",
+                MAX_ASSIGNED_VARIABLES + 1,
+            )),
         ),
         (
             "a block inside a Map processor one past the bound",
@@ -541,7 +568,11 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
                     },
                 }),
             ),
-            Some("/States/M/ItemProcessor/States/Inner/Assign".to_string()),
+            Some((
+                "/States/M/ItemProcessor/States/Inner/Assign".to_string(),
+                "Inner",
+                MAX_ASSIGNED_VARIABLES + 1,
+            )),
         ),
     ];
 
@@ -554,13 +585,13 @@ async fn a_block_past_the_variable_count_is_reported_at_that_block() {
         .await;
         let found = triples(&body);
         match &reported_at {
-            Some(location) => {
+            Some((location, state, count)) => {
                 assert_eq!(
                     found,
                     vec![(
                         VARIABLE_COUNT_LIMIT_EXCEEDED.to_string(),
                         location.clone(),
-                        variable_count_limit_message(),
+                        variable_count_limit_message(state, *count),
                     )],
                     "case {case:?}: expected the one variable-count diagnostic at {location}, got \
                      {found:?}"
@@ -625,7 +656,7 @@ async fn the_variable_count_bound_decides_a_create() {
     );
     let stated = format!(
         "{VARIABLE_COUNT_LIMIT_EXCEEDED}: {} at /States/S/Assign",
-        variable_count_limit_message()
+        variable_count_limit_message("S", MAX_ASSIGNED_VARIABLES + 1)
     );
     assert!(
         message.contains(&stated),

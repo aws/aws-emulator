@@ -39,7 +39,8 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
-    express_pattern_diagnostic, EXPRESS_CALLBACK_UNSUPPORTED, EXPRESS_RUN_A_JOB_UNSUPPORTED,
+    express_pattern_diagnostic, undefined_variable_message, EXPRESS_CALLBACK_UNSUPPORTED,
+    EXPRESS_RUN_A_JOB_UNSUPPORTED, MALFORMED_JSONATA_STRING_MESSAGE,
     POSSIBLY_UNDEFINED_VARIABLE, UNDEFINED_VARIABLE,
 };
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
@@ -924,32 +925,38 @@ async fn an_unassignable_variable_is_an_error_only_where_the_language_resolves_i
     // The positions the language resolves a path at: the `*Path` family, whose value IS
     // the path, a payload template's reference field, and a `Choice` rule's `Variable`.
     // Each row reads a variable nothing in scope assigns, so no run of the definition
-    // could read it. (case, the state, the location the diagnostic is reported at)
-    let resolving: Vec<(&str, Value, &str)> = vec![
+    // could read it. (case, the state, the location the diagnostic is reported at, the
+    // field its sentence names)
+    let resolving: Vec<(&str, Value, &str, &str)> = vec![
         (
             "an InputPath naming a variable nothing assigns",
             json!({ "Type": "Pass", "InputPath": "$missing", "End": true }),
-            "/States/S/InputPath",
+            "/States/S",
+            "InputPath",
         ),
         (
             "an OutputPath naming one",
             json!({ "Type": "Pass", "OutputPath": "$missing", "End": true }),
-            "/States/S/OutputPath",
+            "/States/S",
+            "OutputPath",
         ),
         (
             "a Fail state's CausePath naming one",
             json!({ "Type": "Fail", "CausePath": "$missing" }),
-            "/States/S/CausePath",
+            "/States/S",
+            "CausePath",
         ),
         (
             "a Map state's ItemsPath naming one",
             map_state(json!({ "ItemsPath": "$missing" })),
-            "/States/S/ItemsPath",
+            "/States/S",
+            "ItemsPath",
         ),
         (
             "a payload template's reference field naming one",
             json!({ "Type": "Pass", "Parameters": { "x.$": "$missing" }, "End": true }),
-            "/States/S/Parameters/x.$",
+            "/States/S/Parameters",
+            "x.$",
         ),
         (
             "a reference field nested inside a payload template",
@@ -958,10 +965,11 @@ async fn an_unassignable_variable_is_an_error_only_where_the_language_resolves_i
                 "Parameters": { "payload": { "key.$": "$missing" } },
                 "End": true,
             }),
-            "/States/S/Parameters/payload/key.$",
+            "/States/S/Parameters/payload",
+            "key.$",
         ),
     ];
-    for (index, (case, state, location)) in resolving.iter().enumerate() {
+    for (index, (case, state, location, field)) in resolving.iter().enumerate() {
         let definition = machine("S", json!({ "S": state }));
         let validated = validate(
             &emulator,
@@ -974,13 +982,14 @@ async fn an_unassignable_variable_is_an_error_only_where_the_language_resolves_i
             VALIDATION_RESULT_FAIL,
             "case {case:?}: expected FAIL, got {validated:?}"
         );
-        let reported: Vec<(String, String, String)> = diagnostics(&validated)
+        let reported: Vec<(String, String, String, String)> = diagnostics(&validated)
             .iter()
             .map(|diagnostic| {
                 (
                     string(diagnostic, "severity"),
                     string(diagnostic, "code"),
                     string(diagnostic, "location"),
+                    string(diagnostic, "message"),
                 )
             })
             .collect();
@@ -990,9 +999,10 @@ async fn an_unassignable_variable_is_an_error_only_where_the_language_resolves_i
                 "ERROR".to_string(),
                 UNDEFINED_VARIABLE.to_string(),
                 (*location).to_string(),
+                undefined_variable_message("missing", field),
             )],
-            "case {case:?}: expected one ERROR {UNDEFINED_VARIABLE} at {location}, got \
-             {validated:?}"
+            "case {case:?}: expected one ERROR {UNDEFINED_VARIABLE} at {location} naming the \
+             field {field:?}, got {validated:?}"
         );
         let (status, code, message) = created(
             &emulator,
@@ -1138,27 +1148,27 @@ async fn an_unassignable_variable_is_an_error_only_where_the_language_resolves_i
 /// value) and along the member it is written in (a state's `Output`, a `Fail` state's
 /// `Error` and `Cause`, a member of a nested document), and then along the member whose
 /// SHAPE is wrong and what it holds instead.
+///
+/// Every malformed value is stated by ONE fixed sentence, which quotes none of the
+/// submitted text.
 #[tokio::test]
 async fn an_embedded_expression_is_the_whole_value_of_its_field() {
-    // (case, the state, the location, the text the diagnostic quotes)
-    let rows: Vec<(&str, Value, &str, &str)> = vec![
+    // (case, the state, the location)
+    let rows: Vec<(&str, Value, &str)> = vec![
         (
             "an expression opened and never closed",
             json!({ "Type": "Pass", "Output": "{% $states.input", "End": true }),
             "/States/S/Output",
-            "{% $states.input",
         ),
         (
             "an expression closed without being opened",
             json!({ "Type": "Pass", "Output": "$states.input %}", "End": true }),
             "/States/S/Output",
-            "$states.input %}",
         ),
         (
             "text outside the marks",
             json!({ "Type": "Pass", "Output": "value: {% $states.input %}", "End": true }),
             "/States/S/Output",
-            "value: {% $states.input %}",
         ),
         (
             // The parse of what the marks DO enclose is a second question, so this one
@@ -1171,7 +1181,6 @@ async fn an_embedded_expression_is_the_whole_value_of_its_field() {
                 "End": true,
             }),
             "/States/S/Output",
-            "{% $states.input %}{% $states.context %}",
         ),
         (
             "a member of a nested document",
@@ -1181,21 +1190,17 @@ async fn an_embedded_expression_is_the_whole_value_of_its_field() {
                 "End": true,
             }),
             "/States/S/Output/deep/er",
-            "{% $states.input",
         ),
     ];
 
     let emulator = Emulator::new();
-    for (index, (case, state, location, text)) in rows.iter().enumerate() {
+    for (index, (case, state, location)) in rows.iter().enumerate() {
         let definition = json!({
             "QueryLanguage": "JSONata",
             "StartAt": "S",
             "States": { "S": state },
         });
-        let detail = format!(
-            "'{text}' is not a JSONata expression: an expression is the whole value of the \
-             field, opened with '{{%' and closed with '%}}'"
-        );
+        let detail = MALFORMED_JSONATA_STRING_MESSAGE.to_string();
         let expected = refusal(&subject(SCHEMA_VALIDATION_FAILED, &detail, location));
         let (status, code, message) = created(
             &emulator,

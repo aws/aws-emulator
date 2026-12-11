@@ -12,6 +12,34 @@ Issue-Commit: 0f440fd0d09e7fd1b2b7e25bbd53ee86cfa0360c
 
 # stepfunctions: 5 causes — ValidateStateMachineDefinition/CreateStateMachine diagnostics are re-worded (malformed JSONata collapsed into one message, DUPLICATE_VARIABLE_NAME, VARIABLE_COUNT_LIMIT_EXCEEDED, UNDEFINED_VARIABLE)
 
+> _Resolution: all five causes are fixed. The two conditions a JSONata string can break are
+> now two sentences, each fixed text that quotes nothing of the submitted value
+> (`JSONata string must start with {% and end with %}` for a wrapper opened and not closed,
+> `Only JSONata strings starting with {% and ending with %} are permitted` for a plain
+> string at a member whose only string form is such an expression); `DUPLICATE_VARIABLE_NAME`
+> states `The variable name '<name>' was already defined in a parent scope.` and is located
+> at the `Assign` key that collided; `VARIABLE_COUNT_LIMIT_EXCEEDED` states the state and the
+> count the definition submitted; and `UNDEFINED_VARIABLE` states the variable without its
+> sigil and the field that referenced it, located at the object carrying that field.
+> `tests/all/validation_diagnostic_wording.rs` is the table over all four rules._
+>
+> _Two divergences of the same recorded units are NOT this report's causes and remain open
+> for a report of their own; the replay reaches them only now that these five are fixed, and
+> withholds the recorded value each needs:_
+>
+> * _the sentence for a member of a declared shape holding a value of the wrong JSON TYPE
+>   (a `Task`'s `Arguments` written as an array or a number). The emulator states
+>   `'Arguments' must be a JSON object or a JSONata expression`; the recorded sentence is not
+>   quoted anywhere (`jsonata-malformed-string-and-arguments-schema-validation-messages`,
+>   assertion `run#9`)._
+> * _one more definition of the recorded static variable-validation table that
+>   `ValidateStateMachineDefinition` answers `{'result': 'OK', 'diagnostics': []}` for, past
+>   the 51-key block that this report's cause 4 is about
+>   (`sfn-static-variable-validation-field-and-syntax-rejections`, assertion
+>   `_only_diagnostic#13`; the twelve definitions before it are now all reported). Neither the
+>   definition nor the diagnostic leaks through the assertion, which prints only what the
+>   emulator answered._
+
 > _Note: this issue was identified against the code base at commit `0f440fd0d09e7fd1b2b7e25bbd53ee86cfa0360c`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
