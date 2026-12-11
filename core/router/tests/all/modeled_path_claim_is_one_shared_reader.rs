@@ -14,10 +14,15 @@
 //! * the AWS Signer DATA plane (`restJson1`, endpoint `data-signer`), whose model
 //!   publishes the LITERAL segment of its one route, `GET /revocations`
 //!   (`smithy_query(query="operation", operation="GetRevocationStatus",
-//!   model_path="services/service-com-amazonaws-signerdata-signerdataplane/smithy-model/com-amazonaws-signerdata-signerdataplane.json")`);
+//!   model_path="services/service-com-amazonaws-signerdata-signerdataplane/smithy-model/com-amazonaws-signerdata-signerdataplane.json")`).
+//!   That service now states its claim in the SHARPENED form of this same reading —
+//!   `service_common::claims_modeled_http_route`, the whole route its model binds rather
+//!   than that route's first segment — so every row below still holds of it, and holds for
+//!   a reason its own suite states (`all/signer_data_plane_endpoint_claim.rs`): a path it
+//!   does not publish is claimed by nobody either way;
 //! * the classic email API (`awsQuery`, endpoint `email`), which publishes the ROOT
 //!   sentinel instead, because every one of its operations is a `POST /` naming itself in
-//!   the `Action` form field.
+//!   the `Action` form field, and which reads it through `claims_modeled_path` itself.
 //!
 //! So each row is the same question asked of a different published segment list: a request
 //! on a segment the service's own model publishes is SERVED by it, and one that names the

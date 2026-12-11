@@ -14,8 +14,9 @@
 //! The rows vary what that rule generalises over: which signal resolves the routing key (a
 //! SigV4 credential scope, the `Host` label of an anonymous request), which endpoint host the
 //! request is addressed to, which service the key names (each endpoint prefix, and one
-//! neither owns), and whether the path is one the data plane's model publishes
-//! (`smithy_query(query="operation", operation="GetRevocationStatus",
+//! neither owns), and whether the request's method and whole URI path are the ROUTE the data
+//! plane's model binds — not merely its first path segment, which a deeper path shares with
+//! it (`smithy_query(query="operation", operation="GetRevocationStatus",
 //! model_path="services/service-com-amazonaws-signerdata-signerdataplane/smithy-model/com-amazonaws-signerdata-signerdataplane.json")`
 //! binds the one route `GET /revocations`).
 //!
@@ -61,9 +62,12 @@ const SIGNING_NAME: &str = "signer";
 /// data-signer`) — the one key it claims.
 const DATA_PLANE_KEY: &str = "data-signer";
 
-/// The one URI path the data plane's model publishes, and a path it does not (the control
-/// plane's profile space), for the rows that must reach nobody.
+/// The one URI path the data plane's model publishes, and two it does not: a path DEEPER
+/// than that route (the route's own first segment, carrying a further segment no route of
+/// the model binds) and the control plane's profile space. Both are for the rows that must
+/// reach nobody.
 const MODELLED_PATH: &str = "/revocations";
+const DEEPER_PATH: &str = "/revocations/Claim_Probe";
 const UNPUBLISHED_PATH: &str = "/signing-profiles/Claim_Probe";
 
 /// The instant every request's `signatureTimestamp` names, in the ISO 8601 `date-time` form
@@ -203,14 +207,15 @@ fn revoked_entities(status: u16, body: &Value, case: &str) -> Vec<String> {
         .collect()
 }
 
-/// RULE: the data plane claims the key of its own endpoint on its own modelled path, and the
-/// shared signing name's traffic belongs to the control plane — so no request of this surface
-/// has two claimants and none has none.
+/// RULE: the data plane claims the key of its own endpoint on the ROUTE its own model binds,
+/// and the shared signing name's traffic belongs to the control plane — so no request of this
+/// surface has two claimants and none has none.
 #[test]
 fn each_revocation_request_has_exactly_one_claimant() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let (control_plane, data_plane) = signer_services(&engine);
     let query = revocations_query();
+    let deeper_query = query.replacen(MODELLED_PATH, DEEPER_PATH, 1);
 
     let rows: Vec<ClaimRow<'_>> = vec![
         (
@@ -249,12 +254,29 @@ fn each_revocation_request_has_exactly_one_claimant() {
             vec!["the data plane"],
         ),
         (
-            // The data plane's key is narrowed to the path space its model publishes: a path
-            // it does not bind reaches the router's own 404 instead.
+            // The data plane's key is narrowed to the ROUTE its model binds: a path it does
+            // not bind reaches the router's own 404 instead.
             "the data plane's key on a path its model does not publish",
             DATA_PLANE_KEY,
             UNPUBLISHED_PATH,
             Some(DATA_PLANE_KEY),
+            vec![],
+        ),
+        (
+            // Not the path space's FIRST SEGMENT but the whole route: a deeper path shares
+            // that segment with the one route and is no route this model binds, so it too
+            // is nobody's.
+            "the data plane's key on a path deeper than its one route",
+            DATA_PLANE_KEY,
+            DEEPER_PATH,
+            Some(DATA_PLANE_KEY),
+            vec![],
+        ),
+        (
+            "a deeper path carrying the route's own query string",
+            DATA_PLANE_KEY,
+            deeper_query.as_str(),
+            None,
             vec![],
         ),
         (
@@ -353,12 +375,25 @@ async fn every_claimed_request_is_served_and_an_unclaimed_one_is_the_routers_own
     }
 
     // And a request neither service claims is the router's own refusal, not either
-    // service's: the data plane's key on a path its model does not publish, on the root
-    // path, and the modelled path signed for a service neither of them is.
+    // service's: the data plane's key on a path its model does not publish, on a path
+    // DEEPER than its one route (with and without that route's own query string, which
+    // changes nothing about which route a request addresses), on the root path, and the
+    // modelled path signed for a service neither of them is.
+    let deeper_query = query.replacen(MODELLED_PATH, DEEPER_PATH, 1);
     for (case, path_and_query, signed_for) in [
         (
             "the data plane's key on a path its model does not publish",
             UNPUBLISHED_PATH,
+            Some(DATA_PLANE_KEY),
+        ),
+        (
+            "the data plane's key on a path deeper than its one route",
+            DEEPER_PATH,
+            Some(DATA_PLANE_KEY),
+        ),
+        (
+            "a path deeper than the route, carrying the route's own query string",
+            deeper_query.as_str(),
             Some(DATA_PLANE_KEY),
         ),
         ("the data plane's key on the root path", "/", None),

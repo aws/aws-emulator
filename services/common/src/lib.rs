@@ -26,7 +26,9 @@
 //! * [`addresses_modeled_http_route`], the other side of [`addresses_modeled_route`]: which
 //!   operation a request ADDRESSES — the method and URI pattern of one operation's own
 //!   `@http` binding — for a service answering a request the framework's route lookup
-//!   withheld a route from because a `@required` `@httpQuery` member was absent;
+//!   withheld a route from because a `@required` `@httpQuery` member was absent, with
+//!   [`claims_modeled_http_route`] the claim phrasing that reads it under the routing-key
+//!   test, for a service whose claim must cover such a request;
 //! * [`chime_family`], the same claim rule for the one family whose shared signing name
 //!   is not even its members' endpoint prefix: the six Amazon Chime services, which are
 //!   told apart by the endpoint the request addresses and then by their own path spaces;
@@ -1901,9 +1903,55 @@ pub fn addresses_modeled_http_route(
     req: &RuntimeApiRequest,
     input_schema: &aws_smithy_schema::Schema,
 ) -> bool {
+    addresses_http_route(req.method(), uri_path(req.uri()), input_schema)
+}
+
+/// The claim rule for a service whose signing name is SHARED and whose model binds a route
+/// the FRAMEWORK's own route lookup withholds from some requests addressed at it: the
+/// request's resolved routing key names this endpoint, and the request's METHOD and URI
+/// PATH are a route one of `input_schemas` binds.
+///
+/// * `route_keys` — the keys this endpoint answers on, as [`claims_modeled_route`] takes
+///   them: its signing name and its `endpointPrefix`.
+/// * `input_schemas` — the `Operation::INPUT_SCHEMA` of each operation this service's own
+///   model wires, every one of them carrying that operation's `@http` method and URI
+///   pattern, so the routes are read off the MODEL rather than copied into literals that
+///   cannot be kept in step with it.
+///
+/// This is [`claims_modeled_route`]'s rule with its route conjunct asked of those `@http`
+/// bindings ([`addresses_modeled_http_route`]) instead of of the framework's route LOOKUP.
+/// The lookup additionally withholds a route whose `@required` header or query bindings the
+/// request leaves out, and such a request does ADDRESS the route its model binds: the
+/// endpoint whose model publishes that method and path is the one AWS answers it, with the
+/// refusal the absent member earns. A service all of whose routes always resolve wants
+/// [`claims_modeled_route`]; a service with a route keyed on `@required` query or header
+/// members wants this, so a request leaving one of them out is still claimed by the
+/// endpoint that publishes its path, while a path NO route of this model binds is still
+/// left to the router's own `404 UnknownService`.
+pub fn claims_modeled_http_route(
+    parts: &http::request::Parts,
+    route_keys: &[&str],
+    input_schemas: &[&aws_smithy_schema::Schema],
+) -> bool {
+    routes_to_any(parts, route_keys)
+        && input_schemas.iter().any(|input_schema| {
+            addresses_http_route(parts.method.as_str(), parts.uri.path(), input_schema)
+        })
+}
+
+/// Whether `method` and `path` are the route one operation's `@http` binding publishes:
+/// that binding's METHOD, and its URI pattern with the `@httpLabel` placeholders filled.
+///
+/// The ONE home of that comparison, so the two readers above — one handed a runtime-API
+/// request, the other the `Parts` the `Service::can_handle` seam receives — cannot come to
+/// read a model's routes differently.
+fn addresses_http_route(
+    method: &str,
+    path: &str,
+    input_schema: &aws_smithy_schema::Schema,
+) -> bool {
     input_schema.http().is_some_and(|binding| {
-        binding.method().eq_ignore_ascii_case(req.method())
-            && path_matches_http_uri(binding.uri(), uri_path(req.uri()))
+        binding.method().eq_ignore_ascii_case(method) && path_matches_http_uri(binding.uri(), path)
     })
 }
 

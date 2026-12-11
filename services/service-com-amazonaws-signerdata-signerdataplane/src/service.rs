@@ -147,23 +147,34 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // give every `signer`-signed request two claimants and the router would answer
         // `500 AmbiguousService` for all of it.
         //
-        // The claim is also narrowed to this service's own modeled URI path space
-        // (`/revocations`), read through the SHARED
-        // `service_common::claims_modeled_path` — the one home of that reading, which
-        // mirrors the framework's own discriminator including both of its edge cases —
-        // so a request addressed at this endpoint on a path this model does not publish
-        // reaches the router's own `404 UnknownService` rather than this service.
+        // The claim is also narrowed to the ROUTE this service's own model binds — the
+        // method and the whole URI PATH of it (`GET /revocations`) — read through the
+        // SHARED `service_common::claims_modeled_http_route` off that operation's own
+        // `@http` binding, so neither a method nor a path literal is written out here and
+        // this seam cannot drift from the model. A request addressed at this endpoint on a
+        // path no route of this model binds is claimed by nobody and reaches the router's
+        // own `404 UnknownService` rather than this service: a DEEPER path under the one
+        // route's first segment (`/revocations/anything`) as much as the control plane's
+        // profile space, and a method that route does not publish as much as either.
         //
-        // This is the ONE statement of the rule, and
-        // `core/router/tests/all/signer_data_plane_endpoint_claim.rs` asks the code for
-        // it with both services mounted — the only way "how many services claim this
-        // request" can be asked at all.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) if key == ENDPOINT_PREFIX => {
-                service_common::claims_modeled_path(parts, crate::ROUTE_PATH_SEGMENTS)
-            }
-            _ => false,
-        }
+        // The route's QUERY bindings are deliberately NOT part of the claim. The
+        // framework's route LOOKUP withholds this route from a request that left one of
+        // the operation's five `@required` `@httpQuery` members out, yet such a request
+        // addresses exactly the method and path this model publishes: it is a
+        // GetRevocationStatus missing a required parameter, so it is claimed here and
+        // refused for that member ([`Self::override_routing_error`]) rather than told that
+        // this endpoint does not serve `/revocations`.
+        //
+        // This is the ONE statement of the rule. The claim table in this file's own
+        // `tests` asks the code for it per request line, and
+        // `core/router/tests/all/signer_data_plane_endpoint_claim.rs` asks it with both
+        // services mounted — the only way "how many services claim this request" can be
+        // asked at all.
+        service_common::claims_modeled_http_route(
+            parts,
+            &[ENDPOINT_PREFIX],
+            &[crate::ops::types::GET_REVOCATION_STATUS_INPUT_SCHEMA],
+        )
     }
 
     /// Serve the request through the operation the generated table's own protocol names,
@@ -412,14 +423,6 @@ fn absent_list_member_refusal(violations: &[Violation]) -> Option<Refused> {
     })
 }
 
-/// The method of the one route this service's model binds (`GET /revocations`).
-const REVOCATIONS_METHOD: &str = "GET";
-/// The path of that route, as the single path segment it consists of. Compared the way
-/// the router compares it: `route_lookup` trims the path's leading and trailing `/`
-/// and splits the rest into segments, so `/revocations`, `/revocations/` and
-/// `//revocations//` are all that one segment and anything else is another route.
-const REVOCATIONS_PATH_SEGMENT: &str = "revocations";
-
 /// The wire names of `GetRevocationStatus`'s `@httpQuery`-bound input members, read off
 /// the generated input schema rather than written out here, so the model stays the one
 /// source of the names.
@@ -462,17 +465,21 @@ fn required_query_parameters() -> impl Iterator<Item = &'static str> {
 fn missing_required_query_parameters(
     req: &aws_smithy_runtime_api::http::Request,
 ) -> Option<Vec<&'static str>> {
-    if req.method() != REVOCATIONS_METHOD {
+    // WHICH route `req` targets is asked of the MODEL, through the same shared reader of
+    // this operation's `@http` binding that the claim is stated with
+    // ([`Service::can_handle`]) — so the request this service CLAIMED on its one route is
+    // exactly the request this function words a refusal for, and no method and no path
+    // literal is written out in this crate.
+    if !service_common::addresses_modeled_http_route(
+        req,
+        crate::ops::types::GET_REVOCATION_STATUS_INPUT_SCHEMA,
+    ) {
         return None;
     }
     // Parsed with `http::Uri` rather than by hand, so an absolute-form URI, an
-    // origin-form one, and the userinfo/port/fragment variants all yield the same path
-    // and query the router reads. A URI that does not parse is not this route's.
+    // origin-form one, and the userinfo/port/fragment variants all yield the same query
+    // the router reads. A URI that does not parse carries no parameter to report.
     let uri: http::Uri = req.uri().parse().ok()?;
-    if uri.path().trim_matches('/') != REVOCATIONS_PATH_SEGMENT {
-        return None;
-    }
-
     let query = uri.query().unwrap_or_default();
     let supplied: Vec<&str> = query
         .split('&')
@@ -483,4 +490,305 @@ fn missing_required_query_parameters(
         .filter(|required| !supplied.contains(required))
         .collect();
     (!missing.is_empty()).then_some(missing)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The region every request below is addressed to and signed for.
+    const REGION: &str = "us-east-1";
+
+    /// The SigV4 signing name both AWS Signer models carry, which is the CONTROL plane's
+    /// endpoint prefix: a key this service does not claim.
+    const SIGNING_NAME: &str = "signer";
+
+    /// A complete query string for the one route: a value for each of the five `@required`
+    /// `@httpQuery` members, so a row carrying it differs from a routable request in its
+    /// request LINE alone.
+    fn complete_query() -> String {
+        let arn = engine::emulator_arn("signer", REGION, "/signing-profiles/Claim_Probe/v1");
+        let job = engine::emulator_arn("signer", REGION, "/signing-jobs/claim-probe");
+        format!(
+            "?signatureTimestamp=2023-11-14T22:13:20Z&platformId=Notation-OCI-SHA384-ECDSA\
+             &profileVersionArn={arn}&jobArn={job}&certificateHashes={}",
+            "ab".repeat(96)
+        )
+    }
+
+    /// One request's parts: its method, its path and query, and the service its SigV4
+    /// credential scope names (`None` for an anonymous request, whose `Host` label resolves
+    /// the routing key). Every request is addressed at THIS endpoint's host, so an
+    /// anonymous one resolves to this service's key.
+    fn parts_of(
+        method: &str,
+        path_and_query: &str,
+        signed_for: Option<&str>,
+    ) -> http::request::Parts {
+        let host = format!("{ENDPOINT_PREFIX}.{REGION}.amazonaws.com");
+        let mut builder = http::Request::builder()
+            .method(method)
+            .uri(format!("https://{host}{path_and_query}"))
+            .header("host", &host);
+        if let Some(signing_name) = signed_for {
+            builder = builder.header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{signing_name}/\
+                     aws4_request, SignedHeaders=host, Signature=not-verified"
+                ),
+            );
+        }
+        builder
+            .body(())
+            .expect("a well-formed request")
+            .into_parts()
+            .0
+    }
+
+    /// This service over its own engine, as the router builds it.
+    fn service() -> EmulatedService<engine::InMemoryEngine> {
+        EmulatedService::new(Arc::new(engine::InMemoryEngine::new()))
+    }
+
+    /// RULE: this endpoint claims a request only when its resolved routing key names this
+    /// endpoint AND the request's method and whole URI path are the route this service's
+    /// own model binds — never a path that merely shares the route's first segment.
+    ///
+    /// The rows vary what that rule generalises over: the path's DEPTH under the route's
+    /// first segment, the path's spelling (trailing and doubled separators, the root), a
+    /// first segment the model does not publish, the METHOD, and which signal resolves the
+    /// routing key (a credential scope naming this endpoint, the shared signing name, a
+    /// service neither Signer endpoint is, and the `Host` label of an anonymous request).
+    #[test]
+    fn only_the_route_this_model_binds_is_claimed() {
+        let service = service();
+        let query = complete_query();
+        let modelled = format!("/revocations{query}");
+        let deeper_with_query = format!("/revocations/anything{query}");
+
+        // (case, method, path and query, the service the credential scope names, claimed)
+        let rows: Vec<(&str, &str, &str, Option<&str>, bool)> = vec![
+            (
+                "the modelled route, signed for this endpoint",
+                "GET",
+                modelled.as_str(),
+                Some(ENDPOINT_PREFIX),
+                true,
+            ),
+            (
+                "the modelled route, anonymous at this endpoint's host",
+                "GET",
+                modelled.as_str(),
+                None,
+                true,
+            ),
+            (
+                // The route's QUERY bindings are no part of the claim: the framework
+                // withholds the route, and this endpoint still owns the path.
+                "the modelled route with no query string at all",
+                "GET",
+                "/revocations",
+                Some(ENDPOINT_PREFIX),
+                true,
+            ),
+            (
+                "the modelled route missing one required parameter",
+                "GET",
+                "/revocations?platformId=Notation-OCI-SHA384-ECDSA",
+                Some(ENDPOINT_PREFIX),
+                true,
+            ),
+            (
+                // The router trims leading and trailing separators and splits the rest
+                // into segments, so these spell the one route.
+                "the modelled route with a trailing separator",
+                "GET",
+                "/revocations/",
+                Some(ENDPOINT_PREFIX),
+                true,
+            ),
+            (
+                "the modelled route with doubled separators",
+                "GET",
+                "//revocations//",
+                Some(ENDPOINT_PREFIX),
+                true,
+            ),
+            (
+                // A DEEPER path: the route's first segment, and no route of this model.
+                "a path one segment deeper than the route",
+                "GET",
+                "/revocations/anything",
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            (
+                "a deeper path repeating the route's own segment",
+                "GET",
+                "/revocations/revocations",
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            (
+                "a deeper path carrying the route's own query string",
+                "GET",
+                deeper_with_query.as_str(),
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            (
+                "a path two segments deeper than the route",
+                "GET",
+                "/revocations/anything/else",
+                None,
+                false,
+            ),
+            (
+                "a first segment this model does not publish",
+                "GET",
+                "/signing-profiles/Claim_Probe",
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            ("the root path", "GET", "/", Some(ENDPOINT_PREFIX), false),
+            (
+                // The method is half of a route: the model binds this path to GET alone.
+                "the modelled path on POST",
+                "POST",
+                modelled.as_str(),
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            (
+                "the modelled path on PUT",
+                "PUT",
+                modelled.as_str(),
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            (
+                "the modelled path on DELETE",
+                "DELETE",
+                modelled.as_str(),
+                Some(ENDPOINT_PREFIX),
+                false,
+            ),
+            (
+                // The shared signing name's traffic belongs to the control plane, which
+                // holds the revocation records, whichever host it is addressed to.
+                "the modelled route signed for the shared signing name",
+                "GET",
+                modelled.as_str(),
+                Some(SIGNING_NAME),
+                false,
+            ),
+            (
+                "the modelled route signed for a service neither endpoint is",
+                "GET",
+                modelled.as_str(),
+                Some("s3"),
+                false,
+            ),
+        ];
+
+        for (case, method, path_and_query, signed_for, expected) in rows {
+            let parts = parts_of(method, path_and_query, signed_for);
+            let claimed = service.can_handle(&parts);
+            assert_eq!(
+                claimed, expected,
+                "case {case:?} ({method} {path_and_query}, signed for {signed_for:?}): \
+                 expected claimed={expected}, got {claimed}"
+            );
+        }
+    }
+
+    /// And the refusal this service words for a request that reached it but routed nowhere
+    /// is offered for exactly the request lines the claim above covers: the one route's
+    /// method and path, whatever its query string, and no other request line — so a
+    /// claimed request is never answered "nobody implemented this" and an unclaimed one is
+    /// never worded here.
+    #[test]
+    fn the_absent_parameter_refusal_covers_the_same_route_as_the_claim() {
+        let query = complete_query();
+
+        // (case, method, path and query, the parameters the refusal must name)
+        let rows: Vec<(&str, &str, String, Option<Vec<&str>>)> = vec![
+            (
+                "the route with nothing on its query string",
+                "GET",
+                "/revocations".to_string(),
+                Some(vec![
+                    "signatureTimestamp",
+                    "platformId",
+                    "profileVersionArn",
+                    "jobArn",
+                    "certificateHashes",
+                ]),
+            ),
+            (
+                "the route missing one required parameter",
+                "GET",
+                "/revocations?platformId=Notation-OCI-SHA384-ECDSA".to_string(),
+                Some(vec![
+                    "signatureTimestamp",
+                    "profileVersionArn",
+                    "jobArn",
+                    "certificateHashes",
+                ]),
+            ),
+            (
+                "the route carrying every required parameter",
+                "GET",
+                format!("/revocations{query}"),
+                None,
+            ),
+            (
+                "a path one segment deeper than the route",
+                "GET",
+                format!("/revocations/anything{query}"),
+                None,
+            ),
+            (
+                "a first segment this model does not publish",
+                "GET",
+                "/signing-profiles/Claim_Probe".to_string(),
+                None,
+            ),
+            ("the root path", "GET", "/".to_string(), None),
+            (
+                "the modelled path on a method the route does not bind",
+                "POST",
+                "/revocations".to_string(),
+                None,
+            ),
+        ];
+
+        for (case, method, path_and_query, expected) in rows {
+            let mut request = aws_smithy_runtime_api::http::Request::new(
+                aws_smithy_types::body::SdkBody::empty(),
+            );
+            request
+                .set_method(method)
+                .expect("a method the runtime API accepts");
+            request
+                .set_uri(format!("https://{ENDPOINT_PREFIX}.{REGION}.amazonaws.com{path_and_query}").as_str())
+                .expect("a URI the runtime API accepts");
+            let missing = missing_required_query_parameters(&request);
+            let reported = missing.map(|names| {
+                let mut names: Vec<&str> = names;
+                names.sort_unstable();
+                names
+            });
+            let wanted = expected.map(|mut names| {
+                names.sort_unstable();
+                names
+            });
+            assert_eq!(
+                reported, wanted,
+                "case {case:?} ({method} {path_and_query}): expected the refusal to name \
+                 {wanted:?}, got {reported:?}"
+            );
+        }
+    }
 }
