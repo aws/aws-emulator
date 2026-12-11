@@ -25,7 +25,10 @@
 //! Every row asserts both halves: the invocation that SCHEDULED the work sees nothing of it
 //! (it did not wait for it), and the invocation after it sees it. Nothing here sleeps for a
 //! span: the observing invocation yields to its own event loop, which is where the pending work
-//! runs, and this suite waits for the CONDITION it reports.
+//! runs, and this suite waits for the CONDITION it reports. Work left ONCE ran once; work that
+//! repeats until it is cleared ran as often as the loop turns that invocation took left room
+//! for — a property of the host, not of the rule — so for such a row the assertion is that the
+//! loop ran the work it was left and nothing else.
 //!
 //! The suite RUNS handlers, so it takes the target's one invocation stream
 //! ([`crate::invoke_request_id::one_invocation_stream_at_a_time`]).
@@ -94,13 +97,19 @@ exports.handler = async (event) => {
 };
 "#;
 
-/// One row: what the handler leaves on the loop, how long before it comes due, and the tag the
-/// work reports.
+/// One row: what the handler leaves on the loop, how long before it comes due, the tag the
+/// work reports, and whether that work REPEATS until it is cleared.
 struct Row {
     case: &'static str,
     work: &'static str,
     delay_ms: u64,
     tag: &'static str,
+    /// `true` for work that runs again until it is cleared (`setInterval`), `false` for work
+    /// that runs once (`setTimeout`, a continuation behind one). A repeating callback runs as
+    /// many times as the span the observing invocation spends on its loop leaves room for, so
+    /// HOW MANY times it ran is a property of the host rather than of the rule: what the rule
+    /// fixes is that the loop still held the work and ran it.
+    repeats: bool,
 }
 
 /// A .zip deployment package holding [`HANDLER_SOURCE`] as `index.js`.
@@ -192,24 +201,28 @@ async fn work_one_invocation_left_on_the_loop_runs_during_the_next() {
             work: "timer",
             delay_ms: 0,
             tag: "flushed",
+            repeats: false,
         },
         Row {
             case: "a timer with a delay the handler did not await",
             work: "timer",
             delay_ms: 5,
             tag: "deferred",
+            repeats: false,
         },
         Row {
             case: "an interval the handler never cleared",
             work: "interval",
             delay_ms: 5,
             tag: "ticked",
+            repeats: true,
         },
         Row {
             case: "a continuation behind a timer the handler did not await",
             work: "continuation",
             delay_ms: 5,
             tag: "continued",
+            repeats: false,
         },
     ];
 
@@ -253,10 +266,33 @@ async fn work_one_invocation_left_on_the_loop_runs_during_the_next() {
         )
         .await;
         assert_eq!(
-            observed,
-            json!({ "phase": "observe", "fired": [row.tag] }),
+            observed.get("phase"),
+            Some(&json!("observe")),
+            "case {case:?}: expected the observing invocation's own answer, got {observed}"
+        );
+        let fired = observed
+            .get("fired")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the observing invocation to report what its loop \
+                     ran, got {observed}"
+                )
+            });
+        assert!(
+            !fired.is_empty() && fired.iter().all(|entry| entry == &json!(row.tag)),
             "case {case:?}: expected the next invocation to run the work the one before it \
              left, got {observed}"
         );
+        // Work that runs ONCE ran once; work that repeats until it is cleared ran as often as
+        // the loop turns the observing invocation took had room for, which no rule fixes.
+        if !row.repeats {
+            assert_eq!(
+                fired.len(),
+                1,
+                "case {case:?}: expected the work left once to run once, got {observed}"
+            );
+        }
     }
 }

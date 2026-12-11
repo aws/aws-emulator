@@ -5,9 +5,9 @@
 //!
 //! The rule under test: **a reference a consumer composes by APPENDING path segments and a tag
 //! to a published `Repository$repositoryUri` keeps the whole published value — the authority it
-//! DIALS, which is the registry that published it — and names the repository in this registry
-//! whose own published URI is exactly that composed value without the tag.**
-//! `Repository$repositoryUri` is "The URI for the repository.
+//! DIALS, which is the socket serving the registry that published the value — and names the
+//! repository in that registry whose own published URI is exactly that composed value without
+//! the tag.** `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations":
 //!
 //! ```text
@@ -24,11 +24,15 @@
 //! FIRST pull of it is what mints the cache repository `<prefix>/<upstream path>`.
 //!
 //! What that requires of the published value is that it survive being EXTENDED: whatever a
-//! consumer writes after it, the registry a client dials is still the one the registry
-//! published, and the extended value is still the published URI of a repository of this
-//! registry — the one the pull mints. A value whose authority named something else, or that
-//! carried the registry's address after the repository's own name, would lose the registry the
-//! moment a consumer appended anything.
+//! consumer writes after it, the address a client dials is still the one the registry published
+//! and still serves that registry, and the extended value is still the published URI of a
+//! repository of this registry — the one the pull mints. Everything a consumer appends lands in
+//! the path, so the registry's identity has to travel ahead of it, in the authority — a value
+//! whose authority named something else, or that carried the registry's address after the
+//! repository's own name, would lose the registry the moment a consumer appended anything.
+//! Which registry that authority names is read back from the socket serving it
+//! (`crate::wire::registry_region_served_at`), and is reported beside the value by
+//! `Repository$registryId` and `Repository$repositoryArn`.
 //!
 //! The published LAYOUT itself, across every operation that reports a `Repository`, is
 //! `crate::repository_uri_registry_layout`; the value read off a repository created under a
@@ -47,6 +51,7 @@ use serde_json::json;
 use crate::wire::{
     assert_published_registry_authority, at, dialled_repository_reference, emulator_with_engine,
     ok_in_region, published_registry_authority, published_repository_uri, registry_get,
+    registry_region_served_at, REGISTRY_ID,
 };
 
 /// The upstream these rules cache from, and the `UpstreamRegistry` value that URL belongs to
@@ -158,7 +163,8 @@ async fn a_reference_composed_on_a_published_uri_names_the_cache_repository_it_p
         let (authority, repository_path) = dialled_repository_reference(&case, addressed);
 
         // The registry the composed reference reaches is still the one that published the
-        // value: the address it dials, which is the address that registry answers on.
+        // value: the address it dials is that registry's own socket, so what the consumer
+        // appended went into the path and left the registry's identity untouched.
         assert_eq!(
             authority,
             published_registry_authority(&engine, row.region),
@@ -167,6 +173,13 @@ async fn a_reference_composed_on_a_published_uri_names_the_cache_repository_it_p
             row.region
         );
         assert_published_registry_authority(&case, &authority);
+        assert_eq!(
+            registry_region_served_at(&engine, &authority).as_deref(),
+            Some(row.region),
+            "case {case:?}: expected the address {authority:?} of {reference:?} to serve the \
+             registry of {:?} holding the image",
+            row.region
+        );
         assert_eq!(
             repository_path, cached,
             "case {case:?}: expected the composed reference to name the cache repository, got \
@@ -222,6 +235,31 @@ async fn a_reference_composed_on_a_published_uri_names_the_cache_repository_it_p
             json!(composed_uri),
             "case {case:?}: expected the cached repository to be published at the value the \
              client composed, got {reported} in {described}"
+        );
+        // The identity the consumer reads instead of parsing the address, on the very response
+        // that carries the composed URI.
+        assert_eq!(
+            at(&described, "/repositories/0/registryId"),
+            json!(REGISTRY_ID),
+            "case {case:?}: expected the cached repository to report the owning account beside \
+             its URI, got {described}"
+        );
+        // `Repository$repositoryArn` "contains the `arn:aws:ecr` namespace, followed by the
+        // region of the repository, Amazon Web Services account ID of the repository owner,
+        // repository namespace, and repository name", so the tail of the ARN is what names this
+        // Region, this account and the repository the pull minted; the partition label ahead of
+        // it is not this suite's subject.
+        let arn = at(&described, "/repositories/0/repositoryArn")
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            arn.ends_with(&format!(
+                ":ecr:{}:{REGISTRY_ID}:repository/{cached}",
+                row.region
+            )),
+            "case {case:?}: expected the cached repository's ARN to name its Region, this \
+             account and {cached:?}, got {arn:?}"
         );
         let held = ok_in_region(
             &router,
