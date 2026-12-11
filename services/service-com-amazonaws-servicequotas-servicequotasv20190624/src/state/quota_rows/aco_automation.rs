@@ -44,12 +44,13 @@ fn aco_automation_throttle_rate(api_name: &str, requests_per_second: f64) -> Quo
 /// SOURCE: the recorded default-quota listing of `aco-automation`, which states this
 /// same rate for every one of its throttle rows the evidence behind this catalog cites
 /// (`L-1501440B`, `L-D0368739`, `L-D0AFC926`, `L-D5E7759E`, `L-E33DC3FB`, the
-/// summary-listing and rule rows `L-7EC2BBE4` and `L-AD6FFAA3`, and the rows
+/// summary-listing and rule rows `L-7EC2BBE4` and `L-AD6FFAA3`, the rows
 /// `L-20A8A678`, `L-218E92FD`, `L-4B1FBD72`, `L-9C9922D2` and `L-AB8958E4` it states
-/// member for member) — so it is the rate that class is published at for the operations
-/// below rather than one row's own limit. A row whose OPERATION the evidence does not
-/// name is still not published: without the operation its code is published for, the row
-/// has no identity to publish.
+/// member for member, and the event-rollback row `L-2539D2A5`, whose rate and
+/// adjustability it states too) — so it is the rate that class is published at for the
+/// operations below rather than one row's own limit. A row whose OPERATION the evidence
+/// does not name is still not published: without the operation its code is published for,
+/// the row has no identity to publish.
 const ACO_AUTOMATION_THROTTLE_RATE: f64 = 5.0;
 
 /// AWS Compute Optimizer Automation's published default-quota catalog.
@@ -73,9 +74,18 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
         // The operations the recorded listing names the code of, each published under
         // that code with the class's window, sentence and adjustability.
         throttle("ListAutomationEventSteps").code("L-20A8A678"),
+        // The ACCOUNT-listing throttle, published under the code the recorded listing
+        // states the operation, the rate and the adjustability of.
+        throttle("ListAccounts").code("L-20D1A064"),
         throttle("UpdateAutomationRule").code("L-218E92FD"),
+        // The event-ROLLBACK throttle, the row of this class whose rate and adjustability
+        // the evidence behind this catalog states member for member.
+        throttle("RollbackAutomationEvent").code("L-2539D2A5"),
         throttle("ListAutomationRulePreviewSummaries").code("L-4B1FBD72"),
         throttle("ListAutomationEventSummaries").code("L-7EC2BBE4"),
+        // The RULE-reading throttle, published under the code the recorded listing states
+        // the operation of, at the rate that class is published at.
+        throttle("GetAutomationRule").code("L-841F2BE0"),
         // The PREVIEW-reading throttle, published under the code the recorded listing
         // states the operation, the rate and the adjustability of.
         throttle("ListAutomationRulePreview").code("L-9C9922D2"),
@@ -83,6 +93,9 @@ pub(in crate::state) fn aco_automation_quotas() -> Vec<QuotaRow> {
         throttle("UpdateEnrollmentConfiguration").code("L-AD63CC14"),
         throttle("DeleteAutomationRule").code("L-AD6FFAA3"),
         throttle("ListRecommendedActionSummaries").code("L-B314103C"),
+        // The account-DISSOCIATING throttle, published under the code the recorded listing
+        // states the operation of.
+        throttle("DisassociateAccounts").code("L-C54D2F14"),
         throttle("GetAutomationEvent").code("L-D0368739"),
         throttle("ListAutomationEvents").code("L-D0AFC926"),
         throttle("UntagResource").code("L-D5E7759E"),

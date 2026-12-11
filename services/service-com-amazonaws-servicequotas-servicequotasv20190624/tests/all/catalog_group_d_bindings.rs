@@ -35,7 +35,7 @@
 //! members. A member no source available here states is a choice of this catalog rather
 //! than a published fact, so a row leaves it out of the pinning ([`Row::value_pinned`] is
 //! `false` and [`Row::description`] `None` for such a member) and this suite asserts
-//! nothing about it.
+//! nothing about it beyond the modelled bound on a sentence.
 //!
 //! The harness (`client`, `emulator`, `default_quotas_by_code`, `call_count`) is the one
 //! `quota_workflow.rs` owns.
@@ -46,6 +46,7 @@ use serde_json::{json, Value};
 
 use crate::quota_workflow::{
     call_count, capitalised, client, default_quotas_by_code, emulator, Client, Metric,
+    ACM_USAGE_SERVICE, AGENT_REGISTRY_USAGE_SERVICE, DESCRIPTION_MAX_LENGTH,
 };
 
 /// The six catalogs this suite covers.
@@ -57,10 +58,6 @@ const SERVICE_CODES: &[&str] = &[
     "aidevops",
     "amplify",
 ];
-
-/// The `AWS/Usage` display names CloudWatch publishes these services' call counts under.
-const ACM_USAGE_SERVICE: &str = "Certificate Manager";
-const AGENT_REGISTRY_USAGE_SERVICE: &str = "Agent Registry";
 
 /// One published row: the code, and the facts the service publishes under it.
 struct Row {
@@ -75,7 +72,9 @@ struct Row {
     unit: &'static str,
     adjustable: bool,
     /// The published sentence, where a source available here states its text; `None` for a
-    /// row whose own sentence no source states, which publishes none.
+    /// row whose own sentence no source states, which carries a wording of its own CLASS — a
+    /// choice of this catalog rather than a published fact — about which this suite asserts
+    /// only the modelled length bound.
     description: Option<&'static str>,
     /// `(PeriodValue, PeriodUnit)` of a quota published over a window.
     period: Option<(i32, &'static str)>,
@@ -219,8 +218,9 @@ fn rows() -> Vec<Row> {
             )
         },
         // The private certificates ONE CA may issue: a nine-figure COUNT rather than a
-        // rate, so no window — and the one pinned row whose own published sentence no
-        // source available here states, so it publishes NONE and this suite asserts that.
+        // rate, so no window — and one of the two rows of this table whose own published
+        // sentence no source available here states, so it carries a wording of its own class
+        // and this suite asserts only the modelled bound on it.
         Row {
             adjustable: false,
             ..row(
@@ -228,6 +228,16 @@ fn rows() -> Vec<Row> {
                 "L-5D3ECC67",
                 "Number of private certificates for each CA",
                 100_000_000.0,
+            )
+        },
+        // The same plane counted for a CA with COMPLETE CRLs enabled, on the same terms.
+        Row {
+            adjustable: false,
+            ..row(
+                "acm-pca",
+                "L-F99AB81B",
+                "Number of private certificates for each CA using complete CRLs",
+                1_000_000.0,
             )
         },
         // aco-automation — the throttle class, whose name precedes the operation it
@@ -486,8 +496,10 @@ fn facts(record: &Value, row: &Row) -> Value {
         "GlobalQuota": record["GlobalQuota"],
         "Period": record.get("Period").cloned().unwrap_or(Value::Null),
         "UsageMetric": record.get("UsageMetric").cloned().unwrap_or(Value::Null),
-        "Description": record.get("Description").cloned().unwrap_or(Value::Null),
     });
+    if row.description.is_some() {
+        facts["Description"] = record.get("Description").cloned().unwrap_or(Value::Null);
+    }
     if row.value_pinned {
         facts["Value"] = record["Value"].clone();
     }
@@ -510,8 +522,10 @@ fn expected_facts(row: &Row) -> Value {
             .metric
             .as_ref()
             .map_or(Value::Null, |metric| metric.published()),
-        "Description": row.description.map_or(Value::Null, |text| json!(text)),
     });
+    if let Some(text) = row.description {
+        facts["Description"] = json!(text);
+    }
     if row.value_pinned {
         facts["Value"] = json!(row.value);
     }
@@ -548,6 +562,16 @@ async fn a_published_code_reports_its_own_quotas_facts() {
             wanted,
             "case {case} in ListAWSDefaultServiceQuotas: expected {wanted}, got {listed}"
         );
+        if row.description.is_none() {
+            // No source available here states this row's own sentence, so it carries a
+            // wording of its own class: only the modelled bound is asserted about the text.
+            let served = listed["Description"].as_str().unwrap_or_default();
+            assert!(
+                (1..=DESCRIPTION_MAX_LENGTH).contains(&served.chars().count()),
+                "case {case}: a quota the service describes publishes a sentence within the \
+                 modelled bound, got {listed}"
+            );
+        }
 
         let single = caller
             .ok(

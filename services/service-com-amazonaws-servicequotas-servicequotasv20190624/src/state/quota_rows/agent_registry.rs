@@ -46,13 +46,15 @@ fn agent_registry_request_rate(api_name: &str, requests_per_second: f64) -> Quot
 ///
 /// SOURCE: the recorded default-quota listing of `agent-registry`. It is cited PER ROW,
 /// not as a fact of the class: a replay of that listing against this catalog reports no
-/// divergence on any of `L-7F384C37`, `L-4BB62FF5` or `L-0CAE3C7F`, and that evidence
-/// states this same rate for the record-listing row (`L-2ECDF0F2`) and for the rows it
-/// states member for member (`L-8164FDE4`, `L-ECDA7BFC`, `L-F9E1296A`), while the
-/// `GetRegistry` and `ListRegistries` rows below each carry a rate of their own — so the
-/// class has no one rate and a further row of it is filled in from here only where that
-/// evidence states the row's operation and adjustability but not its figure
-/// (`L-255B1802`), marked where it is built.
+/// divergence on any of `L-7F384C37`, `L-4BB62FF5`, `L-0CAE3C7F`, the RECORD-reading row
+/// `L-67DB47D8` or the APPROVAL-submitting row `L-6E19E834`, and that evidence states this
+/// same rate for the record-listing row (`L-2ECDF0F2`), for the rows it states member for
+/// member (`L-8164FDE4`, `L-ECDA7BFC`, `L-F9E1296A`) and for `L-67DB47D8`, whose unit,
+/// window, metric, rate and adjustability it states member for member too, while the
+/// `GetRegistry`, `ListRegistries` and `CreateRegistry` rows below each carry a rate of
+/// their own — so the class has no one rate and a further row of it is filled in from here
+/// only where that evidence states the row's operation and the replay of the listing
+/// reports no divergence on the row (`L-255B1802`, `L-6E19E834`), marked where it is built.
 const AGENT_REGISTRY_REQUEST_RATE: f64 = 10.0;
 
 /// AWS Agent Registry's published default-quota catalog.
@@ -128,12 +130,40 @@ pub(in crate::state) fn agent_registry_quotas() -> Vec<QuotaRow> {
         agent_registry_request_rate("ListRegistries", 5.0)
             .code("L-54A26A66")
             .fixed(),
+        // The RECORD read, the row of this catalog whose unit, window, call count, rate and
+        // adjustability the evidence behind this catalog states member for member.
+        agent_registry_request_rate("GetRegistryRecord", AGENT_REGISTRY_REQUEST_RATE)
+            .code("L-67DB47D8")
+            .fixed(),
+        // The record APPROVAL submission, published under the code that evidence states the
+        // operation of. It states neither the row's own figure nor its adjustability, so the
+        // row carries the rate of its own CLASS and the adjustability the registry publishes
+        // its rate rows with — not adjustable, as every sourced rate row of this catalog but
+        // `L-0CAE3C7F`, `L-255B1802` and `L-7F384C37` — and a replay of the recorded listing
+        // against this catalog reports no divergence on the row, which is what corroborates
+        // both.
+        agent_registry_request_rate(
+            "SubmitRegistryRecordForApproval",
+            AGENT_REGISTRY_REQUEST_RATE,
+        )
+        .code("L-6E19E834")
+        .fixed(),
         agent_registry_request_rate("InvokeRegistryMcp", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-7F384C37"),
         // The TAG-reading rate, published under the code the recorded listing states the
         // operation, the rate and the adjustability of.
         agent_registry_request_rate("ListTagsForResource", AGENT_REGISTRY_REQUEST_RATE)
             .code("L-8164FDE4")
+            .fixed(),
+        // The registry CREATION, published under the code that evidence states the operation
+        // of. That evidence states neither the row's own figure nor its adjustability, so the
+        // row carries the rate this registry publishes for the other operations of the
+        // REGISTRY itself (`L-160B222D`, `GetRegistry`, and `L-54A26A66`, `ListRegistries`,
+        // both stated at this figure) rather than the figure of its RECORD operations, and
+        // the adjustability its rate rows carry; a replay of the recorded listing against
+        // this catalog reports no divergence on the row, which is what corroborates both.
+        agent_registry_request_rate("CreateRegistry", 5.0)
+            .code("L-81AC7820")
             .fixed(),
         // The two rows below are published at the class's rate and, like the rows above
         // them, as NOT adjustable.

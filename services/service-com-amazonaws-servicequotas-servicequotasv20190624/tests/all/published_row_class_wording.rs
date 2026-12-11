@@ -30,10 +30,10 @@
 use serde_json::{json, Value};
 
 use crate::quota_workflow::{client, default_quotas, emulator, service_inventory, walk_pages};
-
-/// The modelled ceiling on a `Description`: `QuotaDescription` carries `@length 0..350`
-/// (`smithy_query(query="shape", shape="ServiceQuota")`, member `Description`).
-const DESCRIPTION_MAX: usize = 350;
+// The modelled ceiling on a `Description`: `QuotaDescription` carries `@length 0..350`
+// (`smithy_query(query="shape", shape="ServiceQuota")`, member `Description`), stated once in
+// the shared harness.
+use crate::quota_workflow::DESCRIPTION_MAX_LENGTH as DESCRIPTION_MAX;
 
 /// One CLASS of published rows: how a row of it is recognised by its `QuotaName`, and
 /// what that name's subject implies about the rest of the row.
@@ -242,10 +242,13 @@ const CLASSES: &[Class] = &[
 /// CRLs enabled, the private CAs an account may hold and the private certificates each CA
 /// may issue (`src/state/quota_rows/acm_pca.rs`) beside its per-operation rates, and AWS
 /// Compute Optimizer Automation the automation events an account may have running at once
-/// (`src/state/quota_rows/aco_automation.rs`) beside its throttles. An
-/// EMPTY sentence is a row whose published text this catalog cites no
-/// source for, which publishes no `Description` member at all rather than wording authored
-/// here.
+/// (`src/state/quota_rows/aco_automation.rs`) beside its throttles. The private
+/// certificates of each CA are counted twice over, once for the configurations that keep no
+/// complete CRL and once for a CA with complete CRLs enabled. An
+/// EMPTY sentence is a row whose published text this catalog cites no source for: such a row
+/// carries a wording of its own CLASS as the service words that class, which is a choice of
+/// the catalog rather than a published fact, so nothing but the modelled bound is asserted
+/// about its text.
 const COUNT_ROWS: &[(&str, &str, &str)] = &[
     (
         "acm-pca",
@@ -263,6 +266,11 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
     (
         "acm-pca",
         "Number of private certificates for each CA",
+        "",
+    ),
+    (
+        "acm-pca",
+        "Number of private certificates for each CA using complete CRLs",
         "",
     ),
     (
@@ -588,17 +596,25 @@ async fn a_class_service_publishes_no_row_outside_its_classes() {
                     !matched,
                     "case {service_code}/{code}: a count is not a rate, got {name:?}"
                 );
-                assert_eq!(
-                    row["Description"],
-                    if sentence.is_empty() {
-                        Value::Null
-                    } else {
-                        json!(sentence)
-                    },
-                    "case {service_code}/{code}: a count carries the text the service \
-                     publishes for that quota, and none where this catalog cites none, got \
-                     {row}"
-                );
+                if sentence.is_empty() {
+                    // No source available here states the text the service publishes under
+                    // this code, so the row carries a wording of its own class: a choice of
+                    // this catalog rather than a published fact, about which only the
+                    // modelled bound is asserted.
+                    let served = row["Description"].as_str().unwrap_or_default();
+                    assert!(
+                        (1..=DESCRIPTION_MAX).contains(&served.chars().count()),
+                        "case {service_code}/{code}: a quota the service describes publishes a \
+                         sentence within the modelled bound, got {row}"
+                    );
+                } else {
+                    assert_eq!(
+                        row["Description"],
+                        json!(sentence),
+                        "case {service_code}/{code}: a count carries the text the service \
+                         publishes for that quota, got {row}"
+                    );
+                }
                 assert!(
                     row.get("Period").is_none_or(Value::is_null)
                         && row.get("UsageMetric").is_none_or(Value::is_null),

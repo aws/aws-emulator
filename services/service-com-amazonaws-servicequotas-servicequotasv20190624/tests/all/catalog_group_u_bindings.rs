@@ -19,8 +19,9 @@
 //! their own `AWS/Usage` call count, beside counts and sizes published over no window;
 //! `None`, `Count/Second` and `Gigabytes` units; adjustable rows beside hard limits; limits
 //! from 5 to 100,000,000; one-sentence texts beside two-sentence ones; a text whose
-//! qualifier is cased one way in the row's name and another in its sentence; and a row whose
-//! own sentence no source available here states, which publishes none.
+//! qualifier is cased one way in the row's name and another in its sentence; and two rows
+//! whose own sentence no source available here states, which carry a wording of their class
+//! and pin nothing about its text.
 //!
 //! SOURCE for every expectation: AWS's published Service Quotas data for each of the five
 //! service codes (what `aws service-quotas list-aws-default-service-quotas --service-code
@@ -37,15 +38,9 @@ use serde_json::json;
 
 use crate::quota_workflow::{
     call_count, capitalised, client, codes_publishing, default_quotas_by_code, emulator,
-    published_row, served_facts, PublishedRow, RowSentence,
+    pinned_sentence, published_row, served_facts, PublishedRow, ACM_USAGE_SERVICE,
+    AGENT_REGISTRY_USAGE_SERVICE, DESCRIPTION_MAX_LENGTH,
 };
-
-/// The `AWS/Usage` display names CloudWatch publishes these services' call counts under.
-const ACM_USAGE_SERVICE: &str = "Certificate Manager";
-const AGENT_REGISTRY_USAGE_SERVICE: &str = "Agent Registry";
-
-/// The modelled maximum length of `ServiceQuota$Description` (`@length 0..350`).
-const DESCRIPTION_MAX_LENGTH: usize = 350;
 
 /// The rows this suite pins: the quota each of these codes publishes.
 fn rows() -> Vec<PublishedRow> {
@@ -127,14 +122,23 @@ fn rows() -> Vec<PublishedRow> {
             "The maximum number of private certificate authorities (CAs) that can be created in \
              an account in the current Region.",
         ),
-        // The private certificates ONE CA may issue: a nine-figure count whose name, limit
-        // and adjustability the recording states while stating no sentence of its own for
-        // it, so the row publishes NONE and this suite pins nothing about its text.
+        // The private certificates ONE CA may issue, and the same plane counted for a CA
+        // with COMPLETE CRLs enabled: two nine- and seven-figure counts whose names, limits
+        // and adjustability the recording states while stating neither row's own sentence —
+        // so each carries a wording of its own class, a choice of this catalog rather than a
+        // published fact, and this suite pins nothing about their text.
         published_row(
             "acm-pca",
             "L-5D3ECC67",
             "Number of private certificates for each CA",
             100_000_000.0,
+        )
+        .fixed(),
+        published_row(
+            "acm-pca",
+            "L-F99AB81B",
+            "Number of private certificates for each CA using complete CRLs",
+            1_000_000.0,
         )
         .fixed(),
         // aco-automation — the PREVIEW-reading throttle of this service's rate class, and
@@ -234,14 +238,6 @@ fn rows() -> Vec<PublishedRow> {
 /// The five catalogs this suite reads.
 const SERVICE_CODES: &[&str] = &["acm", "acm-pca", "aco-automation", "agent-registry", "amplify"];
 
-/// The text a row expects, as the served record carries it.
-fn expected_sentence(row: &PublishedRow) -> Option<&'static str> {
-    match row.sentence {
-        RowSentence::Published(sentence) => Some(sentence),
-        RowSentence::Unpublished => None,
-    }
-}
-
 /// RULE: a code a service publishes resolves to a row carrying THAT quota's published
 /// facts and AWS's complete text for it, through the listing and through the single
 /// default read alike, and the quota is published under that one code only.
@@ -279,7 +275,7 @@ async fn a_published_code_reports_its_own_quotas_facts_and_whole_text() {
                     "case {case}: an AWS-default quota's ARN names the Region, the service code \
                      and the quota code, got {listed}"
                 );
-                match expected_sentence(row) {
+                match pinned_sentence(row) {
                     Some(sentence) => assert_eq!(
                         listed["Description"],
                         json!(sentence),
@@ -287,14 +283,16 @@ async fn a_published_code_reports_its_own_quotas_facts_and_whole_text() {
                          {listed}"
                     ),
                     // No source available here states this row's own text, so the row
-                    // publishes none and nothing about it is pinned.
-                    None => assert!(
-                        listed
-                            .get("Description")
-                            .is_none_or(serde_json::Value::is_null),
-                        "case {case}: a row whose own text no source states publishes none, got \
-                         {listed}"
-                    ),
+                    // carries a wording of its own class — a choice of this catalog rather
+                    // than a published fact — and only the modelled bound is asserted.
+                    None => {
+                        let served = listed["Description"].as_str().unwrap_or_default();
+                        assert!(
+                            (1..=DESCRIPTION_MAX_LENGTH).contains(&served.chars().count()),
+                            "case {case}: a quota the service describes publishes a sentence \
+                             within the modelled bound, got {listed}"
+                        );
+                    }
                 }
 
                 let carriers = codes_publishing(&catalog, row.quota_name);
@@ -481,8 +479,8 @@ fn the_pinned_table_spans_the_class() {
             && table.iter().any(|row| !row.adjustable)
             && table
                 .iter()
-                .any(|row| expected_sentence(row).is_some_and(|text| text.contains(". ")))
-            && table.iter().any(|row| expected_sentence(row).is_none())
+                .any(|row| pinned_sentence(row).is_some_and(|text| text.contains(". ")))
+            && table.iter().any(|row| pinned_sentence(row).is_none())
             && table.iter().any(|row| row.period == Some((1, "SECOND")))
             && table.iter().any(|row| row.period.is_none())
             && table.iter().any(|row| row.metric.is_some())

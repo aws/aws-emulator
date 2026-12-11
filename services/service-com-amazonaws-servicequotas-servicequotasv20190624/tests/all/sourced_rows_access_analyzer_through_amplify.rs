@@ -391,8 +391,9 @@ fn rows() -> Vec<Row> {
         },
         // The private certificates ONE AWS Private CA may issue: a nine-figure count whose
         // name, limit and adjustability the recorded listing states while stating no
-        // sentence of its own for it — so the row publishes NONE, the other side of the
-        // `Description` rule, asserted on a row that carries no text.
+        // sentence of its own for it — so the row carries a wording of its own CLASS, a
+        // choice of this catalog rather than a published fact, and this suite asserts only
+        // the modelled bound on that text: the other side of the `Description` rule.
         Row {
             adjustable: false,
             ..row(
@@ -400,6 +401,16 @@ fn rows() -> Vec<Row> {
                 "L-5D3ECC67",
                 "Number of private certificates for each CA",
                 100_000_000.0,
+            )
+        },
+        // The same plane counted for a CA with COMPLETE CRLs enabled, on the same terms.
+        Row {
+            adjustable: false,
+            ..row(
+                "acm-pca",
+                "L-F99AB81B",
+                "Number of private certificates for each CA using complete CRLs",
+                1_000_000.0,
             )
         },
     ]
@@ -523,11 +534,17 @@ async fn a_code_is_served_with_the_facts_aws_publishes_under_it() {
                 "case {case}: a description is the quota's own published text, serialized on \
                  the row, got {quota}"
             ),
-            None => assert!(
-                quota.get("Description").is_none_or(Value::is_null),
-                "case {case}: a row whose published text no source states carries none, got \
-                 {quota}"
-            ),
+            None => {
+                // No source available here states this row's own sentence, so it carries a
+                // wording of its own class: only the modelled bound is asserted about the
+                // text.
+                let served = quota["Description"].as_str().unwrap_or_default();
+                assert!(
+                    (1..=DESCRIPTION_MAX_LENGTH).contains(&served.chars().count()),
+                    "case {case}: a quota the service describes publishes a sentence within \
+                     the modelled bound, got {quota}"
+                );
+            }
         }
         match row.period {
             Some((value, unit)) => assert_eq!(

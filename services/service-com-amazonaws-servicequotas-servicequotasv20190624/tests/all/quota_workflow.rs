@@ -398,6 +398,14 @@ pub(crate) const fn call_count(usage_service: &'static str, api: &'static str) -
     }
 }
 
+/// The `AWS/Usage` DISPLAY names CloudWatch publishes these services' call counts under,
+/// which are the `Service` dimension of every metered row of their catalogs.
+///
+/// `pub(crate)` beside [`call_count`], which takes one, so the suites that pin a metered row
+/// of these catalogs share ONE statement of each name rather than a copy per suite.
+pub(crate) const ACM_USAGE_SERVICE: &str = "Certificate Manager";
+pub(crate) const AGENT_REGISTRY_USAGE_SERVICE: &str = "Agent Registry";
+
 /// `word` with its first character in upper case, the rest as written.
 ///
 /// A service's published sentence sometimes states a word in a case of its own — a
@@ -425,6 +433,24 @@ pub(crate) enum RowSentence {
     /// here, so nothing about its text is pinned.
     Unpublished,
 }
+
+/// The sentence a pinned row expects, as a served record carries it — `None` for a row whose
+/// own published text no source available here states.
+///
+/// `pub(crate)` beside [`RowSentence`] so the suites that read a pinned row's text share ONE
+/// copy of that reading rather than each declaring its own.
+pub(crate) fn pinned_sentence(row: &PublishedRow) -> Option<&'static str> {
+    match row.sentence {
+        RowSentence::Published(sentence) => Some(sentence),
+        RowSentence::Unpublished => None,
+    }
+}
+
+/// The modelled maximum length of `ServiceQuota$Description`
+/// (`smithy_query(query="shape", shape="ServiceQuota")`: `QuotaDescription`, `@length` 0..350).
+///
+/// `pub(crate)` beside the row shape so the catalog suites share ONE statement of the bound.
+pub(crate) const DESCRIPTION_MAX_LENGTH: usize = 350;
 
 /// One published default-quota row: the code, and the facts the service publishes under it.
 pub(crate) struct PublishedRow {

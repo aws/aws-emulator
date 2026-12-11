@@ -127,3 +127,48 @@ Expected in every case: the full recorded row set for that ServiceCode, each row
 4. Repeat with ServiceCode="aco-automation" (fixture ...-aco-automation, step task#1): nine recorded codes absent.
 5. Repeat with ServiceCode="agent-registry" (fixture ...-agent-registry, step task#1): nine recorded codes absent.
 6. All four steps must match the recorded Quotas row sets before this issue is closed.
+
+## Resolution
+
+RESOLVED IN PART, and the rest DECLINED for want of registry data.
+
+Every quota this report names the QUOTA OF is now published, under the code the report states
+for it, in `src/state/quota_rows/{acm,acm_pca,aco_automation,agent_registry}.rs`:
+
+* `acm` — the three rates of an ACME endpoint's external-account-binding operations:
+  `L-2F0B3882` (`GetAcmeExternalAccountBindingCredentials`), `L-A25FF1B0`
+  (`DeleteAcmeExternalAccountBinding`) and `L-C71B9553`
+  (`RevokeAcmeExternalAccountBinding`);
+* `acm-pca` — `L-46ADAC63` (`DescribeCertificateAuthority`), `L-0CD1C07A`
+  (`UntagCertificateAuthority`) and the private-certificate plane of a CA with complete CRLs
+  enabled (`L-F99AB81B`); the per-CA private-certificate row (`L-5D3ECC67`) now publishes a
+  `Description` where it published none;
+* `aco-automation` — `L-2539D2A5` (`RollbackAutomationEvent`), `L-841F2BE0`
+  (`GetAutomationRule`), `L-C54D2F14` (`DisassociateAccounts`) and `L-20D1A064`
+  (`ListAccounts`);
+* `agent-registry` — `L-67DB47D8` (`GetRegistryRecord`), `L-6E19E834`
+  (`SubmitRegistryRecordForApproval`) and `L-81AC7820` (`CreateRegistry`).
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/catalog_group_ag_bindings.rs`.
+
+DECLINED: the remaining `Issue-Key` codes — `acm` (30 codes), `acm-pca` `L-6C9448CC`,
+`L-7D3D103D`, `L-8842A328`, `L-8FDDE81D`, `L-E464E2C8`, `L-F3EBB4C3`, `aco-automation`
+`L-3544C985`, `L-7989C91D`, `L-E01808BF`, `L-E8A3BF3D`, `L-EE46E8BA`, and `agent-registry`
+`L-1538F37F`, `L-46414A87`, `L-51701B73`, `L-85B05706`, `L-98282C16`, `L-FA4ADD41`. These
+services publish one rate row per API operation, and the operation a code is published for is
+the row's whole identity (it appears in the `QuotaName`, in the `AWS/Usage` series and in the
+sentence). This report lists those codes without naming the quota behind any of them, no
+Smithy model states the binding, the replay withholds the recorded values and no source in
+this checkout names them — so publishing a row for such a code would resolve it to a quota
+AWS never published there, the misbinding fault `src/state/quota_rows.rs` exists to avoid.
+They stay in the default-quota-set gap until the recorded listing itself is available.
+
+Also still diverging, one member down: the `Description` of `L-5D3ECC67` and of
+`L-F99AB81B`. This report states what the first of those sentences explains rather than
+quoting it, and states none for the second, so neither text is sourced: each row now carries
+a wording of its own CLASS as this service words that class — marked where it is built, a
+choice of this catalog rather than a published fact, so the suites pin every other member of
+those two rows and assert nothing about their text beyond the modelled `@length 0..350`
+bound — rather than publishing nothing at all. Each is replaced the moment the text itself
+can be sourced.
