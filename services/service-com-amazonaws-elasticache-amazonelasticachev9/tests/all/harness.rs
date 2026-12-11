@@ -313,13 +313,14 @@ pub type RefusalCase = (
 /// the interface the core bound, which RFC 6761 reserves `localhost` AND every
 /// name under `.localhost.` for, so a resolver answers such a name with that
 /// interface's address (the tree's one reading of that question,
-/// `service_common::data_plane_addressing::names_the_loopback_interface`). That
-/// is the form a node of a cache placed in the account's VPC is published under:
-/// the DNS hostname of its own that the VPC's resolver answers with the private
-/// address its interface holds there, and that a client of this machine resolves
-/// to the interface the core is accepting on. The suites that read an endpoint
-/// assert this rather than a hostname shape, because the port is assigned by the
-/// core and the host is wherever the operator bound it.
+/// `service_common::data_plane_addressing::names_the_loopback_interface`). The
+/// NECESSARY condition every suite that reads an endpoint asserts, rather than a
+/// hostname shape, because the port is assigned by the core and the host is
+/// wherever the operator bound it. Which of those forms a cache's endpoints are
+/// published UNDER is
+/// [`crate::published_group_endpoint_is_an_own_address`]'s own subject: an
+/// address a connection to that endpoint is accepted at, never a name this
+/// service composed in a zone of its own.
 pub fn is_own_host(address: &str) -> bool {
     let unbracketed = address.trim_start_matches('[').trim_end_matches(']');
     unbracketed.parse::<::std::net::IpAddr>().is_ok()

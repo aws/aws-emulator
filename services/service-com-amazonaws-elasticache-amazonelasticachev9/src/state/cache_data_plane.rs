@@ -48,9 +48,13 @@
 //!   number on every endpoint of the cache, so what tells two endpoints apart is the ADDRESS each
 //!   of them carries: its own in the loopback block the core bound its socket on
 //!   ([`own_node_address`], derived from that socket's own port, so a cache of N nodes publishes N
-//!   endpoints a client reaches N different backends at), or the DNS hostname of its own that a
-//!   node of a cache placed in the account's VPC answers at there
-//!   ([`super::vpc_cache_node_names`]). The pair a client is handed is one this emulator ANSWERS
+//!   endpoints a client reaches N different backends at), or — for an endpoint of the GROUP's own
+//!   rather than of a node's, its writer and its reader — the address that role derives to
+//!   (`super::announced_endpoint_address`). Never a DNS hostname of this service's own composing:
+//!   nothing on the machine a client runs on resolves one, so such an endpoint would be one no
+//!   client could reach. The names a node of a cache placed in the account's VPC answers to THERE
+//!   stay what they are a property of that VPC for ([`super::vpc_cache_node_names`], the records
+//!   its own resolver answers). The pair a client is handed is one this emulator ANSWERS
 //!   at because this cache's own RESP server is recorded under it in the register of the planes
 //!   this emulator serves ([`::service_common::dialable_data_planes`]) — the one vantage point a
 //!   cache endpoint is reachable from, as on AWS, where it is reachable only from inside the
@@ -1129,13 +1133,14 @@ pub async fn open_cache_data_plane<Eng: Send + Sync + 'static>(
 }
 
 /// The addresses ONE node of a cache placed in a VPC of the account answers at BESIDE the pair
-/// its own socket does: the DNS names the control plane publishes for it there, each at this
-/// node's own port ([`super::vpc_cache_node_names::member_authorities`]).
+/// its own socket does: the DNS names that VPC's resolver answers for it, each at this node's own
+/// port ([`super::vpc_cache_node_names::member_authorities`]).
 ///
-/// A name the control plane publishes has to be an address a connection to that node is accepted
-/// at, and the client of an endpoint reachable only from inside the cache's VPC is code this
-/// emulator runs there, which opens its connections through the register those addresses are
-/// recorded in. Empty for every other cache, which publishes the pair its socket answers on.
+/// A name a client inside the cache's VPC resolved has to lead to that node, and such a client is
+/// code this emulator runs there, which opens its connections through the register those addresses
+/// are recorded in. Empty for every other cache. What the control plane PUBLISHES is an address
+/// either way ([`open_cache_data_plane`]), because a client dials exactly what it was handed and
+/// no resolver on the machine it runs on answers a name of this service's own composing.
 fn in_vpc_authorities(
     state: &::engine::ServiceState<super::ComAmazonawsElasticacheAmazonelasticachev9State>,
     identity: &CacheIdentity,

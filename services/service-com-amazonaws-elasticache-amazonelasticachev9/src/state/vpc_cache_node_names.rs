@@ -5,9 +5,12 @@
 //!
 //! A node of a cache placed in a cache subnet group runs in the account's VPC, where it holds a
 //! private address behind an elastic network interface this service created for it
-//! ([`super::ec2_cache_node_interfaces`]) — and what the control plane publishes for it is a DNS
-//! HOSTNAME (`Endpoint$Address`, "the DNS hostname of the cache node"), not that address. The
-//! client the name is published to is inside the VPC, and the DNS of that VPC is what answers it:
+//! ([`super::ec2_cache_node_interfaces`]) — and the name AWS gives such a node
+//! (`Endpoint$Address`, "the DNS hostname of the cache node") is a record of that VPC's own DNS.
+//! This module is that DNS: which names there are, and which address each stands for. What the
+//! control plane PUBLISHES for an endpoint is an address of this emulator's own instead
+//! ([`super::announced_addresses`]), because a client dials exactly what it was handed and
+//! nothing on the machine it runs on resolves a name of this service's composing.
 //!
 //! * a NODE's own name answers exactly the address that node's interface holds, one `A` record,
 //!   so the members of one group resolve to as many addresses as the group has nodes and each one

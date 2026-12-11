@@ -416,7 +416,7 @@ impl NodeGroupMemberRecord {
             read_endpoint: if cluster_enabled {
                 None
             } else {
-                self.read_endpoint(group, clusters)
+                self.read_endpoint(clusters)
             },
             preferred_availability_zone: self.availability_zone.clone(),
             // Outposts are not modelled by this service; see
@@ -431,64 +431,32 @@ impl NodeGroupMemberRecord {
     /// there is a single copy of it. It appears once the node is provisioned,
     /// exactly as `DescribeCacheClusters` reports the node itself.
     ///
-    /// A node of a group placed in a VPC of the account is reached THERE, by the DNS
-    /// hostname of its own that the VPC's resolver answers with the private address its
-    /// interface holds ([`in_vpc_node_endpoint`]); a group in no VPC of the account has no
-    /// such resolver, so its member keeps the address its own socket answers on.
+    /// The one reading, wherever the group was placed: a member is published at the
+    /// address its OWN socket is reached at — the pair a connection to that node is
+    /// accepted at — because a published endpoint is what a client dials verbatim, and
+    /// no resolver on the machine this emulator runs on answers a name of this service's
+    /// own composing (`crate::state::announced_addresses`). The name a node of a cache
+    /// placed in the account's VPC answers to THERE is the VPC resolver's to serve
+    /// ([`vpc_cache_node_names`]), which reads the private address its interface holds.
     pub(super) fn read_endpoint(
         &self,
-        group: &ReplicationGroupRecord,
         clusters: &BTreeMap<String, CacheClusterRecord>,
     ) -> Option<Endpoint> {
-        let served = clusters
+        clusters
             .get(&self.cache_cluster_id)?
             .nodes
             .iter()
             .find(|node| node.cache_node_id == self.cache_node_id)?
             .to_modeled()
-            .endpoint?;
-        Some(
-            in_vpc_node_endpoint(group, self, clusters)
-                .unwrap_or(served),
-        )
+            .endpoint
     }
 }
 
-/// The endpoint ONE node of a group placed in a VPC of the account is published at: the DNS
-/// hostname of that node's own ([`vpc_cache_node_names::node_host`]), at the port the client
-/// of this node reaches it on.
-///
-/// `Endpoint$Address` is "the DNS hostname of the cache node", and a node of a cache placed in
-/// the account's VPC is reached inside that VPC by that name: the VPC's own resolver answers it
-/// with the private address the node's interface holds there
-/// ([`vpc_cache_node_names`]), one record per node, so the members of a group resolve to as many
-/// addresses as it has nodes. The name is composed in a zone this emulator ANSWERS in, so a
-/// client that resolves it reaches the socket this emulator serves that node on.
-///
-/// `None` for a group in no VPC of the account — no resolver of this emulator answers a name
-/// for it, so what it publishes stays the address its socket answers on — and for a member
-/// whose node this emulator serves no data plane for.
-fn in_vpc_node_endpoint(
-    group: &ReplicationGroupRecord,
-    member: &NodeGroupMemberRecord,
-    clusters: &BTreeMap<String, CacheClusterRecord>,
-) -> Option<Endpoint> {
-    let served = in_vpc_served_member(group, member, clusters)?;
-    Some(Endpoint {
-        address: Some(vpc_cache_node_names::node_host(
-            group,
-            &member.cache_cluster_id,
-            &member.cache_node_id,
-        )),
-        port: Some(served.port),
-    })
-}
-
-/// The endpoint this emulator publishes `member` at, for a group placed in a VPC of the account
+/// The endpoint this emulator serves `member` at, for a group placed in a VPC of the account
 /// — and `None` for a group in no VPC of it, or a member this emulator serves no socket for.
 ///
-/// The PORT a published name carries comes from here: the port the client of that node reaches
-/// it on, which is the one the member's own endpoint already carries.
+/// The PORT a role endpoint carries comes from here: the port the client of the member holding
+/// that role reaches it on, which is the one the member's own endpoint already carries.
 fn in_vpc_served_member<'store>(
     group: &ReplicationGroupRecord,
     member: &NodeGroupMemberRecord,
@@ -665,12 +633,15 @@ impl NodeGroupRecord {
 
     /// The endpoint a WRITER of this shard connects to.
     ///
-    /// It is the address of the member currently holding the primary role: where this
-    /// emulator serves that member's data plane, the endpoint it publishes for it
-    /// ([`CacheClusterRecord::served_endpoint`]), because a published endpoint has to be
-    /// one a client can reach. A group this emulator serves no data plane for is published
-    /// at the address of its own the `master.` name ElastiCache gives that endpoint derives
-    /// to ([`ReplicationGroupRecord::primary_endpoint_address`]).
+    /// A group placed in a VPC of the account is reached at an endpoint of the ROLE's own,
+    /// published at the address that role derives to
+    /// ([`ReplicationGroupRecord::primary_endpoint_address`]) and answered by whichever member
+    /// holds the role when a connection is opened ([`crate::state::role_routing`]) — so the
+    /// published value does not move when a failover moves the role, exactly as the DNS name
+    /// AWS publishes for that role does not. A group in no VPC of the account is reached at the
+    /// address of the member currently holding the primary role, where this emulator serves
+    /// that member's data plane ([`CacheClusterRecord::served_endpoint`]), and a group this
+    /// emulator serves no data plane for at all keeps the role's own address.
     pub(super) fn primary_endpoint(
         &self,
         group: &ReplicationGroupRecord,
@@ -680,9 +651,6 @@ impl NodeGroupRecord {
             .members
             .iter()
             .find(|member| member.current_role == ROLE_PRIMARY);
-        // A group placed in a VPC of the account publishes the role's own DNS hostname, which
-        // the VPC's resolver answers with the address of the member holding that role NOW — so
-        // a failover moves what the name resolves to; see [`in_vpc_node_endpoint`].
         primary
             .and_then(|member| {
                 in_vpc_role_endpoint(group, member, clusters, vpc_cache_node_names::WRITER_LABEL)
@@ -698,7 +666,7 @@ impl NodeGroupRecord {
     /// the same reading as [`Self::primary_endpoint`]. A shard with no replica reads at the
     /// member holding the PRIMARY role, which is where its reads are served from; where this
     /// emulator serves no socket for the member a reader would reach, the endpoint is the
-    /// address the `replica.` name derives to, which is not the writer's.
+    /// address the `replica.` role derives to, which is not the writer's.
     pub(super) fn reader_endpoint(
         &self,
         group: &ReplicationGroupRecord,
@@ -725,16 +693,24 @@ impl NodeGroupRecord {
     }
 }
 
-/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: the role's
-/// own DNS hostname ([`vpc_cache_node_names::role_host`]), at the port the member currently
-/// holding that role is reached on.
+/// The endpoint ONE ROLE of a group placed in a VPC of the account is published at: an address
+/// of that ROLE's own ([`ReplicationGroupRecord::role_endpoint_address_of`]), at the port the
+/// member currently holding that role is reached on.
 ///
-/// The role endpoints of such a group are names for the same reason its nodes' are
-/// ([`in_vpc_node_endpoint`]): a client inside the VPC resolves the name, and what the VPC's
-/// resolver answers is the address of whichever member holds the role at the instant the query
-/// is asked — which is what makes the writer endpoint follow a promoted replica without the
-/// published value changing. A connection opened to the name itself is routed the same way
-/// ([`crate::state::role_routing`]).
+/// A role endpoint belongs to the GROUP and to no member of it: which member answers there is
+/// whichever holds the role at the instant a connection is opened
+/// ([`crate::state::role_routing`], where that address is recorded as one this emulator serves),
+/// so a failover moves what answers without moving the published value — the property the DNS
+/// name AWS gives the role has. What is published is an ADDRESS rather than that name because a
+/// client dials exactly what it was handed and no resolver on the machine this emulator runs on
+/// answers a name of this service's own composing, so a published name is an endpoint nothing
+/// can reach (`crate::state::announced_addresses`). The name itself stays what it is a property
+/// of the VPC for: the record the resolver of that VPC answers inside it
+/// ([`vpc_cache_node_names`]), which carries the private address of the member holding the role.
+///
+/// `None` for a group in no VPC of the account — its role endpoints carry the address of the
+/// member holding the role — for a cluster mode ENABLED group, which is reached through its own
+/// `ConfigurationEndpoint`, and for a role whose holder this emulator serves no socket for.
 fn in_vpc_role_endpoint(
     group: &ReplicationGroupRecord,
     member: &NodeGroupMemberRecord,
@@ -748,7 +724,7 @@ fn in_vpc_role_endpoint(
     }
     let served = in_vpc_served_member(group, member, clusters)?;
     Some(Endpoint {
-        address: Some(vpc_cache_node_names::role_host(group, label)),
+        address: Some(group.role_endpoint_address_of(label)),
         port: Some(served.port),
     })
 }
@@ -1006,6 +982,20 @@ impl ReplicationGroupRecord {
             "{}.clustercfg.{}",
             self.replication_group_id, self.region
         ))
+    }
+
+    /// The address the endpoint of the role `label` is published at: the writer's for
+    /// [`vpc_cache_node_names::WRITER_LABEL`] and the reader's for every other label.
+    ///
+    /// The ONE mapping from the label ElastiCache gives a role to the address this emulator
+    /// publishes for it, so the address a read reports for a role
+    /// ([`NodeGroupRecord::primary_endpoint`]) and the address the register of served planes
+    /// holds that role's router under ([`crate::state::role_routing`]) cannot drift apart.
+    pub(super) fn role_endpoint_address_of(&self, label: &str) -> String {
+        match label == vpc_cache_node_names::WRITER_LABEL {
+            true => self.primary_endpoint_address(),
+            false => self.reader_endpoint_address(),
+        }
     }
 
     /// The address the endpoint ElastiCache names `endpoint_name` is published at,
