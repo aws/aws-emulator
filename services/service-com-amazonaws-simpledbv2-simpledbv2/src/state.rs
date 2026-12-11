@@ -414,8 +414,9 @@ pub struct ComAmazonawsSimpledbv2Simpledbv2State {
     /// bounded at [`simpledb_domains::MAX_DOMAIN_BYTES`], so neither the 2009-04-15 wire
     /// nor [`Self::insert_export`] can grow this map without end.
     domains: BTreeMap<String, Domain>,
-    /// The secret this store's `ListDomains` continuation tokens are authenticated
-    /// under, so no caller can name a position in the domain enumeration that this
+    /// The secret this store's continuation tokens are authenticated under — the
+    /// `ListDomains` cursor over the registry and the `ListExports` cursor over the
+    /// records alike — so no caller can name a position in either enumeration that this
     /// store did not hand it.
     page_token_key: ::service_common::page_tokens::PageTokenKey,
     /// Strictly increasing, and mixed into every minted id, so two ids minted in the
@@ -572,6 +573,44 @@ impl ComAmazonawsSimpledbv2Simpledbv2State {
         self.export_order
             .iter()
             .filter_map(|arn| self.exports.get(arn))
+    }
+
+    /// The `nextToken` naming the offset the next page of the export enumeration starts
+    /// at, and the `domainName` filter the page it continues was built under.
+    ///
+    /// The cursor travels INSIDE the token, authenticated under this store's own secret
+    /// ([`::service_common::page_tokens`]) exactly as the domain enumeration's cursor is
+    /// ([`Self::domain_page_token`]): a caller cannot produce the authenticator for a
+    /// cursor of its own, so the only positions this enumeration honours are the ones it
+    /// offered. The filter is carried as a fixed-width digest of the enumeration's scope,
+    /// because `domainName` has no modelled maximum length and an issued token has to stay
+    /// inside the 1..2048 bound the `NextToken` member declares.
+    pub fn export_page_token(&self, offset: usize, domain_filter: Option<&str>) -> String {
+        ::service_common::page_tokens::page_token(
+            &self.page_token_key,
+            &export_page_cursor(offset, domain_filter),
+        )
+    }
+
+    /// The offset a page token names, or `None` for any value this store did not mint for
+    /// THIS enumeration: one whose authenticator this store's secret does not verify
+    /// (including one another store, or another emulator process, minted), one issued
+    /// under a different `domainName` filter, and one naming a position a store holding
+    /// this many records does not have.
+    ///
+    /// Continuing one enumeration with another's cursor — or with a cursor the caller
+    /// assembled — would hand back a page of a stream this caller never started, so the
+    /// token is refused rather than honoured.
+    pub fn export_page_offset(&self, token: &str, domain_filter: Option<&str>) -> Option<usize> {
+        let cursor = ::service_common::page_tokens::page_cursor(&self.page_token_key, token)?;
+        let (offset, scope) = cursor.split_once(PAGE_CURSOR_SEPARATOR)?;
+        if scope != export_page_scope_digest(domain_filter) {
+            return None;
+        }
+        offset
+            .parse::<usize>()
+            .ok()
+            .filter(|offset| *offset > 0 && *offset <= self.export_count())
     }
 
     /// The export a `clientToken` already started, when that token is still inside
@@ -849,62 +888,28 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsSimpledbv2Simpledbv2State>)
 }
 
-/// Encode a `ListExports` page token naming the offset the next page starts at and
-/// the `domainName` filter the page was built under.
-///
-/// `nextToken` is modelled opaque, so the pair is hex-encoded rather than handed back
-/// in the clear — opaque to a caller, not secret. The filter is carried as a short
-/// digest rather than verbatim: `domainName` has no modelled maximum length, so the
-/// token stays well inside the member's own 1..2048 bound whatever the filter was.
-pub fn encode_page_token(offset: usize, domain_filter: Option<&str>) -> String {
-    ::hex::encode(format!(
-        "{offset}.{}",
-        page_token_filter_digest(domain_filter)
-    ))
+/// What separates the two fields of an export page cursor — the offset and the digest of
+/// the enumeration it is a position in. A unit separator, which neither field can hold.
+const PAGE_CURSOR_SEPARATOR: char = '\u{1f}';
+
+/// The cursor an export page token carries: the offset the next page starts at, and the
+/// enumeration that offset is a position in.
+fn export_page_cursor(offset: usize, domain_filter: Option<&str>) -> String {
+    format!(
+        "{offset}{PAGE_CURSOR_SEPARATOR}{}",
+        export_page_scope_digest(domain_filter)
+    )
 }
 
-/// The offset a page token names, or `None` when the token is not one this service
-/// issued, names a position a store this size does not have, or was issued under a
-/// different `domainName` filter.
+/// The fixed-width stand-in for the enumeration a cursor is a position in: the export
+/// records as a whole, or the ones a `domainName` filter selects.
 ///
-/// Continuing one enumeration with another's cursor would hand the caller a page of a
-/// stream it never started, so the token is refused rather than honoured.
-pub fn decode_page_token(
-    token: &str,
-    export_count: usize,
-    domain_filter: Option<&str>,
-) -> Option<usize> {
-    let text = ::hex::decode(token)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())?;
-    let (offset, digest) = text.split_once('.')?;
-    if digest != page_token_filter_digest(domain_filter) {
-        return None;
-    }
-    offset
-        .parse::<usize>()
-        .ok()
-        .filter(|offset| *offset > 0 && *offset <= export_count)
-}
-
-/// Characters of the filter digest a page token carries: 4 bytes of SHA-256, which is
-/// plenty to tell one filter from another in a token that is never a security
-/// boundary.
-const PAGE_TOKEN_DIGEST_LEN: usize = 8;
-
-/// The digest identifying the `domainName` filter a page was enumerated under.
-///
-/// An absent filter and a filter are distinguished by the prefix, so no filter value
-/// can collide with "no filter at all".
-fn page_token_filter_digest(domain_filter: Option<&str>) -> String {
-    use ::sha2::Digest;
-    let mut hasher = ::sha2::Sha256::new();
-    match domain_filter {
-        Some(domain) => {
-            hasher.update(b"domain:");
-            hasher.update(domain.as_bytes());
-        }
-        None => hasher.update(b"all"),
-    }
-    ::hex::encode(hasher.finalize())[..PAGE_TOKEN_DIGEST_LEN].to_string()
+/// An absent filter and a filter are distinguished by the prefix, so no filter value can
+/// collide with "no filter at all" — a SimpleDB domain name holds no colon
+/// ([`domain_name_rejection`]), and the scope is digested anyway.
+fn export_page_scope_digest(domain_filter: Option<&str>) -> String {
+    ::service_common::page_tokens::scope_digest(&match domain_filter {
+        Some(domain) => format!("exports:domain:{domain}"),
+        None => "exports:all".to_string(),
+    })
 }

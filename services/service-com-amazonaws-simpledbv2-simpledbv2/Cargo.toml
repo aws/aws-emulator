@@ -10,7 +10,9 @@ build = "build.rs"
 engine = { workspace = true }
 # `aws_validation_refusal`: the shared wording of a boundary constraint refusal on a
 # JSON protocol, so this service carries no copy of its own of how AWS quotes a
-# `@pattern` requirement (`src/service.rs`, `override_refusal`).
+# `@pattern` requirement (`src/service.rs`, `override_refusal`). `page_tokens`: the one
+# way an enumeration authenticates the continuation tokens it issues, so neither of this
+# service's listings carries a token scheme of its own (`src/state.rs`).
 service-common = { path = "../common" }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
@@ -25,11 +27,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Opaque `nextToken` encoding for ListExports' pagination cursor, and the hex
-# rendering of a minted identifier.
+# `hex`: the opaque rendering of the 2009-04-15 `ListDomains` continuation token, and
+# the rendering of a minted identifier.
 hex = { workspace = true }
-# The digest behind a minted export id / client token, and the digest of the
-# `domainName` filter a ListExports page token carries.
+# `sha2`: the digest behind a minted export id / client token.
 sha2 = { workspace = true }
 # `aws-sdk-s3`: a domain export WRITES the exported items into the caller's bucket, which
 # it does through Amazon S3's own `PutObject` over the emulator's in-process transport

@@ -214,32 +214,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The token names how far into the creation order the previous page got, and
-        // which filter it got there under. A token this service did not issue — one
-        // naming a position the store no longer has, or one issued under a different
-        // filter, which would continue a stream this caller never started — is the
-        // modelled `InvalidNextTokenException`, stated with the sentence that shape's
-        // own documentation gives it; its own text is not echoed back.
+        // which filter it got there under, and it carries that cursor authenticated under
+        // this store's own secret. So a value this service did not issue — one whose
+        // authenticator the store's secret does not verify, however exactly it has an
+        // issued token's shape, one issued under a different filter, which would continue
+        // a stream this caller never started, and one naming a position the store does
+        // not have — is the modelled `InvalidNextTokenException`, stated with the sentence
+        // that shape's own documentation gives it; its own text is not echoed back.
         let start = match input.next_token.as_deref() {
-            Some(token) => {
-                crate::state::decode_page_token(token, store.export_count(), domain_filter)
-                    .ok_or_else(|| {
-                        access(ctx, "refused-invalid-next-token", 0);
-                        ListExportsErrorModeled::InvalidNextTokenException(
-                            InvalidNextTokenException {
-                                message: crate::state::refusal_message::INVALID_NEXT_TOKEN_MESSAGE
-                                    .to_string(),
-                            },
-                        )
-                    })?
-            }
+            Some(token) => store
+                .export_page_offset(token, domain_filter)
+                .ok_or_else(|| {
+                    access(ctx, "refused-invalid-next-token", 0);
+                    ListExportsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+                        message: crate::state::refusal_message::INVALID_NEXT_TOKEN_MESSAGE
+                            .to_string(),
+                    })
+                })?,
             None => 0,
         };
 
         let mut export_summaries = Vec::new();
         let mut next_token = None;
         // `enumerate` counts positions in the WHOLE creation order, so one offset
-        // arithmetic serves every filter; the token's own digest is what keeps a page
-        // from being continued under a different one.
+        // arithmetic serves every filter; the scope digest inside the authenticated
+        // cursor is what keeps a page from being continued under a different one.
         for (position, export) in store.exports_in_order().enumerate().skip(start) {
             if domain_filter.is_some_and(|domain| export.domain_name != domain) {
                 continue;
@@ -247,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if export_summaries.len() == page_size {
                 // The first record that did not fit is where the next page starts, and
                 // only then is a token emitted — the last page carries none.
-                next_token = Some(crate::state::encode_page_token(position, domain_filter));
+                next_token = Some(store.export_page_token(position, domain_filter));
                 break;
             }
             export_summaries.push(export.to_summary());
