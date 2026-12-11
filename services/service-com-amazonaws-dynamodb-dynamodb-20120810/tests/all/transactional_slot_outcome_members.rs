@@ -4,11 +4,10 @@
 //! wire for every composition of outcomes a three-slot transaction can have.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and which reads leave it out is one rule for both readers of that envelope.
-//! `TransactGetItems` carries it wherever the get RETRIEVED the item it addressed — so a sparse hit
-//! is the member holding the map with nothing in it while an absent key is the slot with no member
-//! there, and a client indexing `Responses` reads that member as the signal it is. The PartiQL read
-//! transaction carries it on the same fact, wherever its statement MATCHED a row. In both the MAP
+//! read projected to, and which reads leave it out is one rule for both readers of that envelope:
+//! each carries it wherever the read came to at least one PAIR — so a sparse hit and an absent key
+//! alike are the slot with no member there, and a client indexing `Responses` reads that member as
+//! the signal it is. In both the MAP
 //! is what the single-item reader projected for the same key — `GetItem` is the reference for the
 //! pairs and for the absence alike.
 //!
@@ -146,11 +145,18 @@ async fn selected(router: &MultiServiceRouter, keys: &[String]) -> Value {
 }
 
 /// What each slot of a transactional answer must carry, over the members the single-item reader
-/// reported: that same map wherever that reader reported one — the map with nothing in it of a
-/// sparse hit included — and no member at all wherever it reported none, which is the key that
-/// held nothing. Both readers of the envelope answer on that one rule.
+/// reported: that same map wherever it holds a PAIR, and no member at all wherever the read came
+/// to none — the key that held nothing, and the sparse hit whose projection named no location of
+/// the item it found. Both readers of the envelope answer on that one rule.
 fn in_envelope(reported: &[Option<Value>]) -> Vec<Option<Value>> {
-    reported.to_vec()
+    reported
+        .iter()
+        .map(|member| {
+            member
+                .clone()
+                .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        })
+        .collect()
 }
 
 #[tokio::test]

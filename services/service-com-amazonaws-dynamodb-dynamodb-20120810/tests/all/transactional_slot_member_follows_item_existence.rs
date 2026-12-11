@@ -5,11 +5,9 @@
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), and which reads leave it out is one rule
-//! for both readers. `TransactGetItems` carries it exactly where the get RETRIEVED the item it
-//! addressed, and leaves it out wherever the key held none — so the member's presence is the
-//! existence signal, and an item whose projection named no location of it carries the member
-//! holding the map with nothing in it. The PartiQL read transaction carries it on the same fact,
-//! exactly where its statement MATCHED a row.
+//! for both readers: each carries it exactly where the read came to at least one PAIR, and leaves
+//! it out wherever it came to none — a key that held no item, and an item whose projection named no
+//! location of it alike.
 //!
 //! What this suite pins is that EQUIVALENCE — asserted against the store itself rather
 //! than against a table of expected bodies: each row's key is read with `GetItem` first, both
@@ -246,16 +244,10 @@ async fn selected(router: &MultiServiceRouter, statements: Vec<Value>) -> Value 
         .clone()
 }
 
-/// Assert the slot at `at` carries its `Item` member exactly where `carries` says the envelope's
-/// rule calls for it, that the member it does carry holds a pair exactly where `productive`
-/// says the read came to one, and that it carries no other member whichever way it fell.
-fn assert_member_follows_the_rule(
-    case: &str,
-    responses: &Value,
-    at: usize,
-    carries: bool,
-    productive: bool,
-) {
+/// Assert the slot at `at` carries its `Item` member exactly where `productive` says the read came
+/// to a pair, that the member it does carry holds one, and that it carries no other member
+/// whichever way it fell.
+fn assert_member_follows_the_rule(case: &str, responses: &Value, at: usize, productive: bool) {
     let slot = &responses[at];
     let members = slot
         .as_object()
@@ -266,23 +258,18 @@ fn assert_member_follows_the_rule(
     );
     assert_eq!(
         members.contains_key("Item"),
-        carries,
+        productive,
         "case {case}: expected the Item member to be {} at slot {at}, got {slot}",
-        if carries { "present" } else { "absent" }
+        if productive { "present" } else { "absent" }
     );
-    if carries {
+    if productive {
         let pairs = members["Item"].as_object().unwrap_or_else(|| {
             panic!("case {case}: the Item member holds the map the read projected to, got {slot}")
         });
-        assert_eq!(
+        assert!(
             !pairs.is_empty(),
-            productive,
-            "case {case}: expected the Item member to hold {} at slot {at}, got {slot}",
-            if productive {
-                "the pairs the read projected"
-            } else {
-                "nothing at all"
-            }
+            "case {case}: expected the Item member to hold the pairs the read projected at slot \
+             {at}, got {slot}"
         );
     }
 }
@@ -301,10 +288,16 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
     };
 
     for row in rows() {
-        // What the rule is keyed on, for both readers alike: whether the key held an item — while
-        // what the member HOLDS follows the pairs the read came to.
+        // What the rule is keyed on, for both readers alike: whether the read came to a PAIR — read
+        // off the single-item reader rather than assumed. Whether the key held an item at all is
+        // read beside it, since a sparse hit and an absent key report the same slot.
         let held = holds_an_item(&router, row.partition).await;
         let productive = comes_to_a_pair(&router, &row).await;
+        assert!(
+            held || !productive,
+            "case {:?}: a key that holds no item can come to no pair",
+            row.case
+        );
 
         // Alone, and then beside the neighbour in both positions.
         for (position, elements, statements, at, other) in [
@@ -331,17 +324,9 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
             ),
         ] {
             let expected_slots = elements.len();
-            for (reader, responses, carries) in [
-                (
-                    "TransactGetItems",
-                    transacted(&router, elements).await,
-                    held,
-                ),
-                (
-                    "ExecuteTransaction",
-                    selected(&router, statements).await,
-                    held,
-                ),
+            for (reader, responses) in [
+                ("TransactGetItems", transacted(&router, elements).await),
+                ("ExecuteTransaction", selected(&router, statements).await),
             ] {
                 let case = format!("{} ({position}, {reader})", row.case);
                 assert_eq!(
@@ -349,7 +334,7 @@ async fn a_slot_carries_its_item_member_exactly_where_the_rule_calls_for_it() {
                     Some(expected_slots),
                     "case {case}: one ItemResponse per element, got {responses}"
                 );
-                assert_member_follows_the_rule(&case, &responses, at, carries, productive);
+                assert_member_follows_the_rule(&case, &responses, at, productive);
                 if let Some(other) = other {
                     // The neighbour's key holds an item, so its slot carries its own pair
                     // whatever the row beside it reported.

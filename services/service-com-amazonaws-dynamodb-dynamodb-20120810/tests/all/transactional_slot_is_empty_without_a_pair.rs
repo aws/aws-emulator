@@ -6,9 +6,9 @@
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
 //! projected to, and which reads leave it out is one rule for both readers of that envelope: the
-//! member is left out only wherever the read RETRIEVED no item, so an item whose projection named
-//! no location of it is the member holding the map with nothing in it while a key that held no item
-//! is the `ItemResponse` with nothing in it. That is what `TransactGetItems` and the PartiQL read
+//! member is left out wherever the read came to NO pair, so an item whose projection named
+//! no location of it and a key that held no item alike are the `ItemResponse` with nothing in it.
+//! That is what `TransactGetItems` and the PartiQL read
 //! transaction alike report a read that came to no pair by.
 //!
 //! The rows differ along what the rule generalises over: why the read came to no pair (a key that
@@ -63,21 +63,16 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
-    /// Whether the key this row addresses HOLDS an item: that is what decides whether the slot
-    /// carries the member holding the empty map or no member at all.
+    /// Whether the key this row addresses HOLDS an item: the slot reads the same either way, since
+    /// neither read came to a pair.
     retrieved: bool,
 }
 
 impl Row {
-    /// The whole `ItemResponse` this row's read earns from either reader of the envelope: the
-    /// member holding the map with nothing in it wherever the read retrieved its item, and no
-    /// member at all where the key held none.
+    /// The whole `ItemResponse` this row's read earns from either reader of the envelope: no
+    /// member at all, there being no pair to report.
     fn envelope(&self) -> Value {
-        if self.retrieved {
-            json!({"Item": {}})
-        } else {
-            json!({})
-        }
+        json!({})
     }
 }
 
@@ -194,14 +189,15 @@ async fn a_read_that_came_to_no_pair_reports_the_slot_its_outcome_calls_for() {
             row.case,
             row.envelope()
         );
-        // Whether the member is there is this reader's whole report of what the get retrieved, so
-        // the key that held no item is the only read that carries none.
+        // Whether the member is there is this reader's whole report of whether the read came to a
+        // pair, and none of these reads did — whether or not the key held an item at all.
         assert_eq!(
-            responses[0].get("Item").is_some(),
-            row.retrieved,
-            "case {:?}: the Item member is there exactly where the get retrieved its item, got \
-             {responses}",
-            row.case
+            responses[0].get("Item"),
+            None,
+            "case {:?}: a read that came to no pair carries no Item member (the key {} an item), \
+             got {responses}",
+            row.case,
+            if row.retrieved { "held" } else { "held no" }
         );
     }
 }
@@ -238,8 +234,8 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
 async fn the_partiql_read_transaction_reports_the_same_slot() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers the same reads the same way: the member, holding
-    // the map with nothing in it, wherever the statement matched a row.
+    // The other reader of this envelope answers the same reads the same way: no member at all,
+    // whether the statement matched a row or none.
     for row in rows() {
         // The aliases a `Get` states are spelled into the statement, which names attributes
         // directly; the projection itself is the same one.

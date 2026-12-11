@@ -686,17 +686,18 @@ async fn get_channel_message_returns_the_message_that_was_sent() {
 
         // `Persistence` is what the model says controls whether a message is persisted on
         // the back end, so the channel holds no message for the id a NON_PERSISTENT send
-        // answered with: the read reports it absent, on the 404 the operation declares.
+        // answered with: the read is refused with this service's one access refusal, which
+        // is what it answers for a message it holds nothing for.
         if case.persistence == "NON_PERSISTENT" {
             let got = emulator.get_message(&channel, &message_id).await;
             assert_eq!(
-                got.status, 404,
+                got.status, 403,
                 "case {:?}: a NON_PERSISTENT message must not be readable, got {} {:?}",
                 case.label, got.status, got.body
             );
             assert_eq!(
                 got.error_code(),
-                "NotFoundException",
+                "ForbiddenException",
                 "case {:?}: wrong error code for a NON_PERSISTENT read-back, body {:?}",
                 case.label,
                 got.body
@@ -1497,9 +1498,9 @@ async fn deleting_a_channel_is_observable_to_every_later_read() {
 /// RULE: a request naming a channel resource this service cannot resolve is refused with
 /// an error the operation's own model declares, and the one it declares for a resource the
 /// caller cannot reach is `ForbiddenException` (HTTP 403, `Code` `Forbidden`) carrying the
-/// service's fixed insufficient-access sentence — for the CHANNEL (none of these
-/// operations models `NotFoundException`) as much as for a MESSAGE the channel does not
-/// hold, and never an empty success.
+/// service's fixed insufficient-access sentence — for the CHANNEL as much as for a MESSAGE
+/// the channel does not hold, whose absence this service does not disclose, and never an
+/// empty success.
 #[tokio::test]
 async fn reads_of_a_resource_that_does_not_exist_are_refused() {
     let emulator = Emulator::new();
@@ -1558,16 +1559,16 @@ async fn reads_of_a_resource_that_does_not_exist_are_refused() {
         emulator.get_message(&channel, "no-such-message").await,
     )];
     for (label, reply) in absent_message {
-        // The channel resolves and the caller may read it, so the message is reported
-        // ABSENT on the 404 this operation declares — not refused as the channel is.
+        // The channel resolves and the caller may read it, but whether it holds a message
+        // under that id is not disclosed: the read is refused exactly as the channel is.
         assert_eq!(
-            reply.status, 404,
-            "case {label:?}: must answer 404, got {} {:?}",
+            reply.status, 403,
+            "case {label:?}: must answer 403, got {} {:?}",
             reply.status, reply.body
         );
         assert_eq!(
             reply.error_code(),
-            "NotFoundException",
+            "ForbiddenException",
             "case {label:?}: wrong error code, body {:?}",
             reply.body
         );
@@ -1915,8 +1916,8 @@ async fn a_channel_keeps_at_most_the_capped_number_of_messages() {
 
     let evicted = emulator.get_message(&channel, &first_message_id).await;
     assert_eq!(
-        evicted.status, 404,
-        "case the evicted message: GetChannelMessage must report a message the channel no longer holds absent, got {} {:?}",
+        evicted.status, 403,
+        "case the evicted message: GetChannelMessage must refuse a message the channel no longer holds, got {} {:?}",
         evicted.status, evicted.body
     );
 }
@@ -1996,8 +1997,8 @@ async fn a_channel_keeps_at_most_the_capped_number_of_message_bytes() {
     );
     let evicted = emulator.get_message(&channel, &first_message_id).await;
     assert_eq!(
-        evicted.status, 404,
-        "case the evicted big message: GetChannelMessage must report a message the channel no longer holds absent, got {} {:?}",
+        evicted.status, 403,
+        "case the evicted big message: GetChannelMessage must refuse a message the channel no longer holds, got {} {:?}",
         evicted.status, evicted.body
     );
 

@@ -17,9 +17,10 @@
 //!
 //! The `ItemResponse` a TRANSACTIONAL read hands each read back through states what it reports in
 //! ONE optional member, and both readers that answer in that envelope — `TransactGetItems` and the
-//! PartiQL read transaction — state it the same way: the member is there for every key that
-//! RESOLVED to an item, holding the map that item projected to, and absent for a key that resolved
-//! to none ([`item_response_item`]). The map itself is never transformed on the way out.
+//! PartiQL read transaction — state it the same way: the member is there for every slot that has an
+//! attribute to report, and absent for a slot that has none — a key that held no item, or an item
+//! whose projection named no location of it ([`item_response_item`]). The map itself is never
+//! transformed on the way out.
 //!
 //! A file of its own beside the item store rather than inside it, for the reason the
 //! other read modules are: this is about what one REQUEST reports, not about what the
@@ -54,32 +55,26 @@ pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) ->
 
 /// The `Item` member of the `ItemResponse` a TRANSACTIONAL read reports for one slot — the slot of
 /// a `TransactGetItems` get and the slot of a PartiQL read transaction's statement alike — over the
-/// map `projected` holds: the map itself wherever the slot RESOLVED to an item, the one with
-/// nothing in it included, and `None` wherever it resolved to none.
+/// map `projected` holds: the map itself wherever the slot resolved to an item the projection named
+/// something of, and `None` wherever the slot has no attribute to report.
 ///
 /// `ItemResponse` carries one optional `Item` and nothing else
-/// (`smithy_query(query="shape", shape="ItemResponse")`), so whether that member is THERE is all a
-/// slot has to say which of two conditions it is in, and the two are different answers: "If a
-/// requested item could not be retrieved, the corresponding ItemResponse object is Null, or if the
-/// requested item has no projected attributes, the corresponding ItemResponse object is an empty
-/// Map" (`TransactGetItems$Responses`). A key that resolved to no item is the object with nothing
-/// in it — no member — while an item that WAS retrieved and projected to no attribute carries the
-/// member holding the empty map, so a client reading the slots positionally can still tell the key
-/// that holds nothing from the item its projection said nothing about.
+/// (`smithy_query(query="shape", shape="ItemResponse")`), and the envelope's own doc states what a
+/// slot with nothing to report looks like: "If a requested item could not be retrieved, the
+/// corresponding ItemResponse object is Null, or if the requested item has no projected attributes,
+/// the corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`). What is
+/// an empty map there is the ItemResponse OBJECT — the slot with no member at all — so a key that
+/// held no item and an item whose projection named no location of it are both reported as that
+/// empty object, and the `Item` member is carried only where there is an attribute to put in it.
 ///
-/// `projected` already states which condition a slot is in, because a single-item read reports
-/// nothing at all for a key that held no item and the map it projected to for one that did
-/// ([`reported_item`]): the ABSENT map is the key that held nothing, the EMPTY map is the
-/// projection that named nothing. So the member is that map as it stands — which is also what a
-/// read that reports an `Item` member of its own (`GetItem`) or its items as a LIST (`Query`,
-/// `Scan`, a batched read's per-table list) reports.
-///
-/// The body is therefore the map UNCHANGED, on purpose: this function is where the slot rule of
-/// the envelope is written down, and both readers of it name this one function rather than each
-/// deciding the member for itself — which is how the two came to answer the same condition
+/// `projected` is what a single-item read reports for the same key and projection: nothing at all
+/// for a key that held no item, and the map it projected to for one that did
+/// ([`reported_item`]). This envelope reports the member only for a NON-empty map, which is the one
+/// place that slot rule is written down — both readers of it name this function rather than each
+/// deciding the member for itself, which is how the two came to answer the same condition
 /// differently before. A caller that inlines it away takes the rule out of the tree with it.
 #[inline]
 pub fn item_response_item(projected: Option<Item>) -> Option<Item> {
-    projected
+    projected.filter(|item| !item.is_empty())
 }
 

@@ -426,15 +426,16 @@ async fn a_key_schema_refusal_names_the_position_and_not_the_schema() {
 }
 
 // ===========================================================================
-// 4. A key element carrying the NULL datatype states no key value
+// 4. A key element carrying the NULL datatype names no key of the schema
 // ===========================================================================
 
-/// RULE: a `Key`-shaped member whose element carries the NULL datatype is refused as the null
-/// value it is, wherever such a member stands.
+/// RULE: a `Key`-shaped member whose element carries the NULL datatype is refused as the key
+/// of another type than the schema declares that it is, wherever such a member stands — the
+/// schema declares a datatype for every key element it has, and NULL is none of them.
 #[tokio::test]
 async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is() {
     let router = seeded().await;
-    const NULLED: &str = "The supplied Item contains a null AttributeValue";
+    const MISMATCH: &str = "The provided key element does not match the schema";
 
     // Each row: the case, the operation, and the request whose key carries a NULL element —
     // in the partition key, in the sort key, and inside each surface that names a key.
@@ -466,8 +467,8 @@ async fn a_key_element_of_the_null_datatype_is_refused_as_the_null_value_it_is()
     for (case, operation, request) in rows {
         let stated = refusal(&router, case, operation, request).await;
         assert_eq!(
-            stated, NULLED,
-            "case {case:?}: expected the null-value sentence, got {stated:?}"
+            stated, MISMATCH,
+            "case {case:?}: expected the key-schema mismatch sentence, got {stated:?}"
         );
     }
 

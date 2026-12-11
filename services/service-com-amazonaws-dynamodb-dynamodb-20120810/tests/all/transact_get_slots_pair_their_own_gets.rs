@@ -5,13 +5,13 @@
 //!
 //! RULE under test: `TransactGetItems` answers one `ItemResponse` per `TransactItems` entry, in
 //! request order, and that envelope's single optional `Item` member
-//! (`smithy_query(query="shape", shape="ItemResponse")`) is carried exactly where that get
-//! RETRIEVED the item it addressed: a get whose key held no item is the `ItemResponse` with
+//! (`smithy_query(query="shape", shape="ItemResponse")`) is carried exactly where that get has an
+//! attribute to report: a get whose key held no item is the `ItemResponse` with
 //! nothing in it, "If a requested item could not be retrieved, the corresponding ItemResponse
 //! object is Null, or if the requested item has no projected attributes, the corresponding
-//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`). The member's presence is
-//! therefore the one signal a client has for "this key resolved to something", and it is decided
-//! per ELEMENT rather than for the list.
+//! ItemResponse object is an empty Map" (`TransactGetItems$Responses`). Every get below states no
+//! projection, so the member's presence is the one signal a client has for "this key resolved to
+//! something", and it is decided per ELEMENT rather than for the list.
 //!
 //! The suites beside this one drive the reasons a single get comes to no pair
 //! (`transact_get_unproductive_slot_is_empty`) and the same envelope as the PartiQL read

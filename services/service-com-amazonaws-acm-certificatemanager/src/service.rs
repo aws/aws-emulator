@@ -110,18 +110,18 @@ use ::aws_smithy_schema_server::constraints::{
 /// and a message without its matching code is worse than leaving both alone.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// How ACM names the subject of a constraint clause at a position whose submitted text
-/// the validating walk kept a bounded rendering of its OWN in place of: the POSITION in
-/// the input that failed, and nothing else.
+/// How ACM names the subject of a constraint clause about a position the request carried
+/// a value at: the POSITION in the input that failed, and nothing else.
 ///
 /// The phrase is FIXED text — the member path is the only part of such a clause that comes
-/// from the request. It is the subject of a collection, a document and a value past the
-/// walk's echo ceiling, none of which the walk holds any of the caller's bytes for;
-/// [`clause_values`] owns that reading. Every position the walk DID record submitted text
-/// for quotes it ([`quoted_subject`]) whichever member carried it, a position with no text
-/// rendering at all states no value ([`VALUELESS_SUBJECT`]), and a member the request never
-/// sent reads as absent ([`ABSENT_SUBJECT`]), there being no submitted text at it to state
-/// either way.
+/// from the request, so a refusal of this service reports WHICH position failed and never
+/// echoes the text that arrived there, whichever member carried it (an identifier, a
+/// token, a tag key or value, a value outside an enum's set) and whether the walk kept the
+/// caller's bytes or a bounded rendering of its own (a collection's element count, a
+/// document, a value past its echo ceiling). A position with no text rendering at all
+/// states no value ([`VALUELESS_SUBJECT`], [`clause_values`]), and a member the request
+/// never sent reads as absent ([`ABSENT_SUBJECT`]), there being no position in the request
+/// to report on.
 const SUBJECT: &str = "Value of the input at";
 
 /// How the subject reads when the member was ABSENT, which is the cross-service
@@ -218,19 +218,17 @@ fn enum_value_set<S: AsRef<str>>(allowed: &[S]) -> String {
 ///
 /// Built from the same subject, the same requirement and the same envelope as a
 /// refusal the framework raised, so one violation class reads as one message
-/// whichever of the two refused the request: the text the request carried at that
-/// position, quoted ([`quoted_subject`]), and the value set in the order this service
-/// states it in ([`enum_value_set`]).
+/// whichever of the two refused the request: the position that failed and nothing of
+/// the value that arrived there ([`withheld_subject`]), and the value set in the order
+/// this service states it in ([`enum_value_set`]).
 ///
 /// `path` is the member path of the position that failed, in the wire spelling a clause
 /// names it with ([`lower_camel`] per step, dot-joined from the input root), which is
-/// the spelling the framework's own walk writes, and `submitted` is the text the request
-/// carried there — a union member's value is plain text of the caller's, so the clause
-/// quotes it exactly as the framework's own walk would have at any other position.
-pub(crate) fn enum_value_refusal(path: &str, submitted: &str, allowed: &[&str]) -> String {
+/// the spelling the framework's own walk writes.
+pub(crate) fn enum_value_refusal(path: &str, allowed: &[&str]) -> String {
     one_error_envelope(&format!(
         "{} failed to satisfy constraint: {}",
-        quoted_subject(path, submitted),
+        withheld_subject(path),
         enum_value_set(allowed)
     ))
 }
@@ -281,10 +279,7 @@ pub(crate) fn cross_account_arn_in_request_refusal() -> String {
 /// * nothing at all — the absent-member form ([`ABSENT_SUBJECT`]);
 /// * a value with no text rendering, a blob's ([`clause_values`]) — the position with no
 ///   value stated ([`VALUELESS_SUBJECT`]);
-/// * a value the validating walk kept a bounded rendering of its own for
-///   ([`clause_values`]) — the position alone ([`SUBJECT`]);
-/// * anything else — the text the request carried, quoted ([`quoted_subject`]), which is
-///   the only report a caller gets of which of its values was rejected.
+/// * anything else — the position alone ([`SUBJECT`]), whatever the walk recorded there.
 ///
 /// A `@sensitive` member's value is withheld by the validating walk itself (it records the
 /// violation without it), so this never has one to quote: that redaction is the
@@ -299,7 +294,6 @@ fn clause_subject(path: &str, violation: &Violation) -> String {
         return absent_subject(path);
     };
     match clause_values::stated_value(path, stored) {
-        clause_values::StatedValue::Submitted => quoted_subject(path, stored),
         clause_values::StatedValue::Valueless => valueless_subject(path),
         clause_values::StatedValue::PositionOnly => withheld_subject(path),
     }
@@ -321,15 +315,8 @@ fn valueless_subject(path: &str) -> String {
     format!("{VALUELESS_SUBJECT} '{path}'")
 }
 
-/// The subject of a clause that quotes what the request carried: the submitted text in
-/// single quotes, then the position it was carried at.
-fn quoted_subject(path: &str, submitted: &str) -> String {
-    format!("Value '{submitted}' at '{path}'")
-}
-
 /// Render one constraint violation the way this service states it: the input position
-/// that failed, the text the request carried there where this service states it, and the
-/// requirement it failed ([`clause_subject`]).
+/// that failed and the requirement it failed ([`clause_subject`]).
 fn constraint_clause(violation: &Violation) -> Option<String> {
     let requirement = requirement(&violation.kind)?;
     // A failure of the collection's own ELEMENT is reported against the
@@ -685,11 +672,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service reword it.
         //
         // ACM states a member-constraint failure against the INPUT POSITION that
-        // failed, the text the request carried there, and the constraint it failed
-        // — a member the request did not send reads as absent instead
-        // ([`ABSENT_SUBJECT`]), a position with no text rendering of its own states
-        // no value ([`VALUELESS_SUBJECT`]) and a position the walk kept its own
-        // rendering for keeps the position-only subject ([`SUBJECT`],
+        // failed and the constraint it failed, with nothing of the value that
+        // arrived there ([`SUBJECT`]) — a member the request did not send reads as
+        // absent instead ([`ABSENT_SUBJECT`]) and a position with no text rendering
+        // of its own states no value ([`VALUELESS_SUBJECT`],
         // [`clause_values`]). A `@pattern`
         // requirement names the expression without the model's `^` / `$`
         // anchoring, and an enum's value set is listed in the order this service

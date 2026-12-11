@@ -3,20 +3,20 @@
 //! What a constraint clause STATES in place of the value at the position it names, over
 //! the wire (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE: a clause quotes the text the request carried at the member it names —
-//! `Value '<the submitted text>' at '<member path>' failed to satisfy constraint:
-//! <requirement>` — whichever member that is, an identifier among them; and for a member
-//! the request carried no TEXT at, a BLOB, it states the position with nothing standing in
-//! for the value (`Value at '<member path>' failed to satisfy constraint: <requirement>`),
-//! whether or not that blob member is `@sensitive`.
+//! RULE: a clause names the input POSITION that failed and states nothing of the value the
+//! request carried there — `Value of the input at '<member path>' failed to satisfy
+//! constraint: <requirement>` — whichever member that is, an identifier among them; and
+//! for a member whose value has no text rendering at all, a BLOB, it states the position
+//! with nothing standing in for the value (`Value at '<member path>' failed to satisfy
+//! constraint: <requirement>`), whether or not that blob member is `@sensitive`.
 //!
 //! The tables below span what the rule generalises over rather than the one request a
 //! trace recorded:
 //!
 //! * the constraint kinds a scalar member declares (`@length` minimum and maximum,
-//!   `@pattern`), the one- and many-clause envelopes, and the empty string, which quotes
-//!   as `''`;
-//! * identifier members of three ARN shapes, on four operations, so the quoting is the
+//!   `@pattern`), the one- and many-clause envelopes, and the empty string, which is
+//!   reported with no value either;
+//! * identifier members of three ARN shapes, on four operations, so the subject is the
 //!   rule's and not one operation's;
 //! * every BLOB member this service declares
 //!   (`smithy_query(query="operation", operation="ImportCertificate")` reports
@@ -95,17 +95,16 @@ fn binding_arn_of_length(length: usize) -> String {
 }
 
 /// One scalar row: what it exercises, the operation, the body, the member path and the
-/// requirements the clauses state in order, plus the text the request carried there.
+/// requirements the clauses state in order.
 struct Quoted<'a> {
     what: &'a str,
     operation: &'a str,
     body: Value,
     path: &'a str,
-    submitted: String,
     requirements: Vec<String>,
 }
 
-/// The rows the quoting half of the rule is asserted over.
+/// The rows the position-only half of the rule is asserted over.
 fn quoted_rows() -> Vec<Quoted<'static>> {
     let over_limit = binding_arn_of_length(BINDING_ARN_MAX + 1);
     let malformed = format!("arn:aws:acm:{REGION}:{ACCOUNT}:acme-endpoint/endpoint-1/binding/b-1");
@@ -118,7 +117,6 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
             operation: "DeleteAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": over_limit }),
             path: "acmeExternalAccountBindingArn",
-            submitted: binding_arn_of_length(BINDING_ARN_MAX + 1),
             requirements: vec![max_length(BINDING_ARN_MAX)],
         },
         // The other recorded position: an identifier outside the shape's pattern.
@@ -127,17 +125,15 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
             operation: "DeleteAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": malformed.clone() }),
             path: "acmeExternalAccountBindingArn",
-            submitted: malformed.clone(),
             requirements: vec![pattern(BINDING_ARN_PATTERN)],
         },
         // The EMPTY identifier, which breaks both of the shape's constraints: every clause
-        // of a many-clause envelope quotes it, and the empty text renders as `''`.
+        // of a many-clause envelope names the position and none of them states the value.
         Quoted {
             what: "an empty binding ARN, under its minimum length and outside its pattern",
             operation: "DeleteAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": "" }),
             path: "acmeExternalAccountBindingArn",
-            submitted: String::new(),
             requirements: vec![min_length(1), pattern(BINDING_ARN_PATTERN)],
         },
         // The same member on another operation: the clause is the member's, not the
@@ -147,7 +143,6 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
             operation: "DescribeAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": malformed.clone() }),
             path: "acmeExternalAccountBindingArn",
-            submitted: malformed,
             requirements: vec![pattern(BINDING_ARN_PATTERN)],
         },
         // A second ARN shape, on a certificate operation.
@@ -156,7 +151,6 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
             operation: "DeleteCertificate",
             body: json!({ "CertificateArn": "arn:aws:acm:not-an-arn" }),
             path: "certificateArn",
-            submitted: "arn:aws:acm:not-an-arn".to_string(),
             requirements: vec![pattern(ARN_PATTERN)],
         },
         // A third ARN shape, on an ACME operation.
@@ -165,7 +159,6 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
             operation: "DeleteAcmeEndpoint",
             body: json!({ "AcmeEndpointArn": "arn:aws:acm:us-west-2:000000000000:endpoint/x" }),
             path: "acmeEndpointArn",
-            submitted: "arn:aws:acm:us-west-2:000000000000:endpoint/x".to_string(),
             requirements: vec![pattern(ENDPOINT_ARN_PATTERN)],
         },
     ]
@@ -247,10 +240,10 @@ fn blob_rows() -> Vec<Blob<'static>> {
     ]
 }
 
-/// RULE (quoting half): a clause about a scalar member names the position and the text the
-/// request carried there, for every row of the table.
+/// RULE (position-only half): a clause about a scalar member names the position that
+/// failed and states nothing of the value that arrived there, for every row of the table.
 #[tokio::test]
-async fn a_scalar_clause_quotes_the_text_the_request_carried() {
+async fn a_scalar_clause_states_the_position_and_no_value() {
     let router = router();
 
     for row in quoted_rows() {
@@ -259,7 +252,6 @@ async fn a_scalar_clause_quotes_the_text_the_request_carried() {
             operation,
             body,
             path,
-            submitted,
             requirements,
         } = row;
         let (status, response) = call(&router, operation, &body).await;
@@ -272,14 +264,17 @@ async fn a_scalar_clause_quotes_the_text_the_request_carried() {
         let clauses: Vec<String> = requirements
             .iter()
             .map(|requirement| {
-                format!("Value '{submitted}' at '{path}' failed to satisfy constraint: {requirement}")
+                format!(
+                    "Value of the input at '{path}' failed to satisfy constraint: {requirement}"
+                )
             })
             .collect();
         let stated = error_message(&response);
         assert_eq!(
             stated,
             envelope(&clauses),
-            "case {what:?} ({operation}): expected the quoted clause envelope, got {stated:?}"
+            "case {what:?} ({operation}): expected the position-only clause envelope, got \
+             {stated:?}"
         );
     }
 

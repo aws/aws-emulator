@@ -10,10 +10,10 @@
 //! holding no item reports no member at all.
 //!
 //! A TRANSACTIONAL GET hands its item back in the one optional `Item` member of an
-//! `ItemResponse`, and there the member is on the slots whose get RETRIEVED its item: a
-//! projection that matched nothing of the item it found reports the map with nothing in it, and
-//! only a key that holds no item is the slot with no member at all, so the member says the same
-//! thing it says on the single-item reader.
+//! `ItemResponse`, and there the member is on the slots whose read came to at least one PAIR: a
+//! projection that matched nothing of the item it found and a key that holds no item alike are the
+//! slot with no member at all, which is what "the corresponding ItemResponse object is an empty
+//! Map" states of that envelope (`TransactGetItems$Responses`).
 //! (The PartiQL read transaction answers that same envelope under that same slot rule;
 //! see `item_response_projected_pairs`.)
 //!
@@ -289,10 +289,13 @@ async fn an_element_of_a_transactional_read_reports_the_map_its_read_projected()
         );
         let reported = read["Responses"][0].get("Item").cloned();
         // The `Item` member of a `TransactGetItems` slot holds the pairs the element projected,
-        // and it is there wherever the get RETRIEVED its item: an item whose projection matched
-        // nothing of it carries the map with nothing in it, and only a key that held no item is
-        // the slot with no member at all — which is the same map the single-item reader reports.
-        let expected = row.reported.clone();
+        // and it is there wherever the read came to at least one PAIR: an item whose projection
+        // matched nothing of it and a key that held no item alike are the slot with no member at
+        // all, where the single-item reader reports the map it projected to.
+        let expected = row
+            .reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()));
         assert_eq!(
             reported, expected,
             "case {:?} (TransactGetItems): expected {expected:?}, got {read}",

@@ -346,7 +346,9 @@ async fn only_an_identity_promoted_by_chime_sdk_identity_administers_a_messaging
         "case {:?}: an administrator must be able to delete a channel message, got {} {:?}",
         "promoted identity", deleted_by_admin.status, deleted_by_admin.body
     );
-    // Deletion makes the message inaccessible immediately, for every later reader.
+    // Deletion makes the message inaccessible immediately, for every later reader: a message
+    // the channel no longer holds is refused with this service's one access refusal rather
+    // than reported absent, so a reader learns nothing about it.
     let read_back = call(
         &router,
         MESSAGING_HOST,
@@ -362,8 +364,8 @@ async fn only_an_identity_promoted_by_chime_sdk_identity_administers_a_messaging
     .await;
     assert_eq!(
         (read_back.status, read_back.error_code()),
-        (404, "NotFoundException"),
-        "case {:?}: a deleted message must be reported absent, got {} {:?}",
+        (403, "ForbiddenException"),
+        "case {:?}: a deleted message must be refused, not served, got {} {:?}",
         "after the delete",
         read_back.status,
         read_back.body

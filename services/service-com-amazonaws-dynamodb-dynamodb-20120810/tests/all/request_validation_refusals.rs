@@ -1381,54 +1381,47 @@ async fn an_expected_entry_states_what_it_expects() {
     .await;
 
     // Each row: the case, the entry, and the clause the service states — `None` where
-    // the entry states a condition the service can decide — beside whether that clause is
-    // stated inside the `<N> validation error(s) detected: ` envelope, which follows WHAT the
-    // clause is about: the clauses about the EXPECTATION the entry states are stated on their
-    // own, and the clauses about the COMPARISON it names carry the envelope.
-    let rows: Vec<(&str, Value, Option<&str>, bool)> = vec![
+    // the entry states a condition the service can decide. Every clause about this map is
+    // stated inside the `<N> validation error(s) detected: ` envelope, which follows the
+    // MEMBER the condition was stated through.
+    let rows: Vec<(&str, Value, Option<&str>)> = vec![
         (
             "an entry stating neither Value nor Exists",
             json!({}),
             Some("Value must be provided when Exists is null for Attribute: attr"),
-            false,
         ),
         (
             "Exists true with no Value",
             json!({"Exists": true}),
             Some("Value must be provided when Exists is true for Attribute: attr"),
-            false,
         ),
         (
             "Value beside Exists false",
             json!({"Value": {"N": "1"}, "Exists": false}),
             Some("Value cannot be used when Exists is false for Attribute: attr"),
-            false,
         ),
         (
             "Exists beside a ComparisonOperator",
             json!({"Exists": true, "ComparisonOperator": "EQ",
                    "AttributeValueList": [{"N": "1"}]}),
             Some("Exists and ComparisonOperator cannot be used together for Attribute: attr"),
-            true,
         ),
         (
             "Value beside an AttributeValueList",
             json!({"Value": {"N": "1"}, "ComparisonOperator": "EQ",
                    "AttributeValueList": [{"N": "1"}]}),
             Some("Value and AttributeValueList cannot be used together for Attribute: attr"),
-            true,
         ),
-        ("a Value on its own", json!({"Value": {"N": "1"}}), None, false),
-        ("Exists false on its own", json!({"Exists": false}), None, false),
+        ("a Value on its own", json!({"Value": {"N": "1"}}), None),
+        ("Exists false on its own", json!({"Exists": false}), None),
         (
             "a comparison on its own",
             json!({"ComparisonOperator": "EQ", "AttributeValueList": [{"N": "1"}]}),
             None,
-            false,
         ),
     ];
 
-    for (case, entry, clause, enveloped) in rows {
+    for (case, entry, clause) in rows {
         let request = json!({
             "TableName": "Expectations",
             "Key": {"pk": {"S": "one"}},
@@ -1445,14 +1438,9 @@ async fn an_expected_entry_states_what_it_expects() {
             continue;
         };
         let stated = refusal(&router, case, "UpdateItem", request).await;
-        let envelope = if enveloped {
-            "1 validation error detected: "
-        } else {
-            ""
-        };
         assert_eq!(
             stated,
-            format!("{envelope}One or more parameter values were invalid: {clause}"),
+            format!("1 validation error detected: One or more parameter values were invalid: {clause}"),
             "case {case:?}: expected the clause as recorded, got {stated:?}"
         );
     }

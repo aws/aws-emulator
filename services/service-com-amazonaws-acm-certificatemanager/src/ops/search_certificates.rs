@@ -435,15 +435,15 @@ pub(crate) fn statement_nodes_message() -> String {
 ///   value outside the set is not a value of the type, so there is nothing to compare
 ///   a certificate against. The modelled value sets ARE in the model, and the boundary
 ///   validator enforces them for a value sitting on a STRUCTURE member — a
-///   `ComparisonOperator`, say, is already refused with `Value 'STARTS_WITH' at
+///   `ComparisonOperator`, say, is already refused with `Value of the input at
 ///   'filterStatement.filter.x509AttributeFilter.subject.commonName.comparisonOperator'
 ///   failed to satisfy constraint: Member must satisfy enum value set: [CONTAINS,
 ///   EQUALS]` — but NOT for one sitting directly on a UNION member, which its walk
 ///   does not descend into. Those are the values checked here, through the same
 ///   message builder ([`crate::service::enum_value_refusal`]) and the same 400
 ///   `ValidationException`, so the two refusals read as one sentence: the same
-///   envelope, the same subject (the position and the text the request carried
-///   there), the same requirement, and the same stated order of the value set.
+///   envelope, the same subject (the position that failed), the same requirement, and
+///   the same stated order of the value set.
 fn validate_statement(
     statement: &CertificateFilterStatement,
 ) -> Result<(), SearchCertificatesError> {
@@ -558,10 +558,10 @@ fn validate_filter(filter: &CertificateFilter) -> Result<(), SearchCertificatesE
 ///
 /// The message is the one this service states for any constraint violation
 /// ([`crate::service::enum_value_refusal`]): the AWS envelope over a clause naming the
-/// member the value sat on, the text that arrived there and the set it had to be in — the
-/// same envelope, subject and requirement the boundary refusal renders, so one violation
-/// class reads as one sentence at either seam. The value is quoted because it is text the
-/// caller sent: ACM states the position that failed and what was submitted there.
+/// member the value sat on and the set it had to be in — the same envelope, subject and
+/// requirement the boundary refusal renders, so one violation class reads as one sentence
+/// at either seam. The value that arrived is not stated: ACM reports the position that
+/// failed and echoes nothing of the request.
 fn validate_enum(
     path: &str,
     value: &str,
@@ -571,7 +571,7 @@ fn validate_enum(
         return Ok(());
     }
     Err(validation_exception(crate::service::enum_value_refusal(
-        path, value, allowed,
+        path, allowed,
     )))
 }
 

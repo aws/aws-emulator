@@ -2247,12 +2247,11 @@ async fn a_listing_filter_value_outside_its_declared_set_is_the_constraint_refus
     }
 }
 
-/// THE RULE: a continuation token a paginated read cannot resume from is refused as that — the
-/// invalid-pagination-token class every paginated operation of this service models, carrying
-/// the one fixed sentence it states — and a token past the maximum its shape declares is one of
-/// those, since no read could resume from it. The constraint refusal naming the member, the
-/// value as sent and the bound it broke answers the floor of that bound, where the member
-/// carries no cursor at all.
+/// THE RULE: a continuation token is held to the length its shape declares like every other
+/// member — a value outside that length, at either end, earns the constraint refusal naming the
+/// member, the value as sent and the bound it broke — while a token the length ADMITS that the
+/// read cannot resume from is refused as that: the invalid-pagination-token class every
+/// paginated operation of this service models, carrying the one fixed sentence it states.
 ///
 /// The rows run over every operation that pages and over the published floor and ceiling of
 /// `NextTokenType` from either side: inside the bound, at each bound, one past the maximum,
@@ -2295,9 +2294,9 @@ async fn a_pagination_token_no_read_can_resume_from_is_refused_as_a_cursor() {
     }
 }
 
-/// The refusal a `NextToken` of `sent` earns: the constraint clause stating the floor it broke
-/// when it carries no cursor at all, and the modelled invalid-token refusal for every token the
-/// read cannot resume from — one the published `@length` admits, and one past that length alike.
+/// The refusal a `NextToken` of `sent` earns: the constraint clause stating the bound it broke
+/// for a value outside the declared length at either end, and the modelled invalid-token refusal
+/// for a token that length admits and the read cannot resume from.
 fn expected_token_refusal(sent: &str) -> (&'static str, String) {
     let length = sent.chars().count();
     if length < NEXT_TOKEN_MIN {
@@ -2306,6 +2305,16 @@ fn expected_token_refusal(sent: &str) -> (&'static str, String) {
             one_violation(&format!(
                 "Value '{sent}' at 'nextToken' failed to satisfy constraint: Member must have \
                  length greater than or equal to {NEXT_TOKEN_MIN}"
+            )),
+        );
+    }
+    if length > NEXT_TOKEN_MAX {
+        return (
+            CONSTRAINT,
+            one_violation(&format!(
+                "Value '{}' at 'nextToken' failed to satisfy constraint: Member must have \
+                 length less than or equal to {NEXT_TOKEN_MAX}",
+                echoed_value(sent)
             )),
         );
     }

@@ -374,16 +374,11 @@ fn expected_message(row: &Row, set: &str) -> String {
     )
 }
 
-/// The subject a row's clause opens with: the text the request carried at the position,
-/// quoted in front of it, and for a clause collapsed onto a collection member the
-/// position alone.
+/// The subject a row's clause opens with: the position that failed, with nothing of the
+/// value the request carried there — the same subject whether the clause is the member's
+/// own or collapsed onto a collection member.
 fn expected_subject(row: &Row) -> String {
-    match row.form {
-        Form::Member => format!("Value '{}' at '{}'", row.submitted, row.path),
-        Form::ElementSet | Form::ElementAlone => {
-            format!("{WITHHOLDING_SUBJECT} '{}'", row.path)
-        }
-    }
+    format!("{WITHHOLDING_SUBJECT} '{}'", row.path)
 }
 
 /// The value set `message` states, as the comma-separated text between the brackets of
@@ -412,8 +407,7 @@ fn model_casing(path: &str) -> String {
 /// RULE: a clause about a value outside an enum's value set states that set in the order
 /// this service states the enum's values in — the published order verbatim where there
 /// is one, and the modelled values as presented where there is not — against the WIRE
-/// path of the position that failed, with the text the request carried there quoted in
-/// front of it (and the position alone where the clause is collapsed onto a collection).
+/// path of the position that failed, with nothing of the value that arrived there.
 #[tokio::test]
 async fn an_enum_clause_states_the_service_order_against_the_wire_path() {
     let router = router();
@@ -483,15 +477,21 @@ async fn an_enum_clause_states_the_service_order_against_the_wire_path() {
             row.operation,
             model_casing(row.path)
         );
-        // The subject: the submitted text quoted at the position it arrived at, or — for a
-        // clause collapsed onto a collection member — the position with no value, since
-        // the collection carried many values rather than the one that failed.
+        // The subject: the position that failed, with no value of the request's stated at
+        // it, whichever position carried the value outside the set.
         assert!(
             stated.contains(&expected_subject(&row)),
             "case {:?} ({}): expected the subject {:?}, got {stated:?}",
             row.what,
             row.operation,
             expected_subject(&row)
+        );
+        assert!(
+            row.submitted.is_empty() || !stated.contains(row.submitted),
+            "case {:?} ({}): the submitted value {:?} must not be echoed, got {stated:?}",
+            row.what,
+            row.operation,
+            row.submitted
         );
     }
 }

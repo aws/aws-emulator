@@ -397,11 +397,12 @@ async fn an_illegal_legacy_argument_is_a_client_error_with_the_sentence_for_its_
                 "Expected": {"a": {"Exists": true}},
             }),
             // The clause is about the EXPECTATION the entry states — `Value` beside `Exists`
-            // — which the service settles about the entry rather than as a constraint the
-            // request validator found on a member's value, so it is stated on its own.
-            "One or more parameter values were invalid: Value must be provided when Exists is \
-             true for Attribute: a"
-                .to_string(),
+            // — and every clause about this write's condition map carries the validation
+            // envelope, which follows the member the condition was stated through.
+            format!(
+                "{ENVELOPE}One or more parameter values were invalid: Value must be provided \
+                 when Exists is true for Attribute: a"
+            ),
         ),
         (
             "a delete stating one half of an Expected entry twice",

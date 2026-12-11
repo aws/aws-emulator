@@ -5,11 +5,10 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
-//! projected to, and when there is no member at all is one rule for both readers of that envelope.
-//! A `TransactGetItems` slot carries the member wherever its read RETRIEVED the item it addressed,
-//! holding the map with nothing in it where the projection named no location of that item, and is
-//! the object with no member there only where the key held no item. The PartiQL read transaction
-//! carries the member on the same fact, wherever its statement MATCHED a row. The single-item
+//! projected to, and when there is no member at all is one rule for both readers of that envelope:
+//! a slot carries the member wherever its read came to at least one PAIR, and is the object with
+//! no member there wherever it came to none — a key that held no item, or an item whose projection
+//! named no location of it. The single-item
 //! reader states what each read came TO in its own member ("If there is
 //! no matching item, GetItem does not return any data and there will be no Item element in the
 //! response"), so it is the reference the map in every slot is held to.
@@ -69,11 +68,14 @@ struct Row {
 
 impl Row {
     /// The `Item` member a slot of either transactional reader must report for this row: the map
-    /// the read projected to wherever the key HELD an item — the one with nothing in it included —
-    /// and nothing at all for a key that held none. The same map the single-item reader reports,
-    /// which is why this is that member as it stands.
+    /// the read projected to wherever that map holds a PAIR, and nothing at all wherever the read
+    /// came to none — a key that held no item, or a projection that named no location of the item
+    /// it did retrieve. The single-item reader reports the map itself for both, so this is that
+    /// member held to the slot rule of this envelope.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported.clone()
+        self.reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 }
 
@@ -191,8 +193,8 @@ async fn every_slot_reports_the_member_its_own_read_decides() {
             "case {:?} (TransactGetItems): expected Item {in_envelope:?}, got {responses}",
             row.case,
         );
-        // The envelope carries that one member and nothing else wherever the get retrieved its
-        // item, and no member at all wherever the key held none.
+        // The envelope carries that one member and nothing else wherever the read came to a pair,
+        // and no member at all wherever it came to none.
         assert_eq!(
             responses[0].as_object().map(serde_json::Map::len),
             Some(usize::from(in_envelope.is_some())),
@@ -261,9 +263,8 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
 async fn the_partiql_read_transaction_reports_the_same_slot_rule() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on that same slot rule: a statement whose key held
-    // no item carries no member at all, while one whose key held an item carries the map it
-    // selected — the empty one included.
+    // The other reader of this envelope answers on that same slot rule: a statement that came to no
+    // pair carries no member at all, while one that selected pairs carries the map it selected.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(

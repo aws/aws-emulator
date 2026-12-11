@@ -6,19 +6,17 @@
 //! Three rules, each asserted over a TABLE rather than the one request a trace
 //! happened to record:
 //!
-//! 1. A constraint clause names THE POSITION in the input that failed and the text the
-//!    request carried there — `Value '<the submitted text>' at '<member path>' failed to
-//!    satisfy constraint: <requirement>`, the empty string quoted as `''` — except where
-//!    the validating walk holds no submitted text for that position (`Value of the input at
-//!    '<member path>' …`): a collection, whose only rendering is its element count, a value
-//!    past the
-//!    walk's own echo cap, and a clause collapsed onto a collection member. The rows span
+//! 1. A constraint clause names THE POSITION in the input that failed and states nothing
+//!    of the value the request carried there — `Value of the input at '<member path>'
+//!    failed to satisfy constraint: <requirement>`, and never a rendering the validating
+//!    walk holds in place of a value either (a collection's element count, an elision past
+//!    its echo cap). The rows span
 //!    the constraint kinds (`@length` minimum and maximum, `@pattern`, `@range`), the
 //!    member depth (a top-level member, a member of a structure under a UNION member, a
 //!    collection element), the member classes (a plain string, a resource identifier, a
 //!    request token, tag content) and the value forms (empty, short, out of charset, at a
 //!    bound, past a bound, far past the echo cap). A refused create writes nothing and a
-//!    well-formed one is still served, so a quoted clause is the modelled constraint's
+//!    well-formed one is still served, so such a clause is the modelled constraint's
 //!    refusal rather than a handler turning requests away.
 //! 2. A tag whose key or value begins with the `aws:` prefix AWS reserves is refused
 //!    with a fixed template naming the offending HALF of the pair and quoting its text
@@ -74,7 +72,7 @@ const DOMAIN_NAME_PATTERN: &str = r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([
 /// The `@pattern` of `com.amazonaws.acm#TagValue`, unanchored, as a clause reports it.
 const TAG_VALUE_PATTERN: &str = r"([\p{L}\p{Z}\p{N}_.:/=+\-@]*)";
 
-/// How a clause reads at a position whose value ACM withholds.
+/// How a clause reads at a position the request carried a value at: the position alone.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
 
 /// How the validating walk renders a value it has no text for: a list's element count
@@ -83,8 +81,8 @@ const WITHHOLDING_SUBJECT: &str = "Value of the input at";
 const WALK_RENDERINGS: [&str; 2] = [" items", " bytes]"];
 
 /// One subject row: what it exercises, the operation, the request body, the member path
-/// the clause names, the requirements it states in order, the text the request submitted
-/// there, and whether the clause QUOTES that text or states the position alone.
+/// the clause names, the requirements it states in order, and the text the request
+/// submitted there — which no clause states.
 struct SubjectCase<'a> {
     what: &'a str,
     operation: &'a str,
@@ -92,7 +90,6 @@ struct SubjectCase<'a> {
     path: &'a str,
     requirements: Vec<String>,
     submitted: String,
-    quoted: bool,
 }
 
 /// A syntactically well-formed ACM certificate ARN, for a row whose subject is some
@@ -146,7 +143,7 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
 
     vec![
         // The position the issue recorded: a top-level string outside its `@pattern`, whose
-        // clause quotes the domain the request sent.
+        // clause names the position and states nothing of the domain the request sent.
         SubjectCase {
             what: "a domain name carrying an underscore",
             operation: "CreateAcmeDomainValidation",
@@ -154,7 +151,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "domainName",
             requirements: vec![pattern(DOMAIN_NAME_PATTERN)],
             submitted: "invalid_domain_name.example.com".to_string(),
-            quoted: true,
         },
         // The same member, other text classes its `@pattern` excludes: the rule is the
         // member's rather than one trace's value.
@@ -165,7 +161,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "domainName",
             requirements: vec![pattern(DOMAIN_NAME_PATTERN)],
             submitted: "Upper.Example.COM".to_string(),
-            quoted: true,
         },
         SubjectCase {
             what: "a domain name carrying an emoji, Unicode category So",
@@ -174,10 +169,9 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "domainName",
             requirements: vec![pattern(DOMAIN_NAME_PATTERN)],
             submitted: "status-\u{2705}.example.com".to_string(),
-            quoted: true,
         },
         // An EMPTY domain name, which trips both of the member's constraints: every clause
-        // of a many-clause envelope quotes it, and the empty text renders as `''`.
+        // of a many-clause envelope names the position and none states the value.
         SubjectCase {
             what: "an empty domain name, under its minimum length and outside its pattern",
             operation: "CreateAcmeDomainValidation",
@@ -185,7 +179,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "domainName",
             requirements: vec![min_length(1), pattern(DOMAIN_NAME_PATTERN)],
             submitted: String::new(),
-            quoted: true,
         },
         SubjectCase {
             what: "a domain name one character past its maximum length",
@@ -194,7 +187,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "domainName",
             requirements: vec![max_length(DOMAIN_NAME_MAX as i64)],
             submitted: too_long_domain,
-            quoted: true,
         },
         // The other position the issue recorded: a plain string member of a structure under
         // a UNION member, submitted EMPTY, which trips both of its constraints.
@@ -205,7 +197,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "prevalidationOptions.dnsPrevalidation.hostedZoneId",
             requirements: vec![min_length(1), pattern(HOSTED_ZONE_ID_PATTERN)],
             submitted: String::new(),
-            quoted: true,
         },
         SubjectCase {
             what: "a hostedZoneId of a legal length but outside its pattern",
@@ -218,7 +209,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "prevalidationOptions.dnsPrevalidation.hostedZoneId",
             requirements: vec![pattern(HOSTED_ZONE_ID_PATTERN)],
             submitted: "zone-1".to_string(),
-            quoted: true,
         },
         SubjectCase {
             what: "a hostedZoneId one character past its maximum length",
@@ -231,7 +221,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "prevalidationOptions.dnsPrevalidation.hostedZoneId",
             requirements: vec![max_length(HOSTED_ZONE_ID_MAX as i64)],
             submitted: too_long_zone,
-            quoted: true,
         },
         // A different operation, a different constraint kind: an integer member.
         SubjectCase {
@@ -241,7 +230,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "maxItems",
             requirements: vec!["Member must have value greater than or equal to 1".to_string()],
             submitted: "0".to_string(),
-            quoted: true,
         },
         // A collection ELEMENT: the clause is reported at the COLLECTION, and states the
         // element shape's whole constraint set (the recorded `tagKeys` envelope in
@@ -257,10 +245,9 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
                                 ([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*), Member must not be null]"
                 .to_string()],
             submitted: "{nope}".to_string(),
-            quoted: false,
         },
-        // Tag content, which is text the caller composed at a position of its own, so it
-        // is quoted like any other.
+        // Tag content, which is text the caller composed at a position of its own, and is
+        // reported like any other position.
         SubjectCase {
             what: "a tag value outside its pattern",
             operation: "TagResource",
@@ -271,7 +258,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "tags.1.member.value",
             requirements: vec![pattern(TAG_VALUE_PATTERN)],
             submitted: "prod#1".to_string(),
-            quoted: true,
         },
         // A resource identifier, on a THIRD ARN shape beside the `Arn` and `PcaArn` the
         // other suite covers.
@@ -288,7 +274,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
                 "arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:acme-endpoint/[a-zA-Z0-9-]+",
             )],
             submitted: "arn:aws:acm:us-west-2:000000000000:not-an-endpoint".to_string(),
-            quoted: true,
         },
         // A request token.
         SubjectCase {
@@ -298,7 +283,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "idempotencyToken",
             requirements: vec![pattern("\\w+")],
             submitted: "token-with-dashes".to_string(),
-            quoted: true,
         },
         // A COLLECTION, whose only rendering is its element count.
         SubjectCase {
@@ -308,7 +292,6 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "tagKeys",
             requirements: vec![min_length(1)],
             submitted: String::new(),
-            quoted: false,
         },
         // A value far past the walk's echo cap, which holds only an elision of it — no text
         // the caller sent survives for a clause to quote.
@@ -323,15 +306,13 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             path: "domainName",
             requirements: vec![max_length(DOMAIN_NAME_MAX as i64)],
             submitted: huge_domain,
-            quoted: false,
         },
     ]
 }
 
-/// RULE: a constraint clause names the position that failed, the text the request carried
-/// there and the requirement it failed — and where the validating walk holds no submitted
-/// text for that position, the position and the requirement alone, never a rendering the
-/// walk holds in its place.
+/// RULE: a constraint clause names the position that failed and the requirement it
+/// failed, and states nothing of the value the request carried there — neither that value
+/// nor a rendering the validating walk holds in its place.
 #[tokio::test]
 async fn a_clause_names_the_position_and_the_text_it_states() {
     let router = router();
@@ -345,7 +326,6 @@ async fn a_clause_names_the_position_and_the_text_it_states() {
             path,
             requirements,
             submitted,
-            quoted,
         } = case;
         let (status, response) = call(&router, operation, &body).await;
         assert_eq!(
@@ -355,20 +335,16 @@ async fn a_clause_names_the_position_and_the_text_it_states() {
              {response}"
         );
         let stated = error_message(&response);
-        let subject = if quoted {
-            format!("Value '{submitted}' at '{path}'")
-        } else {
-            format!("{WITHHOLDING_SUBJECT} '{path}'")
-        };
+        let subject = format!("{WITHHOLDING_SUBJECT} '{path}'");
         assert_eq!(
             stated,
             envelope(&subject, &requirements),
             "case {what:?} ({operation}): expected the ACM constraint envelope, got {stated:?}"
         );
-        // A position stated WITHOUT its text states no rendering of the value either:
-        // neither the text submitted (where there is any to confuse it with), nor the
-        // walk's count summary, nor its elision marker.
-        if !quoted && !submitted.is_empty() {
+        // The position is stated WITHOUT any rendering of the value: neither the text
+        // submitted (where there is any to confuse it with), nor the walk's count summary,
+        // nor its elision marker.
+        if !submitted.is_empty() {
             assert!(
                 !stated.contains(&submitted),
                 "case {what:?} ({operation}): the submitted value {submitted:?} must not be \
@@ -385,7 +361,7 @@ async fn a_clause_names_the_position_and_the_text_it_states() {
     }
 }
 
-/// RULE (the other half): a create refused by a quoted clause writes NOTHING, and a
+/// RULE (the other half): a create refused by a constraint clause writes NOTHING, and a
 /// well-formed create on the same endpoint is still served — so the clause is the modelled
 /// constraint's refusal rather than a handler turning requests away.
 ///

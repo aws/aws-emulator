@@ -359,22 +359,12 @@ impl KeySource {
     /// declared and the supplied type.
     ///
     /// A `Key`-shaped member and a resume token name the key as a whole, so an element
-    /// of the wrong type does not name that key either; a BATCHED write's element is
+    /// of the wrong type does not name that key either — the NULL datatype included, which
+    /// is a type the schema declares for no key element; a BATCHED write's element is
     /// held to the schema as a whole the same way. A single-item write and a
     /// TRANSACTIONAL write's element state the two types instead.
     fn hides_the_type_mismatch(self) -> bool {
         matches!(self, Self::BatchItem | Self::Key | Self::StartKey)
-    }
-
-    /// Whether this source states a key value of the NULL datatype as the null value it is.
-    ///
-    /// A `Key`-shaped member IS the primary key, and the NULL datatype states the absence of
-    /// a value rather than one a key could be built from, so such an element gives the key no
-    /// value at all and AWS says so ([`NULL_ATTRIBUTE_VALUE_MESSAGE`]) instead of reporting a
-    /// key of another type than the schema declares. The members that name a key by an ITEM
-    /// or by a resume token keep their own wordings.
-    fn states_the_null_value(self) -> bool {
-        matches!(self, Self::Key)
     }
 
     /// The one sentence a key that is not this table's primary key is refused

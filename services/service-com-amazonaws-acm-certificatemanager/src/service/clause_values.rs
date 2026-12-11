@@ -2,62 +2,39 @@
 
 //! What a constraint clause STATES in place of the value at the position it names.
 //!
-//! A constraint clause reports the value that broke the constraint as the request carried
-//! it — `Value '<the submitted text>' at '<member path>' failed to satisfy constraint:
-//! <requirement>`. That quoted text is the only report a caller gets of WHICH of its
-//! values was rejected: the code is one and the same for every input-constraint refusal
-//! ([`super::VALIDATION_EXCEPTION`]), so a client that echoes the offending value back, or
-//! corrects the parameter and resends, has nothing else to read it from. An empty value is
-//! quoted as the empty text (`Value '' at …`), which is what distinguishes a member sent
-//! empty from one that was never sent at all ([`super::ABSENT_SUBJECT`]). Which member
-//! carries the value decides NOTHING here: an identifier, a token, a tag, a value outside
-//! an enum's set — each is text the request carried, so each is quoted at the position it
-//! arrived at.
+//! A constraint clause of this service names the input POSITION that failed and reports
+//! NOTHING of the value the request carried there — `Value of the input at '<member
+//! path>' failed to satisfy constraint: <requirement>`. Which member carries the value
+//! decides nothing: an identifier, a token, a tag key, a tag value, a value outside an
+//! enum's set — each is a position in the input, and a clause about any of them states
+//! that position alone ([`super::SUBJECT`]), so no refusal of this service echoes a
+//! caller's own text back to it.
 //!
-//! The one thing that decides otherwise is whether there IS submitted text to state, which
-//! is a property of the member's TYPE rather than of its name:
+//! One property of the member's TYPE reads differently, and it is not about withholding
+//! anything either:
 //!
 //! * a BLOB has no text rendering at all — the member declares itself one
-//!   ([`names_a_blob`]), and the validating walk records its byte count in place of a value
-//!   ([`::service_common::validation_message::blob_byte_count`]), which is the size of what
-//!   arrived and no part of it — so its clause states the position with NOTHING
-//!   standing in for the value ([`super::VALUELESS_SUBJECT`]), which is also the form a
-//!   `@sensitive` member's clause takes (the walk withholds that value before this is
-//!   asked, so the two reach the same subject for the same reason: no submitted text).
-//! * the remaining positions the walk recorded no submitted TEXT for, because what it
-//!   keeps there is a bounded rendering of its own: a collection, rendered as its element
-//!   count, a document, rendered as the word `<document>`, and a value past the walk's echo
-//!   ceiling, kept as a prefix plus the count of what was dropped
-//!   (`vendor/smithy-schema-server/src/constraints.rs`). None of those is anything a caller
-//!   sent, so none of them may be quoted as one, and a clause about one states the position
-//!   alone ([`super::SUBJECT`]).
+//!   ([`names_a_blob`]), and the validating walk records its byte count in place of a
+//!   value ([`::service_common::validation_message::blob_byte_count`]), which is the size
+//!   of what arrived and no part of it — so its clause names the position with the bare
+//!   `Value at` subject ([`super::VALUELESS_SUBJECT`]), which is also the form a
+//!   `@sensitive` member's clause takes.
 //!
-//! The readings of those renderings are the tree's shared ones — the collection summaries
-//! and the blob's byte count
-//! ([`::service_common::validation_message::list_item_count`] and its siblings) and the
-//! elision marker ([`::service_common::validation::named_byte_count`]) — so what counts as
-//! the walk's own rendering here is what counts as one everywhere. A value past that ceiling
-//! is the one position where this seam cannot state what the caller sent: `override_refusal`
-//! is handed the violations alone, and the whole value is restorable only from the request
-//! ([`::service_common::quoted_refusals`] wraps an operation to do it), which no recording of
-//! this service's refusals needs today — every member whose text a clause quotes is bounded
-//! by its own `@length` maximum far below that ceiling.
-
-/// How the validating walk renders a document member it length-checked: the word, not the
-/// document.
-const DOCUMENT_RENDERING: &str = "<document>";
+//! A member the request never sent is neither: there is no position in the request to
+//! report on, so its clause reads as absent ([`super::ABSENT_SUBJECT`]).
+//!
+//! The reading of the walk's blob rendering is the tree's shared one
+//! ([`::service_common::validation_message::blob_byte_count`]), so what counts as the
+//! walk's own rendering here is what counts as one everywhere.
 
 /// What a clause states where the request DID carry a value at the position it names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StatedValue {
-    /// The text the request carried, quoted in front of the position
-    /// ([`super::quoted_subject`]).
-    Submitted,
     /// Nothing at all: the position, with no token standing in for the value
     /// ([`super::valueless_subject`]) — a blob member, which has no text rendering.
     Valueless,
-    /// The position alone ([`super::withheld_subject`]) — the walk kept a bounded
-    /// rendering of its own here rather than the caller's bytes.
+    /// The position alone ([`super::withheld_subject`]) — every other position, whose
+    /// submitted text this service does not state.
     PositionOnly,
 }
 
@@ -72,11 +49,7 @@ pub(super) fn stated_value(path: &str, stored: &str) -> StatedValue {
     {
         return StatedValue::Valueless;
     }
-    if is_submitted_text(stored) {
-        StatedValue::Submitted
-    } else {
-        StatedValue::PositionOnly
-    }
+    StatedValue::PositionOnly
 }
 
 /// Whether the member at `path` targets a BLOB, read off the model-derived input schemas
@@ -87,7 +60,7 @@ pub(super) fn stated_value(path: &str, stored: &str) -> StatedValue {
 /// handed the violations and not the operation they came from: a violation carries the
 /// member path and the constraint that was broken, not the shape that declared it. A name
 /// one input declares as a blob and another as something else is declined, so no clause
-/// can withhold a value the member being called does carry.
+/// reads a member of one type as one of another.
 ///
 /// Only a TOP-LEVEL member resolves: a member schema carries its own traits and not the
 /// members of the shape it targets, so a blob nested inside a structure is not reachable
@@ -115,86 +88,58 @@ fn names_a_blob(path: &str) -> bool {
     blob
 }
 
-/// Whether `stored` is TEXT THE CALLER SENT, rather than one of the bounded renderings the
-/// validating walk keeps in place of a value it has none for (see the module docs).
-fn is_submitted_text(stored: &str) -> bool {
-    ::service_common::validation_message::list_item_count(stored).is_none()
-        && ::service_common::validation_message::map_entry_count(stored).is_none()
-        && ::service_common::validation_message::blob_byte_count(stored).is_none()
-        && stored != DOCUMENT_RENDERING
-        // The walk's ELISION of a longer value: a prefix plus the marker naming what was
-        // dropped, read through the tree's one reading of that marker — which is also what
-        // keeps a caller's own string that merely ends that way from being read as one.
-        && ::service_common::validation::named_byte_count(stored).is_none()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// RULE: a clause quotes the text the request carried at the position it names,
-    /// whichever member that is, and states no value where the walk kept a rendering of
-    /// its own there — nothing for a blob, the position alone for the rest.
+    /// RULE: a clause names the position that failed and states no value of the request's
+    /// at it, whichever member that is and whatever the walk recorded there — except a
+    /// blob, which has no text rendering at all and whose clause states nothing in place
+    /// of the value.
     ///
-    /// The rows span the member classes that used to be withheld by NAME (an ARN member, a
-    /// token member, a tag key list, a tag value inside a list element, a qualified tag
-    /// member) and by constraint kind (a value outside an enum's set), the walk's own
-    /// renderings (a list, a map, a blob, a document, an elision), the blob members this
-    /// service declares (the `@sensitive` one and the two that are not) and the plain
-    /// positions (a top-level string, a string under a union member, a number, a member of
-    /// a list element, the empty string, and a string that merely ENDS like one of the
-    /// walk's renderings).
+    /// The rows span the member classes a caller's text arrives at (an ARN member, a
+    /// token member, a tag key, a tag value inside a list element, a value outside an
+    /// enum's set, a string under a union member, a number, the empty string), the walk's
+    /// own renderings (a list, a map, a document, an elision) and the blob members this
+    /// service declares (the `@sensitive` one and the two that are not), plus a blob
+    /// reached through a structure, which only the walk's rendering names.
     #[test]
-    fn a_clause_quotes_the_submitted_text_unless_the_walk_kept_none() {
+    fn a_clause_states_the_position_and_nothing_of_the_value() {
         let cases: Vec<(&str, &str, &str, StatedValue)> = vec![
-            ("a top-level string member", "domainName", "nope_1", StatedValue::Submitted),
+            ("a top-level string member", "domainName", "nope_1", StatedValue::PositionOnly),
             (
                 "a string under a union member",
                 "prevalidationOptions.dnsPrevalidation.hostedZoneId",
                 "",
-                StatedValue::Submitted,
+                StatedValue::PositionOnly,
             ),
-            ("a number", "maxItems", "0", StatedValue::Submitted),
+            ("a number", "maxItems", "0", StatedValue::PositionOnly),
             (
                 "a string member of a list element",
                 "domainValidationOptions.1.member.domainName",
                 "nope_2",
-                StatedValue::Submitted,
+                StatedValue::PositionOnly,
             ),
-            ("a resource identifier", "resourceArn", "not-an-arn", StatedValue::Submitted),
+            ("a resource identifier", "resourceArn", "not-an-arn", StatedValue::PositionOnly),
             (
                 "an identifier reached through a structure",
                 "options.certificateAuthorityArn",
                 "arn:aws:acm:x",
-                StatedValue::Submitted,
+                StatedValue::PositionOnly,
             ),
             (
                 "a request token member",
                 "idempotencyToken",
                 "has-dashes",
-                StatedValue::Submitted,
+                StatedValue::PositionOnly,
             ),
-            ("a tag key", "tags.1.member.key", "{nope}", StatedValue::Submitted),
-            ("a tag value", "tags.1.member.value", "x", StatedValue::Submitted),
+            ("a tag key", "tags.1.member.key", "{nope}", StatedValue::PositionOnly),
+            ("a tag value", "tags.1.member.value", "x", StatedValue::PositionOnly),
             (
                 "a value outside an enum's set",
                 "certificateType",
                 "NOT_A_TYPE",
-                StatedValue::Submitted,
-            ),
-            // A caller's own string that reads like one of the walk's summaries but states
-            // a count no longer than itself is still the caller's text.
-            (
-                "a string that merely ends like a byte count",
-                "domainName",
-                "5 bytes",
-                StatedValue::Submitted,
-            ),
-            (
-                "a string that merely ends like an elision",
-                "domainName",
-                "a-very-long-prefix-here... [3 bytes]",
-                StatedValue::Submitted,
+                StatedValue::PositionOnly,
             ),
             // The three blob members this service declares, by name: the two that are not
             // `@sensitive` read exactly like the one that is.

@@ -3,17 +3,19 @@
 //! End-to-end tests for the answer `GetChannelMessage` owes a `MessageId` that a channel
 //! the caller MAY READ holds no message for.
 //!
-//! RULE under test: a sub-resource addressed inside a channel the service has already
-//! resolved for the bearer is reported ABSENT — the modelled `NotFoundException`, HTTP 404,
-//! `Code` `NotFound`, `x-amzn-errortype` `NotFoundException`, carrying the fixed sentence
-//! that absence owes — on every operation whose own error list declares that error, while
-//! an operation that declares none keeps the service's one access refusal; and resolving
-//! the CHANNEL stays an access decision, so a channel the service will not resolve for this
-//! caller is refused 403 whether or not the message it names exists.
-//! `smithy_query(query="operation", operation="GetChannelMessage")` is where that error list
-//! comes from: `GetChannelMessage` is the one message operation that declares
-//! `NotFoundException` (HTTP 404), and `GetChannelMessageStatus`, `UpdateChannelMessage`,
-//! `RedactChannelMessage` and `DeleteChannelMessage` declare none.
+//! RULE under test: a MESSAGE addressed by a `MessageId` a channel the caller may read
+//! holds nothing for is refused with the service's one access refusal — the modelled
+//! `ForbiddenException`, HTTP 403, `Code` `Forbidden`, `x-amzn-errortype`
+//! `ForbiddenException`, carrying the sentence every refusal of this service carries — on
+//! every operation that addresses a message, whatever its own error list declares, so a
+//! caller learns nothing about a message it was not shown; and resolving
+//! the CHANNEL stays an access decision too, so a channel the service will not resolve for
+//! this caller is refused the same way whether or not the message it names exists.
+//! `smithy_query(query="operation", operation="GetChannelMessage")` is where that error
+//! list comes from: `GetChannelMessage` is the one message operation that declares
+//! `NotFoundException` (HTTP 404) at all, and this service keeps that error for the
+//! sub-resources whose absence it DOES report (`DescribeChannelBan`,
+//! `DescribeChannelModerator`).
 //!
 //! Every case drives real HTTP through the production router — restJson1 both ways — and
 //! the tables span what the rule generalises over: the `MessageId` form (every shape the
@@ -37,7 +39,7 @@ use crate::channel_messaging::encode;
 /// The `Message` a read of a message the resolved channel does not hold carries, stated
 /// ONCE for this test binary (the sibling suites read it from here) and independently of
 /// the service's own constant, so a changed sentence cannot pass unnoticed.
-pub(crate) const MESSAGE_NOT_FOUND: &str = "The specified message was not found.";
+pub(crate) const MESSAGE_NOT_FOUND: &str = INSUFFICIENT_ACCESS;
 
 /// `GET /channels/{ChannelArn}/messages/{MessageId}` as `bearer`.
 async fn get_message(emulator: &Emulator, bearer: &str, channel: &str, message_id: &str) -> Reply {
@@ -93,7 +95,7 @@ async fn seed_message(emulator: &Emulator, channel: &str, token: &str) -> String
     send_message(emulator, channel, token, "PERSISTENT").await
 }
 
-/// Assert `reply` is the modelled 404 the absent message owes.
+/// Assert `reply` is the access refusal an absent message owes.
 fn assert_absent(label: &str, reply: &Reply) {
     assert_eq!(
         (
@@ -104,13 +106,13 @@ fn assert_absent(label: &str, reply: &Reply) {
             reply.error_message(),
         ),
         (
-            404,
-            "NotFoundException",
-            "NotFoundException",
-            "NotFound",
+            403,
+            "ForbiddenException",
+            "ForbiddenException",
+            "Forbidden",
             MESSAGE_NOT_FOUND
         ),
-        "case {label:?}: expected HTTP 404 NotFoundException / NotFound / \
+        "case {label:?}: expected HTTP 403 ForbiddenException / Forbidden / \
          {MESSAGE_NOT_FOUND:?}, got {} {:?}",
         reply.status,
         reply.body
@@ -231,8 +233,8 @@ async fn a_message_a_readable_channel_does_not_hold_is_reported_absent() {
         assert_absent(label, &reply);
     }
 
-    // The counterpart that keeps the absence honest: a message each channel DOES hold is
-    // served to the same readers, so the 404 above reports state rather than a constant.
+    // The counterpart that keeps the refusal honest: a message each channel DOES hold is
+    // served to the same readers, so the 403 above reports state rather than a constant.
     for (label, channel, bearer, message_id) in [
         ("the kept message, its sender", &public, CREATOR, &kept_public),
         ("the kept message, a member", &public, MEMBER, &kept_public),
@@ -276,8 +278,7 @@ async fn a_message_a_readable_channel_does_not_hold_is_reported_absent() {
 }
 
 #[tokio::test]
-async fn the_absence_of_a_message_is_reported_only_where_the_model_declares_it() {
-    let emulator = Emulator::new();
+async fn the_absence_of_a_message_is_reported_only_where_the_model_declares_it() {    let emulator = Emulator::new();
     let channel = emulator
         .channel("declares", "absent-declares", "UNRESTRICTED", "PUBLIC")
         .await;
@@ -306,10 +307,9 @@ async fn the_absence_of_a_message_is_reported_only_where_the_model_declares_it()
     // id that exists as well as one that does not.
     let banning_kept = seed_message(&emulator, &banning, "absent-banning-msg").await;
 
-    // The sibling operations that address a message by the SAME `MessageId` and declare no
-    // `NotFoundException`: whichever gate of theirs is reached first, an absent message is
-    // never reported as a 404 there — an operation does not answer an error its own model
-    // does not list, so the verdict stays this service's one access refusal.
+    // The sibling operations that address a message by the SAME `MessageId`: whichever gate
+    // of theirs is reached first, an absent message is the service's one access refusal
+    // there too — the same verdict `GetChannelMessage` gives for it.
     let absent_id = "no-such-message";
     let no_404: Vec<(&str, &str, String, Option<Value>)> = vec![
         (

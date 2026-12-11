@@ -5,17 +5,15 @@
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
 //! read projected to, and both readers of that envelope state when there is no member at all the
-//! same way. `TransactGetItems` carries it wherever the get RETRIEVED the item it addressed — so a
-//! slot whose projection named no location of the item it FOUND is the member holding the map with
-//! nothing in it, while a slot whose key held no item is the object with no member there. The
-//! PartiQL read transaction carries the member wherever its statement MATCHED a row, even for a row
-//! it selected no pair of, and one transaction answers both slot shapes at once.
+//! same way: a slot carries it only where its read has an attribute to report, so a slot whose
+//! projection named no location of the item it FOUND and one whose key held no item alike are the
+//! object with no member there. One transaction answers both slot shapes at once.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
 //! `item_response_item_is_pair_backed`); what is pinned HERE is the BODY a client parses —
 //! every slot of one answer, in request order, compared whole rather than member by member —
-//! over the three shapes, their positions, and both readers.
+//! over the slot shapes, their positions, and both readers.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -88,9 +86,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
     // The slot each reader reports for an item that was FOUND and projected to no pair, and for a
-    // key that holds no item: both carry the member, holding the map with nothing in it, for the
-    // item they retrieved, and neither carries a member for the key that held none.
-    let empty_map = json!({"Item": {}});
+    // key that holds no item: neither has an attribute to report, so neither carries the member.
     let no_member = json!({});
     // Each row: the reads and the whole body each reader must answer with — one rule, read over one
     // set of reads through both readers.
@@ -102,7 +98,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), empty_map.clone(), no_member.clone()]),
+            json!([pairs.clone(), no_member.clone(), no_member.clone()]),
         ),
         (
             "a key that holds nothing, an empty projection and pairs",
@@ -111,7 +107,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([no_member.clone(), empty_map.clone(), pairs.clone()]),
+            json!([no_member.clone(), no_member.clone(), pairs.clone()]),
         ),
         (
             "an empty projection between two keys that hold nothing",
@@ -120,7 +116,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([no_member.clone(), empty_map, no_member]),
+            json!([no_member.clone(), no_member.clone(), no_member]),
         ),
         (
             "one read alone, which came to its pair",

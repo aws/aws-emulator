@@ -652,16 +652,6 @@ impl Table {
         // declares, which is that schema's to decide, so it falls through to the walk
         // below like every other map that is not this table's key.
         for value in key.values() {
-            // The NULL datatype states the ABSENCE of a value, so an element carrying one
-            // gives the key no value at all — a fact of the value the request sent,
-            // whichever schema the map is read against, which is why it is settled here and
-            // not as a key of another type than the schema declares
-            // ([`KeySource::states_the_null_value`]).
-            if source.states_the_null_value() && matches!(value, AttributeValue::Null(_)) {
-                return Err(KeyRefusal::Request(RequestError::Validation(
-                    NULL_ATTRIBUTE_VALUE_MESSAGE.to_string(),
-                )));
-            }
             check_collection_rules(value).map_err(KeyRefusal::Request)?;
         }
         for name in key.keys() {

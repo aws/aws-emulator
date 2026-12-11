@@ -1031,8 +1031,8 @@ async fn an_unsatisfiable_request_is_refused() {
 }
 
 /// RULE: a refusal says what was wrong with the request — the member the offending
-/// value sat on, the text that arrived there and the requirement it failed — so the
-/// caller can fix the request from the message alone, and it states the member in the
+/// value sat on and the requirement it failed — so the caller can fix the request from the
+/// message alone, and it states the member in the
 /// WIRE spelling of its path (see `crate::validation_message_rendering`).
 #[tokio::test]
 async fn a_refusal_names_the_member_and_its_requirement() {
@@ -1048,10 +1048,10 @@ async fn a_refusal_names_the_member_and_its_requirement() {
             vec![
                 "filterStatement.filter.acmCertificateMetadataFilter.status",
                 "PENDING_VALIDATION",
-                // The position and what arrived there: ACM names both.
-                "Value 'NOT_A_STATUS' at",
+                // The position that failed: ACM names it and echoes no value.
+                "Value of the input at",
             ],
-            vec![],
+            vec!["NOT_A_STATUS"],
         ),
         (
             "a ComparisonOperator outside its enum, refused by the boundary validator",
@@ -1059,9 +1059,9 @@ async fn a_refusal_names_the_member_and_its_requirement() {
             vec![
                 "filterStatement.filter.x509AttributeFilter.subject.commonName.comparisonOperator",
                 "CONTAINS, EQUALS",
-                "Value 'STARTS_WITH' at",
+                "Value of the input at",
             ],
-            vec![],
+            vec!["STARTS_WITH"],
         ),
         (
             "a range bounding nothing",

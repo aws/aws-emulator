@@ -6,13 +6,14 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape", shape="ItemResponse")` is that member and nothing else) is
-//! carried wherever the get RETRIEVED the item it addressed, holding the map that item projected
-//! to — the map with nothing in it included — and is absent only wherever the key held no item:
+//! carried wherever the get has an attribute to report, holding the map the retrieved item
+//! projected to, and is absent wherever it has none — a key that held no item, or an item whose
+//! projection named no location of it:
 //! "If a requested item could not be retrieved, the corresponding ItemResponse object is Null, or
 //! if the requested item has no projected attributes, the corresponding ItemResponse object is an
-//! empty Map" (`TransactGetItems$Responses`). Whether the key held an item is therefore the one
-//! fact the member's presence reports, and what the projection named decides only the CONTENTS —
-//! which is exactly what `GetItem` reports in its own `Item` member ("If there is no matching item,
+//! empty Map" (`TransactGetItems$Responses`), where what is empty is the ItemResponse OBJECT. What
+//! the member HOLDS where it is carried is what `GetItem` reports in its own `Item` member for the
+//! same key and projection ("If there is no matching item,
 //! GetItem does not return any data and there will be no Item element in the response"), so that
 //! reader is the reference each slot is held to here.
 //!
@@ -287,10 +288,18 @@ async fn holds_an_item(router: &MultiServiceRouter, row: &Row) -> bool {
     .is_some()
 }
 
-/// Assert the slot at `at` carries the member the rule calls for: present exactly where the key
-/// held an item, holding the map the single-item reader projected for the same ask, and carrying
-/// no other member either way.
-fn assert_slot(case: &str, responses: &Value, at: usize, held: bool, reference: &Option<Value>) {
+/// The `Item` member the SLOT carries for a single-item read that reported `reference`: that map
+/// wherever it holds an attribute, and no member at all wherever there is nothing to report.
+fn slot_member(reference: &Option<Value>) -> Option<Value> {
+    reference
+        .clone()
+        .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+}
+
+/// Assert the slot at `at` carries the member the rule calls for: present exactly where the read
+/// has an attribute to report, holding the map the single-item reader projected for the same ask,
+/// and carrying no other member either way.
+fn assert_slot(case: &str, responses: &Value, at: usize, expected: &Option<Value>) {
     let slot = &responses[at];
     let members = slot
         .as_object()
@@ -301,14 +310,14 @@ fn assert_slot(case: &str, responses: &Value, at: usize, held: bool, reference: 
     );
     assert_eq!(
         members.contains_key("Item"),
-        held,
+        expected.is_some(),
         "case {case:?}: slot {at} expected the Item member to be {}, got {slot}",
-        if held { "present" } else { "absent" }
+        if expected.is_some() { "present" } else { "absent" }
     );
     assert_eq!(
         members.get("Item"),
-        reference.as_ref(),
-        "case {case:?}: slot {at} expected Item {reference:?}, got {slot}"
+        expected.as_ref(),
+        "case {case:?}: slot {at} expected Item {expected:?}, got {slot}"
     );
 }
 
@@ -336,7 +345,7 @@ async fn a_slot_reports_what_the_single_item_read_of_its_key_reports() {
             "case {:?}: one ItemResponse per element, got {responses}",
             row.case
         );
-        assert_slot(&row.case, &responses, 0, held, &reference);
+        assert_slot(&row.case, &responses, 0, &slot_member(&reference));
     }
 }
 
@@ -351,8 +360,8 @@ async fn every_position_of_a_transaction_reports_its_own_slot() {
     let pairs = json!({"note": {"S": "hello"}});
 
     for row in rows() {
-        let held = holds_an_item(&router, &row).await;
         let reference = single_item_member(&router, &row).await;
+        let expected = slot_member(&reference);
         for (position, elements, at) in [
             ("first of two", vec![row.clone(), beside.clone()], 0usize),
             ("last of two", vec![beside.clone(), row.clone()], 1),
@@ -370,7 +379,7 @@ async fn every_position_of_a_transaction_reports_its_own_slot() {
                 Some(slots),
                 "case {case:?}: one ItemResponse per element, got {responses}"
             );
-            assert_slot(&case, &responses, at, held, &reference);
+            assert_slot(&case, &responses, at, &expected);
             // Each neighbour keeps the pair its own get retrieved, whatever the row beside it
             // reported.
             for other in (0..slots).filter(|other| *other != at) {

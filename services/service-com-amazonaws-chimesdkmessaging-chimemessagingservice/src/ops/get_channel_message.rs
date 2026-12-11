@@ -199,15 +199,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(sub_channel_refused(refusal, Self::NAME));
         }
         let message = channel.message(&input.message_id).ok_or_else(|| {
-            // The channel is RESOLVED and this caller may read it, so a `MessageId` it
-            // holds no message for — one never persisted, or one this emulator's
-            // retention cap dropped — is an absent resource inside a scope the caller is
-            // already in, not a resource it may not reach: this operation declares the
-            // `NotFoundException` for exactly that, the way the other sub-resources of a
-            // readable channel are reported absent (`DescribeChannelBan`,
-            // `DescribeChannelModerator`). The sibling message operations keep the 403
-            // only because their own error lists declare no 404.
-            not_found(crate::state::MESSAGE_NOT_FOUND_MESSAGE)
+            // The channel is resolved and this caller may read it, but WHETHER the channel
+            // holds a message under that id is not disclosed: a `MessageId` it holds no
+            // message for — one never persisted, or one this emulator's retention cap
+            // dropped — is refused with the service's one access refusal, the same answer
+            // every sibling message operation gives for the same id
+            // ([`crate::state::INSUFFICIENT_ACCESS_MESSAGE`]). So a caller learns nothing
+            // about a message it was not shown, and the modelled `NotFoundException` is
+            // kept for the sub-resources whose absence this service does report
+            // (`DescribeChannelBan`, `DescribeChannelModerator`).
+            forbidden(crate::state::ABSENT_MESSAGE_REFUSAL)
         })?;
 
         let names = names.lock();
@@ -238,18 +239,8 @@ fn sub_channel_refused(
     }
 }
 
-/// Report the addressed message absent with the modelled 404 and the sentence that
-/// absence owes ([`crate::state::MESSAGE_NOT_FOUND_MESSAGE`]).
-fn not_found(message: &str) -> GetChannelMessageError {
-    GetChannelMessageErrorModeled::NotFoundException(NotFoundException {
-        code: Some("NotFound".to_string()),
-        message: Some(message.to_string()),
-    })
-    .into()
-}
-
 /// Refuse the read with the modelled 403 and the sentence the refusal owes: the caller
-/// may not read this channel.
+/// may not read this channel, or the channel holds no message under the id it addressed.
 fn forbidden(message: &str) -> GetChannelMessageError {
     GetChannelMessageErrorModeled::ForbiddenException(ForbiddenException {
         code: Some("Forbidden".to_string()),

@@ -5,11 +5,10 @@
 //!
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
-//! projected to — and WHEN the member is there is the same rule on both readers. A
-//! `TransactGetItems` slot carries it wherever its read RETRIEVED the item it addressed, holding
-//! the map with nothing in it where the projection named no location of that item, and only a key
-//! that held no item is the slot with no member. The PartiQL read transaction carries the member on
-//! that same fact, wherever its statement MATCHED a row. So the two readers AGREE on the pairs, on
+//! projected to — and WHEN the member is there is the same rule on both readers: a slot carries it
+//! wherever its read came to at least one name-value PAIR, and a read that came to none is the
+//! slot with no member at all, whether its key held no item or the projection named no location of
+//! the item it did retrieve. So the two readers AGREE on the pairs, on
 //! the row that matched and projected nothing, and on the key that holds nothing — which is what
 //! this suite pins, so neither reader can drift off that rule.
 //!
@@ -97,8 +96,8 @@ async fn each_reader_reports_the_item_response_the_rule_calls_for() {
             "a projection naming an attribute the item does not hold",
             "seed",
             "absent",
-            json!([{"Item": {}}]),
-            json!([{"Item": {}}]),
+            json!([{}]),
+            json!([{}]),
         ),
         (
             "a key the table holds no item for",

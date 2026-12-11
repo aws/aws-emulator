@@ -4,10 +4,11 @@
 //! with, driven end to end.
 //!
 //! The rule under test: whether a refusal about a legacy condition map carries the
-//! `<N> validation error(s) detected: ` envelope follows WHAT the clause is about, the same way
-//! on every write that carries the map — the clauses about the EXPECTATION an `Expected` entry
-//! states (`Value` beside `Exists`) are stated on their own, and the clauses about the
-//! COMPARISON it names are stated inside that envelope. `DeleteItem` carries only the key its
+//! `<N> validation error(s) detected: ` envelope follows the MEMBER the request stated its
+//! condition through, the same way on every write that carries the map — every clause an
+//! `Expected` entry earns is stated inside that envelope, whether it is about the
+//! EXPECTATION the entry states (`Value` beside `Exists`) or about the COMPARISON it
+//! names. `DeleteItem` carries only the key its
 //! condition guards, and states each family exactly as the two writes that carry a payload
 //! beside the key do.
 //!
@@ -75,37 +76,32 @@ fn delete(expected: Value) -> Value {
     json!({"TableName": TABLE, "Key": key(), "Expected": expected})
 }
 
-/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated in the form
-/// its own family states — the expectation clauses on their own, the comparison clauses
-/// inside the request-validation envelope.
+/// RULE: every clause a `DeleteItem` request's `Expected` map earns is stated inside the
+/// request-validation envelope, whichever part of the entry it is about.
 #[tokio::test]
 async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form() {
     let router = seeded().await;
     let before = stored(&router).await;
 
-    // (case, the entry's attribute name, the entry, the clause it earns, whether the clause
-    // carries the envelope)
-    let rows: Vec<(&str, &str, Value, String, bool)> = vec![
+    // (case, the entry's attribute name, the entry, the clause it earns)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
         (
             "an expectation of existence with no value",
             "alpha",
             json!({"Exists": true}),
             format!("{INVALID}: Value must be provided when Exists is true for Attribute: alpha"),
-            false,
         ),
         (
             "a value beside an expectation of absence",
             "bravo",
             json!({"Exists": false, "Value": {"S": "beta"}}),
             format!("{INVALID}: Value cannot be used when Exists is false for Attribute: bravo"),
-            false,
         ),
         (
             "an entry stating neither member",
             "charlie",
             json!({}),
             format!("{INVALID}: Value must be provided when Exists is null for Attribute: charlie"),
-            false,
         ),
         (
             "an existence test beside a comparison",
@@ -115,7 +111,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: Exists and ComparisonOperator cannot be used together for \
                  Attribute: delta"
             ),
-            true,
         ),
         (
             "a value beside the operands of a comparison",
@@ -126,7 +121,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: Value and AttributeValueList cannot be used together for \
                  Attribute: echo"
             ),
-            true,
         ),
         (
             "a comparison with nothing to compare",
@@ -136,7 +130,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: Value or AttributeValueList must be used with ComparisonOperator: \
                  EQ for Attribute: foxtrot"
             ),
-            true,
         ),
         (
             "operands naming no comparison",
@@ -146,7 +139,6 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
                 "{INVALID}: AttributeValueList can only be used with a ComparisonOperator for \
                  Attribute: golf"
             ),
-            true,
         ),
         (
             "operands of two different types",
@@ -154,16 +146,11 @@ async fn every_clause_a_deletes_expected_map_earns_is_stated_in_its_familys_form
             json!({"ComparisonOperator": "IN",
                    "AttributeValueList": [{"S": "beta"}, {"N": "3"}]}),
             format!("{INVALID}: AttributeValues inside AttributeValueList must be of same type"),
-            true,
         ),
     ];
 
-    for (case, attribute, entry, clause, enveloped) in rows {
-        let expected = if enveloped {
-            format!("{ENVELOPE}{clause}")
-        } else {
-            clause.clone()
-        };
+    for (case, attribute, entry, clause) in rows {
+        let expected = format!("{ENVELOPE}{clause}");
         let stated = crate::probe::refusal(
             &router,
             case,

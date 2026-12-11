@@ -3,15 +3,14 @@
 //! What a paginated read answers for a continuation token at every length such a token can
 //! be sent at.
 //!
-//! The rule: a continuation token a paginated read cannot resume from is refused as that —
-//! HTTP 400 under the invalid-token class every paginated operation of this model declares
-//! (`InvalidNextTokenException`), carrying the one fixed sentence that class states — and a
-//! token LONGER than the maximum its shape declares (`NextTokenType`, `@length` 1..4096, this
-//! service's Smithy model) is one of those, since no read could resume from it. The constraint
-//! refusal (HTTP 400, `ValidationException`) stating the member, the value as submitted and the
-//! bound it broke answers the other end of that bound: a token below the minimum, which
-//! presents no cursor at all. A refusal changes nothing a later caller sees, so the same read
-//! still serves the same secrets afterwards.
+//! The rule: a continuation token is held to the length its shape declares (`NextTokenType`,
+//! `@length` 1..4096, this service's Smithy model) like every other member — a value outside
+//! that length, at either end, earns the constraint refusal (HTTP 400, `ValidationException`)
+//! stating the member, the value as submitted and the bound it broke — while a token the length
+//! ADMITS that this read cannot resume from is refused as that: HTTP 400 under the invalid-token
+//! class every paginated operation of this model declares (`InvalidNextTokenException`), carrying
+//! the one fixed sentence that class states. A refusal changes nothing a later caller sees, so
+//! the same read still serves the same secrets afterwards.
 //!
 //! The rows differ along what the rule generalises over: the operation that pages (all four
 //! this model declares a token on), the length of the token relative to each published bound
@@ -113,10 +112,9 @@ async fn create(router: &MultiServiceRouter, name: &str, case: &str) {
     .await;
 }
 
-/// The refusal a `NextToken` carrying `sent` earns: the constraint clause stating the floor it
-/// broke when it carries no cursor at all, and the modelled invalid-token refusal for every
-/// token this read cannot resume from — one the published `@length` admits, and one longer than
-/// that length alike.
+/// The refusal a `NextToken` carrying `sent` earns: the constraint clause stating the bound it
+/// broke for a value outside the declared length at either end, and the modelled invalid-token
+/// refusal for a token that length ADMITS and this read cannot resume from.
 fn expected_refusal(sent: &str) -> (&'static str, String) {
     // `@length` on a string counts CHARACTERS, which is what the shape declares a bound on.
     let length = sent.chars().count();
@@ -126,6 +124,16 @@ fn expected_refusal(sent: &str) -> (&'static str, String) {
             format!(
                 "1 validation error detected: Value '{sent}' at 'nextToken' failed to satisfy \
                  constraint: Member must have length greater than or equal to {NEXT_TOKEN_MIN}"
+            ),
+        );
+    }
+    if length > NEXT_TOKEN_MAX {
+        return (
+            CONSTRAINT,
+            format!(
+                "1 validation error detected: Value '{}' at 'nextToken' failed to satisfy \
+                 constraint: Member must have length less than or equal to {NEXT_TOKEN_MAX}",
+                crate::secret_refusal_classes_and_sentences::echoed_value(sent)
             ),
         );
     }

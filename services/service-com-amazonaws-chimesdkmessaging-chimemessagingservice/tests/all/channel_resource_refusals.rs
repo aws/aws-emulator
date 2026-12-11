@@ -503,8 +503,8 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
             error_type: "ForbiddenException",
             message: INSUFFICIENT_ACCESS,
         },
-        // ---- the sub-resources a RESOLVED channel reports absent, each with the
-        // ---- modelled 404 its own error list declares and its own fixed sentence ----
+        // ---- a MESSAGE the resolved channel does not hold, whose absence this service
+        // ---- does not disclose: the one access refusal, as every message operation gives
         Case {
             label: "GetChannelMessage, a message the channel does not hold",
             bearer: CREATOR,
@@ -515,11 +515,13 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
                 encode(ABSENT_MESSAGE_ID)
             ),
             body: None,
-            status: 404,
-            code: "NotFound",
-            error_type: "NotFoundException",
+            status: 403,
+            code: "Forbidden",
+            error_type: "ForbiddenException",
             message: MESSAGE_NOT_FOUND,
         },
+        // ---- the sub-resources a RESOLVED channel reports absent, each with the
+        // ---- modelled 404 its own error list declares and its own fixed sentence ----
         Case {
             label: "DescribeChannelModerator, an identity that does not moderate",
             bearer: CREATOR,

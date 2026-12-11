@@ -18,12 +18,10 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and WHEN it is there is one rule for both readers. On
-//! `TransactGetItems` the member is on the slots whose get RETRIEVED its item, so a found item
-//! whose projection named nothing of it carries the map with nothing in it and only a key that held
-//! no item is the slot with no member at all. The PartiQL read transaction carries the member on
-//! that same fact, wherever its statement MATCHED a row — the map with nothing in it included — and
-//! omits it where it matched none.
+//! the MAP that slot's read projected to, and WHEN it is there is one rule for both readers: the
+//! member is on the slots whose read came to at least one PAIR, so a found item
+//! whose projection named nothing of it and a key that held no item alike are the slot with no
+//! member at all.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -250,11 +248,13 @@ struct Slot {
 
 impl Slot {
     /// The `Item` member either transactional reader reports for this slot: the map the read
-    /// projected to wherever it RETRIEVED its item — the map with nothing in it included — and no
-    /// member at all where the key held none, the slot of such a read being the `ItemResponse`
-    /// with nothing in it.
+    /// projected to wherever that map holds a PAIR, and no member at all wherever the read came to
+    /// none — a key that held no item, or a projection that named no location of the item it found
+    /// — the slot of such a read being the `ItemResponse` with nothing in it.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported.clone()
+        self.reported
+            .clone()
+            .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
     }
 }
 

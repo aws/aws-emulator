@@ -985,7 +985,7 @@ async fn request_shape_is_settled_before_the_table_is_looked_up() {
             "UpdateItem",
             json!({"Key": {"pk": {"S": "k"}, "sk": {"S": "s"}},
                    "Expected": {"a": {"Exists": true}}}),
-            "One or more parameter values were invalid: Value \
+            "1 validation error detected: One or more parameter values were invalid: Value \
              must be provided when Exists is true for Attribute: a",
         ),
         (

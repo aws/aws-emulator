@@ -280,13 +280,13 @@ pub(super) fn expected_satisfied(
 /// ValidationException"; with neither set, there is nothing to check.
 ///
 /// A refusal about the EXPECTATION the entry states — `Value` beside `Exists`, the two
-/// members an entry expects an attribute to exist and to hold something through — is stated
-/// ON ITS OWN, outside the `<N> validation error(s) detected: ` envelope: the entry states
-/// no expectation at all, which the service settles about the entry rather than as a
-/// constraint the request validator found on one member's value. Every refusal about the
-/// COMPARISON an entry names instead — that it has operands at all, how many it takes and
-/// of which types — is stated where every other refusal about this map is
-/// ([`envelopes_legacy_refusals`]). The sentences themselves are the same on every write.
+/// members an entry expects an attribute to exist and to hold something through — is
+/// stated where every other refusal about this map is: inside the
+/// `<N> validation error(s) detected: ` envelope ([`envelopes_legacy_refusals`]), which
+/// follows the MEMBER the request stated its condition through rather than which half of
+/// an entry was defective. Every refusal about the COMPARISON an entry names — that it has
+/// operands at all, how many it takes and of which types — is stated there too. The
+/// sentences themselves are the same on every write.
 pub(super) fn expected_entry_satisfied(
     name: &str,
     condition: &ExpectedAttributeValue,
@@ -350,9 +350,9 @@ pub(super) fn expected_entry_satisfied(
         return legacy_comparison_matches(EXPECTED_MEMBER, operator, held, operands);
     }
     // What the entry EXPECTS, read off the two members an expectation is stated through:
-    // every refusal here is about that expectation rather than about a comparison, so each
-    // is stated on its own ([`expected_entry_satisfied`]).
-    let expectation_refusal = RequestError::Validation;
+    // every refusal here is stated in the same envelope as the rest of this map's
+    // ([`expected_entry_satisfied`]).
+    let expectation_refusal = shape_refusal;
     match (condition.value.as_ref(), condition.exists) {
         // "If you supply a Value all by itself, DynamoDB assumes the attribute exists"
         // — the attribute must be there AND match.
