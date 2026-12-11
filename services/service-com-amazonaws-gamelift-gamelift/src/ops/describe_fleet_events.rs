@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeFleetEvents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeFleetEvents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeFleetEvents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports entries from one fleet's event log — the entries this service appends wherever it
+//! changes that fleet's status, one of its locations' statuses, or a fleet setting whose
+//! change the log records (see [`crate::state::fleet_events`]) — narrowed to the time range
+//! the request asks for and handed out a page at a time.
 //!
 //! ## Shape of an operation
 //!
@@ -172,20 +168,91 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeFleetEvents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeFleetEventsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeFleetEvents"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeFleetEventsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "A unique identifier for the fleet to get event logs for. You can use either the
+        // fleet ID or ARN value": both forms select the same fleet, and a fleet this service
+        // does not hold is the modelled `NotFoundException` ("the resource was either not
+        // created yet or deleted"), in the sentence this service answers an absent fleet with.
+        let Some(fleet_id) = state.resolve_fleet_id(&input.fleet_id) else {
+            return Err(DescribeFleetEventsErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::fleet_not_found_message(&input.fleet_id)),
+                },
+            )
+            .into());
+        };
+
+        // "The earliest date to retrieve event logs for" and "the most recent date to
+        // retrieve event logs for", each bounding the set on the instant an event occurred
+        // and each absent meaning that end is not bounded: no start time "returns entries
+        // starting from when the fleet was created", no end time "returns entries […] up to
+        // the present".
+        let bound = |at: Option<::aws_smithy_types::DateTime>,
+                     member: &str|
+         -> Result<Option<::std::time::SystemTime>, Self::Error> {
+            match at {
+                None => Ok(None),
+                Some(at) => ::std::time::SystemTime::try_from(at).map(Some).map_err(|_| {
+                    DescribeFleetEventsErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(format!(
+                                "{member} is not an instant this service can resolve."
+                            )),
+                        },
+                    )
+                    .into()
+                }),
+            }
+        };
+        let start_time = bound(input.start_time, "StartTime")?;
+        let end_time = bound(input.end_time, "EndTime")?;
+
+        // "If successful, a collection of event log entries matching the request are
+        // returned", read off the stored log in the order the events occurred, so a walk
+        // over several pages reports each entry once and in the same order every time.
+        let events: Vec<Event> = state
+            .fleet_events_in_order(&fleet_id)
+            .into_iter()
+            .filter(|entry| start_time.is_none_or(|start| entry.event_time >= start))
+            .filter(|entry| end_time.is_none_or(|end| entry.event_time <= end))
+            .map(crate::state::FleetEventRecord::event)
+            .collect();
+
+        // "Use the pagination parameters to retrieve results as a set of sequential pages":
+        // `Limit` is "the maximum number of results to return", and `NextToken` is one this
+        // operation handed out — "use the token that is returned with a previous call to this
+        // operation" — so a token from anywhere else names no boundary in this collection.
+        let Some((page, next_token)) = crate::state::paginate(
+            crate::state::PageKind::FleetEvents,
+            &events,
+            input.limit,
+            input.next_token.as_deref(),
+        ) else {
+            return Err(DescribeFleetEventsErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(
+                        "NextToken is not a pagination token this service issued.".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        Ok(DescribeFleetEventsOutput {
+            events: Some(page),
+            next_token,
+        })
     }
 }

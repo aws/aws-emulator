@@ -15,10 +15,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
+pub mod fleet_events;
 pub mod managed_locations;
 pub mod session_search;
 pub mod upload_session;
 
+pub use fleet_events::*;
 pub use managed_locations::*;
 
 use crate::ops::types::{
@@ -591,6 +593,8 @@ pub enum PageKind {
     Aliases,
     /// `DescribeFleetAttributes`.
     Fleets,
+    /// `DescribeFleetEvents`, whose page walks one fleet's event log.
+    FleetEvents,
     /// `DescribeGameSessions`.
     GameSessions,
     /// `SearchGameSessions`, whose page walks the sessions ITS criteria select and order,
@@ -616,6 +620,7 @@ impl PageKind {
         match self {
             Self::Aliases => 'a',
             Self::Fleets => 'f',
+            Self::FleetEvents => 'e',
             Self::GameSessions => 'g',
             Self::SearchedGameSessions => 'h',
             Self::GameSessionQueues => 'q',
@@ -2814,6 +2819,10 @@ pub struct ComAmazonawsGameliftGameliftState {
     pub idempotency_tokens: HashMap<(String, String), String>,
     /// How many fleet instances have been provisioned, for minting their addresses.
     pub provisioned_instances: u32,
+    /// Every fleet's event log entries, in the order this store appended them (see
+    /// [`fleet_events::FleetEventRecord`]): the entries `DescribeFleetEvents` reports for
+    /// the fleet each one names.
+    pub fleet_events: Vec<FleetEventRecord>,
     /// How many resource ids this store has minted, which is what makes the next one
     /// unique (see [`mint_uuid`]).
     pub minted_ids: u64,
@@ -2835,16 +2844,36 @@ impl ComAmazonawsGameliftGameliftState {
             self.remove_fleet(&fleet_id);
         }
 
+        // Each status change below is a change to a fleet or to one of its locations, so
+        // each one appends an entry to that fleet's event log, stamped with the instant it
+        // came DUE rather than the instant a caller happened to notice it. They are
+        // collected while the records are borrowed and appended once that borrow ends.
+        let mut due_events: Vec<(String, &'static str, String, SystemTime)> = Vec::new();
+
         // A finished fleet-creation workflow leaves the fleet, and each of its
         // locations, ACTIVE.
         for fleet in self.fleets.values_mut() {
             if fleet.status == FLEET_STATUS_NEW && fleet.active_at.is_some_and(|due| now >= due) {
+                let due = fleet.active_at.unwrap_or(now);
+                let fleet_id = fleet.fleet_id.clone();
                 fleet.status = FLEET_STATUS_ACTIVE.to_string();
                 fleet.active_at = None;
+                due_events.push((
+                    fleet_id.clone(),
+                    EVENT_CODE_FLEET_STATE_ACTIVE,
+                    fleet_active_message(&fleet_id, FLEET_STATUS_NEW),
+                    due,
+                ));
                 for location in &mut fleet.locations {
                     if location.status == FLEET_STATUS_NEW {
                         location.status = FLEET_STATUS_ACTIVE.to_string();
                         location.active_at = None;
+                        due_events.push((
+                            fleet_id.clone(),
+                            EVENT_CODE_LOCATION_STATE_ACTIVE,
+                            location_active_message(&fleet_id, &location.location),
+                            due,
+                        ));
                     }
                 }
             }
@@ -2854,7 +2883,7 @@ impl ComAmazonawsGameliftGameliftState {
         // hosting on its own clock, and one being deleted leaves the fleet once the server
         // processes and instances there have been shut down. Both are owed by the clock
         // whether or not anybody called, so every read agrees on which locations a fleet has.
-        let purged_locations: Vec<(String, String)> = self
+        let purged_locations: Vec<(String, String, SystemTime)> = self
             .fleets
             .values()
             .flat_map(|fleet| {
@@ -2862,20 +2891,47 @@ impl ComAmazonawsGameliftGameliftState {
                     .locations
                     .iter()
                     .filter(|location| location.purge_at.is_some_and(|due| now >= due))
-                    .map(|location| (fleet.fleet_id.clone(), location.location.clone()))
+                    .map(|location| {
+                        (
+                            fleet.fleet_id.clone(),
+                            location.location.clone(),
+                            location.purge_at.unwrap_or(now),
+                        )
+                    })
             })
             .collect();
-        for (fleet_id, location) in purged_locations {
+        for (fleet_id, location, due) in purged_locations {
             self.remove_fleet_location(&fleet_id, &location);
+            due_events.push((
+                fleet_id.clone(),
+                EVENT_CODE_LOCATION_STATE_DELETED,
+                location_deleted_message(&fleet_id, &location),
+                due,
+            ));
         }
         for fleet in self.fleets.values_mut() {
+            let fleet_id = fleet.fleet_id.clone();
             for location in &mut fleet.locations {
                 if location.status == FLEET_STATUS_NEW
                     && location.active_at.is_some_and(|due| now >= due)
                 {
+                    let due = location.active_at.unwrap_or(now);
                     location.status = FLEET_STATUS_ACTIVE.to_string();
                     location.active_at = None;
+                    due_events.push((
+                        fleet_id.clone(),
+                        EVENT_CODE_LOCATION_STATE_ACTIVE,
+                        location_active_message(&fleet_id, &location.location),
+                        due,
+                    ));
                 }
+            }
+        }
+        for (fleet_id, event_code, message, at) in due_events {
+            // A fleet purged by this same tick keeps no log, so an entry is appended only
+            // for a fleet the store still holds.
+            if self.fleets.contains_key(&fleet_id) {
+                self.record_fleet_event(&fleet_id, event_code, message, at);
             }
         }
 
@@ -3209,10 +3265,14 @@ impl ComAmazonawsGameliftGameliftState {
         }
     }
 
-    /// Drop a fleet, the computes registered with it, the game sessions placed on it, the
-    /// player slots reserved in those sessions, and the idempotency tokens that named them.
+    /// Drop a fleet, its event log, the computes registered with it, the game sessions
+    /// placed on it, the player slots reserved in those sessions, and the idempotency
+    /// tokens that named them.
     pub fn remove_fleet(&mut self, fleet_id: &str) {
         self.fleets.remove(fleet_id);
+        // Its event log holds "entries from a FLEET's event log", so the fleet going away
+        // takes its own log with it rather than leaving entries nothing can be read for.
+        self.forget_fleet_events(fleet_id);
         // A compute belongs to one fleet (`Compute$FleetId`), so the fleet going away takes
         // its registered computes with it rather than leaving them readable.
         self.computes.retain(|(fleet, _), _| fleet != fleet_id);

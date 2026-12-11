@@ -598,6 +598,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         state.fleets.insert(fleet_id.clone(), fleet);
 
+        // The fleet's event log opens with the create: "FLEET_CREATED -- A fleet resource
+        // was successfully created with a status of NEW. Event messaging includes the fleet
+        // ID." Each location the fleet was created with — its home Region and every remote
+        // location alike — is a location created for the fleet, so each one is recorded as
+        // such, and the life-cycle changes those locations go through afterwards are recorded
+        // as they come due.
+        state.record_fleet_event(
+            &fleet_id,
+            crate::state::EVENT_CODE_FLEET_CREATED,
+            crate::state::fleet_created_message(&fleet_id, status),
+            now,
+        );
+        let created_locations: Vec<String> = state
+            .fleets
+            .get(&fleet_id)
+            .map(|stored| {
+                stored
+                    .locations
+                    .iter()
+                    .map(|location| location.location.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for location in created_locations {
+            state.record_fleet_event(
+                &fleet_id,
+                crate::state::EVENT_CODE_LOCATION_CREATED,
+                crate::state::location_created_message(&fleet_id, &location),
+                now,
+            );
+        }
+
         // Report the STORED record, so this response and every later describe of the
         // same fleet can only agree.
         let Some(stored) = state.fleets.get(&fleet_id) else {

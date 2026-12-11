@@ -267,6 +267,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Taking a location away is a change to that location's life cycle, so each location
+        // this call acted on appends one entry to the fleet's event log: the location is
+        // being shut down where instances have to be terminated there, and is already gone
+        // where there were none to terminate.
+        for (location, _) in &requested {
+            let (event_code, message) = if hosts_managed_instances {
+                (
+                    crate::state::EVENT_CODE_LOCATION_STATE_DELETING,
+                    crate::state::location_deleting_message(&reported_fleet_id, location),
+                )
+            } else {
+                (
+                    crate::state::EVENT_CODE_LOCATION_STATE_DELETED,
+                    crate::state::location_deleted_message(&reported_fleet_id, location),
+                )
+            };
+            state.record_fleet_event(&reported_fleet_id, event_code, message, now);
+        }
+
         // "The remote locations that are being deleted, with each location status set to
         // DELETING": one entry per location the request named, in the order it named them.
         Ok(DeleteFleetLocationsOutput {

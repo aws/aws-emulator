@@ -5,6 +5,10 @@
 //! ARN it mints names the owning account, that `UpdateFleetAttributes` is persisted, and
 //! that a deleted fleet stops being reported.
 //!
+//! Beside those, the fleet's remote locations and the EVENT LOG the fleet keeps of every
+//! change this service makes to it and to those locations, which `DescribeFleetEvents`
+//! reports.
+//!
 //! The harness (`GameLift`, `REGION`, `gamelift_arn`, `wait_for_due_transitions`) is the
 //! one `hosting_loop` already drives the production dispatch path with.
 
@@ -1893,6 +1897,642 @@ async fn every_location_a_fleet_was_given_is_reported_until_the_fleet_is_deleted
             (400, wanted.as_str()),
             "case {label:?}: the read of a deleted fleet must be refused: expected {wanted:?}, \
              got HTTP {status} with {got:?}"
+        );
+    }
+}
+
+/// How long a case waits for a change this service owes the clock to reach the event log.
+///
+/// Generous on purpose: a case looks for the ENTRY again until it is there, so a slow or
+/// loaded host only takes longer rather than failing.
+const EVENT_DEADLINE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a poll waits before looking at the log again.
+const EVENT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// The entries `DescribeFleetEvents` reports for `request`, in the order it reports them.
+async fn read_fleet_events(gamelift: &GameLift, request: Value) -> Vec<Value> {
+    let answered = gamelift.ok("DescribeFleetEvents", request).await;
+    answered["Events"].as_array().cloned().unwrap_or_else(|| {
+        panic!("DescribeFleetEvents must report a list of events, got {answered}")
+    })
+}
+
+/// Every entry of `fleet_id`'s event log.
+async fn whole_event_log(gamelift: &GameLift, fleet_id: &str) -> Vec<Value> {
+    read_fleet_events(gamelift, json!({"FleetId": fleet_id})).await
+}
+
+/// The `EventCode` of each entry, in order.
+fn event_codes(entries: &[Value]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| entry["EventCode"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The `(EventCode, Message)` of each entry, in order — what a failing case reports.
+fn codes_and_messages(entries: &[Value]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .map(|entry| {
+            (
+                entry["EventCode"].as_str().unwrap_or_default().to_string(),
+                entry["Message"].as_str().unwrap_or_default().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The `Message` of every entry carrying `code`, in order.
+fn messages_with_code(entries: &[Value], code: &str) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| entry["EventCode"] == json!(code))
+        .map(|entry| entry["Message"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// How many entries carrying `code` NAME `named` in their message.
+///
+/// Matched on the whole word, so an entry about one location is not read as an entry about
+/// another whose name it begins with.
+fn entries_naming(entries: &[Value], code: &str, named: &str) -> usize {
+    messages_with_code(entries, code)
+        .iter()
+        .filter(|message| {
+            message
+                .split_whitespace()
+                .any(|word| word.trim_end_matches(['.', ',']) == named)
+        })
+        .count()
+}
+
+/// The `EventTime` of each entry, in order.
+fn event_times(entries: &[Value]) -> Vec<f64> {
+    entries
+        .iter()
+        .map(|entry| entry["EventTime"].as_f64().unwrap_or_default())
+        .collect()
+}
+
+/// Every entry carries the members the model gives an `Event`, reports the fleet it is
+/// about, counts the one occurrence it records and carries an id no other entry of the log
+/// carries; and the log reads oldest first.
+fn assert_event_log_shape(label: &str, fleet_id: &str, entries: &[Value]) {
+    let mut ids: Vec<&str> = Vec::new();
+    for entry in entries {
+        let event_id = entry["EventId"].as_str().unwrap_or_default();
+        assert!(
+            !event_id.is_empty(),
+            "case {label:?}: every entry carries an EventId, got {entry}"
+        );
+        assert!(
+            !ids.contains(&event_id),
+            "case {label:?}: EventId {event_id} is carried by two entries of one log, got {:?}",
+            codes_and_messages(entries)
+        );
+        ids.push(event_id);
+        assert_eq!(
+            entry["ResourceId"],
+            json!(fleet_id),
+            "case {label:?}: an entry names the resource it is about, got {entry}"
+        );
+        assert_eq!(
+            entry["Count"],
+            json!(1),
+            "case {label:?}: an entry records one occurrence, got {entry}"
+        );
+        assert!(
+            entry["EventTime"].is_number(),
+            "case {label:?}: EventTime is a modelled timestamp, got {entry}"
+        );
+        assert!(
+            entry["Message"]
+                .as_str()
+                .is_some_and(|message| !message.is_empty()),
+            "case {label:?}: an entry carries a Message, got {entry}"
+        );
+        assert!(
+            entry["EventCode"]
+                .as_str()
+                .is_some_and(|code| !code.is_empty()),
+            "case {label:?}: an entry carries an EventCode, got {entry}"
+        );
+    }
+    let times = event_times(entries);
+    let mut ordered = times.clone();
+    ordered.sort_by(f64::total_cmp);
+    assert_eq!(
+        times, ordered,
+        "case {label:?}: the log reads oldest first, got {:?}",
+        codes_and_messages(entries)
+    );
+}
+
+/// Look at `fleet_id`'s event log until it holds an entry carrying `code` whose message
+/// names `named`, then answer the whole log.
+///
+/// The change the entry records may be one the clock owes, so a case waits for the ENTRY
+/// rather than for a span: it looks again until the entry is there or [`EVENT_DEADLINE`]
+/// passes.
+async fn wait_for_event(
+    gamelift: &GameLift,
+    label: &str,
+    fleet_id: &str,
+    code: &str,
+    named: &str,
+) -> Vec<Value> {
+    let deadline = std::time::Instant::now() + EVENT_DEADLINE;
+    loop {
+        let entries = whole_event_log(gamelift, fleet_id).await;
+        if entries_naming(&entries, code, named) > 0 {
+            return entries;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {label:?}: expected a {code} entry naming {named:?} in the log of fleet \
+             {fleet_id}, got {:?}",
+            codes_and_messages(&entries)
+        );
+        tokio::time::sleep(EVENT_POLL_INTERVAL).await;
+    }
+}
+
+/// `CreateFleetLocations` naming `locations` on `fleet_id`.
+fn add_locations_request(fleet_id: &str, locations: &[&str]) -> Value {
+    json!({
+        "FleetId": fleet_id,
+        "Locations": locations
+            .iter()
+            .map(|location| json!({"Location": location}))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// Every location a fleet GAINS is recorded in that fleet's event log — one entry naming
+/// that location, beside the entry the fleet's own creation wrote — and nothing is recorded
+/// for a location the fleet already deploys to, since nothing changed. Reading the log
+/// records nothing either, so two reads of one log agree.
+///
+/// The rows differ along what the rule generalises over: how many locations one
+/// `CreateFleetLocations` call names, over how many calls, and whether a call re-names a
+/// location the fleet already has (one it was created with, or one an earlier call added).
+#[tokio::test]
+async fn the_event_log_records_each_location_added_to_a_fleet() {
+    /// The remote location every fleet below is created with, before any is added to it.
+    const CREATED_WITH: &str = "custom-log-created";
+
+    struct Case {
+        label: &'static str,
+        /// What each `CreateFleetLocations` call names, in order.
+        calls: &'static [&'static [&'static str]],
+        /// The locations those calls ADD, in the order the fleet gains them.
+        gained: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            label: "one location in one call",
+            calls: &[&["custom-log-a"]],
+            gained: &["custom-log-a"],
+        },
+        Case {
+            label: "three locations in one call",
+            calls: &[&["custom-log-a", "custom-log-b", "custom-log-c"]],
+            gained: &["custom-log-a", "custom-log-b", "custom-log-c"],
+        },
+        Case {
+            label: "two calls, one location each",
+            calls: &[&["custom-log-a"], &["custom-log-b"]],
+            gained: &["custom-log-a", "custom-log-b"],
+        },
+        Case {
+            label: "a later call re-names a location an earlier one added",
+            calls: &[&["custom-log-a"], &["custom-log-a", "custom-log-b"]],
+            gained: &["custom-log-a", "custom-log-b"],
+        },
+        Case {
+            label: "a call names the location the fleet was created with",
+            calls: &[&[CREATED_WITH, "custom-log-a"]],
+            gained: &["custom-log-a"],
+        },
+    ];
+
+    for case in &cases {
+        let label = case.label;
+        let gamelift = GameLift::new();
+        // An Anywhere fleet owns no instance to start, so it and each of its locations are
+        // ACTIVE with the call that records them: no row here waits on the clock.
+        let fleet_id =
+            create_fleet(&gamelift, anywhere_fleet("event-log", &[CREATED_WITH])).await;
+
+        // "FLEET_CREATED -- A fleet resource was successfully created […] Event messaging
+        // includes the fleet ID", and each location the create recorded — the fleet's home
+        // Region and the one remote location it was given — carries its own entry, since each
+        // is a location created for the fleet.
+        let created = whole_event_log(&gamelift, &fleet_id).await;
+        assert_event_log_shape(label, &fleet_id, &created);
+        assert_eq!(
+            event_codes(&created),
+            vec![
+                "FLEET_CREATED".to_string(),
+                "LOCATION_CREATED".to_string(),
+                "LOCATION_CREATED".to_string()
+            ],
+            "case {label:?}: the create opens the fleet's log, got {:?}",
+            codes_and_messages(&created)
+        );
+        assert_eq!(
+            entries_naming(&created, "FLEET_CREATED", &fleet_id),
+            1,
+            "case {label:?}: the FLEET_CREATED entry names the fleet, got {:?}",
+            codes_and_messages(&created)
+        );
+        for location in [REGION, CREATED_WITH] {
+            assert_eq!(
+                entries_naming(&created, "LOCATION_CREATED", location),
+                1,
+                "case {label:?}: location {location} of the create carries its own entry, got \
+                 {:?}",
+                codes_and_messages(&created)
+            );
+        }
+
+        for locations in case.calls {
+            gamelift
+                .ok(
+                    "CreateFleetLocations",
+                    add_locations_request(&fleet_id, locations),
+                )
+                .await;
+        }
+
+        let entries = whole_event_log(&gamelift, &fleet_id).await;
+        assert_event_log_shape(label, &fleet_id, &entries);
+        // One entry per location the fleet gained, and not one more: the log is the create's
+        // entries followed by one for each added location.
+        let mut expected = vec![
+            "FLEET_CREATED".to_string(),
+            "LOCATION_CREATED".to_string(),
+            "LOCATION_CREATED".to_string(),
+        ];
+        expected.extend(case.gained.iter().map(|_| "LOCATION_CREATED".to_string()));
+        assert_eq!(
+            event_codes(&entries),
+            expected,
+            "case {label:?}: expected {expected:?}, got {:?}",
+            codes_and_messages(&entries)
+        );
+        for location in case.gained {
+            assert_eq!(
+                entries_naming(&entries, "LOCATION_CREATED", location),
+                1,
+                "case {label:?}: location {location} must be recorded exactly once, got {:?}",
+                codes_and_messages(&entries)
+            );
+        }
+
+        // A read of the log leaves it exactly as it was, so the next caller reads the same.
+        let again = whole_event_log(&gamelift, &fleet_id).await;
+        assert_eq!(
+            again, entries,
+            "case {label:?}: a read must not change the log"
+        );
+    }
+}
+
+/// The same rule where the service owns the instances: a managed fleet's log records the
+/// fleet becoming active, each location being created and then becoming active, and each
+/// location being deleted and then gone — every change the clock completes reaching the log
+/// whether or not anybody was waiting for it, and only for the locations it was made to.
+#[tokio::test]
+async fn the_event_log_records_the_life_cycle_of_a_managed_fleets_locations() {
+    /// The locations added to the fleet below, which are Amazon Web Services Regions
+    /// because a managed fleet deploys to instances the service provisions there.
+    const ADDED: [&str; 2] = ["us-east-1", "eu-west-1"];
+
+    let label = "a managed EC2 fleet";
+    let gamelift = GameLift::new();
+    let fleet_id = create_fleet(&gamelift, ec2_fleet("event-log-managed")).await;
+
+    // A managed fleet is created NEW, so its log opens with the create and gains the fleet's
+    // own entry when the creation workflow comes due.
+    let created = whole_event_log(&gamelift, &fleet_id).await;
+    assert_eq!(
+        created.first().map(|entry| entry["EventCode"].clone()),
+        Some(json!("FLEET_CREATED")),
+        "case {label:?}: the create opens the fleet's log, got {:?}",
+        codes_and_messages(&created)
+    );
+    let entries = wait_for_event(&gamelift, label, &fleet_id, "FLEET_STATE_ACTIVE", &fleet_id).await;
+    assert_event_log_shape(label, &fleet_id, &entries);
+
+    // Each location added to the live fleet is recorded as created for it, and then as
+    // active once the instance being started there is ready for game hosting.
+    gamelift
+        .ok(
+            "CreateFleetLocations",
+            add_locations_request(&fleet_id, &ADDED),
+        )
+        .await;
+    let entries = whole_event_log(&gamelift, &fleet_id).await;
+    for location in ADDED {
+        assert_eq!(
+            entries_naming(&entries, "LOCATION_CREATED", location),
+            1,
+            "case {label:?}: location {location} must be recorded as created, got {:?}",
+            codes_and_messages(&entries)
+        );
+    }
+    for location in ADDED {
+        wait_for_event(&gamelift, label, &fleet_id, "LOCATION_STATE_ACTIVE", location).await;
+    }
+
+    // Deleting one location is recorded as the shutdown it starts, then as the deletion the
+    // clock completes — and the fleet's other location is recorded as neither.
+    gamelift
+        .ok(
+            "DeleteFleetLocations",
+            json!({"FleetId": &fleet_id, "Locations": [ADDED[0]]}),
+        )
+        .await;
+    let entries = whole_event_log(&gamelift, &fleet_id).await;
+    assert_eq!(
+        entries_naming(&entries, "LOCATION_STATE_DELETING", ADDED[0]),
+        1,
+        "case {label:?}: the deleted location must be recorded as shutting down, got {:?}",
+        codes_and_messages(&entries)
+    );
+    let entries = wait_for_event(
+        &gamelift,
+        label,
+        &fleet_id,
+        "LOCATION_STATE_DELETED",
+        ADDED[0],
+    )
+    .await;
+    assert_event_log_shape(label, &fleet_id, &entries);
+    for code in ["LOCATION_STATE_DELETING", "LOCATION_STATE_DELETED"] {
+        assert_eq!(
+            entries_naming(&entries, code, ADDED[1]),
+            0,
+            "case {label:?}: the location that was kept must carry no {code} entry, got {:?}",
+            codes_and_messages(&entries)
+        );
+    }
+}
+
+/// The log is reported the way the model bounds and pages it: `Limit` hands out at most that
+/// many entries with a token for the rest, a token this operation issued resumes exactly
+/// where the page before it ended, `StartTime` and `EndTime` bound the set on the instant
+/// each event occurred, a token this operation did not issue is refused, and the log of one
+/// fleet holds the changes made to THAT fleet only.
+#[tokio::test]
+async fn the_event_log_is_paged_and_bounded_by_the_requested_time_range() {
+    /// The locations the fleet below is created with, then the ones added to it: the two
+    /// calls are what put entries at two different instants in the log.
+    const CREATED_WITH: [&str; 3] = ["custom-page-x", "custom-page-y", "custom-page-z"];
+    /// See [`CREATED_WITH`].
+    const ADDED: [&str; 2] = ["custom-page-a", "custom-page-b"];
+
+    let label = "a fleet whose log holds the create's entries and one add's";
+    let gamelift = GameLift::new();
+    let fleet_id = create_fleet(&gamelift, anywhere_fleet("event-log-paged", &CREATED_WITH)).await;
+    // A second fleet, created first with a location of its own: its changes belong to its own
+    // log, so nothing of it may show up in the log read below.
+    let other_fleet_id = create_fleet(
+        &gamelift,
+        anywhere_fleet("event-log-other", &["custom-page-other"]),
+    )
+    .await;
+    gamelift
+        .ok(
+            "CreateFleetLocations",
+            add_locations_request(&fleet_id, &ADDED),
+        )
+        .await;
+
+    let whole = whole_event_log(&gamelift, &fleet_id).await;
+    assert_event_log_shape(label, &fleet_id, &whole);
+    // The create's entry for the fleet, one per location it recorded (its home Region and
+    // the three it was given), then one per location the add gave it.
+    let created_entries = 1 + 1 + CREATED_WITH.len();
+    let expected_count = created_entries + ADDED.len();
+    assert_eq!(
+        whole.len(),
+        expected_count,
+        "case {label:?}: expected {expected_count} entries, got {:?}",
+        codes_and_messages(&whole)
+    );
+    assert_eq!(
+        entries_naming(&whole, "FLEET_CREATED", &other_fleet_id),
+        0,
+        "case {label:?}: another fleet's changes belong to its own log, got {:?}",
+        codes_and_messages(&whole)
+    );
+    let other_log = whole_event_log(&gamelift, &other_fleet_id).await;
+    assert_eq!(
+        other_log.len(),
+        3,
+        "case {label:?}: the other fleet's log holds its own create and its two locations, got \
+         {:?}",
+        codes_and_messages(&other_log)
+    );
+
+    // Walked a page at a time, the log reports each entry once and in the same order,
+    // whatever page size the walk asks for — and the last page carries no token.
+    for limit in [1_usize, 2, 3, expected_count, expected_count + 1] {
+        let mut walked: Vec<Value> = Vec::new();
+        let mut next_token: Option<String> = None;
+        loop {
+            let mut request = json!({"FleetId": &fleet_id, "Limit": limit});
+            if let Some(token) = &next_token {
+                request["NextToken"] = json!(token);
+            }
+            let answered = gamelift.ok("DescribeFleetEvents", request).await;
+            let page = answered["Events"].as_array().cloned().unwrap_or_default();
+            assert!(
+                page.len() <= limit,
+                "case {label:?}: a page of at most {limit} entries, got {} ({answered})",
+                page.len()
+            );
+            walked.extend(page);
+            next_token = answered["NextToken"].as_str().map(str::to_string);
+            if next_token.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            walked, whole,
+            "case {label:?}: a walk with Limit {limit} must report the whole log once, in order"
+        );
+    }
+
+    // A token this operation did not issue names no boundary in this collection.
+    let (status, body) = gamelift
+        .call(
+            "DescribeFleetEvents",
+            &json!({"FleetId": &fleet_id, "NextToken": "not-a-token-this-service-issued"}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "InvalidRequestException"),
+        "case {label:?}: a foreign pagination token must be refused, got HTTP {status} with {body}"
+    );
+
+    // The time range bounds the set on the instant each event occurred. The bounds below are
+    // taken from the entries' own instants with room either side, so no case turns on how a
+    // timestamp rounds: the create's entries all share the instant it ran, and the add's
+    // share the later instant IT ran.
+    let times = event_times(&whole);
+    let first = times.first().copied().unwrap_or_default();
+    let last = times.last().copied().unwrap_or_default();
+    assert!(
+        last > first,
+        "case {label:?}: the add ran after the create, so its entries are later: got {times:?}"
+    );
+    let midpoint = f64::midpoint(first, last);
+    struct Bounds {
+        label: &'static str,
+        request: Value,
+        expected: usize,
+    }
+    let rows = [
+        Bounds {
+            label: "a range around the whole log",
+            request: json!({"StartTime": first - 60.0, "EndTime": last + 60.0}),
+            expected: expected_count,
+        },
+        Bounds {
+            label: "no start time, so entries up to the end time",
+            request: json!({"EndTime": midpoint}),
+            expected: created_entries,
+        },
+        Bounds {
+            label: "no end time, so entries from the start time on",
+            request: json!({"StartTime": midpoint}),
+            expected: ADDED.len(),
+        },
+        Bounds {
+            label: "a range that ends before the log begins",
+            request: json!({"EndTime": first - 60.0}),
+            expected: 0,
+        },
+        Bounds {
+            label: "a range that begins after the log ends",
+            request: json!({"StartTime": last + 60.0}),
+            expected: 0,
+        },
+        Bounds {
+            label: "a range that ends before it begins",
+            request: json!({"StartTime": last + 60.0, "EndTime": first - 60.0}),
+            expected: 0,
+        },
+    ];
+    for row in &rows {
+        let row_label = row.label;
+        let mut request = row.request.clone();
+        request["FleetId"] = json!(&fleet_id);
+        let entries = read_fleet_events(&gamelift, request.clone()).await;
+        assert_eq!(
+            entries.len(),
+            row.expected,
+            "case {row_label:?}: expected {} entries for {request}, got {:?}",
+            row.expected,
+            codes_and_messages(&entries)
+        );
+        assert_event_log_shape(row_label, &fleet_id, &entries);
+    }
+
+    // A fleet this service does not hold has no log to read: the identifier the caller
+    // supplied, in the sentence this service answers an absent fleet with.
+    gamelift
+        .ok("DeleteFleet", json!({"FleetId": &fleet_id}))
+        .await;
+    for absent in [
+        fleet_id.clone(),
+        "fleet-00000000-0000-0000-0000-000000000000".to_string(),
+    ] {
+        let (status, body) = gamelift
+            .call("DescribeFleetEvents", &json!({"FleetId": &absent}))
+            .await;
+        let got = format!("{}|{}", error_code(&body), error_message(&body));
+        let wanted = format!("NotFoundException|Cannot find fleet with ID {absent}");
+        assert_eq!(
+            (status, got.as_str()),
+            (400, wanted.as_str()),
+            "case {absent:?}: expected {wanted:?}, got HTTP {status} with {got:?}"
+        );
+    }
+}
+
+/// A change to a fleet SETTING the log records is recorded too, and only where the setting
+/// actually changed: "FLEET_NEW_GAME_SESSION_PROTECTION_POLICY_UPDATED -- A change was made
+/// to the fleet's game session protection policy setting. Event messaging includes both the
+/// old and new policy setting."
+///
+/// The rows run over the modelled `ProtectionPolicy` values (`smithy_query
+/// shape=ProtectionPolicy`), each created with one of them, re-stated — which changes
+/// nothing — and then moved to the other.
+#[tokio::test]
+async fn the_event_log_records_a_changed_game_session_protection_policy_once() {
+    /// Every value the modelled enum declares (`smithy_query shape=ProtectionPolicy`).
+    const PROTECTION_POLICIES: [&str; 2] = ["NoProtection", "FullProtection"];
+    /// The entry a change to that setting writes.
+    const POLICY_UPDATED: &str = "FLEET_NEW_GAME_SESSION_PROTECTION_POLICY_UPDATED";
+
+    for (index, created_with) in PROTECTION_POLICIES.iter().enumerate() {
+        let updated_to = PROTECTION_POLICIES[(index + 1) % PROTECTION_POLICIES.len()];
+        let label = format!("{created_with} updated to {updated_to}");
+        let gamelift = GameLift::new();
+        let mut request = anywhere_fleet("event-log-protection", &[CUSTOM_LOCATION]);
+        request["NewGameSessionProtectionPolicy"] = json!(created_with);
+        let fleet_id = create_fleet(&gamelift, request).await;
+
+        // Re-stating the policy the fleet already holds changes nothing, so it records
+        // nothing.
+        gamelift
+            .ok(
+                "UpdateFleetAttributes",
+                json!({
+                    "FleetId": &fleet_id,
+                    "NewGameSessionProtectionPolicy": created_with,
+                }),
+            )
+            .await;
+        let entries = whole_event_log(&gamelift, &fleet_id).await;
+        assert!(
+            messages_with_code(&entries, POLICY_UPDATED).is_empty(),
+            "case {label:?}: re-stating the same policy changes nothing, so it records \
+             nothing: got {:?}",
+            codes_and_messages(&entries)
+        );
+
+        // The change is recorded once, naming both the old and the new setting.
+        gamelift
+            .ok(
+                "UpdateFleetAttributes",
+                json!({
+                    "FleetId": &fleet_id,
+                    "NewGameSessionProtectionPolicy": updated_to,
+                }),
+            )
+            .await;
+        let entries = whole_event_log(&gamelift, &fleet_id).await;
+        assert_event_log_shape(&label, &fleet_id, &entries);
+        let recorded = messages_with_code(&entries, POLICY_UPDATED);
+        assert_eq!(
+            recorded.len(),
+            1,
+            "case {label:?}: the change must be recorded once, got {:?}",
+            codes_and_messages(&entries)
+        );
+        assert!(
+            recorded[0].contains(created_with) && recorded[0].contains(updated_to),
+            "case {label:?}: the entry must name both the old and the new policy, got \
+             {:?}",
+            recorded[0]
         );
     }
 }

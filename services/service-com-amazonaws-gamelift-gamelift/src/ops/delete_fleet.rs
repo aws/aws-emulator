@@ -224,6 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(fleet) = state.fleets.get_mut(&fleet_id) else {
             return Err(not_found());
         };
+        // The locations whose own shutdown this deletion started, which each append an entry
+        // to the fleet's event log beside the fleet's own `FLEET_DELETED`.
+        let mut deleting_locations: Vec<String> = Vec::new();
+        let mut deletion_started = false;
         if !fleet.hosts_managed_instances() {
             state.remove_fleet(&fleet_id);
         } else if fleet.status != FLEET_STATUS_DELETING {
@@ -233,6 +237,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             fleet.purge_at = Some(now + WORKFLOW_DELAY);
             for location in &mut fleet.locations {
                 location.status = FLEET_STATUS_DELETING.to_string();
+                deleting_locations.push(location.location.clone());
+            }
+            deletion_started = true;
+        }
+
+        // "FLEET_DELETED -- A request to delete a fleet was initiated." A fleet with no
+        // managed instances has nothing left to tear down, so it — and the event log that is
+        // read for it — leaves state with this call, and a fleet already being deleted keeps
+        // the entries the call that started its deletion wrote.
+        if deletion_started {
+            state.record_fleet_event(
+                &fleet_id,
+                crate::state::EVENT_CODE_FLEET_DELETED,
+                crate::state::fleet_deleted_message(&fleet_id),
+                now,
+            );
+            for location in deleting_locations {
+                state.record_fleet_event(
+                    &fleet_id,
+                    crate::state::EVENT_CODE_LOCATION_STATE_DELETING,
+                    crate::state::location_deleting_message(&fleet_id, &location),
+                    now,
+                );
             }
         }
 

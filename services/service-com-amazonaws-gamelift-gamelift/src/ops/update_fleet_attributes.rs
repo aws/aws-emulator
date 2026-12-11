@@ -200,7 +200,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let mut state = state.lock();
-        state.tick(::std::time::SystemTime::now());
+        let now = ::std::time::SystemTime::now();
+        state.tick(now);
 
         let fleet_id = state.resolve_fleet_id(&input.fleet_id);
         let Some(fleet) = fleet_id
@@ -242,7 +243,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(description) = input.description.clone() {
             fleet.description = Some(description);
         }
+        // A change to this setting is one the fleet's event log records (see below), so the
+        // policy the fleet held is kept before the request's replaces it.
+        let mut protection_policy_change: Option<(String, String)> = None;
         if let Some(policy) = input.new_game_session_protection_policy.clone() {
+            if policy != fleet.new_game_session_protection_policy {
+                protection_policy_change = Some((
+                    fleet.new_game_session_protection_policy.clone(),
+                    policy.clone(),
+                ));
+            }
             fleet.new_game_session_protection_policy = policy;
         }
         if let Some(policy) = input.resource_creation_limit_policy.clone() {
@@ -261,9 +271,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Amazon GameLift Servers returns the identifiers for the updated fleet", read
         // back off the record this call just wrote.
+        let reported_fleet_id = fleet.fleet_id.clone();
+        let reported_fleet_arn = fleet.fleet_arn.clone();
+
+        // "FLEET_NEW_GAME_SESSION_PROTECTION_POLICY_UPDATED -- A change was made to the
+        // fleet's game session protection policy setting. Event messaging includes both the
+        // old and new policy setting." A request that re-states the policy the fleet
+        // already holds makes no change, so it appends nothing.
+        if let Some((from, to)) = protection_policy_change {
+            state.record_fleet_event(
+                &reported_fleet_id,
+                crate::state::EVENT_CODE_FLEET_PROTECTION_POLICY_UPDATED,
+                crate::state::fleet_protection_policy_message(&reported_fleet_id, &from, &to),
+                now,
+            );
+        }
+
         Ok(UpdateFleetAttributesOutput {
-            fleet_id: Some(fleet.fleet_id.clone()),
-            fleet_arn: Some(fleet.fleet_arn.clone()),
+            fleet_id: Some(reported_fleet_id),
+            fleet_arn: Some(reported_fleet_arn),
         })
     }
 }

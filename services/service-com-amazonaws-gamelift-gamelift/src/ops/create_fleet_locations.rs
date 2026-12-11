@@ -290,9 +290,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
+        let reported_fleet_id = fleet.fleet_id.clone();
+        let reported_fleet_arn = fleet.fleet_arn.clone();
+
+        // Adding a location creates that location for the fleet, which is a change to the
+        // fleet this call's own doc has a caller follow in the event log: "You can track the
+        // status of each new location by monitoring location creation events using
+        // DescribeFleetEvents." So each location this call added — and only those, since a
+        // location the fleet already had was left exactly as it was — appends one entry, and
+        // the life-cycle changes that location goes through afterwards append theirs as they
+        // come due.
+        let recorded: Vec<String> = added
+            .iter()
+            .filter_map(|location_state| location_state.location.clone())
+            .collect();
+        for location in recorded {
+            state.record_fleet_event(
+                &reported_fleet_id,
+                crate::state::EVENT_CODE_LOCATION_CREATED,
+                crate::state::location_created_message(&reported_fleet_id, &location),
+                now,
+            );
+        }
+
         Ok(CreateFleetLocationsOutput {
-            fleet_id: Some(fleet.fleet_id.clone()),
-            fleet_arn: Some(fleet.fleet_arn.clone()),
+            fleet_id: Some(reported_fleet_id),
+            fleet_arn: Some(reported_fleet_arn),
             location_states: Some(added),
         })
     }
