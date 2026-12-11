@@ -1786,7 +1786,11 @@ pub struct StoredEnvironment {
     pub connectivity_info: Option<ConnectivityInfo>,
     /// The DNS hostnames of the VCF management appliances, when given.
     pub vcf_hostnames: Option<VcfHostnames>,
-    /// The security groups guarding control-plane access, when given.
+    /// The security groups guarding control-plane access: the ones the create named, or —
+    /// when it named none — the VPC's own default group, which "Amazon EVS uses … for
+    /// service access" in that case
+    /// ([`crate::state::ec2_resources::resolved_service_access_security_groups`]). `None`
+    /// only when there is no group to name at all.
     pub service_access_security_groups: Option<ServiceAccessSecurityGroups>,
     /// The environment's tags, as the tag operations and `CreateEnvironment` set them.
     pub tags: BTreeMap<String, String>,

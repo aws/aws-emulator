@@ -28,6 +28,12 @@
 //! endpoints peer with are resolved there too, by id and not against a VPC, because a peer
 //! is identified account-wide ([`route_server_peer_failures`]).
 //!
+//! That store also holds the DEFAULTS this service applies for the network members a
+//! request leaves out: the security group the control plane reaches the VPC through when
+//! the request names none is the VPC's own default group
+//! ([`resolved_service_access_security_groups`]), read exactly as the interfaces of a host
+//! launch that names no group read it.
+//!
 //! A host is placed on EC2 resources of the caller's account the same way: a
 //! `placementGroupId` is "the unique ID of the placement group where the host is placed"
 //! and a `dedicatedHostId` "the unique ID of the Amazon EC2 Dedicated Host", and Amazon
@@ -93,7 +99,7 @@
 
 use std::time::Instant;
 
-use crate::ops::types::ValidationExceptionField;
+use crate::ops::types::{ServiceAccessSecurityGroups, ValidationExceptionField};
 
 use ::service_com_amazonaws_ec2_amazonec2::ops::types as ec2_types;
 use ::service_com_amazonaws_ec2_amazonec2::state as ec2;
@@ -308,6 +314,67 @@ pub fn security_group_failures<Eng: Send + Sync + 'static>(
         })
         .map(|group| invalid_security_group_clause(group.member, group.group_id, vpc_id))
         .collect()
+}
+
+/// The `GroupId` of the default security group of `vpc_id`, read through EC2's own one
+/// reading of that default
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::default_security_group_of_vpc`]).
+///
+/// `None` when the account's store holds no default group for that VPC, and for a store
+/// this emulator cannot read: either way there is no group to name.
+fn default_security_group_id<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    vpc_id: &str,
+) -> Option<String> {
+    let state = ec2_state(engine)?;
+    let store = state.lock();
+    store
+        .default_security_group_of_vpc(vpc_id)
+        .and_then(|group| group.group_id)
+}
+
+/// The `serviceAccessSecurityGroups` an environment deployed into `vpc_id` HOLDS, given
+/// the groups `named` the request supplied for it.
+///
+/// A SERVER-APPLIED DEFAULT of the member: "If a security group is not specified, Amazon
+/// EVS uses the default security group in your account for service access"
+/// (`ServiceAccessSecurityGroups` and `Environment$serviceAccessSecurityGroups` docs; "The
+/// default security group is used if a custom security group isn't specified",
+/// `CreateEnvironmentRequest$serviceAccessSecurityGroups`). So a request that names no
+/// group — no member at all, a member stating no list, or a list with no entry, all of
+/// which specify no security group — is served by the VPC's own default group, which is
+/// the default every other path of this account reads for a resource placed in that VPC
+/// without groups ([`default_security_group_id`], the same reading a host's network
+/// interfaces are given in [`launch_host_instance`]). A request that DOES name groups
+/// keeps naming exactly them.
+///
+/// Resolved ONCE, where the environment is stored, so every `Environment` projection of it
+/// reports the one group the service used and a later reader cannot see a different answer
+/// — the member whose doc warns "You should avoid modifying the security group rules after
+/// deployment".
+///
+/// There is no default to apply when the store holds no default group for that VPC, and
+/// none can be read from a store this emulator cannot read — evidence of nothing, as
+/// everywhere else in this module — so the member is then left exactly as the request gave
+/// it.
+pub fn resolved_service_access_security_groups<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    vpc_id: &str,
+    named: Option<ServiceAccessSecurityGroups>,
+) -> Option<ServiceAccessSecurityGroups> {
+    let names_a_group = named
+        .as_ref()
+        .and_then(|groups| groups.security_groups.as_deref())
+        .is_some_and(|groups| !groups.is_empty());
+    if names_a_group {
+        return named;
+    }
+    let Some(group_id) = default_security_group_id(engine, vpc_id) else {
+        return named;
+    };
+    Some(ServiceAccessSecurityGroups {
+        security_groups: Some(vec![group_id]),
+    })
 }
 
 /// The clause stated for a network ACL id that is not a network access control list of the

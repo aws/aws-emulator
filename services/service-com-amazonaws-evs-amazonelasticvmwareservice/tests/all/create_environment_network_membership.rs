@@ -97,7 +97,10 @@ pub(crate) fn register_subnet(engine: &engine::InMemoryEngine, vpc_id: &str, cid
 }
 
 /// Write one security group of `vpc_id` into that same store and answer its `GroupId`.
-fn register_security_group(
+///
+/// Shared with the sibling suite that asserts which group an environment holds when the
+/// request names none (`tests/all/service_access_security_group_default.rs`).
+pub(crate) fn register_security_group(
     engine: &engine::InMemoryEngine,
     vpc_id: &str,
     group_name: &str,
@@ -490,7 +493,10 @@ async fn a_service_access_security_group_is_a_group_of_the_environments_vpc() {
                 error_type(&body)
             );
             // Read the accepted groups back through `GetEnvironment`: what the create
-            // accepted is what the stored environment reports.
+            // accepted is what the stored environment reports. The VPCs these rows
+            // register hold no default security group, so no server-applied default stands
+            // in for a request that named none — that default's own rule is asserted in
+            // `tests/all/service_access_security_group_default.rs`.
             let id = body["environment"]["environmentId"]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: no environmentId in {body}"))

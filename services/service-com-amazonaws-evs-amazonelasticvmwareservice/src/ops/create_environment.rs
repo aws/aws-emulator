@@ -941,6 +941,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
+        // "The default security group is used if a custom security group isn't specified"
+        // (this operation's doc): a request that names no group is served by the VPC's own
+        // default group, resolved ONCE here so every `Environment` projection of the
+        // record below reports the group the service actually used
+        // ([`crate::state::ec2_resources::resolved_service_access_security_groups`]).
+        let service_access_security_groups =
+            crate::state::ec2_resources::resolved_service_access_security_groups(
+                &*self.engine,
+                &input.vpc_id,
+                input.service_access_security_groups,
+            );
+
         let environment = crate::state::StoredEnvironment {
             environment_arn: crate::state::environment_arn(&region, &environment_id),
             environment_id: environment_id.clone(),
@@ -961,7 +973,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             license_info: input.license_info.unwrap_or_default(),
             connectivity_info: input.connectivity_info,
             vcf_hostnames: input.vcf_hostnames,
-            service_access_security_groups: input.service_access_security_groups,
+            service_access_security_groups,
             tags: input.tags.unwrap_or_default().into_iter().collect(),
             vlans,
             // Health is DERIVED from the record: nothing is checked on an environment
