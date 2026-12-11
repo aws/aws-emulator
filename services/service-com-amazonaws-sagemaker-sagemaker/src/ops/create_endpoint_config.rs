@@ -3,8 +3,9 @@
 //! @op CreateEndpointConfig
 //! IMPLEMENTED: stores the configuration's variants verbatim in `crate::state`, stamps the
 //! members the service itself resolves (the utilization-metrics flag a new configuration
-//! carries and whether its containers are isolated), and refuses a name already in use and
-//! a variant naming a model that does not exist. This is the ONLY file to touch for this
+//! carries and whether its containers are isolated), and refuses a name already in use,
+//! a variant naming a model that does not exist, and a variant naming an ML compute
+//! instance type SageMaker hosts no endpoint on. This is the ONLY file to touch for this
 //! operation.
 //!
 //! ## Shape of an operation
@@ -236,6 +237,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx);
         let arn = crate::state::resource_arn(&region, "endpoint-config", &input.endpoint_config_name);
+
+        // What the configuration ASKS FOR is settled before anything is stored: the hosting
+        // places inference-component copies on the fleet a variant sizes, and a variant
+        // cannot name an instance type that hosting does not run on. Refusing here — ahead of
+        // the store — is what leaves the name free for a corrected request and keeps a later
+        // reader from replaying a configuration AWS would never hold.
+        if let Some(refusal) = crate::state::unsupported_instance_type_refusal(
+            input
+                .production_variants
+                .iter()
+                .chain(input.shadow_production_variants.iter().flatten()),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
 
         let mut store = state.lock();
         // The store is bounded, so a caller varying `EndpointConfigName` cannot grow it

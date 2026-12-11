@@ -558,6 +558,64 @@ pub fn instances_of_type<'variants>(
         .sum()
 }
 
+/// The instance FAMILIES SageMaker hosts no endpoint on: the BURSTABLE generations, whose
+/// compute allowance is credit-based rather than dedicated.
+///
+/// Every endpoint the service stands up today is one that SUPPORTS INFERENCE COMPONENTS —
+/// the hosting stack places component copies on the variant's fleet — and that hosting
+/// cannot be sized from a burstable instance, so the service refuses such a type however
+/// the variant is otherwise configured, which is what its refusal sentence
+/// ([`instance_type_not_supported_for_hosting`]) states.
+///
+/// Keyed on the FAMILY — the middle segment of an `ml.<family>.<size>` instance type — so
+/// the rule is one about generations rather than a list of every size, and a size AWS adds
+/// to one of them needs no edit here. `t2` is the only burstable family the hosting instance
+/// enum still declares (`smithy_query(query="shape",shape="ProductionVariantInstanceType")`,
+/// read through [`crate::ops::types::PRODUCTION_VARIANT_INSTANCE_TYPE_VALUES`]); every other
+/// family it declares is a dedicated-compute or accelerated one.
+const UNHOSTABLE_INSTANCE_FAMILIES: [&str; 1] = ["t2"];
+
+/// Whether `instance_type` names a type SageMaker hosts no endpoint on, i.e. one of
+/// [`UNHOSTABLE_INSTANCE_FAMILIES`].
+///
+/// A value that is not in `ml.<family>.<size>` form names none of those families; the
+/// boundary validator has already refused anything outside the modelled enum by the time a
+/// handler asks.
+#[must_use]
+pub fn unsupported_hosting_instance_type(instance_type: &str) -> bool {
+    let family = instance_type.split('.').nth(1).unwrap_or_default();
+    UNHOSTABLE_INSTANCE_FAMILIES.contains(&family)
+}
+
+/// How SageMaker words an instance type it hosts no endpoint on: the type AS THE CALLER
+/// SENT IT, then the fixed sentence naming the hosting that cannot run it and the
+/// specification to drop.
+///
+/// Stated once here so every reading of this rule words the same fact the same way.
+#[must_use]
+pub fn instance_type_not_supported_for_hosting(instance_type: &str) -> String {
+    format!(
+        "The instance type {instance_type} is not supported for an inference component \
+         supported endpoint. Please disable the instance type specification."
+    )
+}
+
+/// The refusal `variants` earn, if any: the sentence for the FIRST variant naming an
+/// instance type SageMaker hosts no endpoint on.
+///
+/// One reading for every variant list a configuration carries — the production variants and
+/// the shadow ones — so a configuration cannot be stored through either of them.
+#[must_use]
+pub fn unsupported_instance_type_refusal<'variants>(
+    variants: impl IntoIterator<Item = &'variants ProductionVariant>,
+) -> Option<String> {
+    variants.into_iter().find_map(|variant| {
+        let instance_type = variant.instance_type.as_deref()?;
+        unsupported_hosting_instance_type(instance_type)
+            .then(|| instance_type_not_supported_for_hosting(instance_type))
+    })
+}
+
 /// Materialise the `Creating` -> `InService` transition the clock already owes a
 /// resource that carries one.
 ///
