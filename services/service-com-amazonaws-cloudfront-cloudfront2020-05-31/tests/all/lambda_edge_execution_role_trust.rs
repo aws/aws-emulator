@@ -98,22 +98,10 @@ impl Emulator {
         service_common::iam_client::iam_client_through(&self.callback, REGION)
     }
 
-    /// The Lambda client, over the same in-process callback.
+    /// The Lambda client, built by this crate's one test-side constructor over the same
+    /// in-process callback.
     fn lambda(&self) -> aws_sdk_lambda::Client {
-        let config = aws_sdk_lambda::Config::builder()
-            .behavior_version(aws_sdk_lambda::config::BehaviorVersion::latest())
-            .region(aws_sdk_lambda::config::Region::new(REGION))
-            .endpoint_url(format!("https://lambda.{REGION}.amazonaws.com"))
-            .credentials_provider(self.callback.aws_credentials_provider())
-            .http_client(self.callback.http_client())
-            .retry_config(aws_sdk_lambda::config::retry::RetryConfig::disabled())
-            .timeout_config(aws_sdk_lambda::config::timeout::TimeoutConfig::disabled())
-            .identity_cache(aws_sdk_lambda::config::IdentityCache::no_cache())
-            .stalled_stream_protection(
-                aws_sdk_lambda::config::StalledStreamProtectionConfig::disabled(),
-            )
-            .build();
-        aws_sdk_lambda::Client::from_conf(config)
+        crate::distribution_lifecycle::lambda_client(&self.callback, REGION)
     }
 
     /// `CreateRole` with `trust` as its `AssumeRolePolicyDocument`, and the role ARN IAM

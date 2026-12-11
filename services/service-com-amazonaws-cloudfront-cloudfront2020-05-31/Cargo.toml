@@ -209,6 +209,15 @@ service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 # handler resolves is one a client really created. TEST-ONLY.
 aws-sdk-iam = { version = "1", default-features = false }
 service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# The event bus the object-created invalidation suite publishes onto, and the rule whose Lambda
+# target hands the event over: that suite mounts the real emulated EventBridge on the same router,
+# so the pattern match and the handover are that service's own decisions rather than the suite's.
+# TEST-ONLY — nothing in `src/` reaches EventBridge.
+service-com-amazonaws-eventbridge-awsevents = { workspace = true }
+# The client that suite writes its rule and its target through, built by the one shared
+# constructor (`service_common::eventbridge_client`), so the hop is configured the way every
+# in-process publication of this workspace is. TEST-ONLY.
+aws-sdk-eventbridge = { version = "1", default-features = false }
 # DECODE the two content codings the edge compresses an answer under, so the edge suite reads
 # the bytes it served and proves they really are that coding's rather than mislabelled.
 brotli = "9"

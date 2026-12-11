@@ -10,6 +10,28 @@ Issue-Commit: 14d1d9f515e794d08e961e894b700c4cebba0d79
 
 > _Note: this issue was identified against the code base at commit `14d1d9f515e794d08e961e894b700c4cebba0d79`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
+> _Resolution note: BOTH replay keys still report `Check timed out after 60.0s` and are expected
+> to keep doing so — the harness kills each check while it is in its own `time.sleep(5)`
+> (`run#13` / `run#14`), with no emulator call outstanding and no assertion evaluated, so the
+> verdict carries no emulator response to compare. What this report calls an inert delivery leg is
+> not inert in this checkout. The pipeline it describes — a bucket carrying
+> `EventBridgeConfiguration`, an ENABLED rule whose pattern matches the published envelope, a
+> Lambda target admitted by the function's own resource-based policy, and the handler's
+> `cloudfront:CreateInvalidation` — carries every write, and the configuration this report's own
+> steps describe and no earlier suite reached is now pinned by
+> `services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/tests/all/api_provisioned_object_created_invalidation_chain.rs`:
+> the function is created through `lambda:CreateFunction` from a `.zip` the suite writes, reads
+> the distribution it invalidates out of its own `Environment`, and runs a handler written the way
+> the published guidance for this pipeline writes one. Three rows break and repair a different hop
+> (the function's invoke grant, the rule's pattern, the execution role's identity policy), scope
+> the rule by `detail.bucket.name` and by `resources`, and vary the key form and how the handler
+> mints the batch's `CallerReference`; each row's write made while its hop was broken invalidates
+> nothing, and the next write after the repair is invalidated with `Status` `InProgress` or
+> `Completed` — read back through `ListInvalidations` and `GetInvalidation` — within about a second
+> and a half, with the earlier key still invalidated by nothing. Three sibling suites in
+> `core/router/tests/all/` state the same chain with a stack-declared function, one of them on the
+> started binary over TLS with request authentication on._
+
 ## Operation
 PutObject / PutTargets / CreateInvalidation
 

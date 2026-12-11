@@ -161,7 +161,11 @@ def lambda_handler(event, context):
 /// that reached the origin ([`crate::edge_lambda_url_origin_shaping`]) — or ANSWERS what it
 /// needs ([`crate::edge_origin_cache_directives`]) — through this one packaging step rather
 /// than a copy of it.
-fn package_of(source: &str) -> Vec<u8> {
+///
+/// `pub(crate)` for the same reason: a sibling suite that stages a function through Lambda's own
+/// `CreateFunction` uploads the archive this one writes
+/// ([`crate::api_provisioned_object_created_invalidation_chain`]).
+pub(crate) fn package_of(source: &str) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = ::zip::ZipWriter::new(&mut buffer);
@@ -275,22 +279,10 @@ impl Topology {
         ::service_common::iam_client::iam_client_through(&self.callback, REGION)
     }
 
-    /// The Lambda client, over the same callback.
+    /// The Lambda client, built by this crate's one test-side constructor over the same
+    /// callback.
     pub(crate) fn lambda(&self) -> aws_sdk_lambda::Client {
-        let config = aws_sdk_lambda::Config::builder()
-            .behavior_version(aws_sdk_lambda::config::BehaviorVersion::latest())
-            .region(aws_sdk_lambda::config::Region::new(REGION))
-            .endpoint_url(format!("https://lambda.{REGION}.amazonaws.com"))
-            .credentials_provider(self.callback.aws_credentials_provider())
-            .http_client(self.callback.http_client())
-            .retry_config(aws_sdk_lambda::config::retry::RetryConfig::disabled())
-            .timeout_config(aws_sdk_lambda::config::timeout::TimeoutConfig::disabled())
-            .identity_cache(aws_sdk_lambda::config::IdentityCache::no_cache())
-            .stalled_stream_protection(
-                aws_sdk_lambda::config::StalledStreamProtectionConfig::disabled(),
-            )
-            .build();
-        aws_sdk_lambda::Client::from_conf(config)
+        crate::distribution_lifecycle::lambda_client(&self.callback, REGION)
     }
 
     /// One CloudFront control-plane call, as the status and the body it answered.
