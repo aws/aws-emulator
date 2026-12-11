@@ -254,13 +254,6 @@ pub struct SessionRecord {
     /// (`GetSessionResponse$SessionConfiguration`), resolved once when the session was
     /// started from the request and the workgroup it runs in.
     pub configuration: SessionConfiguration,
-    /// The `ExecutionRole` the START carried, as it was sent — `None` where the request
-    /// named none and the session therefore runs under the workgroup's.
-    ///
-    /// Kept BESIDE the resolved [`Self::configuration`] because the two answer different
-    /// questions: that one is what the session runs under, and this one is what the request
-    /// asked for, which is what [`Self::same_parameters`] compares.
-    pub requested_execution_role: Option<String>,
     /// The tags the session carries: the workgroup's own, where the start asked for them to
     /// be copied (`StartSessionRequest$CopyWorkGroupTags`) — a start that lists tags of its
     /// own is refused ([`SESSION_TAGS_NOT_ALLOWED`]).
@@ -312,7 +305,6 @@ impl SessionRecord {
             engine_configuration: None,
             monitoring_configuration: None,
             configuration: SessionConfiguration::default(),
-            requested_execution_role: None,
             tags: Vec::new(),
             copy_work_group_tags: None,
             client_request_token: None,
@@ -326,36 +318,6 @@ impl SessionRecord {
                 size_dpus: DEFAULT_COORDINATOR_DPU_SIZE,
             }],
         }
-    }
-
-    /// Whether `other` describes the SAME session this record does: every parameter the
-    /// request that started it carried, and nothing the service decided itself (the id, the
-    /// instants, the token).
-    ///
-    /// `StartSessionRequest$ClientRequestToken` is what needs the comparison: "If another
-    /// StartSessionRequest is received, the same response is returned and another session is
-    /// not created. If a parameter has changed, an error is returned."
-    ///
-    /// The parameters are the REQUEST's, so what the WORKGROUP contributed to the session is
-    /// not among them: a workgroup updated between two identical starts changes what the
-    /// second session would run under, and changes nothing about what that request asked for.
-    ///
-    /// `Description` is not among them either: "the description of the session" annotates the
-    /// session a repeat is answered with rather than naming anything that session RUNS, so a
-    /// retry that only re-words it describes the same session and is answered with it — and
-    /// that session keeps the description the start which created it persisted. Which is what
-    /// an SDK retry needs: the token it generated stands for the session it created, whatever
-    /// the caller has since written in the request's prose.
-    pub fn same_parameters(&self, other: &Self) -> bool {
-        self.work_group == other.work_group
-            && self.notebook_id == other.notebook_id
-            && self.notebook_version == other.notebook_version
-            && self.engine_configuration == other.engine_configuration
-            && self.monitoring_configuration == other.monitoring_configuration
-            && self.requested_execution_role == other.requested_execution_role
-            && self.configuration.session_idle_timeout_in_minutes
-                == other.configuration.session_idle_timeout_in_minutes
-            && self.copy_work_group_tags == other.copy_work_group_tags
     }
 
     /// When the shutdown this session was asked for is complete, for a session whose

@@ -17,9 +17,10 @@
 //! The one "already exists" condition the model words for a session
 //! (`SessionAlreadyExistsException`) is not reachable through a `ClientRequestToken`
 //! repeat: that member documents the repeat as answering with the session the token
-//! already minted rather than as a failure, which is what this handler does — and what the
-//! comparison weighs is what the repeat would RUN rather than how it describes it
-//! ([`crate::state::SessionRecord::same_parameters`]).
+//! already minted rather than as a failure, which is what this handler does. The token
+//! ALONE decides that — a repeat is answered with the session its token minted whatever
+//! parameters the repeat carries, and that session keeps everything the start which created
+//! it persisted, so no later repeat rewrites what a started session runs.
 //!
 //! `Tags` is modelled on the input and refused: every session this service starts is a Spark
 //! session, Athena holds no tags on one, and a start listing any starts nothing
@@ -261,15 +262,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "A unique case-sensitive string used to ensure the request to create the session
         // is idempotent (executes only once). If another StartSessionRequest is received,
-        // the same response is returned and another session is not created. If a parameter
-        // has changed, an error is returned." The comparison is made against the record the
-        // token already minted, below, once this request's own record is built — so every
-        // parameter the start persists takes part in it.
+        // the same response is returned and another session is not created." The token is
+        // what the repeat is resolved by: it names the session it already minted, and that
+        // session — with the state it is in now — is the answer, so a client retrying under
+        // the token it already used recovers the session it started rather than being told
+        // its retry describes a different one. The session the token holds is answered with
+        // for as long as the registry holds it, whatever lifecycle state it has reached.
+        let now = ::std::time::SystemTime::now();
         let minted = input
             .client_request_token
             .as_deref()
             .and_then(|token| store.sessions.session_of_token(token))
-            .cloned();
+            .map(|session| (session.id.clone(), store.session_state_at(session, now)));
 
         // A session runs in a workgroup, so one this account does not hold in the Region the
         // call was signed for runs none: a workgroup exists only in the Region it was created
@@ -313,6 +317,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The idempotent repeat: the token already minted a session, so this request is
+        // answered with that session and starts nothing further — no id is minted and no
+        // record is written for it, so what the repeat carries changes nothing about the
+        // session it is answered with.
+        if let Some((minted_id, minted_state)) = minted {
+            return Ok(StartSessionOutput {
+                session_id: Some(minted_id),
+                state: Some(minted_state.to_string()),
+            });
+        }
+
         // The version the workgroup SELECTED, which is the engine the session's calculations
         // run on; resolved once here rather than read off the workgroup at every later read,
         // and resolved BEFORE the id is minted because the FORM of a `SessionId` follows the
@@ -326,7 +341,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The session's resources are not acquired yet: the start stores WHEN they are due
         // and every read derives the state from that instant, so the session reaches IDLE
         // whether or not anybody polls it.
-        let now = ::std::time::SystemTime::now();
         let mut record = crate::state::SessionRecord::started(
             crate::state::new_session_id(selected_engine_version.as_deref()),
             input.work_group.clone(),
@@ -338,11 +352,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         record.engine_version = selected_engine_version;
         record.engine_configuration = Some(input.engine_configuration);
         record.monitoring_configuration = input.monitoring_configuration;
-        // What the request ASKED for is kept beside what the session RUNS under: the
-        // resolved configuration below takes the workgroup's role, working directory and
-        // encryption where the request named none, and the idempotency comparison is about
-        // the request's own parameters.
-        record.requested_execution_role = input.execution_role.clone();
         record.configuration = crate::state::session_configuration(
             &work_group,
             input.execution_role,
@@ -353,21 +362,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &work_group,
             input.copy_work_group_tags.unwrap_or(false),
         );
-
-        // The idempotent repeat: the token already minted a session, so this request either
-        // describes that same session — answered with it, starting nothing further — or
-        // describes another one under a token that is not free.
-        if let Some(minted) = minted {
-            if !minted.same_parameters(&record) {
-                return Err(invalid_request(
-                    crate::state::IDEMPOTENT_PARAMETERS_DO_NOT_MATCH,
-                ));
-            }
-            return Ok(StartSessionOutput {
-                session_id: Some(minted.id.clone()),
-                state: Some(minted.state_at(now).to_string()),
-            });
-        }
         record.client_request_token = input.client_request_token;
 
         let session_id = record.id.clone();

@@ -2,7 +2,8 @@
 
 //! @op ListSessions
 //! IMPLEMENTED: reports the sessions of the workgroup the request names that are in an
-//! active state, newest first, one page at a time — each summary projected from the record
+//! active state — or, where the request filters on a state, the sessions in THAT state —
+//! newest first, one page at a time, each summary projected from the record
 //! `StartSession` persisted. A workgroup that does not run Spark hosts no interactive
 //! session, so a listing addressed to one is refused about its engine version
 //! ([`crate::state::WORK_GROUP_ENGINE_VERSION_NOT_SPARK`]) rather than answered empty.
@@ -234,9 +235,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Lists the sessions in a workgroup that are in an active state like CREATING,
         // CREATED, IDLE, or BUSY. Newer sessions are listed first": the registry walks the
         // workgroup's sessions newest first, and a session that has left those states is no
-        // longer listed — though `GetSession` still reads it. `StateFilter` is "a filter for
-        // a specific session state", so it narrows that set further rather than widening it —
-        // measured against the state the store composes for each session
+        // longer listed by a request that names no state — though `GetSession` still reads
+        // it. `StateFilter` is "a filter for a specific session state", and the states it
+        // admits include the ones a session ENDS in, so a request naming one selects the
+        // workgroup's sessions in that state whether it is an active state or not: the
+        // filter decides which sessions a listing reports rather than narrowing the active
+        // ones alone, or a filter naming a terminal state could select nothing at all. The
+        // state each session is weighed by is the one the store composes for it
         // (`crate::state::ComAmazonawsAthenaAmazonathenaState::session_state_at`), which is
         // the state the entries themselves carry, so a filter cannot select on one state
         // while the listing reports another.
@@ -244,12 +249,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .sessions
             .sessions_in(&input.work_group)
             .into_iter()
-            .filter(|record| record.is_active_at(now))
-            .filter(|record| {
-                input
-                    .state_filter
-                    .as_deref()
-                    .is_none_or(|state| state == store.session_state_at(record, now))
+            .filter(|record| match input.state_filter.as_deref() {
+                Some(state) => state == store.session_state_at(record, now),
+                None => record.is_active_at(now),
             })
             .map(|record| store.session_summary_at(record, now))
             .collect();

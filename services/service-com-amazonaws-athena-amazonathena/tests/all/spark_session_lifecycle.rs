@@ -30,9 +30,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_athena_amazonathena::state::{
     self, page_token_malformed, EXECUTOR_STATE_CREATING, EXECUTOR_STATE_REGISTERED,
-    EXECUTOR_STATE_TERMINATED, EXECUTOR_TYPE_COORDINATOR, IDEMPOTENT_PARAMETERS_DO_NOT_MATCH,
-    PYSPARK_ENGINE_VERSION, SESSION_NOT_FOUND, SESSION_STATE_CREATING, SESSION_STATE_IDLE,
-    SESSION_STATE_TERMINATED, SESSION_STATE_TERMINATING, WORK_GROUP_NOT_FOUND,
+    EXECUTOR_STATE_TERMINATED, EXECUTOR_TYPE_COORDINATOR, PYSPARK_ENGINE_VERSION,
+    SESSION_NOT_FOUND, SESSION_STATE_CREATING, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
+    SESSION_STATE_TERMINATING, WORK_GROUP_NOT_FOUND,
 };
 
 use crate::harness::{call, create_work_group, error_code, message, request_token, router};
@@ -814,8 +814,9 @@ async fn a_repeated_start_token_answers_the_same_session() {
          got {status} with {read:?}"
     );
 
-    // The same token with a parameter of what the session RUNS changed is refused, one row
-    // per parameter.
+    // The same token with a parameter of what the session RUNS changed is still answered
+    // with the session that token minted, one row per parameter: the token resolves the
+    // repeat, so a difference in the repeat starts nothing and refuses nothing.
     let changed = [
         (
             "another idle timeout",
@@ -835,16 +836,12 @@ async fn a_repeated_start_token_answers_the_same_session() {
         ),
     ];
     for (case, body) in changed {
-        let (status, refused) = start(&router, SPARK_WORK_GROUP, body).await;
+        let (status, replayed) = start(&router, SPARK_WORK_GROUP, body).await;
         assert_eq!(
-            (status, error_code(&refused), message(&refused)),
-            (
-                400,
-                INVALID_REQUEST.to_string(),
-                IDEMPOTENT_PARAMETERS_DO_NOT_MATCH.to_string()
-            ),
-            "case {case:?}: expected the reused token to be refused, got {status} with \
-             {refused:?}"
+            (status, replayed["SessionId"].as_str()),
+            (200, Some(&first[..])),
+            "case {case:?}: expected the session the token minted back, got {status} with \
+             {replayed:?}"
         );
     }
     // A DIFFERENT token starts a second session, so the refusals above are about the token.

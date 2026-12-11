@@ -13,6 +13,11 @@
 //! `ClientRequestToken` starts nothing further, and a `SessionId` nothing was minted under
 //! resolves to no session.
 //!
+//! `ClientRequestToken` resolves a repeat to the session that token already minted, whatever
+//! the repeat carries, and that session keeps what the start which created it persisted — so
+//! a repeat is answered 200 with it for as long as the registry holds it, including after it
+//! has ended, where a listing filtered on the state it ended in still reports it.
+//!
 //! Each rule is asserted over a TABLE rather than one request: the rows differ along which
 //! parameters the start carries (description, DPU sizing, Spark properties, log delivery, an
 //! execution role of its own, tags), the bounds of the idle timeout the model admits, whether
@@ -31,7 +36,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
     self, ACTIVE_SESSION_STATES, DEFAULT_WORK_GROUP, ERROR_CODE_INVALID_INPUT,
     ERROR_CODE_NOTEBOOK_NOT_FOUND, NOTEBOOK_ID_CONFIG, NOTEBOOK_TYPE_IPYNB,
-    PYSPARK_ENGINE_VERSION, SESSION_STATE_IDLE,
+    PYSPARK_ENGINE_VERSION, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
+    SESSION_STATE_TERMINATING,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -644,9 +650,9 @@ async fn a_start_a_workgroup_cannot_run_is_refused() {
 }
 
 /// `ClientRequestToken` makes a start idempotent: a repeat under one token answers with the
-/// session that token already started — a repeat that only re-words the description among
-/// them — and the same token for other parameters describes
-/// another session, which is refused.
+/// session that token already started — a repeat that re-words the description or changes
+/// what the session would run among them — and a token this account has not used starts a
+/// session of its own.
 #[tokio::test]
 async fn one_client_request_token_starts_one_session() {
     let router = router();
@@ -692,7 +698,8 @@ async fn one_client_request_token_starts_one_session() {
     );
 
     // The rows differ along WHICH parameter of what the session RUNS the reused token
-    // changed: each one describes another session, so the token is not free for it.
+    // changed: the token names the session it already minted, so each one is answered with
+    // that session rather than starting or refusing anything.
     let changed = ["the idle timeout", "the execution role"];
     for case in &changed {
         let mut other = request.clone();
@@ -702,16 +709,12 @@ async fn one_client_request_token_starts_one_session() {
             }
             _ => other["ExecutionRole"] = json!(WORK_GROUP_ROLE),
         }
-        let (status, refused) = start(&router, &other).await;
+        let (status, replayed) = start(&router, &other).await;
         assert_eq!(
-            status, 400,
-            "case {case:?}: expected a reused token under changed parameters to be refused, \
-             got {status} with {refused:?}"
-        );
-        assert_eq!(
-            message(&refused),
-            state::IDEMPOTENT_PARAMETERS_DO_NOT_MATCH,
-            "case {case:?}: expected the idempotency refusal, got {refused:?}"
+            (status, replayed["SessionId"].clone()),
+            (200, first["SessionId"].clone()),
+            "case {case:?}: expected the session the token minted back, got {status} with \
+             {replayed:?}"
         );
     }
 
@@ -765,6 +768,275 @@ async fn one_client_request_token_starts_one_session() {
         after_update["SessionId"], first["SessionId"],
         "the repeat answers with the session the token started, got {after_update:?} after \
          {first:?}"
+    );
+}
+
+/// The `SessionId`s `ListSessions` reports for the workgroup, under `state_filter` where one
+/// is given.
+async fn listed_session_ids(
+    router: &MultiServiceRouter,
+    case: &str,
+    state_filter: Option<&str>,
+) -> Vec<String> {
+    let mut request = json!({ "WorkGroup": WORK_GROUP });
+    if let Some(state) = state_filter {
+        request["StateFilter"] = json!(state);
+    }
+    let (status, listed) = call(router, "ListSessions", &request).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the workgroup's sessions must list, got {status} with {listed:?}"
+    );
+    listed["Sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: a listing answers with Sessions, got {listed:?}"))
+        .iter()
+        .map(|summary| summary["SessionId"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Ask `session_id` to shut down and poll until it reports TERMINATED.
+///
+/// The wait is on the CONDITION under a generous deadline: the shutdown completes a span
+/// after it was asked for, which is a transition the clock owes rather than one a reader
+/// makes.
+async fn settled_terminated(router: &MultiServiceRouter, case: &str, session_id: &str) {
+    let (status, terminated) = call(
+        router,
+        "TerminateSession",
+        &json!({ "SessionId": session_id }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: the session must accept a shutdown, got {status} with {terminated:?}"
+    );
+    let looks = IDLE_DEADLINE.as_millis() / POLL_INTERVAL.as_millis();
+    for _ in 0..looks {
+        let found = read_session(router, case, session_id).await;
+        if found["Status"]["State"].as_str() == Some(SESSION_STATE_TERMINATED) {
+            return;
+        }
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: the session {session_id} never reached {SESSION_STATE_TERMINATED}");
+}
+
+/// A repeat under a `ClientRequestToken` that already minted a session is answered with THAT
+/// session, whatever the repeat carries: the token alone resolves the repeat, so no
+/// difference between what the repeat asks for and what the first start asked for turns a
+/// retry into a refusal — and the session keeps everything the start that created it
+/// persisted, so a repeat rewrites nothing.
+#[tokio::test]
+async fn a_reused_client_request_token_answers_with_the_session_it_minted() {
+    let router = router();
+    given_spark_work_group(&router, WORK_GROUP).await;
+    let notebook = given_notebook(&router, "token-replay").await;
+
+    let token = request_token("session-token-replay");
+    let request = json!({
+        "WorkGroup": WORK_GROUP,
+        "Description": "the first start",
+        "SessionIdleTimeoutInMinutes": SHORTEST_IDLE_TIMEOUT_MINUTES,
+        "ExecutionRole": SESSION_ROLE,
+        "EngineConfiguration": {
+            "CoordinatorDpuSize": DPU_SIZE,
+            "DefaultExecutorDpuSize": DPU_SIZE,
+            "MaxConcurrentDpus": FEWEST_CONCURRENT_DPUS,
+        },
+        "ClientRequestToken": token,
+    });
+    let (status, first) = start(&router, &request).await;
+    assert_eq!(
+        status, 200,
+        "the first start must be accepted, got {status} with {first:?}"
+    );
+    let first_id = first["SessionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a start answers with a SessionId, got {first:?}"))
+        .to_string();
+    let held = listed_session_ids(&router, "the first start", None).await;
+
+    // The rows differ along WHAT the repeat changed about the request that minted the
+    // session: nothing at all, the DPU sizing it runs on (at both bounds the model admits),
+    // the engine configuration reduced to the smallest the model admits, the idle timeout,
+    // the execution role, whether the workgroup's tags are copied, the log delivery, which
+    // notebook the session is bound to, and the prose describing it.
+    let rows: Vec<(&str, Value)> = vec![
+        ("a byte-identical repeat", request.clone()),
+        (
+            "a repeat whose DPU ceiling changed",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "EngineConfiguration": {
+                    "CoordinatorDpuSize": DPU_SIZE,
+                    "DefaultExecutorDpuSize": DPU_SIZE,
+                    "MaxConcurrentDpus": MOST_CONCURRENT_DPUS,
+                },
+            }),
+        ),
+        (
+            "a repeat carrying the smallest engine configuration the model admits",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "EngineConfiguration": bare_engine_configuration(),
+            }),
+        ),
+        (
+            "a repeat whose idle timeout changed",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "SessionIdleTimeoutInMinutes": LONGEST_IDLE_TIMEOUT_MINUTES,
+                "EngineConfiguration": bare_engine_configuration(),
+            }),
+        ),
+        (
+            "a repeat whose execution role changed",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "ExecutionRole": WORK_GROUP_ROLE,
+                "EngineConfiguration": bare_engine_configuration(),
+            }),
+        ),
+        (
+            "a repeat asking for the workgroup's tags to be copied",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "CopyWorkGroupTags": true,
+                "EngineConfiguration": bare_engine_configuration(),
+            }),
+        ),
+        (
+            "a repeat carrying log delivery",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "EngineConfiguration": bare_engine_configuration(),
+                "MonitoringConfiguration": {
+                    "S3LoggingConfiguration": {
+                        "Enabled": true,
+                        "LogLocation": "s3://athena-results/session-logs/",
+                    },
+                },
+            }),
+        ),
+        (
+            "a repeat bound to a notebook",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "NotebookVersion": "Athena notebook version 1",
+                "EngineConfiguration": {
+                    "AdditionalConfigs": { NOTEBOOK_ID_CONFIG: notebook },
+                },
+            }),
+        ),
+        (
+            "a repeat whose description changed",
+            json!({
+                "WorkGroup": WORK_GROUP,
+                "ClientRequestToken": token,
+                "Description": "a re-worded start",
+                "EngineConfiguration": bare_engine_configuration(),
+            }),
+        ),
+    ];
+
+    for (case, repeat) in &rows {
+        let (status, replayed) = start(&router, repeat).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the repeat to be answered 200, got {status} with \
+             {replayed:?}"
+        );
+        assert_eq!(
+            replayed["SessionId"].as_str(),
+            Some(first_id.as_str()),
+            "case {case:?}: expected the session the token minted, got {replayed:?}"
+        );
+        assert_active_state(case, "the repeat", replayed["State"].as_str());
+        assert_eq!(
+            listed_session_ids(&router, case, None).await,
+            held,
+            "case {case:?}: a repeat must start no second session"
+        );
+        // And the session is still the one the FIRST start described: a repeat is answered
+        // with it and changes nothing about it.
+        let found = read_session(&router, case, &first_id).await;
+        assert_eq!(
+            (
+                found["Description"].as_str(),
+                found["EngineConfiguration"]["MaxConcurrentDpus"].as_i64(),
+                found["SessionConfiguration"]["ExecutionRole"].as_str(),
+                found["SessionConfiguration"]["SessionIdleTimeoutInMinutes"].as_i64(),
+            ),
+            (
+                Some("the first start"),
+                Some(FEWEST_CONCURRENT_DPUS),
+                Some(SESSION_ROLE),
+                Some(SHORTEST_IDLE_TIMEOUT_MINUTES),
+            ),
+            "case {case:?}: expected the session the first start described, got {found:?}"
+        );
+    }
+
+    // The token outlives the session it minted: a repeat after that session has ended is
+    // still answered with it, in the state it has reached.
+    settled_terminated(&router, "a repeat after the session ended", &first_id).await;
+    let (status, after_end) = start(&router, &request).await;
+    assert_eq!(
+        (
+            status,
+            after_end["SessionId"].as_str(),
+            after_end["State"].as_str()
+        ),
+        (200, Some(first_id.as_str()), Some(SESSION_STATE_TERMINATED)),
+        "case \"a repeat after the session ended\": expected the ended session back, got \
+         {status} with {after_end:?}"
+    );
+    // "Lists the sessions in a workgroup that are in an active state": the ended session has
+    // left those states, so a listing that names no state reports none of the workgroup's
+    // sessions — and the repeat started nothing to report either. A listing FILTERED on a
+    // state reports the sessions in that state, so the ended session is reported under the
+    // state it ended in and under no other. The rows differ along which state is named:
+    // the one the session is in, the one it passed through, the one it ran in, and none at
+    // all.
+    let filters: [(Option<&str>, Vec<String>); 4] = [
+        (
+            Some(SESSION_STATE_TERMINATED),
+            vec![first_id.clone()],
+        ),
+        (Some(SESSION_STATE_TERMINATING), Vec::new()),
+        (Some(SESSION_STATE_IDLE), Vec::new()),
+        (None, Vec::new()),
+    ];
+    for (state_filter, expected) in &filters {
+        let case = format!("a listing after the session ended, filtered on {state_filter:?}");
+        assert_eq!(
+            &listed_session_ids(&router, &case, *state_filter).await,
+            expected,
+            "case {case:?}: expected {expected:?} from the listing"
+        );
+    }
+
+    // A token this account has not used starts a session of its own, so the replays above
+    // are about the token rather than about the request's parameters.
+    let mut free = request.clone();
+    free["ClientRequestToken"] = json!(request_token("a-free-token"));
+    let (status, second) = start(&router, &free).await;
+    assert_eq!(
+        status, 200,
+        "case \"a free token\": expected a session of its own, got {status} with {second:?}"
+    );
+    assert_ne!(
+        second["SessionId"].as_str(),
+        Some(first_id.as_str()),
+        "case \"a free token\": expected another session, got the first one back"
     );
 }
 

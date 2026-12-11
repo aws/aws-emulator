@@ -440,7 +440,7 @@ async fn a_start_listing_tags_starts_no_session() {
 }
 
 /// RULE 3: a repeated token answers with the session it already started, whatever the repeat
-/// says ABOUT that session, and a changed parameter of what it RUNS is refused.
+/// says about that session and whatever it asks that session to RUN.
 #[tokio::test]
 async fn a_repeated_token_replays_the_session_whatever_it_is_described_as() {
     let router = router();
@@ -500,7 +500,8 @@ async fn a_repeated_token_replays_the_session_whatever_it_is_described_as() {
         );
     }
 
-    // A parameter of what the session RUNS is another session under a token that is not free.
+    // A parameter of what the session RUNS changes nothing either: the token names the
+    // session it minted, so the repeat is answered with that session.
     let changed: Vec<(&str, Value)> = vec![
         (
             "another idle timeout",
@@ -520,13 +521,17 @@ async fn a_repeated_token_replays_the_session_whatever_it_is_described_as() {
         ),
     ];
     for (case, extra) in &changed {
-        let (status, refused) = start_session(&router, extra).await;
-        assert_refusal(
-            case,
-            status,
-            &refused,
-            ERROR_CODE_INVALID_INPUT,
-            state::IDEMPOTENT_PARAMETERS_DO_NOT_MATCH,
+        let (status, replayed) = start_session(&router, extra).await;
+        assert_eq!(
+            (status, replayed["SessionId"].as_str()),
+            (200, Some(first.as_str())),
+            "case {case:?}: the repeat must answer with the session the token started, got \
+             {status} with {replayed:?}"
+        );
+        assert_eq!(
+            listed_sessions(&router).await,
+            held,
+            "case {case:?}: a repeat must start no second session"
         );
     }
 
