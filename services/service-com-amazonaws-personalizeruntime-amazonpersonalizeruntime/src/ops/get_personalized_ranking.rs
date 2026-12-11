@@ -12,8 +12,11 @@
 //! 1. What the REQUEST alone settles is checked FIRST, before anything is resolved:
 //!    `inputList`'s length against the bound the same request fixes ("If you are
 //!    including metadata in recommendations, the maximum is 50. Otherwise, the maximum
-//!    is 500." — a longer list is 400 `Length of 'inputList' cannot be greater than
-//!    <max>`), the `@required` `userId`, and the `metadataColumns` rules that read
+//!    is 500." — a longer list is 400, stated as this member's own
+//!    constraint-violation clause, the one dialect this crate words a requirement a
+//!    handler measured a request member against in — see
+//!    [`crate::state::list_past_max`]), the `@required` `userId`, and the
+//!    `metadataColumns` rules that read
 //!    nothing else ("The map key is `ITEMS`", "The maximum number of columns you can
 //!    provide is 10" — see [`crate::state::requested_metadata_columns`]). The column cap
 //!    is settled in front of `inputList`'s bound, because that bound is read off the same
@@ -135,6 +138,10 @@ use crate::state::{self as registry, scoring, Denied, Entity, InvalidArnWording,
 /// `GetActionRecommendations` names it ([`crate::state::InvalidArnWording`]).
 const INVALID_ARN_WORDING: InvalidArnWording = InvalidArnWording::Unqualified;
 
+/// The member path a clause about the list this operation reranks names — the list member
+/// the documented maximum applies to, spelled as the model names it.
+const INPUT_LIST_PATH: &str = "inputList";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -238,7 +245,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let max_input_list =
             registry::metadata_bounded_max(input.metadata_columns.as_ref()).map_err(deny)?;
         if input.input_list.len() > max_input_list {
-            return Err(deny(registry::too_long("inputList", max_input_list)));
+            return Err(deny(registry::list_past_max(
+                INPUT_LIST_PATH,
+                max_input_list,
+            )));
         }
         //    `userId` is a fact about the request too: this operation serves
         //    `PERSONALIZED_RANKING` campaigns only, so the personalization input it

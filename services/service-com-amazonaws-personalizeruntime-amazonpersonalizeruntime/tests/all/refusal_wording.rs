@@ -637,7 +637,10 @@ async fn an_input_list_past_its_documented_maximum_is_refused_before_the_campaig
             "case {case}: expected 400 InvalidInputException, got {refusal:?}"
         );
         let expected = if length > max {
-            format!("Length of 'inputList' cannot be greater than {max}")
+            format!(
+                "Value at 'inputList' failed to satisfy constraint: Member must have length \
+                 less than or equal to {max}"
+            )
         } else {
             format!("{UNREGISTERED_CAMPAIGN} does not exist or is not active yet.")
         };

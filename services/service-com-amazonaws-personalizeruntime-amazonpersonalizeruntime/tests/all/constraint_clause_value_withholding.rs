@@ -9,13 +9,16 @@
 //! request sent. It is the dialect `src/service.rs` hands the shared renderer for the
 //! refusals the BOUNDARY settles (the value is withheld for every member path, whatever
 //! constraint it broke), and a requirement a HANDLER checks — a documented bound the model
-//! does not carry, a documented map key, a column the resolved Items dataset has to carry —
+//! does not carry, whether it bounds a member's VALUE or the number of entries it carries,
+//! a documented map key, a column the resolved Items dataset has to carry —
 //! is the same statement about the same request member, so it is stated the same way.
 //!
-//! So one member cannot come back two ways: `numResults` below the `@range` minimum the
-//! model carries and `numResults` past the documented maximum it does not are both answered
-//! with the member, the requirement and nothing of the value, and a client that lifts the
-//! clause out of the message reads one dialect whichever side of the boundary refused it.
+//! So one member cannot come back two ways, and two members measured against one documented
+//! bound cannot either: `numResults` below the `@range` minimum the model carries,
+//! `numResults` past the documented maximum it does not, and the `inputList` the sibling
+//! operation measures against that very maximum are all answered with the member, the
+//! requirement and nothing of the value, and a client that lifts the clause out of the
+//! message reads one dialect whichever side of the boundary refused it.
 //!
 //! The envelope is a separate choice and is NOT this rule: a boundary refusal carries AWS's
 //! `N validation error(s) detected: ` count in front of its clauses, so a row asserts the
@@ -85,6 +88,12 @@ fn column_names(count: usize) -> Vec<String> {
     (0..count).map(|index| format!("COLUMN_{index}")).collect()
 }
 
+/// `count` entries for `inputList`, each naming an item: what the only other member this
+/// service measures against a documented maximum carries.
+fn input_list(count: usize) -> Vec<String> {
+    (0..count).map(|index| format!("item-{index}")).collect()
+}
+
 /// The clause half every refusal in this suite must end with.
 fn clause(member: &str, requirement: &str) -> String {
     format!("Value at '{member}' failed to satisfy constraint: {requirement}")
@@ -93,6 +102,13 @@ fn clause(member: &str, requirement: &str) -> String {
 /// The framework's requirement sentence for a numeric bound, as a clause states it.
 fn at_most(bound: usize) -> String {
     format!("Member must have value less than or equal to {bound}")
+}
+
+/// The same sentence for the number of entries a LIST member may carry, which is the
+/// requirement a length maximum states
+/// (`aws_smithy_schema_server::ViolationKind::MaxLength`).
+fn length_at_most(bound: usize) -> String {
+    format!("Member must have length less than or equal to {bound}")
 }
 
 /// The same sentence for a bound from below.
@@ -137,9 +153,10 @@ const HANDLER: &str = "InvalidInputException";
 /// Every constraint class of this service that a request can break, on both sides of the
 /// boundary: the modelled `@range` minimum of `numResults`, the documented maximum of the
 /// same member on two operations and under the lower maximum a metadata request gets, the
-/// documented `metadataColumns` key, its documented column cap, a column the resolved
-/// Items dataset does not carry, and each member of a `promotions` entry a promoted subset
-/// cannot be defined without.
+/// documented maximum of the other metadata-bounded member (`inputList`'s length, under
+/// both maxima), the documented `metadataColumns` key, its documented column cap, a column
+/// the resolved Items dataset does not carry, and each member of a `promotions` entry a
+/// promoted subset cannot be defined without.
 fn rows() -> Vec<Clause> {
     let past_the_cap = column_names(MAX_METADATA_COLUMNS + 1);
     let far_past_the_cap = column_names(MAX_METADATA_COLUMNS + 3);
@@ -214,6 +231,46 @@ fn rows() -> Vec<Clause> {
             requirement: at_most(MAX_NUM_ACTION_RESULTS),
             code: HANDLER,
             submitted: vec![(MAX_NUM_ACTION_RESULTS + 1).to_string()],
+        },
+        Clause {
+            case: "inputList one entry past the documented maximum",
+            route: PERSONALIZE_RANKING,
+            body: json!({
+                "campaignArn": CAMPAIGN_RANKING,
+                "userId": "user-1",
+                "inputList": input_list(MAX_NUM_RESULTS + 1),
+            }),
+            member: "inputList",
+            requirement: length_at_most(MAX_NUM_RESULTS),
+            code: HANDLER,
+            submitted: vec![(MAX_NUM_RESULTS + 1).to_string()],
+        },
+        Clause {
+            case: "inputList several entries past the documented maximum",
+            route: PERSONALIZE_RANKING,
+            body: json!({
+                "campaignArn": CAMPAIGN_RANKING,
+                "userId": "user-1",
+                "inputList": input_list(MAX_NUM_RESULTS + 7),
+            }),
+            member: "inputList",
+            requirement: length_at_most(MAX_NUM_RESULTS),
+            code: HANDLER,
+            submitted: vec![(MAX_NUM_RESULTS + 7).to_string()],
+        },
+        Clause {
+            case: "inputList past the lower maximum a metadata request gets",
+            route: PERSONALIZE_RANKING,
+            body: json!({
+                "campaignArn": CAMPAIGN_RANKING,
+                "userId": "user-1",
+                "inputList": input_list(MAX_NUM_RESULTS_WITH_METADATA + 1),
+                "metadataColumns": { METADATA_DATASET_ITEMS: [COLUMN_GENRE] },
+            }),
+            member: "inputList",
+            requirement: length_at_most(MAX_NUM_RESULTS_WITH_METADATA),
+            code: HANDLER,
+            submitted: vec![(MAX_NUM_RESULTS_WITH_METADATA + 1).to_string()],
         },
         Clause {
             case: "a metadataColumns key naming another dataset type",
@@ -461,6 +518,93 @@ async fn one_member_is_answered_in_one_dialect_on_both_sides_of_the_boundary() {
                 message.contains(&template),
                 "case {case}: every clause about this member reads {template:?}, got {message:?}"
             );
+        }
+    }
+}
+
+/// The requirement the member `member` of a metadata-bounded operation breaks past `max`:
+/// the sentence for the bound CLASS that member's maximum belongs to — a count of results
+/// is a numeric maximum, a list of items to rerank a length one.
+fn bounded_requirement(member: &str, max: usize) -> String {
+    match member {
+        "inputList" => length_at_most(max),
+        _ => at_most(max),
+    }
+}
+
+/// `member` carrying `size`, as the request states it.
+fn bounded_member(member: &str, size: usize) -> Value {
+    match member {
+        "inputList" => json!(input_list(size)),
+        _ => json!(size),
+    }
+}
+
+/// How the bespoke sentence a handler-checked list maximum once came back as started. No
+/// refusal of this service states a requirement that way: one requirement class cannot come
+/// back in two dialects.
+const BESPOKE_LENGTH_SENTENCE: &str = "Length of '";
+
+#[tokio::test]
+async fn every_metadata_bounded_member_states_its_documented_maximum_in_one_dialect() {
+    // ONE doc sentence states both maxima — "If you are including metadata in
+    // recommendations, the maximum is 50. Otherwise, the maximum is 500." — and each
+    // metadata-bounded operation measures its own member against it: `GetRecommendations`
+    // the number of results it would compute, `GetPersonalizedRanking` the number of entries
+    // it would rerank. Over both operations, both maxima and several sizes past each, the
+    // refusal is that member's constraint clause and nothing else: the member path, the
+    // requirement its bound states, and no byte of what the request sent.
+    let emulator = seeded();
+
+    for (case, route, campaign, member) in [
+        (
+            "GetRecommendations numResults",
+            RECOMMENDATIONS,
+            CAMPAIGN_USER,
+            "numResults",
+        ),
+        (
+            "GetPersonalizedRanking inputList",
+            PERSONALIZE_RANKING,
+            CAMPAIGN_RANKING,
+            "inputList",
+        ),
+    ] {
+        for (described, with_metadata, max) in [
+            ("without metadata", false, MAX_NUM_RESULTS),
+            ("with metadata", true, MAX_NUM_RESULTS_WITH_METADATA),
+        ] {
+            for size in [max + 1, max + 9, max * 2] {
+                let mut body = json!({ "campaignArn": campaign, "userId": "user-1" });
+                if with_metadata {
+                    body["metadataColumns"] = json!({ METADATA_DATASET_ITEMS: [COLUMN_GENRE] });
+                }
+                body[member] = bounded_member(member, size);
+                let refusal = emulator.refusal(route, body).await;
+                let expected = clause(member, &bounded_requirement(member, max));
+                assert_eq!(
+                    (
+                        refusal.status,
+                        refusal.code.as_str(),
+                        refusal.message.as_str()
+                    ),
+                    (400, HANDLER, expected.as_str()),
+                    "case {case} {described} at {size}: expected 400 {HANDLER} {expected:?}, \
+                     got {refusal:?}"
+                );
+                assert!(
+                    !refusal.message.contains(BESPOKE_LENGTH_SENTENCE),
+                    "case {case} {described} at {size}: no requirement of this service is \
+                     worded {BESPOKE_LENGTH_SENTENCE:?}, got {:?}",
+                    refusal.message
+                );
+                assert!(
+                    !refusal.message.contains(&size.to_string()),
+                    "case {case} {described} at {size}: the size the request sent must never \
+                     be quoted back, got {:?}",
+                    refusal.message
+                );
+            }
         }
     }
 }

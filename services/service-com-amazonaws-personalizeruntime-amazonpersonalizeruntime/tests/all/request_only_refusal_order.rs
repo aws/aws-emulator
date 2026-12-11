@@ -164,6 +164,16 @@ fn num_results_past(max: usize) -> String {
     )
 }
 
+/// The refusal for an `inputList` past the maximum that applies to the request: the SAME
+/// dialect [`num_results_past`] states — the member path and the bound, never the number of
+/// entries the caller sent — with the requirement sentence a list's maximum states.
+fn input_list_past(max: usize) -> String {
+    format!(
+        "Value at 'inputList' failed to satisfy constraint: Member must have length \
+         less than or equal to {max}"
+    )
+}
+
 /// The refusal for a member of the request's `promotions` entry that the request left out:
 /// the member path — spelled as the boundary spells the same member's path — and the
 /// requirement an absent member broke, and no byte of the promotion the caller sent. The
@@ -417,7 +427,7 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                 RequestOnly {
                     case: "inputList one past its maximum",
                     members: json!({ "inputList": input_list(MAX_NUM_RESULTS + 1) }),
-                    refusal: format!("Length of 'inputList' cannot be greater than {MAX_NUM_RESULTS}"),
+                    refusal: input_list_past(MAX_NUM_RESULTS),
                 },
                 RequestOnly {
                     case: "inputList one past the lower maximum a metadata request gets",
@@ -425,10 +435,7 @@ fn table(route: &str) -> (Value, Vec<Resource>, Vec<RequestOnly>) {
                         "inputList": input_list(MAX_NUM_RESULTS_WITH_METADATA + 1),
                         "metadataColumns": { "ITEMS": [COLUMN_GENRE] },
                     }),
-                    refusal: format!(
-                        "Length of 'inputList' cannot be greater than \
-                         {MAX_NUM_RESULTS_WITH_METADATA}"
-                    ),
+                    refusal: input_list_past(MAX_NUM_RESULTS_WITH_METADATA),
                 },
                 RequestOnly {
                     case: "no userId at all",
@@ -509,7 +516,7 @@ fn metadata_bounded_member(route: &str, size: usize) -> Value {
 fn past_the_bound(route: &str, max: usize) -> String {
     match route {
         RECOMMENDATIONS => num_results_past(max),
-        PERSONALIZE_RANKING => format!("Length of 'inputList' cannot be greater than {max}"),
+        PERSONALIZE_RANKING => input_list_past(max),
         other => panic!("case {other}: no metadata-bounded member for this route"),
     }
 }

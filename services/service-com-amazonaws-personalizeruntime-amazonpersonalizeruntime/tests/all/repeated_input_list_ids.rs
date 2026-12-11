@@ -514,7 +514,11 @@ async fn the_input_list_bound_counts_occurrences_not_distinct_ids() {
                 (
                     400,
                     "InvalidInputException",
-                    format!("Length of 'inputList' cannot be greater than {max}").as_str()
+                    format!(
+                        "Value at 'inputList' failed to satisfy constraint: Member must have \
+                         length less than or equal to {max}"
+                    )
+                    .as_str()
                 ),
                 "case {case}: {occurrences} occurrences are past the bound of {max}, so the \
                  request is refused for its length, got {refusal:?}"

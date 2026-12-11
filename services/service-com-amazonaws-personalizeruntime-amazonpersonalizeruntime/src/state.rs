@@ -1057,17 +1057,25 @@ pub fn effective_num_results(
     Ok(requested)
 }
 
-/// The refusal `numResults` earns for a numeric bound it is outside of.
+/// The refusal a request member earns for a bound a HANDLER measured it against — the ONE
+/// place a handler-checked bound of this service is worded, whatever the member and
+/// whichever bound class the value broke.
 ///
-/// The REQUIREMENT half is the framework's own sentence for that bound class
-/// ([`::service_common::validation_message::requirement`]) rather than one spelled here,
-/// so the documented maximum this crate checks reads exactly like the `@range` minimum
-/// the model carries and the boundary answers.
-fn num_results_outside(kind: ViolationKind) -> Denied {
+/// The clause is the one this crate states for every handler-checked requirement
+/// ([`Denied::constraint`]), and the REQUIREMENT half is the framework's own sentence for
+/// that bound class ([`::service_common::validation_message::requirement`]) rather than one
+/// spelled here, so a documented bound this crate checks reads exactly like the modelled
+/// bound of the same class the boundary answers.
+fn outside_documented_bound(member_path: &str, kind: ViolationKind) -> Denied {
     Denied::constraint(
-        NUM_RESULTS_PATH,
+        member_path,
         &::service_common::validation_message::requirement(kind),
     )
+}
+
+/// The refusal `numResults` earns for a numeric bound it is outside of.
+fn num_results_outside(kind: ViolationKind) -> Denied {
+    outside_documented_bound(NUM_RESULTS_PATH, kind)
 }
 
 /// The Items-dataset columns the stored catalog carries, across every entry, each under
@@ -1151,15 +1159,25 @@ pub fn metadata_bounded_max(
     }
 }
 
-/// The refusal for a list member carrying more entries than the documented maximum
-/// that applies to this request: `Length of '<member>' cannot be greater than <max>`.
+/// The refusal for a LIST member carrying more entries than the documented maximum that
+/// applies to this request.
 ///
-/// The message is built from the request — the member the caller sent and the bound
-/// that applies to it — so it states the rule rather than any one request's size.
-pub fn too_long(member: &str, max: usize) -> Denied {
-    Denied::invalid(format!(
-        "Length of '{member}' cannot be greater than {max}"
-    ))
+/// How many entries a list may carry is the requirement a `@length` maximum states, so the
+/// clause goes through the one place a handler-checked bound is worded
+/// ([`outside_documented_bound`]) and its requirement half is the framework's sentence for
+/// that class: a documented list maximum this crate measures reads exactly like a modelled
+/// one the boundary answers, and like the numeric maximum the sibling operation measures
+/// its own metadata-bounded member against. The clause names the member path and the bound
+/// and no byte of the list the request sent.
+pub fn list_past_max(member_path: &str, max: usize) -> Denied {
+    // The bound class carries the maximum as the framework spells one, which is signed: no
+    // documented maximum of this service is anywhere near that width (the widest is
+    // [`MAX_NUM_RESULTS`]), so the saturating arm is unreachable rather than a bound chosen
+    // here.
+    outside_documented_bound(
+        member_path,
+        ViolationKind::MaxLength(i64::try_from(max).unwrap_or(i64::MAX)),
+    )
 }
 
 /// The metadata columns a request asked for, once the remaining request-only
