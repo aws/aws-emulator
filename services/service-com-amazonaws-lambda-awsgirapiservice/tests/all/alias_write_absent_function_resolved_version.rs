@@ -24,9 +24,8 @@
 //! name, function ARN, partial ARN), and how the function came to be absent (never created,
 //! or created, published, aliased and then deleted). `GetFunction` with the same
 //! `Qualifier` on the same absent function is asserted beside each write, because both name
-//! the version the call resolved — the READ spelling the unpublished version as the
-//! unqualified ARN, which is how this service names the RESOURCE that version is
-//! (`crate::state::qualified_arn`).
+//! the version the call resolved, in the same spelling: the qualifier the request named,
+//! `$LATEST` included.
 
 use std::sync::Arc;
 
@@ -64,14 +63,12 @@ fn written_arn(function: &str, version: Option<&str>) -> String {
     }
 }
 
-/// The ARN the READ of the same pair names: the function's own ARN at that version, with the
-/// unpublished version spelled as the unqualified ARN — the one spelling this service gives
-/// the RESOURCE a version is.
+/// The ARN the READ of the same pair names: the function's own ARN at exactly the version the
+/// request named — the unpublished version's own label included, since that is what the
+/// request asked about — which is the same spelling the WRITE gives it, both having addressed
+/// the one resource.
 fn read_arn(function: &str, version: Option<&str>) -> String {
-    match version {
-        Some(version) if version != LATEST => format!("{}:{version}", function_arn(function)),
-        _ => function_arn(function),
-    }
+    written_arn(function, version)
 }
 
 /// Version values an alias write can name, spanning the class the member admits: the

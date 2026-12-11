@@ -55,14 +55,18 @@ pub const FUNCTION_DOES_NOT_EXIST_MESSAGE: &str = "The function doesn't exist.";
 
 /// Resolve the `FunctionName`/`Qualifier` pair an operation on an asynchronous-invocation
 /// configuration addresses, to the record holding that configuration and the qualifier it
-/// is keyed under.
+/// is keyed under, for the operations that ACT ON THE FUNCTION: the put, the update and the
+/// listing.
 ///
 /// The pair is read exactly as every other operation on this service reads one
 /// ([`super::resolve_function`]), so one resource is reached however it is addressed and a
 /// configuration written under one spelling is read back under any other. Only the REFUSAL
 /// differs: these operations word the absence of the addressed function, version or alias
 /// as [`FUNCTION_DOES_NOT_EXIST_MESSAGE`], rather than as the sentence that names the ARN
-/// the reference resolved to.
+/// the reference resolved to. The READ and the DELETE of one configuration word the
+/// CONFIGURATION's own sentence for the same pair instead
+/// ([`resolve_read_event_invoke_config_target`]), because that is the resource each of them
+/// is asked for.
 ///
 /// Two refusals are carried through as themselves, because neither is a resource that could
 /// not be found: a `FunctionName` in none of the documented forms, which is a fact about the
@@ -92,12 +96,71 @@ pub fn resolve_event_invoke_config_target<'a>(
 /// The ONE place that choice is made, so every operation on this resource words it the same
 /// way: the Region sentence when the identifier named a Region this endpoint does not serve
 /// ([`super::unreachable_region_message`]), else [`FUNCTION_DOES_NOT_EXIST_MESSAGE`]. The
-/// resolver above calls it for the four operations that address ONE configuration; the
+/// resolver above calls it for the two WRITES that address ONE configuration; the
 /// listing, which takes no `Qualifier` and so cannot use that resolver, calls it directly.
 #[must_use]
 pub fn absent_event_invoke_config_target_message(function_name: &str, region: &str) -> String {
     super::unreachable_region_message(function_name, region)
         .unwrap_or_else(|| FUNCTION_DOES_NOT_EXIST_MESSAGE.to_string())
+}
+
+/// Resolve the same pair for the operations that READ or DELETE one of these configurations.
+///
+/// These two are asked for the CONFIGURATION of the qualifier the pair addresses and have
+/// none to report or remove whether the function, the qualifier or only the configuration is
+/// what is missing: one condition, so one sentence — the configuration's own
+/// ([`no_event_invoke_config_message`]) around the ARN the pair ADDRESSED. The writes and the
+/// listing resolve the function FIRST, because each acts on it, so a pair naming none is
+/// refused as that ([`resolve_event_invoke_config_target`]).
+///
+/// A `FunctionName` in none of the documented forms and an identifier naming a Region this
+/// endpoint does not serve are carried through as themselves, for the reason
+/// [`resolve_event_invoke_config_target`] carries them through: neither is a resource that
+/// could not be found.
+pub fn resolve_read_event_invoke_config_target<'a>(
+    store: &'a mut super::ComAmazonawsLambdaAwsgirapiserviceState,
+    function_name: &str,
+    qualifier: Option<&str>,
+    region: &str,
+    now: SystemTime,
+) -> Result<(&'a mut super::FunctionRecord, String), super::ResolveFailure> {
+    super::resolve_function(store, function_name, qualifier, region, now).map_err(|failure| {
+        match failure {
+            super::ResolveFailure::NotFound(stated) => super::ResolveFailure::NotFound(
+                unconfigured_target_message(function_name, qualifier, region, stated),
+            ),
+            malformed => malformed,
+        }
+    })
+}
+
+/// The sentence a READ or a DELETE of one of these configurations refuses a pair that reached
+/// no configuration with: the configuration's own ([`no_event_invoke_config_message`]) on the
+/// ARN the pair addressed — the function's ARN in this endpoint's Region, qualified by the
+/// qualifier the pair named and by the unpublished version where it named none, which is the
+/// ARN every answer about one of these configurations carries
+/// ([`configured_function_arn`]).
+///
+/// `resolution_stated` is what the resolution itself worded, which stands wherever this
+/// endpoint resolves no ARN of its own Region for the pair: an identifier in none of the
+/// documented forms, and one naming another Region ([`super::foreign_region_function_message`]).
+#[must_use]
+pub fn unconfigured_target_message(
+    function_name: &str,
+    qualifier: Option<&str>,
+    region: &str,
+    resolution_stated: String,
+) -> String {
+    if super::unreachable_region_message(function_name, region).is_some() {
+        return resolution_stated;
+    }
+    match super::addressed_function_version(function_name, qualifier) {
+        Ok((reference, version)) => no_event_invoke_config_message(&configured_function_arn(
+            &super::function_arn(region, &reference.name),
+            &version,
+        )),
+        Err(_) => resolution_stated,
+    }
 }
 
 /// The `FunctionArn` a configuration is reported on: the function's ARN qualified by the

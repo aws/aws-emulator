@@ -713,11 +713,12 @@ async fn a_qualifier_holding_no_configuration_has_none_to_read_update_or_delete(
         }
     }
 
-    // A function this store holds no record of at all is a DIFFERENT absence, and the
-    // sentence states that the function is not there, naming nothing of the request — which
-    // is what tells the two refusals apart (the whole rule, over every operation on this
-    // resource and every form of identifier, is
-    // `event_invoke_config_absent_target.rs`).
+    // A function this store holds no record of at all is the SAME absence for this read: it
+    // is asked for the configuration of the qualifier the pair addressed and has none to
+    // report, so it names that configuration here too (the whole rule, over every operation
+    // on this resource and every form of identifier, is
+    // `event_invoke_config_absent_target.rs`; the writes and the listing, which act on the
+    // function, state that the function is not there instead).
     let missing = get_config(&router, "event-invoke-nowhere", None).await;
     assert_eq!(
         missing.status,
@@ -726,10 +727,14 @@ async fn a_qualifier_holding_no_configuration_has_none_to_read_update_or_delete(
         missing.status,
         missing.text()
     );
+    let expected_missing = format!(
+        "The function {} doesn't have an EventInvokeConfig",
+        configured_arn("event-invoke-nowhere", None)
+    );
     assert_eq!(
         missing.string("Message").or_else(|| missing.string("message")),
-        Some("The function doesn't exist.".to_string()),
-        "expected the function-does-not-exist sentence, got {}",
+        Some(expected_missing.clone()),
+        "expected {expected_missing:?}, got {}",
         missing.text()
     );
 

@@ -213,7 +213,8 @@ async fn an_alias_of_a_deleted_function_is_refused_by_the_alias_sentence() {
             }
 
             // The read of the FUNCTION, whose subject IS the function, keeps the
-            // function-keyed phrase — at a published version it names that version's ARN.
+            // function-keyed phrase — naming the ARN at exactly the qualifier the request
+            // carried, the unpublished version's own label included.
             let function_read = call(
                 &router,
                 "GET",
@@ -221,11 +222,7 @@ async fn an_alias_of_a_deleted_function_is_refused_by_the_alias_sentence() {
                 &Value::Null,
             )
             .await;
-            let qualified = if row.invokes == "$LATEST" {
-                function_arn(row.function)
-            } else {
-                format!("{}:{}", function_arn(row.function), row.invokes)
-            };
+            let qualified = format!("{}:{}", function_arn(row.function), row.invokes);
             let expected = format!("{FUNCTION_NOT_FOUND_PREFIX}{qualified}");
             assert_eq!(
                 (function_read.status, function_read.message()),

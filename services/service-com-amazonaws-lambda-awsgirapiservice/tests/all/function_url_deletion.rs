@@ -488,31 +488,29 @@ async fn deleting_a_function_url_that_does_not_exist_is_refused() {
     );
     let untouched = stored_urls(&engine, "has-a-url");
 
-    // Each row names a function URL that does not exist, either because the function
-    // holds none on that qualifier (the function-URL wording, naming no resource) or
-    // because the function or that qualifier of it does not exist at all (the
-    // function-lifecycle wording, which names the function it could not find).
-    for (label, reference, qualifier, holds_no_url) in [
-        ("a function with no function URL", "has-no-url", None, true),
-        (
-            "an alias with no function URL",
-            "has-no-url",
-            Some("live"),
-            true,
-        ),
+    // Each row names a function URL that does not exist — because the function holds none on
+    // that qualifier, or because the function or that qualifier of it does not exist at all.
+    // This delete is asked for the function URL and has none to remove in any of those
+    // states, so all of them answer the one canonical sentence, naming no resource.
+    for (label, reference, qualifier) in [
+        ("a function with no function URL", "has-no-url", None),
+        ("an alias with no function URL", "has-no-url", Some("live")),
         (
             "an alias of a known function that does not exist",
             "has-no-url",
             Some("absent-alias"),
-            false,
         ),
-        ("an unknown function", "absent", None, false),
-        ("an unknown function, qualified", "absent", Some("live"), false),
+        ("an unknown function", "absent", None),
+        ("an unknown function, qualified", "absent", Some("live")),
         (
             "an unknown function by arn",
             "arn:aws:lambda:us-east-1:000000000000:function:absent",
             None,
-            false,
+        ),
+        (
+            "an unknown function by an arn carrying no resource type",
+            "arn:aws:lambda:us-east-1:000000000000:absent",
+            None,
         ),
     ] {
         let answer = delete_url_config(&router, reference, qualifier).await;
@@ -528,21 +526,12 @@ async fn deleting_a_function_url_that_does_not_exist_is_refused() {
             "case {label:?}: expected ResourceNotFoundException, got {}",
             answer.error_code()
         );
-        if holds_no_url {
-            assert_eq!(
-                answer.message(),
-                NOT_FOUND_MESSAGE,
-                "case {label:?}: expected {NOT_FOUND_MESSAGE:?}, got {:?}",
-                answer.message()
-            );
-        } else {
-            assert!(
-                answer.message().starts_with("Function not found:"),
-                "case {label:?}: a function the request names but that does not exist is \
-                 reported as such, got {:?}",
-                answer.message()
-            );
-        }
+        assert_eq!(
+            answer.message(),
+            NOT_FOUND_MESSAGE,
+            "case {label:?}: expected {NOT_FOUND_MESSAGE:?}, got {:?}",
+            answer.message()
+        );
     }
 
     // A refused delete removes nothing, here or on any other function.

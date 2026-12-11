@@ -6,10 +6,11 @@
 //! The rule under test: an unqualified `DeleteFunction` removes the function together with
 //! every version and alias of it, and the resource a later read addresses is still a
 //! function AT a qualifier — so the modelled `ResourceNotFoundException` (HTTP 404) names
-//! the ARN the request RESOLVED: the fixed text `Function not found: ` followed by the
-//! function's ARN in the Region of the endpoint, qualified by the qualifier the request
-//! named (in the `Qualifier` parameter or in the `name:qualifier` form of `FunctionName`)
-//! and left unqualified where it named none. A caller cleaning up versions cannot tell
+//! the ARN the request ADDRESSED: the fixed text `Function not found: ` followed by the
+//! function's ARN in the Region of the endpoint, qualified by exactly the qualifier the
+//! request named (in the `Qualifier` parameter or in the `name:qualifier` form of
+//! `FunctionName`), the unpublished version's own label included where a caller spelled it
+//! out, and unqualified only where it named none. A caller cleaning up versions cannot tell
 //! which of the two is gone when the suffix is dropped, which is why it belongs in the
 //! sentence whether the version alone or the whole function is absent.
 //!
@@ -55,14 +56,13 @@ fn function_arn(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}")
 }
 
-/// The resource the rule says a refusal names: the function's ARN qualified by the
-/// qualifier the request named, and unqualified where it named none or named the
-/// unpublished version — which is how this service spells the unpublished version wherever
-/// it reports an ARN for it.
+/// The resource the rule says a refusal names: the function's ARN qualified by exactly the
+/// qualifier the request named — the unpublished version's own label included — and
+/// unqualified only where it named none.
 fn resolved_arn(name: &str, qualifier: Option<&str>) -> String {
     match qualifier {
-        Some(qualifier) if qualifier != LATEST => format!("{}:{qualifier}", function_arn(name)),
-        _ => function_arn(name),
+        Some(qualifier) => format!("{}:{qualifier}", function_arn(name)),
+        None => function_arn(name),
     }
 }
 

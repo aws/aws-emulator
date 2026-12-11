@@ -215,11 +215,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::ResolveFailure::NotFound(message) => {
+            // This delete is asked for the function URL of the qualifier the pair addresses,
+            // and has none to remove whether the function, the qualifier or only that
+            // configuration is missing — so all three answer the one canonical sentence
+            // rather than the resolution's own `Function not found: <arn>`
+            // (`crate::state::absent_function_resource_message`).
+            crate::state::ResolveFailure::NotFound(_) => {
                 DeleteFunctionUrlConfigErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
-                        message: Some(message),
+                        message: Some(crate::state::absent_function_resource_message(
+                            &input.function_name,
+                            &region,
+                        )),
                     },
                 )
             }

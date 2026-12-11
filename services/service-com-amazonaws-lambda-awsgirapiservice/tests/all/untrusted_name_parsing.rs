@@ -4,8 +4,10 @@
 //! operation binds as a path label.
 //!
 //! The member admits four documented forms (a bare name, a `name:qualifier`, a partial
-//! ARN and a full function ARN, the last three optionally qualified), and all of them
-//! name the same record, so every handler reads it through the one parser,
+//! ARN and a full function ARN, the last three optionally qualified) and its pattern writes
+//! the `function:` resource type as an OPTIONAL group, so a full ARN that leaves it out
+//! names the same function too. All of them name the same record, so every handler reads it
+//! through the one parser,
 //! `service_com_amazonaws_lambda_awsgirapiservice::state::parse_function_reference`.
 //! `capacity_provider_naming.rs` pins the same rule for the other such member.
 //!
@@ -86,6 +88,22 @@ fn a_function_name_is_read_from_every_documented_form() {
             "my-function",
             Some("7"),
         ),
+        // The pattern writes the resource type as `(function:)?`
+        // (`smithy_query(query="operation", operation="PutFunctionRecursionConfig")`), so an
+        // ARN that leaves it out names the function its resource field names: the ARN's own
+        // fields already carry the partition, the Region and the account.
+        (
+            "a function ARN with no resource type",
+            "arn:aws:lambda:us-east-1:000000000000:my-function",
+            "my-function",
+            None,
+        ),
+        (
+            "a qualified function ARN with no resource type",
+            "arn:aws:lambda:us-east-1:000000000000:my-function:live",
+            "my-function",
+            Some("live"),
+        ),
     ];
 
     for (case, value, name, qualifier) in named {
@@ -120,8 +138,8 @@ fn a_function_name_is_read_from_every_documented_form() {
             "arn:aws:lambda:us-east-1:000000000000:layer:my-layer",
         ),
         (
-            "an ARN with no resource type",
-            "arn:aws:lambda:us-east-1:000000000000:my-function",
+            "an ARN of a code signing configuration",
+            "arn:aws:lambda:us-east-1:000000000000:code-signing-config:csc-0123456789abcdef0",
         ),
         (
             "an ARN with an empty partition",

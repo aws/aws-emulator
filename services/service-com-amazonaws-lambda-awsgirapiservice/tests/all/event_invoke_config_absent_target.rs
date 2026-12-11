@@ -7,28 +7,29 @@
 //! `/2019-09-25/functions/{FunctionName}/event-invoke-config`) and
 //! `ListFunctionEventInvokeConfigs` (`…/event-invoke-config/list`).
 //!
-//! The rule under test: **a request on one of these configurations whose
-//! `FunctionName`/`Qualifier` pair names no function, version or alias is refused with the
-//! modelled `ResourceNotFoundException` (HTTP 404) whose WHOLE message is the fixed sentence
-//! `The function doesn't exist.`, carrying nothing of the request — neither the identifier
-//! the caller sent nor the ARN the reference resolved to.** The sentence is the same however
-//! the pair was spelled and whichever of the five operations was called, so a client that
-//! branches on it recognises the refusal of any of them.
+//! The rule under test: **each of these operations words its 404 for the resource IT is asked
+//! about. The put, the update and the listing act on the FUNCTION, so a
+//! `FunctionName`/`Qualifier` pair that names no function, version or alias is refused with
+//! the fixed sentence `The function doesn't exist.`, carrying nothing of the request; the READ
+//! and the DELETE are asked for the CONFIGURATION of the qualifier the pair addresses, and
+//! have none to report or remove whether the function, the qualifier or only the
+//! configuration is missing, so all three answer the configuration's own sentence —
+//! `The function <ARN>:<qualifier> doesn't have an EventInvokeConfig` around the ARN the pair
+//! addressed, the unpublished version's label where it named no qualifier.**
 //!
-//! The two refusals that are NOT "a resource this endpoint could not find" keep their own
-//! sentences, which is what makes the rule above tellable apart from them: an identifier
-//! naming a Region this endpoint does not serve states the two Regions that disagree (the
-//! fact is settled by READING the identifier, before anything is looked up), and a function
-//! whose addressed qualifier does exist but holds no configuration states that the function
-//! has no `EventInvokeConfig` and names the ARN of the configuration asked about.
+//! The refusal that is NOT "a resource this endpoint could not find" keeps its own sentence on
+//! every one of the five, which is what makes the rule above tellable apart from it: an
+//! identifier naming a Region this endpoint does not serve states the two Regions that
+//! disagree, the fact being settled by READING the identifier, before anything is looked up.
 //!
 //! The rows differ along what the rule generalises over: WHICH of the five operations the
 //! request is (each row drives every one that can carry it); WHAT is missing (a function
 //! nothing created, a version the function never published, an alias it does not have, a
-//! version of a function that does not exist); WHICH documented `FunctionName` form named it
-//! (bare name, the `function:` prefix form, the partial ARN, the full ARN of this endpoint's
-//! Region); and WHERE the qualifier travels (the `Qualifier` query parameter, the
-//! `name:qualifier` suffix of `FunctionName`).
+//! version of a function that does not exist, a qualifier that resolves but holds no
+//! configuration); WHICH documented `FunctionName` form named it (bare name, the `function:`
+//! prefix form, the partial ARN, the full ARN of this endpoint's Region); and WHERE the
+//! qualifier travels (the `Qualifier` query parameter, the `name:qualifier` suffix of
+//! `FunctionName`).
 //!
 //! Nothing here waits on a clock: every answer is produced on the request path, and the
 //! control rows read state written by the call before them, so no row depends on how fast
@@ -98,8 +99,8 @@ fn list_uri(reference: &str) -> String {
     format!("/2019-09-25/functions/{reference}/event-invoke-config/list")
 }
 
-/// Every operation on ONE configuration, driven on the pair `reference`/`qualifier`.
-async fn single_configuration_answers(
+/// The two WRITES that act on the function, driven on the pair `reference`/`qualifier`.
+async fn function_write_answers(
     router: &MultiServiceRouter,
     reference: &str,
     qualifier: Option<&str>,
@@ -111,18 +112,40 @@ async fn single_configuration_answers(
             call(router, "PUT", &uri, &write_body()).await,
         ),
         (
-            "GetFunctionEventInvokeConfig",
-            call(router, "GET", &uri, &Value::Null).await,
-        ),
-        (
             "UpdateFunctionEventInvokeConfig",
             call(router, "POST", &uri, &write_body()).await,
+        ),
+    ]
+}
+
+/// The READ and the DELETE of ONE configuration, driven on the same pair.
+async fn configuration_answers(
+    router: &MultiServiceRouter,
+    reference: &str,
+    qualifier: Option<&str>,
+) -> Vec<(&'static str, Answer)> {
+    let uri = config_uri(reference, qualifier);
+    vec![
+        (
+            "GetFunctionEventInvokeConfig",
+            call(router, "GET", &uri, &Value::Null).await,
         ),
         (
             "DeleteFunctionEventInvokeConfig",
             call(router, "DELETE", &uri, &Value::Null).await,
         ),
     ]
+}
+
+/// Every operation on ONE configuration, driven on the same pair.
+async fn single_configuration_answers(
+    router: &MultiServiceRouter,
+    reference: &str,
+    qualifier: Option<&str>,
+) -> Vec<(&'static str, Answer)> {
+    let mut answers = function_write_answers(router, reference, qualifier).await;
+    answers.extend(configuration_answers(router, reference, qualifier).await);
+    answers
 }
 
 /// Create the function this suite holds, publish one version of it and give that version an
@@ -155,6 +178,12 @@ struct Absent {
     reference: String,
     /// The `Qualifier` query parameter, when the row sends one.
     qualifier: Option<&'static str>,
+    /// The function the reference names, which the addressed configuration's ARN is built
+    /// from.
+    function: &'static str,
+    /// The qualifier the pair NAMES, from the reference or from the parameter, and `None`
+    /// where it named none — which the addressed ARN spells as the unpublished version.
+    named: Option<&'static str>,
     /// Whether `ListFunctionEventInvokeConfigs` can be driven with this reference: it takes
     /// no `Qualifier` and refuses a `FunctionName` that carries one, so only the rows whose
     /// whole reference names an absent FUNCTION drive it.
@@ -168,54 +197,80 @@ fn absent_rows() -> Vec<Absent> {
             label: "a function nothing created, named bare",
             reference: ABSENT.to_string(),
             qualifier: None,
+            function: ABSENT,
+            named: None,
             lists: true,
         },
         Absent {
             label: "a function nothing created, in the function: prefix form",
             reference: format!("function:{ABSENT}"),
             qualifier: None,
+            function: ABSENT,
+            named: None,
             lists: true,
         },
         Absent {
             label: "a function nothing created, as a partial ARN",
             reference: format!("{ACCOUNT}:function:{ABSENT}"),
             qualifier: None,
+            function: ABSENT,
+            named: None,
             lists: true,
         },
         Absent {
             label: "a function nothing created, as a full ARN of this Region",
             reference: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{ABSENT}"),
             qualifier: None,
+            function: ABSENT,
+            named: None,
+            lists: true,
+        },
+        Absent {
+            label: "a function nothing created, as a full ARN carrying no resource type",
+            reference: format!("arn:aws:lambda:{REGION}:{ACCOUNT}:{ABSENT}"),
+            qualifier: None,
+            function: ABSENT,
+            named: None,
             lists: true,
         },
         Absent {
             label: "a version the held function never published, in the Qualifier parameter",
             reference: HELD.to_string(),
             qualifier: Some(MISSING_VERSION),
+            function: HELD,
+            named: Some(MISSING_VERSION),
             lists: false,
         },
         Absent {
             label: "a version the held function never published, inside the FunctionName",
             reference: format!("{HELD}:{MISSING_VERSION}"),
             qualifier: None,
+            function: HELD,
+            named: Some(MISSING_VERSION),
             lists: false,
         },
         Absent {
             label: "an alias the held function does not have, in the Qualifier parameter",
             reference: HELD.to_string(),
             qualifier: Some(MISSING_ALIAS),
+            function: HELD,
+            named: Some(MISSING_ALIAS),
             lists: false,
         },
         Absent {
             label: "an alias the held function does not have, inside the FunctionName",
             reference: format!("{HELD}:{MISSING_ALIAS}"),
             qualifier: None,
+            function: HELD,
+            named: Some(MISSING_ALIAS),
             lists: false,
         },
         Absent {
             label: "a version of a function that does not exist, in the Qualifier parameter",
             reference: ABSENT.to_string(),
             qualifier: Some(MISSING_VERSION),
+            function: ABSENT,
+            named: Some(MISSING_VERSION),
             lists: false,
         },
         Absent {
@@ -224,14 +279,17 @@ fn absent_rows() -> Vec<Absent> {
                 "arn:aws:lambda:{REGION}:{ACCOUNT}:function:{ABSENT}:{MISSING_ALIAS}"
             ),
             qualifier: None,
+            function: ABSENT,
+            named: Some(MISSING_ALIAS),
             lists: false,
         },
     ]
 }
 
-/// The rule itself: every operation on one of these configurations answers the one fixed
-/// sentence for a pair that names no function, version or alias — and nothing is created by
-/// the writes it refused.
+/// The rule itself: the operations that act on the FUNCTION answer the one fixed sentence for
+/// a pair that names no function, version or alias, while the read and the delete of ONE
+/// configuration answer the configuration's own sentence around the ARN the pair addressed —
+/// and nothing is created by the writes it refused.
 #[tokio::test]
 async fn a_pair_naming_no_function_version_or_alias_is_refused_with_the_one_fixed_sentence() {
     let engine = Arc::new(engine::InMemoryEngine::new());
@@ -239,16 +297,34 @@ async fn a_pair_naming_no_function_version_or_alias_is_refused_with_the_one_fixe
     create_held(&router).await;
 
     for row in absent_rows() {
-        let mut answers =
-            single_configuration_answers(&router, &row.reference, row.qualifier).await;
+        // The function-keyed half: the two writes, and the listing where the reference names
+        // the function alone.
+        let mut answers = function_write_answers(&router, &row.reference, row.qualifier).await;
         if row.lists {
             answers.push((
                 "ListFunctionEventInvokeConfigs",
                 call(&router, "GET", &list_uri(&row.reference), &Value::Null).await,
             ));
         }
+        // The configuration-keyed half: the read and the delete, whose sentence names the
+        // configuration the pair addressed.
+        let addressed = format!(
+            "The function {} doesn't have an EventInvokeConfig",
+            configured_arn(row.function, row.named)
+        );
+        for (operation, answer) in configuration_answers(&router, &row.reference, row.qualifier)
+            .await
+        {
+            answers.push((operation, answer));
+        }
 
         for (operation, answer) in &answers {
+            let expected = match *operation {
+                "GetFunctionEventInvokeConfig" | "DeleteFunctionEventInvokeConfig" => {
+                    addressed.as_str()
+                }
+                _ => FUNCTION_DOES_NOT_EXIST,
+            };
             assert_eq!(
                 answer.status,
                 404,
@@ -265,9 +341,8 @@ async fn a_pair_naming_no_function_version_or_alias_is_refused_with_the_one_fixe
             );
             let reported = message(answer);
             assert_eq!(
-                reported, FUNCTION_DOES_NOT_EXIST,
-                "case {:?} ({operation}): expected {FUNCTION_DOES_NOT_EXIST:?}, got \
-                 {reported:?}",
+                reported, expected,
+                "case {:?} ({operation}): expected {expected:?}, got {reported:?}",
                 row.label
             );
         }

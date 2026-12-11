@@ -9,12 +9,13 @@
 //!
 //! The rule under test: **the resource one of these reads addresses is a function AT a
 //! version, so the modelled `ResourceNotFoundException` (HTTP 404) for a request that
-//! resolves to nothing names the ARN the request RESOLVED — the fixed text
+//! resolves to nothing names the ARN the request ADDRESSED — the fixed text
 //! `Function not found: ` followed by the ARN of the named function in the Region of the
-//! endpoint, qualified by the qualifier the request named (in the `FunctionName` or in the
-//! `Qualifier` parameter) and left unqualified where it named none.** The qualifier is what
-//! identifies WHICH version is missing, so it belongs in the sentence whether the function
-//! itself is absent or only the version is.
+//! endpoint, qualified by exactly the qualifier the request named (in the `FunctionName` or in
+//! the `Qualifier` parameter), the unpublished version's own label included where a caller
+//! spelled it out, and unqualified only where the request named no qualifier at all.** The
+//! qualifier is what identifies WHICH version is missing, so it belongs in the sentence
+//! whether the function itself is absent or only the version is.
 //!
 //! The rows differ along what the rule generalises over: WHAT is missing (the function
 //! itself, a version of a function that exists, an alias of a function that exists), WHERE
@@ -67,14 +68,13 @@ fn function_arn(name: &str) -> String {
     format!("arn:aws:lambda:{REGION}:{ACCOUNT}:function:{name}")
 }
 
-/// The resource the rule says a refusal names: the function's ARN, qualified by the
-/// qualifier the request named, and unqualified where it named none or named the unpublished
-/// version — which is how this service spells the unpublished version wherever it reports an
-/// ARN for it.
+/// The resource the rule says a refusal names: the function's ARN, qualified by exactly the
+/// qualifier the request named — the unpublished version's own label included — and
+/// unqualified only where it named none.
 fn addressed_arn(name: &str, qualifier: Option<&str>) -> String {
     match qualifier {
-        Some(qualifier) if qualifier != LATEST => format!("{}:{qualifier}", function_arn(name)),
-        _ => function_arn(name),
+        Some(qualifier) => format!("{}:{qualifier}", function_arn(name)),
+        None => function_arn(name),
     }
 }
 

@@ -155,6 +155,13 @@ fn every_documented_function_name_form_resolves_to_one_record() {
             "my-function",
             Some("$LATEST"),
         ),
+        // The member's pattern writes the resource type as `(function:)?`, so a full ARN
+        // that leaves it out names the function its resource field names.
+        (
+            "arn:aws:lambda:us-east-1:000000000000:my-function",
+            "my-function",
+            None,
+        ),
     ];
     for (input, name, qualifier) in cases {
         let parsed = parse_function_reference(input)
@@ -258,7 +265,6 @@ fn a_value_that_is_no_documented_form_does_not_resolve() {
         "my-function:",
         "arn:aws:s3:us-east-1:000000000000:function:my-function",
         "arn:aws:lambda:us-east-1:000000000000:layer:my-layer",
-        "arn:aws:lambda:us-east-1:000000000000:my-function",
         "my-function:1:2:3",
     ] {
         assert!(

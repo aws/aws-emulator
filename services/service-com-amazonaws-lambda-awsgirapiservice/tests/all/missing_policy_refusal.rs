@@ -26,7 +26,12 @@
 //! recorded service answers for a function it does not hold (corpus
 //! `simparity-wire-aws-v1`, `lambda-snx-traj-policy-side-reads-and-identifier-mistakes`).
 //! The distinction for the function-policy family is therefore pinned on the REMOVAL,
-//! which answers for the policy it was asked to change.
+//! which answers for the policy it was asked to change. The function-URL READ is the same
+//! case for the same reason — it is asked for the configuration of the qualifier it
+//! addresses, and has none whether the function, the qualifier or only the URL is missing —
+//! so both of its rows pin that one sentence rather than a distinction
+//! (`function_sub_resource_refusal_sentences.rs` spans that rule over every operation of the
+//! kind).
 //!
 //! The rows differ along what the rule generalises over: the operation (reading a policy,
 //! revoking a statement from one, reading a function URL), the resource kind (a function's
@@ -233,6 +238,14 @@ enum Refusal {
     MissingSubresourceWorded,
     /// The resource itself does not resolve, so the refusal has to identify it.
     Unresolvable,
+    /// The operation is asked for a resource OF the function and has none to act on whether
+    /// the function, the qualifier or only that resource is missing: ONE condition for it, so
+    /// ONE sentence — [`MISSING_SUBRESOURCE_MESSAGE`], naming nothing of the request — in both
+    /// groups. The function-URL read is this case, so its rows pin the sentence without
+    /// pairing a missing-sub-resource refusal against an unresolvable one
+    /// (`function_sub_resource_refusal_sentences.rs` spans that rule over every operation of
+    /// the kind).
+    OneSentenceForBoth,
 }
 
 /// One row: a call that must be refused 404, and which refusal it must get.
@@ -352,7 +365,7 @@ fn cases() -> Vec<Case> {
             uri: format!("/2021-10-31/functions/{URL_LESS}/url"),
             kind: FUNCTION_URL,
             identifier: function_arn(URL_LESS),
-            refusal: Refusal::MissingSubresource,
+            refusal: Refusal::OneSentenceForBoth,
         },
         // The resource itself does not resolve, so the refusal identifies it — except on
         // the policy READ, which is asked for a document and has none to report either
@@ -419,7 +432,7 @@ fn cases() -> Vec<Case> {
             uri: format!("/2021-10-31/functions/{UNKNOWN_FUNCTION}/url"),
             kind: FUNCTION_URL,
             identifier: function_arn(UNKNOWN_FUNCTION),
-            refusal: Refusal::Unresolvable,
+            refusal: Refusal::OneSentenceForBoth,
         },
     ]
 }
@@ -504,6 +517,21 @@ async fn a_missing_policy_is_refused_differently_from_a_missing_resource() {
                     case.identifier
                 );
                 unresolvable.entry(case.kind).or_insert(message);
+            }
+            Refusal::OneSentenceForBoth => {
+                assert_eq!(
+                    message, MISSING_SUBRESOURCE_MESSAGE,
+                    "case {:?}: expected the fixed sentence {MISSING_SUBRESOURCE_MESSAGE:?}, got \
+                     {message:?}",
+                    case.name
+                );
+                assert!(
+                    !message.contains(&case.identifier),
+                    "case {:?}: the refusal must repeat nothing from the request, but it names \
+                     {:?}: {message:?}",
+                    case.name,
+                    case.identifier
+                );
             }
         }
     }

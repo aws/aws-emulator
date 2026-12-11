@@ -449,7 +449,8 @@ pub mod event_invoke_config;
 pub use event_invoke_config::{
     absent_event_invoke_config_target_message, configured_function_arn,
     invalid_destination_config, names_fifo_destination, no_event_invoke_config_message,
-    requested_destinations, resolve_event_invoke_config_target, unwritable_destination,
+    requested_destinations, resolve_event_invoke_config_target,
+    resolve_read_event_invoke_config_target, unconfigured_target_message, unwritable_destination,
     EventInvokeConfigRecord, FUNCTION_DOES_NOT_EXIST_MESSAGE,
 };
 
@@ -1612,6 +1613,26 @@ pub fn admitted_qualifier<E>(
 /// answers it for the resource as well: `GetPolicy` is asked for a document, so a pair that
 /// resolves to nothing and a resource holding no policy are one answer there.
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The resource you requested does not exist.";
+
+/// What an operation whose 404 is Lambda's canonical sentence answers for a
+/// `FunctionName`/`Qualifier` pair that reached NO resource — the function included.
+///
+/// Such an operation is asked about a resource OF a function (the function URL of a
+/// qualifier, the recursive-loop setting of a function), and it has none to act on whether
+/// the function, the qualifier or only that resource is what is missing: one condition, so
+/// one sentence, which is [`RESOURCE_NOT_FOUND_MESSAGE`] and not the `Function not found:
+/// <arn>` the resolution words for the operations whose subject IS the function
+/// ([`resolve_function`]). A caller therefore cannot tell those three apart by the text, and
+/// is not meant to: the request already names what it asked about.
+///
+/// The ONE exception is the fact settled by READING the identifier: a `FunctionName` naming a
+/// Region this endpoint does not serve is not a resource that could not be found, so it keeps
+/// the sentence stating the two Regions that disagree ([`unreachable_region_message`]).
+#[must_use]
+pub fn absent_function_resource_message(function_name: &str, region: &str) -> String {
+    unreachable_region_message(function_name, region)
+        .unwrap_or_else(|| RESOURCE_NOT_FOUND_MESSAGE.to_string())
+}
 
 /// The refusal a `RevisionId` precondition that did not hold gets on `AddPermission` and
 /// `RemovePermission`.
@@ -4124,8 +4145,9 @@ pub struct FunctionReference {
 /// my-function[:qualifier]", "Function ARN –
 /// arn:aws:lambda:us-west-2:123456789012:function:my-function[:qualifier]", "Partial
 /// ARN – 123456789012:function:my-function[:qualifier]" — and its pattern also admits
-/// the bare `function:my-function` prefix. All of them name the same record, so they
-/// all resolve here to the same [`FunctionReference`].
+/// the bare `function:my-function` prefix and, in the full-ARN form, the `function:`
+/// resource type left out altogether (the pattern writes it as `(function:)?`). All of them
+/// name the same record, so they all resolve here to the same [`FunctionReference`].
 ///
 /// `None` when the value is not any of those forms.
 ///
@@ -4136,13 +4158,22 @@ pub struct FunctionReference {
 /// this function panic.
 #[must_use]
 pub fn parse_function_reference(value: &str) -> Option<FunctionReference> {
-    // Full ARN: arn:<partition>:lambda:<region>:<account>:function:<name>[:<qualifier>].
-    // The resource type is required, so an ARN of another Lambda resource (a layer, a
-    // code-signing config) is not read as a function named after its resource type.
+    // Full ARN: arn:<partition>:lambda:<region>:<account>:[function:]<name>[:<qualifier>].
+    // The resource TYPE is optional — the member's own pattern writes it as `(function:)?`
+    // (`smithy_query(query="operation", operation="PutFunctionRecursionConfig")`) — so an
+    // ARN that omits it names the same function as one that carries it: the ARN's fields
+    // already separate the partition, the Region and the account, so whatever is left is the
+    // function's own name. An ARN naming ANOTHER Lambda resource is still no function
+    // reference ([`NON_FUNCTION_RESOURCE_TYPES`]), so a layer or a code-signing
+    // configuration is not read as a function named after its resource type.
     if value.starts_with("arn:") {
         let arn = service_common::arn::parse_of(value, ARN_NAMESPACE)?;
         let region = arn.region.to_string();
-        let after_type = arn.resource.strip_prefix(FUNCTION_RESOURCE_TYPE_PREFIX)?;
+        let after_type = match arn.resource.strip_prefix(FUNCTION_RESOURCE_TYPE_PREFIX) {
+            Some(after_type) => after_type,
+            None if names_another_resource_type(arn.resource) => return None,
+            None => arn.resource,
+        };
         return name_and_qualifier(after_type, true, Some(region));
     }
 
@@ -4169,6 +4200,33 @@ pub fn parse_function_reference(value: &str) -> Option<FunctionReference> {
 
 /// The resource-type prefix every form that carries one writes before the name.
 const FUNCTION_RESOURCE_TYPE_PREFIX: &str = "function:";
+
+/// The resource types of the OTHER resources this service mints Lambda ARNs for, each where
+/// its own ARN is built: a layer ([`layer_arn`]), a code signing configuration
+/// ([`code_signing_config_arn`]), an event source mapping
+/// ([`event_source_mapping::event_source_mapping_arn`]), a capacity provider
+/// ([`CAPACITY_PROVIDER_RESOURCE_TYPE`]) and a runtime version
+/// (`runtime_version::runtime_version_arn`).
+///
+/// An ARN of one of them names no function, so it is not read as a function named after its
+/// resource type even though the `function:` segment the function forms carry is optional.
+const NON_FUNCTION_RESOURCE_TYPES: &[&str] = &[
+    "layer",
+    CODE_SIGNING_CONFIG_RESOURCE_TYPE,
+    "event-source-mapping",
+    CAPACITY_PROVIDER_RESOURCE_TYPE,
+    "runtime",
+];
+
+/// Whether an ARN's `resource` field names one of the OTHER Lambda resources
+/// ([`NON_FUNCTION_RESOURCE_TYPES`]) rather than a function.
+///
+/// Read off the FIRST `:`-separated segment, which is where an ARN of this service writes
+/// the resource type.
+fn names_another_resource_type(resource: &str) -> bool {
+    let kind = resource.split(':').next().unwrap_or(resource);
+    NON_FUNCTION_RESOURCE_TYPES.contains(&kind)
+}
 
 /// `<name>[:<qualifier>]`, once whatever preceded the name has been peeled off.
 ///
@@ -4392,21 +4450,29 @@ pub fn resolve_function<'a>(
     store.drop_torn_down_functions(now);
 
     // The resource one of these requests addresses is a function AT a version, so a pair
-    // that resolves to nothing names the ARN it RESOLVED: the function the name addresses,
-    // qualified by the version the pair named — in the name or in the `Qualifier` parameter —
-    // and left unqualified where it named none, which is how this service spells the
-    // unpublished version wherever it reports one ([`qualified_arn`]). A request naming a
-    // version of a function this store does not hold is therefore refused with the same
-    // resource a request naming a version the function does not hold is.
+    // that resolves to nothing names the ARN it ADDRESSED: the function the name addresses,
+    // qualified by exactly the qualifier the pair NAMED — in the name or in the `Qualifier`
+    // parameter, the unpublished version's own label included where a caller spelled it out —
+    // and unqualified only where the pair named no qualifier at all
+    // ([`invoked_function_arn`], the one reading of what a request addressed). It is
+    // therefore NOT [`qualified_arn`], which spells the unpublished version as the
+    // unqualified ARN wherever this service names the RESOURCE a version is: here the
+    // sentence states which version was looked up, so a caller debugging an
+    // alias-versus-`$LATEST` mistake reads it off the refusal. A request naming a version of
+    // a function this store does not hold is refused with the same resource a request naming
+    // a version the function does not hold is.
     //
     // The lookup is SCOPED TO THE REGION the request was sent to ([`function_store`]): a
     // function of another Region is not reachable through this endpoint, so a name only that
     // Region holds a function under names nothing here — and the ARN the refusal reports is
     // the one that name resolves to in THIS Region.
     let Some(record) = store.function_mut(region, &reference.name) else {
+        let addressed = invoked_function_arn(
+            &function_arn(region, &reference.name),
+            reference.qualifier.as_deref().or(qualifier),
+        );
         return Err(ResolveFailure::NotFound(format!(
-            "Function not found: {}",
-            qualified_arn(&function_arn(region, &reference.name), &version)
+            "Function not found: {addressed}"
         )));
     };
     record.materialize(now);
