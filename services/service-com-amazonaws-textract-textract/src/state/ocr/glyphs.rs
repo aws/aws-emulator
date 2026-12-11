@@ -2511,6 +2511,16 @@ impl Named {
             self.ch
         }
     }
+
+    /// This reading with which CLASS the mark belongs to left to the word it stands in: the
+    /// figure and the letter of the one letterform it was read as either way ([`Alike`]).
+    pub(super) fn between_classes(mut self, (figure, letter): (char, char)) -> Self {
+        self.alike = Alike {
+            figure: Some(figure),
+            letter: Some(letter),
+        };
+        self
+    }
 }
 
 /// Which of the [`STEMS`] a mark's ink did not separate from the character it was named as:
@@ -2584,6 +2594,22 @@ const CUT_FROM_ONE_LETTERFORM: &[(char, char)] = &[
     ('8', 'B'),
     ('9', 'g'),
 ];
+
+/// `one` and `other` as the FIGURE and the LETTER of one letterform, where that is what the two
+/// characters are ([`CUT_FROM_ONE_LETTERFORM`]), in that order.
+///
+/// What it is FOR: two faces of the bank may read one mark as the figure and as the letter of
+/// the same letterform, which is a disagreement about the mark's CLASS and not about its shape —
+/// the one question a mark's own ink cannot answer ([`Alike`]) — and the word the mark stands in
+/// settles it ([`super::settle_stems`]).
+pub(super) fn one_letterform(one: char, other: char) -> Option<(char, char)> {
+    CUT_FROM_ONE_LETTERFORM
+        .iter()
+        .copied()
+        .find(|(figure, letter)| {
+            (one, other) == (*figure, *letter) || (one, other) == (*letter, *figure)
+        })
+}
 
 /// Whether `one` and `other` are the same character, or a figure and the letter that face cuts
 /// it from ([`CUT_FROM_ONE_LETTERFORM`]) — with the bare [`STEMS`] left out either way.

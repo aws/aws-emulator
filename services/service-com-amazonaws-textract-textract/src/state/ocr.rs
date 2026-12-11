@@ -541,20 +541,8 @@ const OVERHANG_REACH: f32 = 0.25;
 /// over nothing.
 const OVERHANG_THICK: f32 = 0.3;
 
-/// How closely a mark of PUNCTUATION must be named for a division of a run that is itself
-/// named as a letter or a figure to leave it ([`LookInside::punctuation`]): the ink must be
-/// that mark rather than merely be shaped a little like it.
-///
-/// Closely, because the pieces a vertical cut through a LETTER leaves are shaped like the
-/// marks of punctuation as exactly as anything on a page is: what is left of a round letter
-/// cut down its own counter is an arc, and an arc the height of a line IS a bracket — so a
-/// piece agreeing with one of those as well as a mark of a page's own text agrees with its
-/// character says nothing, and only ink that agrees with it more closely than that is really
-/// the mark it is named as.
-const PUNCTUATION_PIECE_MATCH: f32 = 0.9;
-
 /// How much better than the whole run's own name a mark of PUNCTUATION a division of it
-/// leaves must be named, beside [`PUNCTUATION_PIECE_MATCH`].
+/// leaves must be named ([`LookInside::punctuation`]).
 ///
 /// A letter whose own strokes a division would cut into the punctuation they are shaped like
 /// — the two diagonals of an `X`, the arcs of an `S`, the bowl and tail of a `g` — is named
@@ -562,6 +550,15 @@ const PUNCTUATION_PIECE_MATCH: f32 = 0.9;
 /// tight against a mark the page really drew — a point inside an amount, a solidus inside a
 /// date — leaves a mark whose ink agrees with it a clear margin better than the joined ink
 /// agreed with any one character.
+///
+/// This margin is what keeps a letter whole, rather than any absolute score: how closely the
+/// marks of a page are named at all is a property of that page — of the face it is set in, the
+/// size it was drawn at and what its rendering left of every stroke — so a bar fixed above what
+/// the marks of a line match their own characters at admits no mark of punctuation a page sets
+/// inside a word, however exactly the ink is that mark, while the same bar on a page named more
+/// closely throughout admits the halves of its letters. What a piece is held to is therefore
+/// read off the line's own marks ([`WEAK_MARK_MATCH`], [`PIECE_MARK_MATCH`]), as every other
+/// bar here is.
 const PUNCTUATION_PIECE_GAIN: f32 = 0.12;
 
 /// How much better than the run's OWN name every piece of a cut must be named for a run no
@@ -2516,8 +2513,7 @@ fn settle(
             // well as a piece of this line's own marks is ([`PIECE_MARK_MATCH`]) AND at least as well as
             // the whole run was: without that, the one narrowing of a letter the face sets
             // with a thin waist — a `g`, an `s` — would be read as the two marks of
-            // punctuation its halves are shaped like. A run too wide to be one character
-            // holds more than one whatever its pieces are named, and is cut on the width.
+            // punctuation its halves are shaped like.
             //
             // At least as well, and no more than that, because the ink of two letters set
             // tight is named as the one character it is shaped like about as closely as a
@@ -2525,9 +2521,16 @@ fn settle(
             // two characters is that EVERY piece of it is a character of the line in its own
             // right and that the pieces account for the run's ink better than the whole did
             // ([`CUT_GAIN`]), which is weighed over that ink rather than per piece.
-            floor: if wide {
-                0.0
-            } else if character {
+            //
+            // A run TOO WIDE to be one character holds more than one whatever its pieces are
+            // named, so the cut is taken on the width rather than on the whole run's own name —
+            // but its pieces are still the CHARACTERS OF THIS LINE, each named as closely as a
+            // piece of one of its own marks is. The width says the run holds more than one
+            // character; it says nothing about which slicing of it names them, and admitting a
+            // piece at any agreement at all lets the division that accounts for the run's ink
+            // best insert a sliver, named as no mark of the line is named, between the two
+            // characters the page really drew there.
+            floor: if character && !wide {
                 (matched - PIECE_MARK_MATCH).max(whole.named.map_or(0.0, |found| found.score))
             } else {
                 matched - PIECE_MARK_MATCH
@@ -2537,20 +2540,24 @@ fn settle(
             // of the line's text, and a letter does not divide into the marks of
             // PUNCTUATION its own strokes are shaped like — the two diagonals of an `X`,
             // the arcs of an `S`, the bowl and tail of a `g` — unless the ink of such a mark
-            // really is one, which is what a close name a clear margin better than the whole
-            // run's own says ([`PUNCTUATION_PIECE_MATCH`], [`PUNCTUATION_PIECE_GAIN`]): a
-            // figure set tight against a point or a solidus the page drew leaves exactly
-            // that. A run that names punctuation itself, or names nothing at all — which is
-            // what several characters whose strokes ran together name — carries no character
-            // for its pieces to be weighed against, and its pieces are then held to the
-            // punctuation a page really sets alone: the halves of a round letter are a pair of
-            // brackets and the slice a cut takes off a stroke is a bar, and neither is the
-            // mark the page drew there.
+            // really is one, which is what a name a clear margin better than the whole run's
+            // own says ([`PUNCTUATION_PIECE_GAIN`]): a figure set tight against a point or a
+            // solidus the page drew leaves exactly that, while a letter is named as well as
+            // its own character as any piece of it is named as the mark it is shaped like.
+            // Beside that margin, such a piece is still held to being a mark of this line —
+            // named as closely as a piece of one of its own marks is ([`PIECE_MARK_MATCH`]) —
+            // rather than to any fixed score, for the reason every other bar here is read off
+            // the line's marks. A run that names punctuation itself, or names nothing at all —
+            // which is what several characters whose strokes ran together name — carries no
+            // character for its pieces to be weighed against, and its pieces are then held to
+            // naming a mark of this line as closely as its own single marks name theirs: the
+            // halves of a round letter are a pair of brackets and the slice a cut takes off a
+            // stroke is a bar, and neither is the mark the page drew there.
             punctuation: if character {
                 (whole.named.map_or(0.0, |found| found.score) + PUNCTUATION_PIECE_GAIN)
-                    .max(PUNCTUATION_PIECE_MATCH)
+                    .max(matched - PIECE_MARK_MATCH)
             } else {
-                PUNCTUATION_PIECE_MATCH
+                matched
             },
             settles: (!wide).then_some(index),
             character,
@@ -2608,7 +2615,12 @@ fn names_a_character_of_a_word(mark: &Settled) -> bool {
 /// Whether `mark` is a character a division of a run may leave: a letter or a figure, or a
 /// mark of punctuation whose ink really is that mark ([`LookInside::punctuation`]).
 fn divides_into(mark: &Settled, punctuation: f32) -> bool {
-    match mark.named {
+    divides_into_named(mark.named, punctuation)
+}
+
+/// The same, for one READING of a mark: see [`divides_into`].
+fn divides_into_named(named: Option<glyphs::Named>, punctuation: f32) -> bool {
+    match named {
         Some(found) if found.ch.is_ascii_alphanumeric() => true,
         Some(found) => found.score >= punctuation,
         None => punctuation <= 0.0,
@@ -2632,9 +2644,10 @@ struct LookInside {
     /// shaped like — the diagonals of a `V`, the arcs of an `s`, the bowl and tail of a `g` —
     /// is one character, which is what it stays. A page sets punctuation of its own too, and
     /// sets it tight against the figures and letters beside it, so a piece that is a mark of
-    /// punctuation is admitted where its ink really is that mark: it has to be named this
-    /// closely, which is a clear margin better than the whole run was named as the character
-    /// it is not ([`PUNCTUATION_PIECE_MATCH`], [`PUNCTUATION_PIECE_GAIN`]). Zero admits any
+    /// punctuation is admitted where its ink really is that mark: it has to be named a clear
+    /// margin better than the whole run was named as the character it is not
+    /// ([`PUNCTUATION_PIECE_GAIN`]), and as closely as a piece of this line's own marks is
+    /// ([`PIECE_MARK_MATCH`]). Zero admits any
     /// piece, which is what a run that names no character of a word is divided under.
     punctuation: f32,
     /// Whether the run's OWN name is a character of a word — a letter or a figure, or a stem
@@ -2702,6 +2715,9 @@ fn name_region(
 /// with the character the rest of it is shaped like no better than the whole of its bar agrees
 /// with a `T`. Where the piece's own ink leaves the reading OPEN — a bare stem, which is what a
 /// severed cross-stroke leaves — the crossing stroke settles it.
+///
+/// Both readings are reported, because which of them the ink IS is the question: see
+/// [`Piece::instead`].
 fn name_piece(
     ink: &Ink,
     glyph: GlyphBox,
@@ -2709,7 +2725,7 @@ fn name_piece(
     band: &InkLine,
     line: glyphs::Line,
     budget: &mut Budget,
-) -> Result<Settled, Unreadable> {
+) -> Result<Piece, Unreadable> {
     budget.spend()?;
     let own = glyphs::recognise(ink, &glyph, line);
     let crossing = ink
@@ -2718,7 +2734,7 @@ fn name_piece(
         .and_then(|piece| {
             glyphs::recognise_region(ink, piece.glyph, line, &|x, y| piece.holds(x, y))
         });
-    let named = match (own, crossing) {
+    let (named, instead) = match (own, crossing) {
         // A piece whose own ink is NOTHING BUT A STEM is the ink of several characters at
         // once, the one whose cross-stroke the cut severed included, and the face that named
         // it draws that stem apart from no other ([`glyphs::Named::stems`]): so where the
@@ -2738,17 +2754,33 @@ fn name_piece(
         (Some(own), Some(crossing))
             if own.stems.holds(own.ch) || own.score <= crossing.score =>
         {
-            Some(crossing)
+            (Some(crossing), Some(own))
         }
-        (Some(own), _) => Some(own),
-        (None, crossing) => crossing,
+        (Some(own), crossing) => (Some(own), crossing),
+        (None, crossing) => (crossing, None),
     };
-    Ok(Settled {
-        named,
-        ink: ink.ink_in(&glyph),
-        glyph,
-        piece: None,
+    Ok(Piece {
+        settled: Settled {
+            named,
+            ink: ink.ink_in(&glyph),
+            glyph,
+            piece: None,
+        },
+        instead,
     })
+}
+
+/// One PIECE of a cut run, named over both the ink that may be its own.
+struct Piece {
+    settled: Settled,
+    /// The OTHER reading of the same ink, where the two differ: the piece's own columns alone
+    /// where it was named over the stroke the cut severed as well, and that reading where it
+    /// was named over its own columns.
+    ///
+    /// Which of the two the piece IS cannot be read off the ink of one piece: the ink beyond
+    /// its own columns is the stroke the cut severed from it as readily as it is the character
+    /// BESIDE it, and that is what [`cut_apart`] settles against the marks of the line.
+    instead: Option<glyphs::Named>,
 }
 
 /// Whether the connected regions `found` of one run's ink, in reading order, stand SIDE BY
@@ -2921,16 +2953,32 @@ fn cut_apart(
                 if (piece.height() as f32) < MIN_PIECE_HEIGHT * line.cap {
                     continue;
                 }
-                let piece = name_piece(ink, piece, &run, band, line, budget)?;
+                let found = name_piece(ink, piece, &run, band, line, budget)?;
                 // A cut separates two characters of this line, and a character of this line
                 // is named as well as the line's own marks are, and is a character a word is
                 // set with where the cut is taken on the naming alone: a piece that is
                 // neither is no character of a word, so the cut that would leave it is not
                 // taken (see [`LookInside::floor`] and [`LookInside::punctuation`]).
-                let character = piece.named.is_some_and(|found| found.score >= look.floor)
-                    && divides_into(&piece, look.punctuation);
-                if !character {
-                    continue;
+                let a_character = |named: Option<glyphs::Named>| {
+                    named.is_some_and(|found| found.score >= look.floor)
+                        && divides_into_named(named, look.punctuation)
+                };
+                let mut piece = found.settled;
+                if !a_character(piece.named) {
+                    // The ink beyond a piece's own columns is the stroke the cut severed from
+                    // it as readily as it is the character BESIDE it ([`Piece::instead`]), and
+                    // no agreement measured over one piece says which. Where one of the two
+                    // readings is a character of THIS LINE and the other is not, that is the
+                    // piece's character: the line's own marks are the evidence. Without it the
+                    // bars an `E` leaves standing in the columns of the letter after it name
+                    // that letter after the two of them together, the piece falls short of what
+                    // the line's marks match at, and the division that would have separated
+                    // them is never taken — so the two letters are reported as the one
+                    // character their joined ink is shaped like.
+                    match found.instead.filter(|instead| a_character(Some(*instead))) {
+                        Some(instead) => piece.named = Some(instead),
+                        None => continue,
+                    }
                 }
                 // What the cut at the END of this piece costs: the STROKE it crosses. Two
                 // characters whose ink runs together are bridged by the halo anti-aliasing
@@ -3332,6 +3380,27 @@ fn settle_faces(ink: &Ink, marks: &mut [Settled], line: glyphs::Line) {
             && instead.named.score - instead.held >= ANOTHER_FACE
         {
             mark.named = Some(instead.named);
+            continue;
+        }
+        // Where the two faces read the ink as the FIGURE and the LETTER of ONE LETTERFORM —
+        // the ring of a nought against the ring of a round capital, the spine of a five
+        // against the spine of an ess — they disagree about which CLASS the mark belongs to
+        // and not about its shape, which is the one question a mark's own ink cannot answer
+        // ([`glyphs::Alike`]): the two characters are the same letterform at two proportions,
+        // and the proportions a monospaced cut sets them at are not the proportions a
+        // proportional cut does. So the class is left to the WORD the mark stands in
+        // ([`settle_stems`]), exactly as it is for a mark whose own ink met the two alike —
+        // every character of a number is a figure, and anywhere else the reading the ink
+        // settled stands.
+        //
+        // The line's face still has to describe this ink at all, within the margin two cuts of
+        // one letterform differ by ([`ANOTHER_FACE`]): a face standing further from the mark
+        // than that is a face the line is not set in, and nothing about it says what the mark
+        // belongs to.
+        if instead.named.score >= found.score - ANOTHER_FACE {
+            if let Some(pair) = glyphs::one_letterform(found.ch, instead.named.ch) {
+                mark.named = Some(found.between_classes(pair));
+            }
         }
     }
 }
@@ -3488,6 +3557,15 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
             // Only a mark whose own shape left the reading open is read off its
             // neighbours: where the face told the stems apart, the shape decides.
             if !open[at] {
+                continue;
+            }
+            // The punctuation a NUMBER is written with ([`NUMBER_MARKS`]) — the point of an
+            // amount, the solidus of a date, the currency sign — is set INSIDE the word a page
+            // writes a number as, so a mark of such a word that the ink named one of them is
+            // that mark. What the rule below is about is the BAR, which no word is set with:
+            // reading the sign of an amount as the letter its ink is also shaped like reports a
+            // character the page never drew.
+            if a_number && NUMBER_MARKS.contains(&named[at].0) {
                 continue;
             }
             // A mark inside a word is a letter or a figure, so the reading is taken off the
@@ -4212,6 +4290,15 @@ mod upscaled;
 /// Reading the label/value lines of a receipt off an enlarged page.
 #[cfg(test)]
 mod receipts;
+
+/// Reading a page set at the SMALL rasters a document's text is set at and enlarged.
+#[cfg(test)]
+mod small_rasters;
+
+/// Reading the NUMBERS such a page sets: figures, and the marks a number is written with.
+#[cfg(test)]
+#[path = "ocr/zzz_small_probe.rs"]
+mod numbers_of_a_small_raster;
 
 /// Every character of a token alphabet, read off a page set in a pixel face and enlarged.
 #[cfg(test)]
