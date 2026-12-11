@@ -19,7 +19,15 @@ pub struct UpdateCapacityProviderInput {
     pub client_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#UpdateCapacityProviderOutput")]
+/// `UpdateCapacityProviderOutput`. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `lastUpdatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")` (`smithy_query(query="operation",
+/// operation="UpdateCapacityProvider")`), and the derive does not put that trait on a
+/// member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone)]
 pub struct UpdateCapacityProviderOutput {
     pub capacity_provider_id: String,
@@ -29,4 +37,39 @@ pub struct UpdateCapacityProviderOutput {
     pub created_at: ::aws_smithy_types::DateTime,
     pub last_updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_codec!(
+    UpdateCapacityProviderOutput,
+    UPDATE_CAPACITY_PROVIDER_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#UpdateCapacityProviderOutput",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "UpdateCapacityProviderOutput",
+    (
+        M_CAPACITY_PROVIDER_ID,
+        capacity_provider_id,
+        "capacityProviderId",
+        0,
+        req,
+        string
+    ),
+    (
+        M_CAPACITY_PROVIDER_ARN,
+        capacity_provider_arn,
+        "capacityProviderArn",
+        1,
+        req,
+        string
+    ),
+    (M_NAME, name, "name", 2, req, string),
+    (M_STATUS, status, "status", 3, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 4, req, date_time),
+    (
+        M_LAST_UPDATED_AT,
+        last_updated_at,
+        "lastUpdatedAt",
+        5,
+        req,
+        date_time
+    ),
+);
 

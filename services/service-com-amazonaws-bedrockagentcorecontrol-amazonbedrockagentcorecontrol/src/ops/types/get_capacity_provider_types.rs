@@ -17,7 +17,15 @@ pub struct GetCapacityProviderInput {
     pub capacity_provider_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#GetCapacityProviderOutput")]
+/// `GetCapacityProviderOutput`. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `lastUpdatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")` (`smithy_query(query="operation",
+/// operation="GetCapacityProvider")`), and the derive does not put that trait on a member
+/// schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member: same shape ids, same wire
+/// names, same order, same shape types.
 #[derive(Debug, Clone)]
 pub struct GetCapacityProviderOutput {
     pub capacity_provider_id: String,
@@ -32,4 +40,58 @@ pub struct GetCapacityProviderOutput {
     pub created_at: ::aws_smithy_types::DateTime,
     pub last_updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_codec!(
+    GetCapacityProviderOutput,
+    GET_CAPACITY_PROVIDER_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#GetCapacityProviderOutput",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "GetCapacityProviderOutput",
+    (
+        M_CAPACITY_PROVIDER_ID,
+        capacity_provider_id,
+        "capacityProviderId",
+        0,
+        req,
+        string
+    ),
+    (
+        M_CAPACITY_PROVIDER_ARN,
+        capacity_provider_arn,
+        "capacityProviderArn",
+        1,
+        req,
+        string
+    ),
+    (M_NAME, name, "name", 2, req, string),
+    (M_STATUS, status, "status", 3, req, string),
+    (M_DESCRIPTION, description, "description", 4, opt, string),
+    (M_STATUS_CODE, status_code, "statusCode", 5, opt, string),
+    (M_STATUS_REASON, status_reason, "statusReason", 6, opt, string),
+    (
+        M_PERMISSIONS_CONFIGURATION,
+        permissions_configuration,
+        "permissionsConfiguration",
+        7,
+        req,
+        struct_of(PermissionsConfiguration)
+    ),
+    (
+        M_COMPUTE_CONFIGURATION,
+        compute_configuration,
+        "computeConfiguration",
+        8,
+        req,
+        union_of(ComputeConfiguration)
+    ),
+    (M_CREATED_AT, created_at, "createdAt", 9, req, date_time),
+    (
+        M_LAST_UPDATED_AT,
+        last_updated_at,
+        "lastUpdatedAt",
+        10,
+        req,
+        date_time
+    ),
+);
 
