@@ -21,27 +21,39 @@
 //! * on the WIRE, over a table of stored instants spanning the span a `Timestamp` can
 //!   hold, including the round trip back to the instant the store holds (so a well-formed
 //!   string naming the wrong moment fails too);
-//! * on the SCHEMA, because the member schema's `timestamp_format()` is the single thing
-//!   the JSON codec consults (`vendor/smithy-schema-server/src/json.rs::write_timestamp`)
-//!   — with each shape's non-timestamp members as control rows;
-//! * over the CLASS, by taking the census of `@timestampFormat("date-time")` members from
-//!   the model file itself, so the rule is asserted for every member the specification
-//!   puts in the class and not only for the ones listed by hand here.
+//! * at the SEAM, directly against the protocol this service returns from
+//!   `override_protocol` — the one place the form is supplied, now that no member schema
+//!   carries it — with every non-timestamp member of the two shapes as a control row, so
+//!   the correction is shown to reach exactly the timestamp members and nothing else;
+//! * at the SEAM again, by asking two operations for the same instant: the form is
+//!   supplied once for the whole service, so the text cannot differ between the shapes
+//!   that report it;
+//! * over the CLASS, by taking the census of TIMESTAMP members from the model file
+//!   itself, so the condition that one service-wide correction rests on — that every one
+//!   of them declares `date-time` — is read off the specification rather than listed by
+//!   hand here;
+//! * on the SCHEMA, because the walk that supplies the form keys on the member schema's
+//!   own absolute id, so a derived schema that mis-numbered or mis-named a member would
+//!   carry the form to the wrong one.
 //!
 //! The harness (router, request signing, response parsing) is the one `free_tier.rs`
 //! already builds; this suite drives it rather than copying it.
 
-use aws_smithy_schema::traits::TimestampFormat;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use service_com_amazonaws_freetier_awsfreetierservice::ops::types::{
-    GetAccountActivityOutput, GetAccountPlanStateOutput,
+    ActivityReward, GetAccountActivityOutput, GetAccountPlanStateOutput, MonetaryAmount,
 };
 use service_com_amazonaws_freetier_awsfreetierservice::state::{
     ComAmazonawsFreetierAwsfreetierserviceState, ACTIVITY_STATUS_COMPLETED,
     ACTIVITY_STATUS_IN_PROGRESS, PLAN_STATUS_ACTIVE, PLAN_TYPE_FREE,
 };
+use service_com_amazonaws_freetier_awsfreetierservice::EmulatedService;
+use smithy_server_runtime::Service;
 
 use crate::free_tier::{harness, ok, text, ACTIVITIES_PAGE_SIZE_CEILING};
 
@@ -217,240 +229,465 @@ const MODEL: &str = include_str!(concat!(
     "/smithy-model/com-amazonaws-freetier-awsfreetierservice.json"
 ));
 
-/// RULE, stated over the whole class at once: EVERY structure member this service's model
-/// marks `@timestampFormat("date-time")` is emitted with a schema that carries that
-/// format, because that schema is the only thing the JSON codec consults when it decides
-/// between the date-time string and the protocol-default epoch number.
-///
-/// The census comes from the model itself, so a member added to the model later — on a
-/// shape nobody has hand-written a schema for yet — fails this test instead of silently
-/// going out as a number. That is the one thing the member-for-member table below cannot
-/// do, because its rows are written by hand.
-#[test]
-fn every_date_time_member_the_model_declares_is_emitted_with_that_format() {
-    // The schema this service emits for each `(shape, member)` the model marks
-    // `@timestampFormat("date-time")`. Keyed by the model's own names, so the comparison
-    // against the census is name-for-name.
-    let emitted: [(&str, &str, &aws_smithy_schema::Schema); 4] = [
-        (
-            "GetAccountPlanStateResponse",
-            "accountPlanExpirationDate",
-            &GetAccountPlanStateOutput::M_ACCOUNT_PLAN_EXPIRATION_DATE,
-        ),
-        (
-            "GetAccountActivityResponse",
-            "expiresAt",
-            &GetAccountActivityOutput::M_EXPIRES_AT,
-        ),
-        (
-            "GetAccountActivityResponse",
-            "startedAt",
-            &GetAccountActivityOutput::M_STARTED_AT,
-        ),
-        (
-            "GetAccountActivityResponse",
-            "completedAt",
-            &GetAccountActivityOutput::M_COMPLETED_AT,
-        ),
-    ];
+/// The Smithy prelude's own timestamp shape. Every timestamp member of this model targets
+/// it directly — `smithy_query(query="shape", shape="GetAccountActivityResponse")` reports
+/// `"target": "Timestamp"` on `expiresAt`, `startedAt` and `completedAt` — and the prelude
+/// is not declared in the model file, so a census taken from that file resolves it by name.
+const PRELUDE_TIMESTAMP: &str = "smithy.api#Timestamp";
 
-    let model: Value = serde_json::from_str(MODEL).expect("the service's own model is JSON AST");
+/// Every TIMESTAMP member this model declares, as `"Shape$member"`, paired with the
+/// `@timestampFormat` it declares (`None` for a member that declares none).
+///
+/// Members are found by their TARGET rather than by the trait, so a timestamp member that
+/// declares no format — or another one — is in the census too, which is what makes the
+/// census able to contradict the assertion it feeds. `@timestampFormat` is legal on the
+/// member and on the timestamp shape the member targets, and a shape-level one is hoisted
+/// onto every member targeting it, so both places are read, the member's own first.
+///
+/// Every place a Smithy shape can hold a member is walked, not only a structure's or a
+/// union's `members` map: a list's and a set's `member`, and a map's `key` and `value`, are
+/// members with a target too, so a list-of-timestamp added to this model joins the census
+/// rather than slipping past it.
+fn timestamp_member_census(model: &Value) -> Vec<(String, Option<String>)> {
     let shapes = model["shapes"]
         .as_object()
         .expect("a JSON AST model has a shape map");
 
-    // `@timestampFormat` applies either to a member or to the timestamp shape a member
-    // targets. A shape-level one would put members this census cannot see into the class,
-    // so it is checked for rather than assumed away.
-    let shape_level: Vec<&str> = shapes
+    // The timestamp shapes this model declares of its own, each with the format it
+    // declares for every member targeting it, plus the prelude shape above.
+    let mut timestamp_shapes: Vec<(&str, Option<&str>)> = shapes
         .iter()
-        .filter(|(_, shape)| {
-            shape.get("type").and_then(Value::as_str) == Some("timestamp")
-                && shape
+        .filter(|(_, shape)| shape.get("type").and_then(Value::as_str) == Some("timestamp"))
+        .map(|(shape_id, shape)| {
+            (
+                shape_id.as_str(),
+                shape
                     .pointer("/traits/smithy.api#timestampFormat")
-                    .is_some()
+                    .and_then(Value::as_str),
+            )
         })
-        .map(|(shape_id, _)| shape_id.as_str())
         .collect();
-    assert!(
-        shape_level.is_empty(),
-        "case \"shape-level @timestampFormat\": every member targeting one of {shape_level:?} \
-         joins the class, so this census must widen to cover them"
-    );
+    timestamp_shapes.push((PRELUDE_TIMESTAMP, None));
 
-    let mut census: Vec<(&str, &str)> = Vec::new();
+    let mut census: Vec<(String, Option<String>)> = Vec::new();
     for (shape_id, shape) in shapes {
-        let Some(members) = shape.get("members").and_then(Value::as_object) else {
-            continue;
-        };
-        for (member_name, member) in members {
-            let format = member
-                .pointer("/traits/smithy.api#timestampFormat")
-                .and_then(Value::as_str);
-            if format == Some("date-time") {
-                let local = shape_id.split('#').next_back().unwrap_or(shape_id.as_str());
-                census.push((local, member_name.as_str()));
+        // Every member of this shape, whichever slot the JSON AST keeps it in.
+        let mut members: Vec<(&str, &Value)> = shape
+            .get("members")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|named| named.iter().map(|(name, member)| (name.as_str(), member)))
+            .collect();
+        for slot in ["member", "key", "value"] {
+            if let Some(member) = shape.get(slot).filter(|member| member.is_object()) {
+                members.push((slot, member));
             }
         }
+
+        for (member_name, member) in members {
+            let target = member.get("target").and_then(Value::as_str).unwrap_or("");
+            let Some((_, shape_level)) = timestamp_shapes
+                .iter()
+                .find(|(timestamp, _)| *timestamp == target)
+            else {
+                continue;
+            };
+            let declared = member
+                .pointer("/traits/smithy.api#timestampFormat")
+                .and_then(Value::as_str)
+                .or(*shape_level);
+            let local = shape_id.split('#').next_back().unwrap_or(shape_id.as_str());
+            census.push((format!("{local}${member_name}"), declared.map(str::to_owned)));
+        }
     }
-    census.sort_unstable();
+    census.sort();
+    census
+}
+
+/// RULE, stated over the whole class at once as the condition the service-wide correction
+/// rests on: EVERY timestamp member this model declares declares the `date-time` form, so
+/// supplying that form for every format-less timestamp member — which is what this service
+/// takes from the shared module at its protocol seam — can never put a member into a form
+/// its model does not declare.
+///
+/// The census comes from the model itself, so a timestamp member added later in another
+/// form (`epoch-seconds`, `http-date`) fails here instead of being answered silently as a
+/// date-time string: such a model wants the selective constructor, which corrects only the
+/// members named to it.
+#[test]
+fn every_timestamp_member_the_model_declares_carries_the_date_time_form() {
+    let model: Value = serde_json::from_str(MODEL).expect("the service's own model is JSON AST");
+    let census = timestamp_member_census(&model);
+
     assert!(
         !census.is_empty(),
-        "case \"the census\": the model must declare at least one date-time member for the \
+        "case \"the census\": the model must declare at least one timestamp member for the \
          rule to be about, got none — the model or its path has moved"
     );
 
-    let mut covered: Vec<(&str, &str)> = emitted
-        .iter()
-        .map(|(shape, member, _)| (*shape, *member))
-        .collect();
-    covered.sort_unstable();
-    assert_eq!(
-        covered, census,
-        "case \"the census\": the members emitted with a date-time schema must be exactly \
-         the ones the model marks @timestampFormat(\"date-time\"), got {covered:?} against \
-         the model's {census:?}"
-    );
-
-    for (shape, member_name, member) in emitted {
-        let case = format!("{shape}${member_name}");
-        let format = member.timestamp_format().map(|trait_| trait_.format());
-        assert!(
-            matches!(format, Some(TimestampFormat::DateTime)),
-            "case {case:?}: the model marks this member @timestampFormat(\"date-time\"), so \
-             the schema the codec reads must carry that format, got {format:?}"
+    for (case, declared) in &census {
+        assert_eq!(
+            declared.as_deref(),
+            Some("date-time"),
+            "case {case:?}: every timestamp member of this model must declare the date-time \
+             form for the service-wide correction to be the right one, got {declared:?} \
+             against the census {census:?}"
         );
     }
 }
 
-/// One member of a hand-written output schema: its index in the model's member list, its
-/// wire name, whether the model marks it `@timestampFormat("date-time")`, and the schema
-/// the service emits for it.
-type MemberRow<'a> = (usize, &'a str, bool, &'a aws_smithy_schema::Schema);
+/// One output shape: the model's local name, the schema this service emits for it, and the
+/// model's own member list in the model's own order.
+type ShapeRow<'a> = (&'a str, &'a aws_smithy_schema::Schema, &'a [&'a str]);
 
-/// One output shape: its name, its structure schema, and its member rows.
-type ShapeRow<'a> = (&'a str, &'a aws_smithy_schema::Schema, &'a [MemberRow<'a>]);
-
-/// RULE on the schema: every member the model marks `@timestampFormat("date-time")`
-/// reports that format, and a member the model gives no `@timestampFormat` reports none —
-/// which is what makes the codec write a string for the first kind and nothing special
-/// for the rest.
+/// RULE on the schema: each structure this service reports a date-time from names every
+/// member the model declares for it, in the model's order and under the model's wire name,
+/// with the member's own absolute id — which is what makes the walk that supplies the
+/// `date-time` form reach the member the model marked, since that walk keys on nothing but
+/// the member schema's id.
 ///
-/// This also pins the two hand-written schemas (see `src/ops/types/date_time_wire.rs` for
-/// why they are hand-written) against the model: the wire name and the `member_index` of
-/// every member, in the order `smithy_query(query="operation",...)` lists them.
+/// The hand-written lists below are responsible for the ORDER only: the member SET is
+/// compared against the model file, so a member added to, removed from or renamed in the
+/// model fails here rather than drifting silently.
 #[test]
-fn the_output_schemas_match_the_model_member_for_member() {
-    // The model's own member list for `GetAccountPlanStateResponse` and
-    // `GetAccountActivityResponse`, from
-    // `smithy_query(query="operation",operation="GetAccountPlanState,GetAccountActivity")`.
-    // The non-timestamp members are the control rows: they must report NO format, so the
-    // assertion is about the trait and not about every member schema.
+fn the_output_schemas_name_every_modelled_member_in_order() {
+    // The model's own member lists, from `smithy_query(query="shape",
+    // shape="GetAccountPlanStateResponse,GetAccountActivityResponse")`.
     let shapes: [ShapeRow<'_>; 2] = [
         (
             "GetAccountPlanStateResponse",
             &GetAccountPlanStateOutput::SCHEMA,
             &[
-                (0, "accountId", false, &GetAccountPlanStateOutput::M_ACCOUNT_ID),
-                (
-                    1,
-                    "accountPlanType",
-                    false,
-                    &GetAccountPlanStateOutput::M_ACCOUNT_PLAN_TYPE,
-                ),
-                (
-                    2,
-                    "accountPlanStatus",
-                    false,
-                    &GetAccountPlanStateOutput::M_ACCOUNT_PLAN_STATUS,
-                ),
-                (
-                    3,
-                    "accountPlanRemainingCredits",
-                    false,
-                    &GetAccountPlanStateOutput::M_ACCOUNT_PLAN_REMAINING_CREDITS,
-                ),
-                (
-                    4,
-                    "accountPlanExpirationDate",
-                    true,
-                    &GetAccountPlanStateOutput::M_ACCOUNT_PLAN_EXPIRATION_DATE,
-                ),
+                "accountId",
+                "accountPlanType",
+                "accountPlanStatus",
+                "accountPlanRemainingCredits",
+                "accountPlanExpirationDate",
             ],
         ),
         (
             "GetAccountActivityResponse",
             &GetAccountActivityOutput::SCHEMA,
             &[
-                (0, "activityId", false, &GetAccountActivityOutput::M_ACTIVITY_ID),
-                (1, "title", false, &GetAccountActivityOutput::M_TITLE),
-                (2, "description", false, &GetAccountActivityOutput::M_DESCRIPTION),
-                (3, "status", false, &GetAccountActivityOutput::M_STATUS),
-                (
-                    4,
-                    "instructionsUrl",
-                    false,
-                    &GetAccountActivityOutput::M_INSTRUCTIONS_URL,
-                ),
-                (5, "reward", false, &GetAccountActivityOutput::M_REWARD),
-                (
-                    6,
-                    "estimatedTimeToCompleteInMinutes",
-                    false,
-                    &GetAccountActivityOutput::M_ESTIMATED_TIME_TO_COMPLETE_IN_MINUTES,
-                ),
-                (7, "expiresAt", true, &GetAccountActivityOutput::M_EXPIRES_AT),
-                (8, "startedAt", true, &GetAccountActivityOutput::M_STARTED_AT),
-                (9, "completedAt", true, &GetAccountActivityOutput::M_COMPLETED_AT),
+                "activityId",
+                "title",
+                "description",
+                "status",
+                "instructionsUrl",
+                "reward",
+                "estimatedTimeToCompleteInMinutes",
+                "expiresAt",
+                "startedAt",
+                "completedAt",
             ],
         ),
     ];
 
-    for (shape, schema, members) in shapes {
-        for (index, wire_name, is_date_time, member) in members {
-            let case = format!("{shape}${wire_name}");
-            let format = member.timestamp_format().map(|trait_| trait_.format());
-            if *is_date_time {
-                assert!(
-                    matches!(format, Some(TimestampFormat::DateTime)),
-                    "case {case:?}: the model marks this member @timestampFormat(\"date-time\"), \
-                     so its schema must carry that format, got {format:?}"
-                );
-            } else {
-                assert!(
-                    format.is_none(),
-                    "case {case:?}: the model gives this member no @timestampFormat, \
-                     got {format:?}"
-                );
-            }
-            assert_eq!(
-                member.member_index(),
-                Some(*index),
-                "case {case:?}: the member must sit at the model's index {index}, got {:?}",
-                member.member_index()
-            );
-            assert_eq!(
-                member.member_name(),
-                Some(*wire_name),
-                "case {case:?}: the member's wire name must be the model's, got {:?}",
-                member.member_name()
-            );
-        }
+    let model: Value = serde_json::from_str(MODEL).expect("the service's own model is JSON AST");
+    let model_shapes = model["shapes"]
+        .as_object()
+        .expect("a JSON AST model has a shape map");
 
-        // The structure's own members, read off `SCHEMA` rather than off the consts
-        // above, so a member left out of the structure schema is caught too.
-        let on_schema: Vec<Option<&str>> = schema
+    for (shape, schema, expected) in shapes {
+        // The member set the MODEL declares, so the order list below cannot quietly fall
+        // out of step with the specification.
+        let modelled: BTreeSet<&str> = model_shapes
+            .get(&format!("com.amazonaws.freetier#{shape}"))
+            .and_then(|shape| shape.get("members"))
+            .and_then(Value::as_object)
+            .unwrap_or_else(|| panic!("case {shape:?}: the model must declare this structure"))
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let listed: BTreeSet<&str> = expected.iter().copied().collect();
+        assert_eq!(
+            listed, modelled,
+            "case {shape:?}: the member list asserted here must be the model's own, \
+             got {listed:?} against the model's {modelled:?}"
+        );
+
+        let on_schema: Vec<&str> = schema
             .members()
             .iter()
-            .map(|member| member.member_name())
-            .collect();
-        let expected: Vec<Option<&str>> = members
-            .iter()
-            .map(|(_, wire_name, _, _)| Some(*wire_name))
+            .map(|member| member.member_name().unwrap_or("<unnamed>"))
             .collect();
         assert_eq!(
             on_schema, expected,
             "case {shape:?}: SCHEMA must name every modelled member in order, got {on_schema:?}"
         );
+
+        for (index, member) in schema.members().iter().enumerate() {
+            let wire_name = expected[index];
+            let case = format!("{shape}${wire_name}");
+            assert_eq!(
+                member.member_index(),
+                Some(index),
+                "case {case:?}: the member must sit at the model's index {index}, got {:?}",
+                member.member_index()
+            );
+            let id = member.shape_id().to_string();
+            let expected_id = format!("com.amazonaws.freetier#{shape}${wire_name}");
+            assert_eq!(
+                id, expected_id,
+                "case {case:?}: the member schema's absolute id is what the date-time walk \
+                 keys on, so it must be the model's, got {id:?}"
+            );
+        }
     }
+}
+
+/// RULE at the seam the two formerly hand-written schemas now share: the `date-time` form
+/// is supplied ONCE for the whole service, so one instant is answered by one text whichever
+/// operation reports it — `GetAccountPlanState` through
+/// `GetAccountPlanStateResponse$accountPlanExpirationDate` and `GetAccountActivity` through
+/// `GetAccountActivityResponse$expiresAt`, the two shapes that used to carry a schema and a
+/// codec of their own.
+///
+/// The rows differ along what the rendering generalises over: which side of the epoch the
+/// instant falls, whether it carries a fractional second, and whether that fraction's last
+/// digit is zero — the three things a renderer can disagree with another renderer about.
+#[tokio::test]
+async fn one_instant_is_answered_identically_by_both_reporting_operations() {
+    // (case, the instant both records are stored at, in epoch milliseconds)
+    let rows: [(&str, i64); 6] = [
+        ("the Unix epoch itself", 0),
+        ("one millisecond before the epoch", -1),
+        ("an instant long before the epoch", -2_208_988_800_000),
+        ("a whole second, with no fractional part", 1_700_000_000_000),
+        ("a millisecond fraction", 1_792_729_178_653),
+        ("a fraction whose last digit is zero", 1_792_729_178_650),
+    ];
+
+    for (case, millis) in rows {
+        let (router, engine) = harness();
+        {
+            let state = engine.state::<ComAmazonawsFreetierAwsfreetierserviceState>();
+            let mut store = state.lock();
+            let plan = store.plan_mut(engine::emulator_account_id());
+            plan.plan_type = PLAN_TYPE_FREE.to_string();
+            plan.plan_status = PLAN_STATUS_ACTIVE.to_string();
+            plan.expiration_date = Some(DateTime::from_millis(millis));
+            for activity in store
+                .activities
+                .get_mut(engine::emulator_account_id())
+                .expect("the seeded catalog is the caller's own")
+            {
+                activity.expires_at = Some(DateTime::from_millis(millis));
+            }
+        }
+
+        let plan = ok(&router, "GetAccountPlanState", &json!({})).await;
+        let listed = ok(
+            &router,
+            "ListAccountActivities",
+            &json!({"maxResults": ACTIVITIES_PAGE_SIZE_CEILING}),
+        )
+        .await;
+        let id = listed["activities"]
+            .as_array()
+            .expect("activities is a list")
+            .first()
+            .map(|summary| text(summary, "activityId"))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the catalog must hold an activity to assert the rule on")
+            });
+        let activity = ok(&router, "GetAccountActivity", &json!({"activityId": id})).await;
+
+        let from_plan = text(&plan, "accountPlanExpirationDate");
+        let from_activity = text(&activity, "expiresAt");
+        assert_eq!(
+            from_plan, from_activity,
+            "case {case:?}: one correction serves both shapes, so the same instant must be \
+             rendered identically, got {from_plan:?} from GetAccountPlanState and \
+             {from_activity:?} from GetAccountActivity"
+        );
+        let got = date_time_millis(case, &plan, "accountPlanExpirationDate");
+        assert_eq!(
+            got, millis,
+            "case {case:?}: the shared rendering must still name the stored instant \
+             {millis} ms, got {got} ms from {from_plan:?}"
+        );
+    }
+}
+
+/// The JSON type a member of a serialized output body must carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JsonType {
+    /// The form a `date-time` member travels in: the correction's whole effect.
+    DateTimeString,
+    /// A control row: a member the correction must leave exactly as the codec wrote it.
+    Untouched(&'static str),
+}
+
+/// The JSON type `member` of `payload` actually carries, named the way [`JsonType`] names
+/// one, or `None` for a member the body does not report.
+fn json_type_of(payload: &Value, member: &str) -> Option<&'static str> {
+    match payload.get(member)? {
+        Value::Null => None,
+        Value::String(_) => Some("string"),
+        Value::Number(_) => Some("number"),
+        Value::Bool(_) => Some("boolean"),
+        Value::Array(_) => Some("array"),
+        Value::Object(_) => Some("object"),
+    }
+}
+
+/// Serialize `output` against `schema` through the protocol THIS SERVICE returns from
+/// `override_protocol`, and answer the JSON body it produced.
+///
+/// The protocol is taken off a built [`EmulatedService`] rather than constructed here, so
+/// a build of this service that stopped installing the correction — or installed a
+/// different one — fails the assertions below instead of them testing a protocol nothing
+/// serves with.
+fn serialized_through_this_services_protocol(
+    output: &dyn aws_smithy_schema::serde::SerializableStruct,
+    schema: &aws_smithy_schema::Schema,
+    operation: &str,
+) -> Value {
+    let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
+    let protocol = Service::override_protocol(&service)
+        .expect("this service overrides its protocol, which is where the correction lives");
+    let response = protocol
+        .serialize_output(output, schema, operation, 200)
+        .expect("the output serializes");
+    let body = response
+        .body()
+        .bytes()
+        .expect("the serialized body is in memory");
+    serde_json::from_slice(body).expect("the serialized body is JSON")
+}
+
+/// RULE at the one location the correction now lives: the PROTOCOL this service installs is
+/// what puts a format-less timestamp member into the `date-time` form — no member schema
+/// carries that format any more — and it touches nothing else.
+///
+/// Every non-timestamp member of the two shapes is a control row: each must come out
+/// carrying the JSON type the codec gave it, nested members included, so the correction is
+/// pinned as confined to the timestamp members rather than merely present. A member left
+/// unset is a row too: the correction must not conjure one.
+#[test]
+fn this_services_protocol_date_time_forms_the_timestamp_members_and_only_those() {
+    let instant = DateTime::from_millis(1_792_729_178_653);
+
+    // (member, the JSON type the member must carry). The non-timestamp members come from
+    // `smithy_query(query="shape", shape="GetAccountActivityResponse")`: five strings
+    // (`activityId`, `title`, `description`, the `ActivityStatus` enum `status`,
+    // `instructionsUrl`), one integer and one union.
+    let activity_members: [(&str, JsonType); 10] = [
+        ("activityId", JsonType::Untouched("string")),
+        ("title", JsonType::Untouched("string")),
+        ("description", JsonType::Untouched("string")),
+        ("status", JsonType::Untouched("string")),
+        ("instructionsUrl", JsonType::Untouched("string")),
+        ("reward", JsonType::Untouched("object")),
+        (
+            "estimatedTimeToCompleteInMinutes",
+            JsonType::Untouched("number"),
+        ),
+        ("expiresAt", JsonType::DateTimeString),
+        ("startedAt", JsonType::DateTimeString),
+        ("completedAt", JsonType::DateTimeString),
+    ];
+
+    let activity = GetAccountActivityOutput {
+        activity_id: "a".repeat(32),
+        title: "a title".to_string(),
+        description: "a description".to_string(),
+        status: ACTIVITY_STATUS_COMPLETED.to_string(),
+        instructions_url: "https://example.invalid/instructions".to_string(),
+        reward: ActivityReward::Credit(MonetaryAmount {
+            amount: 25.5,
+            unit: "USD".to_string(),
+        }),
+        estimated_time_to_complete_in_minutes: Some(15),
+        expires_at: Some(instant),
+        started_at: Some(instant),
+        completed_at: Some(instant),
+    };
+    let body = serialized_through_this_services_protocol(
+        &activity,
+        &GetAccountActivityOutput::SCHEMA,
+        "GetAccountActivity",
+    );
+
+    for (member, expected) in activity_members {
+        let case = format!("GetAccountActivityResponse${member}");
+        match expected {
+            JsonType::DateTimeString => {
+                let got = date_time_millis(&case, &body, member);
+                let want = instant.to_millis().expect("the instant is representable");
+                assert_eq!(
+                    got, want,
+                    "case {case:?}: the protocol must render this member as the date-time \
+                     string naming {want} ms, got {got} ms from {body}"
+                );
+            }
+            JsonType::Untouched(json_type) => assert_eq!(
+                json_type_of(&body, member),
+                Some(json_type),
+                "case {case:?}: the correction must leave a non-timestamp member exactly as \
+                 the codec wrote it, so this member must still be a {json_type}, got {body}"
+            ),
+        }
+    }
+
+    // The NESTED control row: the union's own structure is walked by the same wrapper, and
+    // its numeric member must come through as a number rather than as text.
+    let amount = &body["reward"]["credit"]["amount"];
+    assert!(
+        amount.is_number(),
+        "case \"GetAccountActivityResponse$reward.credit.amount\": a nested non-timestamp \
+         member must keep its JSON type through the nested walk, got {amount} in {body}"
+    );
+
+    // The same two kinds of row on the other formerly hand-written shape, plus the ABSENT
+    // row: a timestamp member left unset must stay unreported.
+    let plan = GetAccountPlanStateOutput {
+        account_id: "000000000000".to_string(),
+        account_plan_type: PLAN_TYPE_FREE.to_string(),
+        account_plan_status: PLAN_STATUS_ACTIVE.to_string(),
+        account_plan_remaining_credits: Some(MonetaryAmount {
+            amount: 100.0,
+            unit: "USD".to_string(),
+        }),
+        account_plan_expiration_date: None,
+    };
+    let body = serialized_through_this_services_protocol(
+        &plan,
+        &GetAccountPlanStateOutput::SCHEMA,
+        "GetAccountPlanState",
+    );
+    for (member, json_type) in [
+        ("accountId", Some("string")),
+        ("accountPlanType", Some("string")),
+        ("accountPlanStatus", Some("string")),
+        ("accountPlanRemainingCredits", Some("object")),
+        ("accountPlanExpirationDate", None),
+    ] {
+        let case = format!("GetAccountPlanStateResponse${member}");
+        assert_eq!(
+            json_type_of(&body, member),
+            json_type,
+            "case {case:?}: expected {json_type:?}, got {body}"
+        );
+    }
+
+    // And with the member SET, the same shape's date-time comes out as the string.
+    let plan = GetAccountPlanStateOutput {
+        account_plan_expiration_date: Some(instant),
+        ..plan
+    };
+    let body = serialized_through_this_services_protocol(
+        &plan,
+        &GetAccountPlanStateOutput::SCHEMA,
+        "GetAccountPlanState",
+    );
+    let case = "GetAccountPlanStateResponse$accountPlanExpirationDate";
+    let got = date_time_millis(case, &body, "accountPlanExpirationDate");
+    let want = instant.to_millis().expect("the instant is representable");
+    assert_eq!(
+        got, want,
+        "case {case:?}: the protocol must render this member as the date-time string \
+         naming {want} ms, got {got} ms from {body}"
+    );
 }

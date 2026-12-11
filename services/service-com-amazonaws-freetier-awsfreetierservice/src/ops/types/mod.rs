@@ -14,11 +14,10 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema/codec macros every structure with a `@timestampFormat("date-time")` member
-// uses, because the vendored codegen drops that trait. Hand-added, not generated; see the
-// module's own note. `#[macro_use]`, and declared FIRST, so the macros are in the textual
-// scope of every `*_types` module below.
-#[macro_use]
+// WHY every structure in the modules below keeps the DERIVED schema even though some of
+// them carry a `@timestampFormat("date-time")` member, and where the form such a member
+// travels in comes from instead. Documentation and one re-export; no shape of its own, so
+// it is not glob-re-exported.
 pub mod date_time_wire;
 
 pub mod get_account_activity_types;

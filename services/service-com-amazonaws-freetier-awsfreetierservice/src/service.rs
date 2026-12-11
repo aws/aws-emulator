@@ -62,7 +62,10 @@
 //!   centralized walk serializes this service's own responses with — every success
 //!   and every error a handler raises. The JSON framing is byte-identical to `1.0`,
 //!   so a request sent with either media type still reads, and only the announced
-//!   media type changes;
+//!   media type changes. It is that codec with one correction over it — every
+//!   `@timestampFormat("date-time")` member in the form the model declares, taken
+//!   from the tree's one statement of that rule rather than restated here
+//!   ([`crate::ops::types::date_time_wire`]);
 //! - `override_operation` hands back the shared
 //!   [`ResponseMediaTypeOperation`](service_common::response_media_type::ResponseMediaTypeOperation),
 //!   which serves the modelled operation the generated routing table names and
@@ -146,12 +149,12 @@ use std::sync::Arc;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The codec this service answers in (awsJson `1.1`; see the module docs).
-    /// Built once here because [`Service::override_protocol`] hands back a borrow
-    /// of it.
-    protocol: aws_smithy_schema_server::rpc::HttpRpcServerProtocol<
-        aws_smithy_schema_server::json::JsonCodec,
-    >,
+    /// The codec this service answers in (awsJson `1.1`; see the module docs), with
+    /// every `@timestampFormat("date-time")` member in the form the model declares —
+    /// the tree's one reading of that rule, which this crate takes rather than
+    /// restating ([`crate::ops::types::date_time_wire`]). Built once here because
+    /// [`Service::override_protocol`] hands back a borrow of it.
+    protocol: crate::ops::types::date_time_wire::DateTimeAwsJson,
     /// The wrapper every routable request is served through, so a refusal raised
     /// inside the request walk announces this service's media type too. Held in a
     /// field, built once, because [`Service::override_operation`] hands back a
@@ -211,7 +214,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         );
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            protocol: aws_smithy_schema_server::rpc::AwsJson11(),
+            protocol: crate::ops::types::date_time_wire::DateTimeAwsJson::aws_json_1_1(),
             media_type: ResponseMediaTypeOperation::new(RESPONSE_MEDIA_TYPE),
             stated,
         }
