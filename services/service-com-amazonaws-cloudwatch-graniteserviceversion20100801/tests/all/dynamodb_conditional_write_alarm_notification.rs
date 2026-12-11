@@ -29,8 +29,12 @@
 //! the row rather than taken from a recording.
 //!
 //! Every wait here is for a CONDITION — the table a create owes, the state an evaluation owes,
-//! the notification a transition owes — looked at again until it holds or a generous ceiling
-//! passes, so how fast the host runs decides nothing asserted here.
+//! the notification a transition owes, the room in the period a row's refusals need — looked at
+//! again until it holds or a generous ceiling passes, so how fast the host runs decides nothing
+//! asserted here. For the same reason a burst that has to cross a threshold is ARRANGED inside
+//! one period window ([`refused_writes`]): an alarm grades its series a window at a time, so a
+//! burst a window boundary fell inside of is two partial counts, and which of them decided the
+//! row would be a question of how long the host took over the burst.
 
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -40,7 +44,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
     error_code, given_topic_with_subscriber, notifications, rpc, states_over_the_watch,
-    until_notified, until_state, Emulator, LOOK_INTERVAL, REGION, TARGET_PREFIX, WORK_WAIT,
+    until_notified, until_state, wait_for_period_room, Emulator, LOOK_INTERVAL, REGION,
+    TARGET_PREFIX, WORK_WAIT,
 };
 
 /// The namespace Amazon DynamoDB publishes a table's own metrics under, the series it counts a
@@ -74,6 +79,16 @@ const NOT_BREACHING: &str = "notBreaching";
 /// — the refusals of a row fall in ONE window of it.
 const PERIOD: i64 = 60;
 const EVALUATION_PERIODS: i64 = 1;
+
+/// How much of the period the refusals of this suite need left when they are issued: every
+/// burst is issued in process, in one go, so this is room for a publish rather than for a wait
+/// — what it buys is that the whole of a row's count lands in the SAME window, the unit an
+/// alarm grades its series over, and that every row of a table is graded on one boundary.
+///
+/// Generous beside the hundred-odd in-process calls those publishes are, and the ONLY thing a
+/// short room could cost is a burst made again ([`refused_writes`]) rather than a verdict: what
+/// each window holds is asserted, never assumed.
+const ROOM_FOR_THE_REFUSALS: f64 = 10.0;
 
 /// The partition key every row addresses, the version the seeded item carries, and the version
 /// a LOSING writer believes it carries — one no stored item here ever holds, so every write
@@ -324,6 +339,82 @@ const ROWS: &[Row] = &[
     },
 ];
 
+/// One ARRANGED row: the row itself, the table whose refusals were published, how many of them
+/// were turned down, and the alarm and queue its verdict is read from.
+struct Watched<'a> {
+    row: &'a Row,
+    table: &'a str,
+    alarm: String,
+    queue_url: String,
+    refused: usize,
+}
+
+/// Which period window of the grid an alarm of this suite grades the clock is in now, as a count
+/// of whole windows.
+///
+/// The series a table's refusals are published on is stored at the resolution this suite's alarms
+/// are graded at ([`PERIOD`]), so the grid the evaluation reads is the one the series is
+/// aggregated into: a refusal's observation belongs to the window the instant it carries falls
+/// in, and two refusals are folded into ONE datapoint of the graded series exactly when this
+/// count is the same for both.
+fn graded_window() -> i64 {
+    #[allow(clippy::cast_possible_wrap)]
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("an instant after the epoch")
+        .as_secs() as i64;
+    now / PERIOD
+}
+
+/// Turn down every write of `row`'s burst on `table`, and answer how many writes were turned
+/// down — one observation of one apiece, which is what the table's series then carries.
+///
+/// A burst that has to CROSS the alarm's threshold is made inside ONE period window: the alarm
+/// grades its series a window at a time and the series folds every observation stamped inside a
+/// window into that window's one datapoint, so a burst a window boundary fell inside of is two
+/// partial counts and the evaluation decides the row on whichever of them it reads. Where a
+/// boundary did fall inside the burst, the burst is made AGAIN, in the window that boundary
+/// opened — the condition waited on is a whole burst inside one window, and nothing is slept on.
+/// The window then graded holds that whole burst, and the tail the split attempt left in it
+/// besides: a count further over the threshold the row crosses, never short of it.
+///
+/// A burst that stays UNDER the threshold needs no such window: every window of a split burst
+/// holds at most what the whole burst held, so a split decides such a row the same way, and
+/// making it again could carry a window over the threshold the row stays under.
+async fn refused_writes(emulator: &Emulator, row: &Row, table: &str) -> usize {
+    let case = row.case;
+    let deadline = Instant::now() + WORK_WAIT;
+    let mut made = 0_usize;
+    loop {
+        let opened_in = graded_window();
+        for attempt in 0..row.refusals {
+            let (status, answered) = dynamodb(
+                emulator,
+                row.surface.operation(),
+                row.surface.refused_request(table),
+            )
+            .await;
+            assert_eq!(
+                (status, error_code(&answered)),
+                (400, row.surface.refusal_code().to_string()),
+                "case {case:?}, attempt {attempt}: expected the guarded {} to be turned down, \
+                 got {status} ({answered})",
+                row.surface.operation()
+            );
+            made += 1;
+        }
+        if !row.breaches || graded_window() == opened_in {
+            return made;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: no period window ever held a whole burst of {} refusal(s); {made} \
+             were turned down",
+            row.refusals
+        );
+    }
+}
+
 /// RULE: an alarm over the series DynamoDB publishes about the conditional writes a table
 /// turned down transitions on those refusals — into ALARM when their count crosses its
 /// threshold, which delivers its notification to the subscribers of the topic its action names,
@@ -350,33 +441,34 @@ async fn an_alarm_over_a_tables_refused_conditional_writes_transitions_on_those_
         .await;
     }
 
-    // Every row's refusals are published BEFORE any alarm is waited on, so the window that
-    // holds them is one window for all of them: the first wait below is the one that waits for
-    // it to close, and every row after it is graded on the same boundary rather than on one of
-    // its own.
-    let mut watched: Vec<(&Row, &String, String, String)> = Vec::new();
+    // The alarm of every row is in place before any refusal is published, so each row's alarm
+    // grades the refusals that FOLLOW it rather than a series that already held them.
+    let mut watched: Vec<Watched<'_>> = Vec::new();
     for (index, (row, table)) in ROWS.iter().zip(&tables).enumerate() {
-        let case = row.case;
         let (topic, queue_url) =
             given_topic_with_subscriber(&emulator, &format!("ccf-notify-{index}")).await;
         let alarm = format!("ccf-alarm-{index}");
         given_alarm(&emulator, &alarm, table, row.threshold, row.comparison, &topic).await;
+        watched.push(Watched {
+            row,
+            table: table.as_str(),
+            alarm,
+            queue_url,
+            refused: 0,
+        });
+    }
 
-        for attempt in 0..row.refusals {
-            let (status, answered) = dynamodb(
-                &emulator,
-                row.surface.operation(),
-                row.surface.refused_request(table),
-            )
-            .await;
-            assert_eq!(
-                (status, error_code(&answered)),
-                (400, row.surface.refusal_code().to_string()),
-                "case {case:?}, attempt {attempt}: expected the guarded {} to be turned down, \
-                 got {status} ({answered})",
-                row.surface.operation()
-            );
-        }
+    // The refusals of every row are published with most of the period still ahead of them, and
+    // BEFORE any alarm is waited on: the window a refusal belongs to is fixed by its own instant,
+    // so one window holds the whole of every row's count and the first wait below is the one that
+    // waits for that window to close — every row after it is graded on a boundary that has
+    // already passed rather than on one of its own.
+    wait_for_period_room(PERIOD as f64, ROOM_FOR_THE_REFUSALS).await;
+    for arranged in &mut watched {
+        let (row, table) = (arranged.row, arranged.table);
+        let case = row.case;
+        let refused = refused_writes(&emulator, row, table).await;
+        arranged.refused = refused;
         for _ in 0..row.applied {
             dynamodb_ok(
                 &emulator,
@@ -389,79 +481,94 @@ async fn an_alarm_over_a_tables_refused_conditional_writes_transitions_on_those_
 
         // What the table published is exactly what it turned down: one observation of one per
         // refusal, and nothing for a write that applied.
-        let counted = until_series_sum(&emulator, table, row.refusals as f64).await;
+        let counted = until_series_sum(&emulator, table, refused as f64).await;
         assert!(
-            (counted - row.refusals as f64).abs() < TOLERANCE,
+            (counted - refused as f64).abs() < TOLERANCE,
             "case {case:?}: expected the {CONDITIONAL_CHECK_FAILED_REQUESTS} series of {table:?} \
-             to carry {} refusal(s), got {counted}",
-            row.refusals
+             to carry {refused} refusal(s), got {counted}"
         );
-        watched.push((row, table, alarm, queue_url));
     }
 
-    for (row, table, alarm, queue_url) in watched {
+    // The rows that must BREACH are read FIRST, whatever order the table above states them in:
+    // what such a row asserts is the notification ONE transition delivered, and an alarm that
+    // goes on standing in a state re-invokes that state's actions on its own cadence, so the
+    // read of a delivery is not put behind the watches the quiet rows take.
+    for watched_row in watched.iter().filter(|arranged| arranged.row.breaches) {
+        let Watched {
+            row,
+            table,
+            alarm,
+            queue_url,
+            refused,
+        } = watched_row;
         let case = row.case;
-        if row.breaches {
-            let state = until_state(&emulator, &alarm, ALARM).await;
-            assert_eq!(
-                state, ALARM,
-                "case {case:?}: {} refused write(s) against a threshold of {} must take the \
-                 alarm to {ALARM}, it reports {state:?}",
-                row.refusals, row.threshold
-            );
-            let delivered = until_notified(&emulator, &queue_url).await;
-            assert_eq!(
-                delivered.len(),
-                1,
-                "case {case:?}: the transition must deliver exactly one notification to the \
-                 subscribed queue, got {delivered:?}"
-            );
-            let notification = &delivered[0];
-            assert_eq!(
-                notification["AlarmName"].as_str(),
-                Some(alarm.as_str()),
-                "case {case:?}: the notification must name the alarm, got {notification}"
-            );
-            assert_eq!(
-                notification["NewStateValue"].as_str(),
-                Some(ALARM),
-                "case {case:?}: the notification must carry the state moved to, got \
-                 {notification}"
-            );
-            assert_eq!(
-                (
-                    notification["Trigger"]["Namespace"].as_str(),
-                    notification["Trigger"]["MetricName"].as_str(),
-                ),
-                (Some(NAMESPACE), Some(CONDITIONAL_CHECK_FAILED_REQUESTS)),
-                "case {case:?}: the notification must carry the series it fired on, got \
-                 {notification}"
-            );
-            assert_eq!(
-                notification["Trigger"]["Dimensions"],
-                json!([{"name": TABLE_DIMENSION, "value": table}]),
-                "case {case:?}: the notification must carry the table the series belongs to, \
-                 got {notification}"
-            );
-            continue;
-        }
+        let state = until_state(&emulator, alarm, ALARM).await;
+        assert_eq!(
+            state, ALARM,
+            "case {case:?}: {refused} refused write(s) against a threshold of {} must take the \
+             alarm to {ALARM}, it reports {state:?}",
+            row.threshold
+        );
+        let delivered = until_notified(&emulator, queue_url).await;
+        assert_eq!(
+            delivered.len(),
+            1,
+            "case {case:?}: the transition must deliver exactly one notification to the \
+             subscribed queue, got {delivered:?}"
+        );
+        let notification = &delivered[0];
+        assert_eq!(
+            notification["AlarmName"].as_str(),
+            Some(alarm.as_str()),
+            "case {case:?}: the notification must name the alarm, got {notification}"
+        );
+        assert_eq!(
+            notification["NewStateValue"].as_str(),
+            Some(ALARM),
+            "case {case:?}: the notification must carry the state moved to, got {notification}"
+        );
+        assert_eq!(
+            (
+                notification["Trigger"]["Namespace"].as_str(),
+                notification["Trigger"]["MetricName"].as_str(),
+            ),
+            (Some(NAMESPACE), Some(CONDITIONAL_CHECK_FAILED_REQUESTS)),
+            "case {case:?}: the notification must carry the series it fired on, got \
+             {notification}"
+        );
+        assert_eq!(
+            notification["Trigger"]["Dimensions"],
+            json!([{"name": TABLE_DIMENSION, "value": table}]),
+            "case {case:?}: the notification must carry the table the series belongs to, got \
+             {notification}"
+        );
+    }
 
-        // The quiet rows: the writes WERE graded — the alarm leaves its initial state for OK,
-        // on the refusals it read or on the missing-data arm — and nothing is delivered, the
-        // alarm carrying no action for the state it moved into.
-        let state = until_state(&emulator, &alarm, OK).await;
+    // The quiet rows: the writes WERE graded — the alarm leaves its initial state for OK, on the
+    // refusals it read or on the missing-data arm — and nothing is delivered, the alarm carrying
+    // no action for the state it moved into.
+    for watched_row in watched.iter().filter(|arranged| !arranged.row.breaches) {
+        let Watched {
+            row,
+            alarm,
+            queue_url,
+            refused,
+            ..
+        } = watched_row;
+        let case = row.case;
+        let state = until_state(&emulator, alarm, OK).await;
         assert_eq!(
             state, OK,
-            "case {case:?}: {} refused write(s) against a threshold of {} must take the alarm to \
-             {OK}, it reports {state:?}",
-            row.refusals, row.threshold
+            "case {case:?}: {refused} refused write(s) against a threshold of {} must take the \
+             alarm to {OK}, it reports {state:?}",
+            row.threshold
         );
-        let held = states_over_the_watch(&emulator, &alarm).await;
+        let held = states_over_the_watch(&emulator, alarm).await;
         assert!(
             held.iter().all(|state| state == OK),
             "case {case:?}: the alarm must HOLD {OK} over the watch, it reported {held:?}"
         );
-        let delivered = notifications(&emulator, &queue_url).await;
+        let delivered = notifications(&emulator, queue_url).await;
         assert!(
             delivered.is_empty(),
             "case {case:?}: an alarm that never breached must deliver nothing, got {delivered:?}"
@@ -475,9 +582,19 @@ async fn an_alarm_over_a_tables_refused_conditional_writes_transitions_on_those_
 /// notification naming the state it moved FROM as well as the one it moved to.
 #[tokio::test]
 async fn the_refusal_burst_moves_a_settled_alarm_into_alarm_and_notifies() {
-    let case = "an alarm settled on no refusals, then a burst of twelve";
-    let refusals = 12;
-    let threshold = 10.0;
+    // The burst this alarm is moved by, stated as a row so it is made the same way every other
+    // breaching burst of this suite is: inside ONE period window ([`refused_writes`]).
+    const BURST: Row = Row {
+        case: "an alarm settled on no refusals, then a burst of twelve",
+        surface: Surface::Put,
+        refusals: 12,
+        applied: 0,
+        threshold: 10.0,
+        comparison: "GreaterThanOrEqualToThreshold",
+        breaches: true,
+    };
+    let case = BURST.case;
+    let threshold = BURST.threshold;
     let emulator = emulator_with_dynamodb_and_notifications();
     let (topic, queue_url) = given_topic_with_subscriber(&emulator, "ccf-notify-burst").await;
 
@@ -493,15 +610,7 @@ async fn the_refusal_burst_moves_a_settled_alarm_into_alarm_and_notifies() {
     .await;
 
     let alarm = "ccf-alarm-burst";
-    given_alarm(
-        &emulator,
-        alarm,
-        table,
-        threshold,
-        "GreaterThanOrEqualToThreshold",
-        &topic,
-    )
-    .await;
+    given_alarm(&emulator, alarm, table, threshold, BURST.comparison, &topic).await;
 
     // Waypoint one: a table that has refused nothing publishes nothing on the series, so the
     // alarm has only the missing-data arm to grade and settles on it.
@@ -518,17 +627,10 @@ async fn the_refusal_burst_moves_a_settled_alarm_into_alarm_and_notifies() {
          {delivered:?}"
     );
 
-    // Waypoint two: the burst of refusals is published on the table's own series.
-    for attempt in 0..refusals {
-        let (status, answered) =
-            dynamodb(&emulator, "PutItem", Surface::Put.refused_request(table)).await;
-        assert_eq!(
-            (status, error_code(&answered)),
-            (400, "ConditionalCheckFailedException".to_string()),
-            "case {case:?}, attempt {attempt}: expected the guarded put to be turned down, got \
-             {status} ({answered})"
-        );
-    }
+    // Waypoint two: the burst of refusals is published on the table's own series, with most of
+    // the period still ahead of it so the whole burst lands in one graded window.
+    wait_for_period_room(PERIOD as f64, ROOM_FOR_THE_REFUSALS).await;
+    let refusals = refused_writes(&emulator, &BURST, table).await;
     let counted = until_series_sum(&emulator, table, refusals as f64).await;
     assert!(
         (counted - refusals as f64).abs() < TOLERANCE,
