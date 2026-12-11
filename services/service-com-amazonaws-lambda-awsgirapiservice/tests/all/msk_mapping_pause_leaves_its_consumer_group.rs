@@ -25,6 +25,12 @@
 //! a record that really reached a run of the function. The group's membership and its committed
 //! positions are read back over the brokers' own `DescribeGroups` and `OffsetFetch`, and the log's
 //! own bounds over their `ListOffsets`.
+//!
+//! Every wait here is on a CONDITION — a state reported, a record forwarded, a position
+//! committed, a record in the log — looked at again until it holds or [`BUDGET`] passes, and that
+//! budget is taken from what the emulator ALLOWS the work rather than picked: nothing is waited
+//! out, no row reads an observation at an instant of its own choosing and no row's outcome
+//! depends on how fast the host runs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -37,24 +43,45 @@ use kafka_protocol::messages::{
 };
 use kafka_protocol::protocol::StrBytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_lambda_awsgirapiservice::state::execution::{
+    HOST_WAIT_CEILING, PERMIT_WAIT,
+};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mapping_pause_and_resume_delivery::set_enabled;
 use crate::event_source_mappings::{
     await_mapping_state, call, create_queue, create_running_function, forwarded_records,
-    get_mapping, CLOCK_BUDGET, DELIVERY_BUDGET, LOOK_AGAIN, MAPPINGS_URI, RESULTS_QUEUE_URL,
-    STATE_DISABLED, STATE_ENABLED,
+    get_mapping, LOOK_AGAIN, MAPPINGS_URI, RESULTS_QUEUE_URL, STATE_DISABLED, STATE_ENABLED,
 };
 use crate::msk_sasl_iam_event_source_mapping_delivery::{
     forwarding_handler, given_cluster, published_sasl_iam, Client, ClusterKind,
     CLUSTER_ARN_VARIABLE, FUNCTION_TIMEOUT, TRIM_HORIZON,
 };
 
+/// How long a wait for work this chain OWES is given before the row is a failure: one span for
+/// every such wait below, so no observation of this suite is bounded tighter than another.
+///
+/// Taken from what the emulator ALLOWS one delivery rather than picked here. A record reaches
+/// the function through an invocation that may wait [`PERMIT_WAIT`] for its share of the run
+/// memory and then run for as long as [`HOST_WAIT_CEILING`], and the poller's next pass — the
+/// one that renews or leaves the group membership and moves the committed position — comes only
+/// after the pass in flight is answered, so every wait here is on work that can legitimately
+/// take those two spans. The span above them covers the settle spans the chain crosses beside
+/// them: the cluster's, the topic's, the function's, the mapping's and the poller's own
+/// interval. So a row fails only when the work was not done at all, and a loaded host delays it
+/// instead of failing it.
+const BUDGET: Duration = PERMIT_WAIT
+    .saturating_add(HOST_WAIT_CEILING)
+    .saturating_add(Duration::from_secs(60));
+
 /// How long the PAUSED mapping is watched for a delivery it must not make, and for a committed
 /// position it must not move. A negative observation has no condition to wait for, so this is a
 /// bound rather than a wait on the emulator's behalf: the sink is read over this span and the
 /// first body that appears fails the row straight away. Well above the poller's own interval, so
-/// a mapping that kept polling is seen doing it.
+/// a mapping that kept polling is seen doing it. What makes the observation race-free is not its
+/// span but the conditions waited for BEFORE it opens — the mapping reporting `Disabled`
+/// ([`set_enabled`]) and the records themselves sitting in the log ([`await_log_latest`]) — so
+/// what is read is a mapping that could have delivered them and did not.
 const QUIET_WATCH: Duration = Duration::from_secs(3);
 
 /// The `BatchSize` every mapping below reads with: "the maximum number of records in each batch
@@ -212,13 +239,17 @@ async fn members(client: &mut Client, case: &str, group: &str) -> Vec<String> {
 /// Wait until the group `group` holds exactly `wanted` members, answering the client ids they go
 /// by — the condition is looked at again rather than waited out, and the deadline is generous so a
 /// loaded host delays the row instead of failing it.
+///
+/// It waits on [`BUDGET`] rather than on a span of the group's own, because a membership this
+/// poller renews or releases moves on its NEXT pass, which comes after the pass in flight has
+/// been answered — an invocation's whole span.
 async fn await_members(
     client: &mut Client,
     case: &str,
     group: &str,
     wanted: usize,
 ) -> Vec<String> {
-    let deadline = Instant::now() + CLOCK_BUDGET;
+    let deadline = Instant::now() + BUDGET;
     loop {
         let held = members(client, case, group).await;
         if held.len() == wanted {
@@ -262,7 +293,7 @@ async fn await_committed(
     partitions: i32,
     wanted: i64,
 ) {
-    let deadline = Instant::now() + DELIVERY_BUDGET;
+    let deadline = Instant::now() + BUDGET;
     loop {
         let held = committed(client, case, group, topic, partitions).await;
         if held.iter().all(|offset| *offset == Some(wanted)) {
@@ -327,6 +358,39 @@ async fn log_bounds(
         }
     }
     bounds
+}
+
+/// Wait until the log of every partition of `topic` holds `wanted` records, as the brokers' own
+/// `ListOffsets` reports its LATEST offset — which for a log that starts at offset 0 is the count
+/// of the records in it.
+///
+/// The CONDITION a negative observation of the paused mapping opens on: a sink that is empty says
+/// nothing about a mapping that was not polled unless the records it must not have delivered are
+/// in the log for it to read. So the row looks again until the brokers report them there, rather
+/// than reading the sink at an instant of its own choosing.
+async fn await_log_latest(
+    client: &mut Client,
+    case: &str,
+    topic: &str,
+    partitions: i32,
+    wanted: i64,
+) {
+    let deadline = Instant::now() + BUDGET;
+    loop {
+        let mut held: Vec<Option<i64>> = Vec::new();
+        for partition in 0..partitions {
+            held.push(log_bounds(client, case, topic, partition).await.1);
+        }
+        if held.iter().all(|latest| *latest == Some(wanted)) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the log of every partition of {topic:?} must hold {wanted} record(s), \
+             got latest offsets {held:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
 
 /// The COORDINATE each record the handler was handed came from, as the handler reports it: the
@@ -411,7 +475,7 @@ async fn pause_and_resume(row: &Row) {
         produce(&mut client, row, &topic, partition, &batch).await;
         landed.extend(batch);
     }
-    let delivered = forwarded_records(&router, &sink, landed.len(), DELIVERY_BUDGET).await;
+    let delivered = forwarded_records(&router, &sink, landed.len(), BUDGET).await;
     for value in &landed {
         assert!(
             delivered.contains_key(value),
@@ -453,6 +517,10 @@ async fn pause_and_resume(row: &Row) {
         produce(&mut client, row, &topic, partition, &batch).await;
         missed.extend(batch);
     }
+    // The records are IN the log before the sink is read for them: what the paused mapping must
+    // not have delivered is what a mapping reading that log would have found there.
+    let total = before_position + i64::try_from(row.during).unwrap_or_default();
+    await_log_latest(&mut client, case, &topic, row.partitions, total).await;
     let while_paused = forwarded_records(&router, &sink, 1, QUIET_WATCH).await;
     assert!(
         while_paused.is_empty(),
@@ -473,7 +541,7 @@ async fn pause_and_resume(row: &Row) {
     // ENABLED AGAIN: exactly the records produced during the pause are delivered, once each, and
     // the committed position moves past every record of the partition.
     set_enabled(&router, case, &uuid, true).await;
-    let caught_up = forwarded_records(&router, &sink, missed.len(), DELIVERY_BUDGET).await;
+    let caught_up = forwarded_records(&router, &sink, missed.len(), BUDGET).await;
     for value in &missed {
         assert!(
             caught_up.contains_key(value),
@@ -482,7 +550,6 @@ async fn pause_and_resume(row: &Row) {
             caught_up.keys().collect::<Vec<&String>>()
         );
     }
-    let total = before_position + i64::try_from(row.during).unwrap_or_default();
     let reached = coordinates(&caught_up);
     let wanted = expected_coordinates(&topic, row.partitions, before_position..total);
     assert_eq!(
