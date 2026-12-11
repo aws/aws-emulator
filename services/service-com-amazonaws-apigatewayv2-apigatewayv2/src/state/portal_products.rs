@@ -581,13 +581,17 @@ pub fn rest_endpoint_invoke_url(
 /// default is that endpoint's own invoke URL ("By default, API Gateway uses the default
 /// execute API endpoint. You can provide a custom domain to override this value",
 /// `DisplayContentOverrides$Endpoint`). `Body` ("By default, this is the documentation of
-/// your REST API from API Gateway") and `OperationName` default to documentation that
-/// lives in the REST API itself — a resource of the REST (API Gateway v1) API this
-/// emulator does not hold — so nothing is invented for them and they are reported only
-/// where the request supplied them.
+/// your REST API from API Gateway") and `OperationName` default to the documentation that
+/// lives in the REST API itself, which the WRITE generated the page's content from
+/// ([`rest_endpoint_documentation`]) — so a page over a documented endpoint reports that
+/// documentation, and a member the identified endpoint has nothing behind is reported only
+/// where the request supplied it.
 ///
 /// `requested` is the request's `DisplayContent`, absent for a request that named none —
-/// which says the same as its `None` alternative: this endpoint carries no overrides.
+/// which says the same as its `None` alternative: this endpoint carries no overrides ("If
+/// your product REST endpoint contains no overrides, the none object is returned").
+/// `generated` is what that generation read out of the identified REST endpoint, which is
+/// what every member the request did not override defaults to.
 /// `request` and `served_base` are the WRITING request's parts and this emulator's own
 /// endpoint base, which is what a derived endpoint is announced on (see
 /// [`rest_endpoint_invoke_url`]); an overriding endpoint is the caller's own value and
@@ -597,6 +601,7 @@ pub fn resolve_endpoint_display_content(
     region: &str,
     parts: &wire::IdentifierParts,
     requested: Option<&wire::EndpointDisplayContent>,
+    generated: &GeneratedEndpointDocumentation,
     request: &::http::request::Parts,
     served_base: &str,
 ) -> Result<wire::EndpointDisplayContentResponse, String> {
@@ -635,10 +640,17 @@ pub fn resolve_endpoint_display_content(
         }
     };
 
+    // Each member the request did not override carries what the generation read out of the
+    // REST endpoint this page documents, and nothing at all where that endpoint documents
+    // nothing there.
     Ok(wire::EndpointDisplayContentResponse {
-        body: overrides.and_then(|overrides| overrides.body.clone()),
+        body: overrides
+            .and_then(|overrides| overrides.body.clone())
+            .or_else(|| generated.body.clone()),
         endpoint,
-        operation_name: overrides.and_then(|overrides| overrides.operation_name.clone()),
+        operation_name: overrides
+            .and_then(|overrides| overrides.operation_name.clone())
+            .or_else(|| generated.operation_name.clone()),
     })
 }
 
@@ -758,9 +770,9 @@ impl ProductRestEndpointPage {
 
     /// The page's content as it was supplied, for the reader that asks for it
     /// (`GetProductRestEndpointPage$IncludeRawDisplayContent`): the body of the page,
-    /// before a portal renders it. A page whose body is API Gateway's own documentation
-    /// of the REST API carries none here, for the reason
-    /// [`resolve_endpoint_display_content`] gives.
+    /// before a portal renders it — the documentation the write generated out of the REST
+    /// endpoint this page documents, or the body the request overrode it with. A page whose
+    /// endpoint documents nothing, and that overrode nothing, carries none.
     pub fn raw_display_content(&self) -> Option<String> {
         self.display_content.body.clone()
     }

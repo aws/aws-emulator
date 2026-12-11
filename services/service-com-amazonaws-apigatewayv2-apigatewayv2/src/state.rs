@@ -3221,6 +3221,13 @@ pub mod rest_endpoint;
 
 pub use rest_endpoint::*;
 
+/// And WHAT that endpoint's documentation is — the display content a page's write GENERATES
+/// out of the REST API the identifier names — is read in the same store, in
+/// [`rest_endpoint_documentation`], re-exported in full like every other part of this module.
+pub mod rest_endpoint_documentation;
+
+pub use rest_endpoint_documentation::*;
+
 /// Which data type a model's schema has to declare for a MAPPING TEMPLATE to be generated
 /// from it lives in [`model_template`], re-exported in full like every other part of this
 /// module.

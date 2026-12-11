@@ -212,10 +212,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .and_then(|parts| crate::state::unresolved_rest_endpoint(&*self.engine, parts));
         // And what a RE-GENERATION of the page's content can do, asked in the same hop: the
         // patch starts the generation over, so the page settles on what the endpoint it
-        // documents can be generated from NOW
-        // ([`crate::state::rest_endpoint_generation_failure`]).
-        let generation_failure = identified_parts
-            .and_then(|parts| crate::state::rest_endpoint_generation_failure(&*self.engine, parts));
+        // documents can be generated from NOW, and the content it reports is the documentation
+        // that generation read out of that endpoint
+        // ([`crate::state::generate_rest_endpoint_documentation`]).
+        let (generated, generation_failure) = match identified_parts
+            .map(|parts| crate::state::generate_rest_endpoint_documentation(&*self.engine, parts))
+        {
+            Some(Ok(generated)) => (generated, ::std::option::Option::None),
+            Some(Err(exception)) => (
+                crate::state::GeneratedEndpointDocumentation::default(),
+                Some(exception),
+            ),
+            ::std::option::Option::None => (
+                crate::state::GeneratedEndpointDocumentation::default(),
+                ::std::option::Option::None,
+            ),
+        };
 
         let mut store = state.lock();
 
@@ -278,6 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &updated.region,
                 parts,
                 Some(requested),
+                &generated,
                 ctx.parts(),
                 ctx.endpoint().as_str(),
             )

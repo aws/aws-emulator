@@ -307,7 +307,11 @@ fn accepted_rows() -> Vec<Row> {
             try_it_state: None,
             overridden_endpoint: None,
             expected_body: None,
-            expected_operation_name: None,
+            // The endpoint this identifier names IS a method of the API the account holds —
+            // every REST API a case here creates carries a `GET` on its root resource — so
+            // the generation names it (see `product_rest_endpoint_page_documentation`). The
+            // method is documented with nothing and answers nothing, so there is no body.
+            expected_operation_name: Some("GET - /".to_string()),
             expected_try_it_state: "DISABLED",
         },
         Row {

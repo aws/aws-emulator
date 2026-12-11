@@ -188,14 +188,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let parts = crate::state::rest_endpoint_identifier_parts(&input.rest_endpoint_identifier)
             .map_err(bad_request)?;
 
-        // The display content is resolved from the request's overrides and the identified
-        // endpoint ONCE, here, so the page a later reader reports carries exactly the
+        // The page's content is GENERATED from the documentation of the one REST endpoint the
+        // identifier names, read out of the service that owns REST APIs: a generation with no
+        // such endpoint to read settles the page FAILED with the exception that says why
+        // rather than producing a page, and one that has it produces the documentation the
+        // page reports ([`crate::state::generate_rest_endpoint_documentation`]).
+        // RESOLVED here, before this service's own store is locked — the lock order every
+        // cross-store question of this crate is asked in. The write resolves it; it is not
+        // asked again on a read.
+        let (generated, generation_failure) =
+            match crate::state::generate_rest_endpoint_documentation(&*self.engine, parts) {
+                Ok(generated) => (generated, ::std::option::Option::None),
+                Err(exception) => (
+                    crate::state::GeneratedEndpointDocumentation::default(),
+                    Some(exception),
+                ),
+            };
+
+        // The display content is resolved from the request's overrides and that generated
+        // documentation ONCE, here, so the page a later reader reports carries exactly the
         // content this call stored — the endpoint among it announced on the address this
         // emulator serves that REST stage at, for the endpoint THIS request reached.
         let display_content = crate::state::resolve_endpoint_display_content(
             &region,
             parts,
             input.display_content.as_ref(),
+            &generated,
             ctx.parts(),
             ctx.endpoint().as_str(),
         )
@@ -210,15 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // product the URI names has been resolved: a request that addresses no product is
         // told that first, whatever else it carries.
         let unresolved_endpoint = crate::state::unresolved_rest_endpoint(&*self.engine, parts);
-
-        // And what the GENERATION of the page's content can do, resolved in the same hop and
-        // for the same reason it is made here: the content is generated from the
-        // documentation of the one REST endpoint the identifier names, so a generation with no
-        // such endpoint to read settles the page FAILED with the exception that says why
-        // ([`crate::state::rest_endpoint_generation_failure`]) rather than producing a page.
-        // The write RESOLVES it; it is not asked again on a read.
-        let generation_failure =
-            crate::state::rest_endpoint_generation_failure(&*self.engine, parts);
 
         // `TryItState` is a modelled enum, so the boundary validator refuses a value
         // outside its catalog; a request that names none gets the service's default.

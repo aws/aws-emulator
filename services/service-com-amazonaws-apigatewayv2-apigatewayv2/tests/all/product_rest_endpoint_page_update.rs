@@ -314,7 +314,11 @@ fn rows() -> Vec<Row> {
             patch: json!({ "displayContent": { "overrides": { "body": "the root" } } }),
             expected_endpoint: None,
             expected_body: Some("the root".to_string()),
-            expected_operation_name: None,
+            // A patch that overrode only the body leaves the operation name to the
+            // generation, and the endpoint this identifier names IS a method of the API the
+            // account holds — the `GET` every REST API a case here creates carries on its
+            // root resource (see `product_rest_endpoint_page_documentation`).
+            expected_operation_name: Some("GET - /".to_string()),
             expected_try_it_state: "DISABLED",
         },
         Row {

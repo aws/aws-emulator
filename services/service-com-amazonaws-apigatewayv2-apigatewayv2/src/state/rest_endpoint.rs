@@ -14,18 +14,19 @@
 //! documentation of your REST API from API Gateway" (`DisplayContentOverrides$Body`) — so a
 //! write naming a pair no store holds is refused.
 //!
-//! Whether that content can be GENERATED is a second, narrower question
-//! ([`rest_endpoint_generation_failure`]): the documentation a page is generated from lives
-//! only in the store that owns REST APIs, and it is the one endpoint the identifier's path
-//! and method name there. A write whose pair resolves is admitted, and a generation with no
-//! such endpoint to read settles the page on its terminal failure status instead of
-//! producing a page — which is what the modelled `Status`/`StatusException` pair reports.
+//! Whether that content can be GENERATED, and what it IS, is a second, narrower question —
+//! the one [`super::rest_endpoint_documentation`] answers: the documentation a page is
+//! generated from lives only in the store that owns REST APIs, and it is the one endpoint the
+//! identifier's path and method name there. A write whose pair resolves is admitted, and a
+//! generation with no such endpoint to read settles the page on its terminal failure status
+//! instead of producing a page — which is what the modelled `Status`/`StatusException` pair
+//! reports.
 //!
-//! The two refusals this module states are therefore about two different things, and read
+//! The two refusals the two modules state are therefore about two different things, and read
 //! differently: a WRITE is refused a verdict on the request in front of the caller
 //! ([`UNRESOLVED_REST_ENDPOINT_MESSAGE`]), while a stored page's `StatusException` is read off
 //! the record long afterwards, by a client holding nothing but the page, so it NAMES the REST
-//! endpoint the page refers to out of the page's own identifier ([`generation_failure`]).
+//! endpoint the page refers to out of the page's own identifier.
 //!
 //! Another service's store is reached through its own `state` accessor on the SHARED engine,
 //! the way [`crate::service::authorization`] reads the IAM and STS stores, and under the same
@@ -99,40 +100,15 @@ pub fn unresolved_rest_endpoint<Eng: ::std::marker::Send + ::std::marker::Sync +
 pub const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 
 /// `Some(the StatusException to report)` when the content a page is generated FROM cannot be
-/// generated for the REST endpoint `parts` identify, and `None` when it can.
+/// generated for the REST endpoint `parts` identify, and `None` when it can — the GENERATION's
+/// own verdict ([`super::generate_rest_endpoint_documentation`]), read by a caller that needs
+/// nothing of the documentation that generation produced.
 ///
 /// The exception reported is the PAGE'S own ([`generation_failure`]), built from the very
 /// identifier the page carries, so what a client reads explains this page rather than
 /// restating the fixed sentence a WRITE carrying an unresolvable identifier is refused with.
-///
-/// A product REST endpoint page's content is the documentation of a REST API — "By default,
-/// this is the documentation of your REST API from API Gateway"
-/// (`DisplayContentOverrides$Body`) — so the generation reads the API the identifier names out
-/// of the service that OWNS REST APIs and their documentation (the API Gateway v1 control
-/// plane), under the stage it names. That is a NARROWER question than the one the write is
-/// admitted on ([`unresolved_rest_endpoint`], which resolves the pair against every store the
-/// account's APIs live in, because the account has ONE api-id space): an id that names an HTTP
-/// or WebSocket API of this service names an api the account really has, and no REST API
-/// documentation to generate a page from. The generation therefore FAILS rather than producing
-/// a page, which is the state the modelled `Status`/`StatusException` pair reports
-/// ([`super::ProductRestEndpointPage::reported_status`]).
-///
-/// What it REPORTS is the page's own failure: the identifier the page carries identifies no
-/// REST endpoint whose documentation can be generated, so the exception named is the class of
-/// that failure and the message explains it and NAMES the endpoint the page refers to
-/// ([`generation_failure`]). The internal lookup this
-/// function makes in the store that owns REST APIs has refusals of its own, which name a REST
-/// API identifier and interpolate the account that store answers for; those explain a read of
-/// THAT record and not this page, so none of them is carried into the page's `StatusException`.
-/// The identifier's `Method` and `Path` select WHICH endpoint of the API the page documents
-/// rather than where its documentation lives, so they take no part in WHETHER the generation
-/// fails — the same reading [`super::rest_endpoint_invoke_url`] applies to them — while the
-/// message that explains the failure names the whole endpoint, as the member it is read out of
-/// does.
-///
-/// A HOP THAT CANNOT BE MADE IS EVIDENCE OF NOTHING, exactly as in
-/// [`unresolved_rest_endpoint`]: an engine carrying no API Gateway (v1) store cannot be asked
-/// what documentation the account's REST APIs have, so no failure is claimed there.
+/// What makes a generation fail, and what it produces when it does not, is stated once in
+/// [`super::rest_endpoint_documentation`].
 ///
 /// Call it BEFORE this service's own store lock is taken — see this module's documentation.
 pub fn rest_endpoint_generation_failure<
@@ -141,22 +117,7 @@ pub fn rest_endpoint_generation_failure<
     engine: &Eng,
     parts: &wire::IdentifierParts,
 ) -> Option<wire::StatusException> {
-    use ::service_com_amazonaws_apigateway_backplanecontrolservice::state as rest;
-
-    let owner = rest::service_state(engine)?;
-    let rest_apis = owner.lock();
-    let Some(rest_api) = rest_apis.rest_apis.get(&parts.rest_api_id) else {
-        return Some(generation_failure(parts));
-    };
-    // The documentation generated is of the ENDPOINT OF ONE STAGE, so a REST API the account
-    // has under a name it has no such stage for leaves nothing to generate either. The write
-    // is admitted while ANY store holds the pair, so this is reached where the account holds an
-    // api of that id in BOTH control planes and only the OTHER one carries the stage — the two
-    // stores mint ids from sequences of their own, so one id can name a record in each.
-    if !rest_api.stages.contains_key(&parts.stage) {
-        return Some(generation_failure(parts));
-    }
-    ::std::option::Option::None
+    super::rest_endpoint_documentation::generate_rest_endpoint_documentation(engine, parts).err()
 }
 
 /// The `StatusException` a failed generation reports: the class of the page's own failure
@@ -176,7 +137,7 @@ pub fn rest_endpoint_generation_failure<
 /// What it never carries is a refusal of the internal lookup this module made inside the store
 /// that owns REST APIs: that one names a REST API identifier the caller never addressed and
 /// interpolates the account that store answers for.
-fn generation_failure(parts: &wire::IdentifierParts) -> wire::StatusException {
+pub(super) fn generation_failure(parts: &wire::IdentifierParts) -> wire::StatusException {
     wire::StatusException {
         exception: Some(BAD_REQUEST_EXCEPTION.to_string()),
         message: Some(generation_failure_message(parts)),
