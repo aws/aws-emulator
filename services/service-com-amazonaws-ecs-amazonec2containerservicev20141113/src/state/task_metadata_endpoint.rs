@@ -516,6 +516,7 @@ mod tests {
             image_digest: None,
             cached_image_source: None,
             image_declared_program: None,
+            image_declared_working_directory: None,
             managed_agents: Vec::new(),
             essential: true,
             depends_on: Vec::new(),

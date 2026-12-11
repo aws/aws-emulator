@@ -414,7 +414,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             task_arn: session.task_arn.clone(),
             environment,
             mounts: super::super::container_volumes::mount_requests(definition, stored, task),
-            working_directory: stored.working_directory.clone(),
+            working_directory: super::super::container_runtime::container_working_directory(
+                stored,
+                container.image_declared_working_directory.as_deref(),
+            ),
             layer: self.container_layer(&session.container_arn)?,
             // The container's own process namespace, for the same reason its layer is the
             // container's: the session runs INSIDE the container

@@ -33,6 +33,39 @@ Expected: `BatchGetBuilds` reports `buildStatus=SUCCEEDED` for the started build
 
 Actual: `Error: Check timed out after 60.0s` for both checks — no build status, no image digest, no HTTP body and no rollout verdict is ever observed, so no assertion is reached. (Generated repository/build/cluster names and the loopback port are per-run values; the requirement is that each step settles to an observable result.)
 
+## Resolution
+
+Cause 1 — the chain's last link, the bytes the load balancer answers with — is closed for the one
+state of it that was silently wrong.
+
+Driven end to end over the socket the built binary serves, every state this chain's own polls wait
+on settles in seconds (the VPC, the subnet, the attached gateway, the load balancer's `active`
+state, the build's terminal `buildStatus` and its log, the pushed tag's `sha256:` digest and size,
+the task's `RUNNING` status and its container's health, the registration's `healthy` verdict, the
+bytes the published address answers, the `PRIMARY` deployment's `COMPLETED` rollout on the second
+revision, and the whole teardown of the network) — about 17 s for two builds, two rollouts and the
+teardown. What did NOT hold was WHICH bytes the address answered for one ordinary image shape: a
+container of an image whose document set a `WORKDIR` ran at `/` rather than in that directory, so
+the server its own command starts with no directory of its own — the interpreter's own HTTP server
+module, which serves the directory it was started in — listed an empty root instead of answering
+the document the build baked. A client polling for the body the build put in the image therefore
+polls forever, and the same container reads every RELATIVE path at the root.
+
+A container now runs where its image was built to run: `config.WorkingDir` is read off the image's
+configuration by the registry that holds it
+(`…-ecr-…/src/state/image_program.rs`, beside the program the same object declares), recorded on
+the container by the pull and used wherever the container's program, its probe and an exec session
+resolve a path (`…-ecs-…/src/state/container_runtime.rs`'s `container_working_directory`), with
+`ContainerDefinition$workingDirectory` the override the model says it is. Pinned by
+`core/router/tests/all/ecs_container_runs_in_its_images_working_directory.rs` (four rows: an image's
+own directory, a definition that overrides it, an image declaring none, and a deeper one — each
+asserted through the directory the container's program reports and the relative read it makes, plus
+the document the published address answers).
+
+STILL FAILING, and not reproducible from this report: both recorded checks continue to exhaust the
+harness's 60 s budget inside one of their own polls, with no step captured, so the replay can place
+the failure on no cause. What their own images and polls are remains unknown here.
+
 ## Steps to Reproduce
 1. CreateRepository (ECR), CreateLogGroup (Logs), create the CodeBuild service role, CreateProject, then StartBuild for a project that builds and pushes an image tagged v1.
 2. Poll BatchGetBuilds for that build id: observe it never reaches a terminal buildStatus within the check budget.

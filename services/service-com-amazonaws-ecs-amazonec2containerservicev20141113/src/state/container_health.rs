@@ -842,8 +842,12 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     environment,
                     timeout: health.timeout,
                     mounts,
-                    working_directory: stored
-                        .and_then(|stored| stored.working_directory.clone()),
+                    working_directory: stored.and_then(|stored| {
+                        super::container_runtime::container_working_directory(
+                            stored,
+                            container.image_declared_working_directory.as_deref(),
+                        )
+                    }),
                     process: ContainerProcess::of(stored, task),
                     // The container's own filesystem: the probe runs inside the container, so
                     // it reads the layer the container's program writes rather than one of its

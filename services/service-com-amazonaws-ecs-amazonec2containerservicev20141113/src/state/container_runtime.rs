@@ -658,7 +658,10 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     // revision declares: both are members of this store's own records, and
                     // the storage each names is resolved where the run is started.
                     mounts: mount_requests(&definition, stored, task),
-                    working_directory: stored.working_directory.clone(),
+                    working_directory: container_working_directory(
+                        stored,
+                        container.image_declared_working_directory.as_deref(),
+                    ),
                     // What this container's IMAGE provides, written into its layer before its
                     // program runs: a container's own layer sits over the image's filesystem,
                     // and for an image of this emulator's own catalog part of that filesystem
@@ -1008,6 +1011,31 @@ pub(super) fn container_program(
             .or(declared_entry_point.as_deref()),
         command.or(declared.as_deref()),
     )
+}
+
+/// The DIRECTORY a container's program runs in: the one its definition names, else the one its
+/// IMAGE declares.
+///
+/// `ContainerDefinition$workingDirectory` is "the working directory to run commands inside the
+/// container in", and an image declares one of its own — the `config.WorkingDir` of its
+/// configuration, which a `WORKDIR` instruction of the document it was built from sets
+/// ([`ContainerRecord::image_declared_working_directory`], read off the registry that holds the
+/// image). A definition that names a directory overrides the image's, exactly as one naming a
+/// command overrides the image's command; a definition naming none leaves the image's in place,
+/// so a program that writes or reads a RELATIVE path and a server started with no directory of
+/// its own both resolve against the directory the image was built to run in.
+///
+/// The ONE reading of a container's working directory in this crate, beside
+/// [`container_program`]: the run this module starts, the health-check probe and an exec session
+/// each resolve it through this.
+pub(super) fn container_working_directory(
+    stored: &ContainerDefinition,
+    declared: Option<&str>,
+) -> Option<String> {
+    stored
+        .working_directory
+        .clone()
+        .or_else(|| declared.map(str::to_string))
 }
 
 /// The environment a `KeyValuePair` list describes, as the variables a session holds.

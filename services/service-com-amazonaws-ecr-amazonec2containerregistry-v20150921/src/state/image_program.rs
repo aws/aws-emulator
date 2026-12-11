@@ -107,6 +107,63 @@ pub fn declared_base_image<Eng: Send + Sync + 'static>(engine: &Eng, image: &str
     configured_base_image(&configuration)
 }
 
+/// The WORKING DIRECTORY the image a pull reference resolves to declares, for a reference into
+/// THIS registry — `None` for an image that declares none and for every reference this registry
+/// does not answer for.
+///
+/// An image declares it in the same configuration object its program is in: the Docker and OCI
+/// image-configuration specifications' `config.WorkingDir`, "the current working directory of
+/// the entrypoint process in the container", which is what a `WORKDIR` instruction of the
+/// document the image was built from sets. A container of such an image runs its program there,
+/// so a program that writes or reads a RELATIVE path, and a server that serves the directory it
+/// was started in, are both resolved against it — which is why the compute service standing in
+/// for the container runtime asks the registry holding the image for it, exactly as it asks for
+/// the program ([`declared_image_program`]).
+///
+/// Takes this service's lock itself, and nothing else: the answer is read off the stored
+/// manifest and the stored blob it references.
+pub fn declared_image_working_directory<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    image: &str,
+) -> Option<String> {
+    let (addressed_registry, reference) = parse_registry_reference(image)?;
+    if addressed_registry != registry_id() {
+        return None;
+    }
+    let state = service_state(engine)?;
+    let configuration = {
+        let store = state.lock();
+        stored_configuration(&store, &reference)
+    }?;
+    configured_working_directory(&configuration)
+}
+
+/// The member of an image configuration that names the directory its program runs in, spelled
+/// as both image-configuration specifications spell it.
+const WORKING_DIRECTORY_MEMBER: &str = "WorkingDir";
+
+/// The working directory the bytes of an image CONFIGURATION declare, and `None` for a document
+/// that declares none.
+///
+/// A directory is an ABSOLUTE path inside the image — "the current working directory of the
+/// entrypoint process" — so a value that names no such path (the empty string an image carrying
+/// no `WORKDIR` instruction is written with, a relative path, anything that is not a string)
+/// declares no directory, and nothing is read into it. Bounded by the same per-word ceiling the
+/// program's words are held to ([`MAX_PROGRAM_WORD_BYTES`]), for the same reason: the value is a
+/// pushed document's.
+fn configured_working_directory(configuration: &[u8]) -> Option<String> {
+    if configuration.len() > MAX_CONFIGURATION_BYTES {
+        return None;
+    }
+    let document: serde_json::Value = serde_json::from_slice(configuration).ok()?;
+    let named = document
+        .get("config")?
+        .get(WORKING_DIRECTORY_MEMBER)?
+        .as_str()?
+        .trim();
+    (named.starts_with('/') && named.len() <= MAX_PROGRAM_WORD_BYTES).then(|| named.to_string())
+}
+
 /// The annotation an image's configuration names the image it was built ON under: the OCI
 /// image specification's `org.opencontainers.image.base.name` ("Base Image Name"), which is
 /// where a builder records the reference the document's `FROM` named.
@@ -281,7 +338,57 @@ fn configured_program(configuration: &[u8]) -> ImageProgram {
 
 #[cfg(test)]
 mod tests {
-    use super::{configured_program, manifest_config_digest, ImageProgram};
+    use super::{
+        configured_program, configured_working_directory, manifest_config_digest, ImageProgram,
+    };
+
+    /// RULE: the configuration of an image declares the directory its program runs in under
+    /// `config.WorkingDir`, and only an ABSOLUTE path is one — the empty value an image with no
+    /// `WORKDIR` instruction carries, a relative path and a value that is not a string each
+    /// declare none.
+    #[test]
+    fn a_configuration_declares_the_directory_its_working_dir_names() {
+        for (case, configuration, expected) in [
+            (
+                "a configuration naming a directory",
+                r#"{"config":{"WorkingDir":"/srv/app","Cmd":["python3"]}}"#,
+                Some("/srv/app".to_string()),
+            ),
+            (
+                "the root itself",
+                r#"{"config":{"WorkingDir":"/"}}"#,
+                Some("/".to_string()),
+            ),
+            (
+                "the empty value an image carrying no WORKDIR is written with",
+                r#"{"config":{"WorkingDir":""}}"#,
+                None,
+            ),
+            (
+                "a relative path, which names no directory of the image",
+                r#"{"config":{"WorkingDir":"srv/app"}}"#,
+                None,
+            ),
+            (
+                "a value that is not a string",
+                r#"{"config":{"WorkingDir":["/srv"]}}"#,
+                None,
+            ),
+            (
+                "a configuration carrying no such member",
+                r#"{"config":{"Cmd":["nginx"]}}"#,
+                None,
+            ),
+            ("a configuration carrying no config object", "{}", None),
+            ("bytes that are not a document at all", "not json", None),
+        ] {
+            assert_eq!(
+                configured_working_directory(configuration.as_bytes()),
+                expected,
+                "case {case:?}: expected {expected:?} from {configuration}"
+            );
+        }
+    }
 
     /// RULE: the configuration of an image declares its program in `config.Entrypoint` and
     /// `config.Cmd`, entry point first — and a configuration document that names neither, the

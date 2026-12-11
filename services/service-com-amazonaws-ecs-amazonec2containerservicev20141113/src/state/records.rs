@@ -69,6 +69,20 @@ pub struct ContainerRecord {
     /// Not a member of `Container`: it is what the pull resolved about the image, which the
     /// run of the container then performs ([`super::container_runtime::container_program`]).
     pub image_declared_program: Option<Vec<String>>,
+    /// The WORKING DIRECTORY the image this container runs declares, as the registry that
+    /// served the pull reported it
+    /// ([`::service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::image_program::declared_image_working_directory`]):
+    /// the directory a container of that image runs its program in where its own definition
+    /// names none (`ContainerDefinition$workingDirectory`, "the working directory to run
+    /// commands inside the container in", which overrides it).
+    ///
+    /// `None` until the image has been pulled, for an image that declares none, and for one no
+    /// registry of this emulator holds.
+    ///
+    /// Not a member of `Container`: it is what the pull resolved about the image, which the run
+    /// of the container then performs
+    /// ([`super::container_runtime::container_working_directory`]).
+    pub image_declared_working_directory: Option<String>,
     /// `Container$managedAgents`: "The details of any Amazon ECS managed agents associated
     /// with the container", each in the state the agent last reported for it
     /// (`SubmitTaskStateChange$managedAgents`). Empty until the agent reports one.
