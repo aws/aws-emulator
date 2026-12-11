@@ -134,7 +134,15 @@ fn emulator(engine: &Arc<engine::InMemoryEngine>) -> MultiServiceRouter {
 }
 
 /// One CloudWatch call, over its awsJson1.0 surface.
-async fn cloudwatch(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+///
+/// `pub(crate)` so the sibling suite that reads the series a self-invoking DESCENT leaves behind
+/// ([`crate::handler_self_invoking_chain`]) asks CloudWatch exactly as this one does, rather than
+/// keeping a second copy of the call.
+pub(crate) async fn cloudwatch(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -165,7 +173,9 @@ async fn cloudwatch(router: &MultiServiceRouter, operation: &str, body: &Value) 
 }
 
 /// Now, in the epoch seconds a stored datapoint is stamped with.
-fn now_secs() -> f64 {
+///
+/// `pub(crate)` for the reason [`cloudwatch`] is.
+pub(crate) fn now_secs() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
