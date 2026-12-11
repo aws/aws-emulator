@@ -1,0 +1,63 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: apigateway.custom-gateway-responses-reshape-throttle-and-quota-refusals
+Issue-Shape-Id: com.amazonaws.apigateway#BackplaneControlService
+Issue-Key: apigateway.custom-gateway-responses-reshape-throttle-and-quota-refusals|_settled#18|Timeout|last = _call(ctx, url, key)
+Issue-Finder-Service: com.amazonaws.apigateway#BackplaneControlService
+Issue-Trace-Services: com.amazonaws.apigateway#BackplaneControlService
+Issue-Commit: 612e4ce2c004ab7f874b860b5e92dcad09e0d208
+
+# apigateway: customized THROTTLED and QUOTA_EXCEEDED gateway responses are never served — a stage method throttled to rateLimit/burstLimit 0 and an exhausted DAY quota of 1 both keep answering, so the check reaches no verdict and is cut off at 60 s
+
+> _Note: this issue was identified against the code base at commit `612e4ce2c004ab7f874b860b5e92dcad09e0d208`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+PutGatewayResponse
+
+## Description
+One net-new root cause. The suite lists this check under '### apigateway' and marks it neither ALREADY FILED nor OWNED, and no open issue carries its replay key.
+
+Cause 1 of 1: the execute-api data plane never produces a THROTTLED or a QUOTA_EXCEEDED refusal, so the gateway responses customized for those two types are never rendered. A GET to a method whose stage method-settings throttle is rateLimit=0 / burstLimit=0 is not shed, and a keyed GET on a stage covered by a usage plan with quota {limit:1, period:DAY} is not refused once the single request of the period is spent. Because the check polls for the refusal (bounded loops of 240 s) and the emulator keeps answering something else, nothing is ever graded and the run is cut off by the 60 s budget.
+
+AWS: Smithy PutGatewayResponse — PUT /restapis/{restApiId}/gatewayresponses/{responseType}, success 201, responseType: GatewayResponseType enum which includes THROTTLED and QUOTA_EXCEEDED; statusCode: StatusCode @pattern ^[1-5]\d\d$; responseParameters and responseTemplates are MapOfStringToString. GetGatewayResponse (GET, 200) returns the stored statusCode plus defaultResponse, which is false for a type that has been customized (modeled default false). Smithy CreateUsagePlan — POST /usageplans, 201, quota: QuotaSettings{limit "The target maximum number of requests that can be made in a given time period", period DAY|WEEK|MONTH}; UpdateStage — PATCH /restapis/{restApiId}/stages/{stageName}, 200, patchOperations setting /<resource-path>/<method>/throttling/rateLimit and /throttling/burstLimit (ThrottleSettings.rateLimit/burstLimit). The data plane itself is not modeled (recorded behavior only): a method throttled to rate 0 / burst 0 refuses every request with the THROTTLED gateway response, whose uncustomized form is HTTP 429 with body {"message":"Too Many Requests"}; a keyed request past the usage plan's quota for the period is refused with the QUOTA_EXCEEDED gateway response, uncustomized HTTP 429 with body {"message":"Limit Exceeded"}. Both of those sentences are entirely fixed text and are what distinguishes a quota exhaustion from a rate/burst throttle. When a type is customized, the stored statusCode replaces the status, each responseParameters entry 'gatewayresponse.header.<name>' = '<literal>' is emitted as that response header, and the responseTemplates body is rendered with the $context.error fields — $context.error.responseType is the gateway response type name (THROTTLED / QUOTA_EXCEEDED, fixed text) and $context.error.messageString is the quoted default message for that type ("Too Many Requests" for THROTTLED, "Limit Exceeded" for QUOTA_EXCEEDED, fixed text). A type that was NOT customized keeps its default answer and does not carry the custom header — here MISSING_AUTHENTICATION_TOKEN on an unmapped path stays HTTP 403 with body {"message":"Missing Authentication Token"} (fixed text).
+
+Emulator: no graded step is ever answered — the suite reports the check as a mismatch with the verbatim detail 'Check timed out after 60.0s' and no assertion message. The check's polling helper only loops while the answer differs from the expected one, so the loop can only spin if neither refusal is produced: the throttled method keeps answering something other than (503, x-refusal: throttled, the rendered THROTTLED body) and the metered path keeps answering something other than (402, x-refusal: quota_exceeded, the rendered QUOTA_EXCEEDED body). Hypothesis: stage/method-level throttling and usage-plan quota accounting are not enforced on the invoke path at all, so the two refusal classes never arise and the customization layer is never reached; the alternative, that the refusals arise but the customized statusCode/responseParameters/responseTemplates are ignored, is the same fix surface. Only the first loop's target (the uncustomized 200 on /open) can be excluded as the stall point if the 200 path works, which the rest of the suite's passing data-plane checks suggest.
+
+Why: a client that shapes its 429s — a mobile client that reads a custom header to decide whether to back off, or a billing front end that must tell 'rate limited, retry' from 'quota spent for the period, stop' — gets neither signal. On the emulator the throttle and the quota are inert, so a request AWS refuses is served: load tests and quota-enforcement tests pass wrongly, the custom status (503/402 here) and header are never emitted, and the $context.error.responseType / messageString distinction a client branches on is never produced. Negative tests built on this invert.
+
+Fix: the execute-api invoke path's throttle and quota enforcement plus the gateway-response rendering layer — (a) apply the stage's per-method throttling settings (rateLimit/burstLimit, including the 0/0 shed-everything case) and the usage plan's QuotaSettings per period to keyed requests, raising the THROTTLED and QUOTA_EXCEEDED gateway-response classes respectively; (b) when rendering a gateway response, override the status with the stored statusCode, emit each 'gatewayresponse.header.<name>' responseParameter as a response header, and render responseTemplates with $context.error.responseType and $context.error.messageString bound to that type's name and its default message; (c) keep uncustomized types on their default status/body with no custom header; (d) have GetGatewayResponse report the stored statusCode with defaultResponse=false for a customized type.
+
+Related but NOT covering: open 20261121T160140Z-apigateway-a-cloudformation-provisioned-usage-plan-never-meters.md is the CloudFormation-provisioned plan's keyed admission and DAY quota and owns only apigateway.deploy-usage-plan-cfn-quota-enforced; open 20261209T133528Z-apigateway-usage-plans-and-api-keys-5-causes.md covers control-plane usage-plan/API-key validation and id shapes; open 20261209T095639Z-apigateway-lambda-logs-api-gateway-gateway-response-refusals-carry-the-wrong.md covers the AUTHORIZER_CONFIGURATION_ERROR / malformed-request gateway response bodies. None of them covers the THROTTLED and QUOTA_EXCEEDED customization path or this check, which the suite reports unowned.
+
+Traces: apigateway.custom-gateway-responses-reshape-throttle-and-quota-refusals (mismatch, timed out after 60.0s).
+
+## Evidence
+Behavioral suite, check listed under '### apigateway', not ALREADY FILED and not OWNED:
+
+[mismatch] apigateway.custom-gateway-responses-reshape-throttle-and-quota-refusals — suite detail verbatim: `Error: Check timed out after 60.0s`. No assertion message was produced, so no graded response was ever served; the run died inside a polling loop whose only exit is the expected answer.
+
+Expected (AWS), in order, on a REGIONAL REST API with three MOCK GET methods (/open, /shed, /metered with apiKeyRequired=true), PutGatewayResponse(THROTTLED, statusCode "503", responseParameters {"gatewayresponse.header.x-refusal": "'throttled'"}, responseTemplates {"application/json": '{"refusal":"throttled","type":"$context.error.responseType","detail":$context.error.messageString}'}) and PutGatewayResponse(QUOTA_EXCEEDED, statusCode "402", header 'quota_exceeded', same template), a deployment to a stage, UpdateStage setting /~1shed/GET/throttling/rateLimit=0 and burstLimit=0, and an enabled API key in a usage plan with quota {limit:1, period:DAY} bound to {apiId, stage}:
+  1. GET <invoke-url>/<stage>/open — 200, no x-refusal header, body {"at":"open"}.
+  2. GET .../shed — 503 (the customized status, not the default 429), header x-refusal: throttled, body exactly {"refusal":"throttled","type":"THROTTLED","detail":"Too Many Requests"} — 'throttled' is the literal from responseParameters/template, 'THROTTLED' is $context.error.responseType and "Too Many Requests" is $context.error.messageString, all fixed text for this class.
+  3. First GET .../metered with header x-api-key: <the key's value> — 200, body {"at":"metered"}.
+  4. Next GET .../metered with the same key — 402, header x-refusal: quota_exceeded, body exactly {"refusal":"quota_exceeded","type":"QUOTA_EXCEEDED","detail":"Limit Exceeded"} — "Limit Exceeded" is the quota class's fixed message, NOT "Too Many Requests".
+  5. GET .../nowhere (an unmapped path, an uncustomized type) — 403, body {"message":"Missing Authentication Token"}, no x-refusal header.
+  6. GetGatewayResponse(restApiId, responseType=THROTTLED) — statusCode "503", defaultResponse false.
+
+Actual: none of (1)-(6) observed; the check was terminated at the 60 s budget with no response graded. The polling helper requires four consecutive matching answers and otherwise loops to its own 240 s deadline, so the emulator kept answering something other than the expected tuple for /shed and/or /metered.
+
+Not requirements (per-run values): the REST API id, the invoke host/port, the stage and resource names, the API key id and value, the usage plan id, and any request ids or timestamps. The requirements are the customized status (503 / 402), the mapped x-refusal header, the rendered body with $context.error.responseType and $context.error.messageString bound to the type name and its fixed default message, the untouched 403 {"message":"Missing Authentication Token"} for an uncustomized type, and GetGatewayResponse reporting statusCode "503" with defaultResponse=false.
+
+## Steps to Reproduce
+1. git_clone(), then run_behavioral_suite(); re-replay apigateway.custom-gateway-responses-reshape-throttle-and-quota-refusals.
+2. CreateRestApi(endpointConfiguration={types:[REGIONAL]}); under the root create resources 'open', 'shed' and 'metered'; on each PutMethod(GET, authorizationType=NONE) with apiKeyRequired=true for 'metered' only, PutIntegration(type=MOCK, requestTemplates {application/json: '{"statusCode": 200}'}), PutMethodResponse(200) and PutIntegrationResponse(200, responseTemplates {application/json: '{"at":"<part>"}'}).
+3. PutGatewayResponse(responseType=THROTTLED, statusCode="503", responseParameters={"gatewayresponse.header.x-refusal": "'throttled'"}, responseTemplates={"application/json": '{"refusal":"throttled","type":"$context.error.responseType","detail":$context.error.messageString}'}) and the same for QUOTA_EXCEEDED with statusCode="402" and 'quota_exceeded'.
+4. CreateDeployment(stageName=<stage>); UpdateStage(patchOperations=[replace /~1shed/GET/throttling/rateLimit = 0, replace /~1shed/GET/throttling/burstLimit = 0]).
+5. CreateApiKey(enabled=true); CreateUsagePlan(quota={limit:1, period:DAY}, apiStages=[{apiId, stage}]); CreateUsagePlanKey(keyType=API_KEY).
+6. GET <invoke-url>/<stage>/open — expect 200, body {"at":"open"}, no x-refusal.
+7. GET <invoke-url>/<stage>/shed — expect 503 with x-refusal: throttled and body {"refusal":"throttled","type":"THROTTLED","detail":"Too Many Requests"}. Observed: the expected answer never arrives, the poll loop spins (any 2xx here means the 0/0 throttle is inert; a 429 with {"message":"Too Many Requests"} means the customization was ignored).
+8. GET <invoke-url>/<stage>/metered with x-api-key: <key value> once — expect 200 {"at":"metered"} — then again — expect 402 with x-refusal: quota_exceeded and body {"refusal":"quota_exceeded","type":"QUOTA_EXCEEDED","detail":"Limit Exceeded"}. Observed: never served (a repeated 200 means the DAY quota of 1 is not enforced).
+9. GET <invoke-url>/<stage>/nowhere — expect 403 {"message":"Missing Authentication Token"} and no x-refusal header.
+10. GetGatewayResponse(responseType=THROTTLED) — expect statusCode "503", defaultResponse false.
+Observed today: the run gets no verdict for any step and is cut off at the 60 s budget.
