@@ -204,9 +204,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-
         // The store is bounded: past its quota an assignment that would add ANOTHER record
         // is refused rather than growing the store without end, exactly as every create of
         // this service is bounded. A replacement of a configuration the store already holds
@@ -215,20 +212,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ValidationException` (400) reporting the bound it hit — the same answer
         // `CreateTrainingDataset` gives past the same bound, through the same declared
         // client-error channel.
+        //
+        // Asked HERE, before the write below, and asked again once the store is locked for the
+        // assignment: a refused call writes nothing into the caller's location, and the bound is
+        // still the one the store itself holds. The guard is taken and dropped, because the write
+        // between the two awaits.
+        let over_quota = {
+            let store = state.lock();
+            store
+                .ml_configuration(&input.membership_identifier, &region)
+                .is_none()
+                && store.ml_configurations.len() >= crate::state::RESOURCE_QUOTA
+        };
+        if over_quota {
+            return Err(quota_refusal());
+        }
+
+        // And the write that ESTABLISHES the location can be stored to: Clean Rooms ML does not
+        // take a caller's word for an output location, it writes there — one zero-byte check
+        // object under the path the location names
+        // ([`crate::state::ml_output_location::write_output_access_check`]) — so the location
+        // this assignment stores is one a write has reached. The check object is an ordinary
+        // object of the destination bucket, which is how the account sees that Clean Rooms ML
+        // reached the location at all: a listing of the bucket enumerates it like any other.
+        // Made before this service's store is locked, because it awaits the object store.
+        //
+        // What the write established is reported and not acted on: it is made with the emulator's
+        // own credentials rather than as the configuration's service access role, so its answer
+        // says nothing about that role — the role is the question answered above — and a store
+        // that would not take it has already traced that where a developer sees it.
+        let _established = crate::state::ml_output_location::write_output_access_check(
+            ctx,
+            &region,
+            &input.default_output_location,
+        )
+        .await;
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
         let assigned_before = store
             .ml_configuration(&input.membership_identifier, &region)
             .is_some();
         if !assigned_before && store.ml_configurations.len() >= crate::state::RESOURCE_QUOTA {
-            return Err(PutMLConfigurationErrorModeled::ValidationException(
-                ValidationException {
-                    message: format!(
-                        "this account already holds the maximum of {} ML configurations; \
-                         delete one before assigning another",
-                        crate::state::RESOURCE_QUOTA
-                    ),
-                },
-            )
-            .into());
+            return Err(quota_refusal());
         }
 
         store.put_ml_configuration(
@@ -240,4 +266,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(PutMLConfigurationOutput)
     }
+}
+
+/// The refusal an assignment past the store's own bound earns, built in ONE place because it is
+/// answered twice: before the write that establishes the location, so a refused call writes
+/// nothing into the caller's bucket, and again under the guard that performs the assignment, which
+/// is where the bound really holds.
+fn quota_refusal() -> PutMLConfigurationError {
+    PutMLConfigurationErrorModeled::ValidationException(ValidationException {
+        message: format!(
+            "this account already holds the maximum of {} ML configurations; delete one before \
+             assigning another",
+            crate::state::RESOURCE_QUOTA
+        ),
+    })
+    .into()
 }

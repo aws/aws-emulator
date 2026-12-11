@@ -907,6 +907,10 @@ pub mod on_behalf_of_calls;
 /// The ONE construction of the in-process Amazon S3 client a service writing an object
 /// drives, so no two services configure that hop differently.
 pub mod s3_client;
+/// The WRITE a service POINTED AT an Amazon S3 location makes into it to establish it can store
+/// there: where the check object stands under the location's path, and what the store's answer to
+/// that write established.
+pub mod s3_access_check;
 /// The ONE reading of the AWS CLI's `aws s3` commands a caller-supplied command line asks
 /// for, and the ONE performance of the transfers they name over that hop, for every service
 /// that runs such a line.

@@ -21,6 +21,11 @@
 //! all, and one naming a role this account's IAM holds nothing under, establish nothing and are
 //! accepted — such a service access role is routinely provisioned out of band.
 //!
+//! An accepted assignment then PERFORMS the write that establishes the location can be stored
+//! to: one zero-byte check object directly under the path the location names, which stands in the
+//! destination bucket as an ordinary object of it — the half of this story the suite's last three
+//! cases assert, a refused assignment leaving the destination empty among them.
+//!
 //! This suite lives here because every record the decision reads belongs to another service and
 //! is written through that service's own API on the SAME engine: the membership the
 //! configuration belongs to through Clean Rooms' `CreateCollaboration` / `CreateMembership`,
@@ -745,5 +750,270 @@ async fn a_refused_assignment_leaves_the_configuration_in_force_untouched() {
         in_force,
         "a refused replacement must leave {in_force:?} in force, got {:?}",
         reported.at("defaultOutputLocation")
+    );
+}
+
+/// The name of the object the check write stores, spelled out here rather than imported so a
+/// changed name fails this suite.
+const CHECK_OBJECT: &str = "_CHECK";
+
+/// The checksum algorithm the check write declares, which is therefore what a listing of the
+/// destination reports for the object it left: a whole-object digest, so its type is the
+/// one-shot-write type Amazon S3 records.
+const CHECK_CHECKSUM: (&str, &str) = ("CRC32", "FULL_OBJECT");
+
+/// `GET /<bucket>?list-type=2` — Amazon S3's own `ListObjectsV2`, which is what shows the keys a
+/// bucket holds. Answers the status and the XML body.
+async fn listed_objects(router: &MultiServiceRouter, bucket: &str) -> (u16, String) {
+    let (status, answered) = send(
+        router,
+        "s3",
+        "GET",
+        &format!("/{bucket}?list-type=2"),
+        &[],
+        Vec::new(),
+    )
+    .await;
+    (status, String::from_utf8_lossy(&answered).to_string())
+}
+
+/// `GET /<bucket>/<key>` — Amazon S3's own `GetObject`, the read that confirms the object the
+/// check write left is there. Answers the status and the bytes the store served.
+async fn read_object(router: &MultiServiceRouter, bucket: &str, key: &str) -> (u16, Vec<u8>) {
+    send(
+        router,
+        "s3",
+        "GET",
+        &format!("/{bucket}/{key}"),
+        &[],
+        Vec::new(),
+    )
+    .await
+}
+
+/// Every `Key` a listing enumerated, with the `Size` reported for it, in document order.
+fn enumerated(listing: &str) -> Vec<(String, String)> {
+    crate::query_wire::blocks_of(listing, "Contents")
+        .into_iter()
+        .map(|entry| {
+            (
+                crate::query_wire::element(entry, "Key"),
+                crate::query_wire::element(entry, "Size"),
+            )
+        })
+        .collect()
+}
+
+/// RULE: Clean Rooms ML does not take a caller's word for an ML output location — it establishes
+/// that it can store there by PERFORMING the write, one zero-byte check object directly under the
+/// path the location names, so a location an assignment stored is one a write has reached. That
+/// object is an ordinary object of the destination bucket: a listing of the bucket enumerates it
+/// with size 0 and a read of its key answers it, which is how the account sees that Clean Rooms
+/// ML reached the location at all.
+///
+/// The rows differ along the FORM of the path the location names — what the rule generalises over
+/// — since a location names a place rather than an object: a path written with the delimiter, one
+/// written without it, a deep path, a last component that looks like a file name, and a location
+/// naming the bucket root.
+#[tokio::test]
+async fn an_assignment_writes_a_check_object_under_the_location_it_stores() {
+    let router = emulator();
+
+    // (case, the row's own bucket and role name, the path the location names, the key the check
+    // object must stand at).
+    let rows: [(&str, &str, &str, &str); 5] = [
+        (
+            "a path written with the delimiter",
+            "crml-mlcfg-check-folder",
+            "ml-output/",
+            "ml-output/_CHECK",
+        ),
+        (
+            "a path written without the delimiter",
+            "crml-mlcfg-check-bare",
+            "ml-output",
+            "ml-output/_CHECK",
+        ),
+        (
+            "a deep path",
+            "crml-mlcfg-check-deep",
+            "runs/2026/model-a/",
+            "runs/2026/model-a/_CHECK",
+        ),
+        (
+            "a last component spelled like a file name",
+            "crml-mlcfg-check-dotted",
+            "out.d",
+            "out.d/_CHECK",
+        ),
+        (
+            "the bucket root",
+            "crml-mlcfg-check-root",
+            "",
+            "_CHECK",
+        ),
+    ];
+
+    for (case, name, path, expected_key) in rows {
+        let role_arn = given_role(
+            &router,
+            name,
+            Some(&identity_policy("Allow", "s3:PutObject", &objects_of(name))),
+        )
+        .await;
+        given_bucket(&router, name).await;
+        let membership = given_membership(&router, case).await;
+        let s3_uri = format!("s3://{name}/{path}");
+
+        let assigned =
+            put_configuration(&router, &membership, output_location(&role_arn, Some(&s3_uri)))
+                .await;
+        assert_eq!(
+            assigned.status, 200,
+            "case {case:?}: the assignment of {s3_uri:?} must be accepted, got {}: {:?}",
+            assigned.status, assigned.body
+        );
+
+        let (status, listing) = listed_objects(&router, name).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the listing of {name:?} must be served, got {status}: {listing}"
+        );
+        assert_eq!(
+            crate::query_wire::element(&listing, "KeyCount"),
+            "1",
+            "case {case:?}: the check write must leave exactly one object in {name:?}, got \
+             {listing}"
+        );
+        assert_eq!(
+            enumerated(&listing),
+            vec![(expected_key.to_string(), "0".to_string())],
+            "case {case:?}: expected the zero-byte check object at {expected_key:?}, got {listing}"
+        );
+        let entry = crate::query_wire::blocks_of(&listing, "Contents")[0];
+        assert_eq!(
+            (
+                crate::query_wire::element(entry, "ChecksumAlgorithm").as_str(),
+                crate::query_wire::element(entry, "ChecksumType").as_str(),
+            ),
+            CHECK_CHECKSUM,
+            "case {case:?}: expected the check object to carry {CHECK_CHECKSUM:?}, got {listing}"
+        );
+        assert!(
+            expected_key.ends_with(CHECK_OBJECT),
+            "case {case:?}: the expected key {expected_key:?} must name the check object \
+             {CHECK_OBJECT:?}"
+        );
+
+        let (status, served) = read_object(&router, name, expected_key).await;
+        assert_eq!(
+            (status, served.as_slice()),
+            (200, b"".as_slice()),
+            "case {case:?}: a read of {expected_key:?} must answer the stored zero-byte object, \
+             got {status} with {:?}",
+            String::from_utf8_lossy(&served)
+        );
+    }
+}
+
+/// A REFUSED assignment writes nothing into the location it named: the write that establishes a
+/// location is made only for an assignment the service accepts, so the destination of a refused
+/// one holds no check object at all and an operator cannot mistake the refusal for a configured
+/// output.
+#[tokio::test]
+async fn a_refused_assignment_writes_nothing_into_the_location() {
+    let router = emulator();
+
+    let bucket = "crml-mlcfg-check-refused";
+    let role_arn = given_role(
+        &router,
+        "crml-mlcfg-check-refused-writer",
+        Some(&identity_policy(
+            "Deny",
+            "s3:PutObject",
+            &objects_of(bucket),
+        )),
+    )
+    .await;
+    given_bucket(&router, bucket).await;
+    let membership = given_membership(&router, "refused-check").await;
+
+    let s3_uri = format!("s3://{bucket}/ml-output/");
+    let refused =
+        put_configuration(&router, &membership, output_location(&role_arn, Some(&s3_uri))).await;
+    assert_eq!(
+        (refused.status, refused.error_code().as_str()),
+        (403, "AccessDeniedException"),
+        "a role denied the write must be refused, got {}: {:?}",
+        refused.status,
+        refused.body
+    );
+
+    let (status, listing) = listed_objects(&router, bucket).await;
+    assert_eq!(
+        status, 200,
+        "the listing of {bucket:?} must be served, got {status}: {listing}"
+    );
+    assert_eq!(
+        (
+            crate::query_wire::element(&listing, "KeyCount"),
+            enumerated(&listing),
+        ),
+        ("0".to_string(), Vec::new()),
+        "a refused assignment must leave {bucket:?} empty, got {listing}"
+    );
+}
+
+/// Every assignment establishes the location IT names, so a membership whose configuration is
+/// replaced leaves one check object per location assigned — the write is made for the location
+/// the call carries rather than once per membership.
+#[tokio::test]
+async fn each_assigned_location_carries_its_own_check_object() {
+    let router = emulator();
+
+    let bucket = "crml-mlcfg-check-replaced";
+    let role_arn = given_role(
+        &router,
+        "crml-mlcfg-check-replaced-writer",
+        Some(&identity_policy(
+            "Allow",
+            "s3:PutObject",
+            &objects_of(bucket),
+        )),
+    )
+    .await;
+    given_bucket(&router, bucket).await;
+    let membership = given_membership(&router, "replaced-check").await;
+
+    // Two assignments of ONE membership, naming two paths of one bucket.
+    for path in ["ml-output-first/", "ml-output-second/"] {
+        let s3_uri = format!("s3://{bucket}/{path}");
+        let assigned =
+            put_configuration(&router, &membership, output_location(&role_arn, Some(&s3_uri)))
+                .await;
+        assert_eq!(
+            assigned.status, 200,
+            "the assignment of {s3_uri:?} must be accepted, got {}: {:?}",
+            assigned.status, assigned.body
+        );
+    }
+
+    let (status, listing) = listed_objects(&router, bucket).await;
+    assert_eq!(
+        status, 200,
+        "the listing of {bucket:?} must be served, got {status}: {listing}"
+    );
+    assert_eq!(
+        crate::query_wire::element(&listing, "KeyCount"),
+        "2",
+        "two assigned locations must leave two check objects in {bucket:?}, got {listing}"
+    );
+    assert_eq!(
+        enumerated(&listing),
+        vec![
+            ("ml-output-first/_CHECK".to_string(), "0".to_string()),
+            ("ml-output-second/_CHECK".to_string(), "0".to_string()),
+        ],
+        "expected one zero-byte check object under each assigned location, got {listing}"
     );
 }
