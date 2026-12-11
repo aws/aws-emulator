@@ -5,10 +5,11 @@
 //! `X-Amz-Target: AWSCognitoIdentityProviderService.<Op>`).
 //!
 //! The rule under test: **the order the clauses about ONE member are stated in is a property
-//! of the OPERATION that was called — the operations whose refusals state the expression
-//! ahead of every other requirement on that member state it that way for every member they
-//! carry, and every other operation states the `@length` FLOOR first, the expression second
-//! and each remaining requirement behind it.** The same member of the same shape, carrying
+//! of the OPERATION that was called TOGETHER WITH the member the clause names — the
+//! operation/member pairs whose refusals state the expression ahead of every other
+//! requirement on that member keep that order wherever that member sits, and every other pair
+//! states the `@length` FLOOR first, the expression second and each remaining requirement
+//! behind it.** The same member of the same shape, carrying
 //! the same value, therefore earns the two orders on two operations. Which clauses are
 //! stated, which member each names, whether each quotes the submitted value and how each
 //! requirement is worded are not this rule's: they are the ones every other clause of this
@@ -27,7 +28,7 @@
 //! or the one the operation publishes.
 //!
 //! The boundary tables are the other half: the SAME member carrying the SAME value on an
-//! operation that states no order of its own is stated floor-first
+//! operation whose pair with it states no order of its own is stated floor-first
 //! (`refusal_clause_order_floor_first.rs` is that order's own suite), a refusal carrying ONE
 //! clause has nothing to order, and a request inside every rule is served and read back.
 //!

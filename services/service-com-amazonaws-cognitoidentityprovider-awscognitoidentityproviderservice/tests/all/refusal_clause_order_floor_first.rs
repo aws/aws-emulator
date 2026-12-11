@@ -6,8 +6,9 @@
 //!
 //! The rule under test: **a refusal carrying more than one clause about the SAME member
 //! states the `@length` FLOOR the value falls short of FIRST, then the `@pattern` expression
-//! it does not match, then every other requirement** — the order every operation of this
-//! endpoint takes but the few whose own refusals are recorded the other way round, which are
+//! it does not match, then every other requirement** — the order every member of every
+//! operation of this endpoint takes but the few whose own refusals are recorded the other way
+//! round, which are
 //! `refusal_clause_order_by_operation.rs`'s rows. Which clauses are stated, which member each
 //! names, whether
 //! each quotes the submitted value and how each requirement is worded are not this rule's:
@@ -34,7 +35,7 @@
 //! expression, so a value past its `@length` CEILING and outside its expression is still
 //! stated the other way round (`clause_order_states_the_expression_first.rs` is that half's
 //! own suite), and a request inside every rule is served and read back unchanged. No row here
-//! is one of the operations that state the expression first
+//! is one of the operation/member pairs that state the expression first
 //! (`refusal_clause_order_by_operation.rs`).
 //!
 //! The harness is the one `log_delivery_configuration.rs` builds for this service, reached

@@ -171,7 +171,7 @@ mod collection_constraints;
 mod published_constraints;
 
 /// The ORDER the clauses about one member of one refusal are stated in, which this endpoint
-/// states per operation ([`clause_order::in_recorded_clause_order`]).
+/// states per operation and member ([`clause_order::in_recorded_clause_order`]).
 mod clause_order;
 
 /// How a request's integer members are read: at a value the member's modelled integral type
@@ -220,8 +220,8 @@ const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 /// The operation a refusal the FRAMEWORK made names, where it names none: the refusal seam
 /// ([`EmulatedService::override_refusal`]) is handed the violations alone, so a rendering
 /// that is one operation's own ([`published_constraints`]) cannot be read there and the
-/// modelled text stands, and the clause order is the one every operation that states no
-/// order of its own takes ([`clause_order`]).
+/// modelled text stands, and the clause order is the one every member that states no order of
+/// its own takes ([`clause_order`]).
 ///
 /// Every refusal of a request this protocol could read is stated by [`WithSubmittedValues`],
 /// which does know the operation it wraps, so what reaches that seam is a body the codec
@@ -692,14 +692,15 @@ fn requirement_as_stated(operation: &str, violation: &Violation) -> Violation {
 
 /// The clauses of one refusal of `operation` in the order this endpoint states them: the
 /// members in the order the validating walk found them, and within ONE member the order that
-/// operation states a member's requirements in ([`clause_order`]).
+/// operation states THAT member's requirements in ([`clause_order`]).
 ///
 /// Amazon Cognito reports a value carrying too LITTLE for its member before it reports the
-/// FORM of that value on most of its operations: a member submitted EMPTY is reported as under
-/// its floor and then as outside its expression — the floor being the one requirement a value
-/// can fail by carrying nothing for the expression to be read as a measure of — while the
-/// operations recorded the other way round report the form first. Which operations those are is
-/// [`clause_order`]'s, the tree's one statement of it, and every other requirement follows the
+/// FORM of that value on most members of most of its operations: a member submitted EMPTY is
+/// reported as under its floor and then as outside its expression — the floor being the one
+/// requirement a value can fail by carrying nothing for the expression to be read as a measure
+/// of — while the members recorded the other way round report the form first. Which members of
+/// which operations those are is [`clause_order`]'s, the tree's one statement of it, and every
+/// other requirement follows the
 /// expression either way: a value both outside its `@pattern` and past its `@length` maximum
 /// is reported for its form first and for its ceiling second. Only the owned vector the
 /// renderers take is rebuilt here.

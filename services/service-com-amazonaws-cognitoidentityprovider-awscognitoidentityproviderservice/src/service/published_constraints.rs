@@ -28,8 +28,8 @@
 //!   refused for its form rather than carried to the handler.
 //!
 //! The ORDER a member's clauses are stated in follows from neither: it is keyed by the
-//! operation alone, in its own table ([`super::clause_order`]), so a row here neither lifts a
-//! member's expression clause nor holds it back.
+//! operation and the member together in its own table ([`super::clause_order`]), so a row here
+//! neither lifts a member's expression clause nor holds it back.
 //!
 //! Those are the two halves [`super::satisfies_the_published_expression`] and
 //! [`super::refused_by_the_published_expression`] apply to the publications keyed by the
