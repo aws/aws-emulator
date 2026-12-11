@@ -38,6 +38,20 @@ here is a stub, because the value is written by its own generated type.
   a structure with or without a tag of its own, and every read answers with this service's
   own either way.
 
+## The condition that makes a connection-type property required
+
+`Property$ConditionallyRequired` (and the `PropertyConditions` / `PropertyCondition` shapes it
+targets)
+
+- **What AWS does**: `DescribeConnectionType` answers a credential whose requiredness depends on
+  the OAuth2 grant an access token is obtained by — the authorization-code leg's own fields —
+  with the cases it is required IN rather than with a bare `Required` of every create: one entry
+  per case, each naming the member that decides it (`OAuth2Properties$OAuth2GrantType`) and the
+  value of that member the case is. The snapshot declares no such member.
+- **Where it is filled**: the catalog's property builders
+  (`crate::state::required_for_grants`), for the OAuth2 properties the authorization-code grant
+  calls for; every other property states its requiredness once and carries no condition.
+
 ## The property members the connection-type document carries beside the modelled ones
 
 `Property$PropertyType`, `Property$DisplayName`, `Property$DataType`, `Property$Phase`,
@@ -49,12 +63,16 @@ here is a stub, because the value is written by its own generated type.
   VALUE the property takes, with the phase of the connection's life the value is supplied
   at, and with the validations the catalog declares for the value beside the constraints its
   type and its allowed values already state. Each value a property admits carries the same
-  kind of label.
+  kind of label. The phase follows WHO supplies the value: a credential the service itself
+  supplies and the caller only reads is supplied during the authentication exchange
+  (`AUTHENTICATION`), and a value the caller states on the create at `CONNECTION_CREATION`.
 - **Where they are filled**: the catalog's property builders, from what the descriptor
   already states — `PropertyType` is the first entry of the modelled `PropertyTypes`, so the
   two can never disagree; `DisplayName` is composed from the property's own name, and an
   allowed value's from the value itself; `DataType` follows from the values the property
-  admits; `Phase` is reported for the properties of the connection's own configuration; and
+  admits; `Phase` is reported for the properties of the connection's own configuration and for
+  every credential descriptor, at the phase that descriptor's own value is supplied at
+  (`crate::state::supplied_at_credential_phase`); and
   `Validations` is the empty list for a property whose value has no form of its own, the
   Secrets Manager secret being the one that has.
 

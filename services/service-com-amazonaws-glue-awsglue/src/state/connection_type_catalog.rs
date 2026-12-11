@@ -84,6 +84,25 @@ pub const CONNECTOR_AUTHENTICATION_CONFIGURATION_TYPE_TAG: &str =
 /// properties of the connection's creation, so neither reports a phase.
 pub const PHASE_CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 
+/// The phase of a connection's life at which a value the SERVICE supplies is supplied: the
+/// authentication exchange itself, which is where a credential descriptor the caller only
+/// READS takes its value — the address the user is sent to, the scope the token is asked
+/// for, the client application this service registered with the provider. Such a value is no
+/// part of the create, so it is reported at this phase rather than at the create's
+/// ([`PHASE_CONNECTION_CREATION`]).
+pub const PHASE_AUTHENTICATION: &str = "AUTHENTICATION";
+
+/// The OAuth2 grant whose leg sends the user to the provider's authorization server for a
+/// single-use code, one of the modelled `OAuth2GrantType` values: the grant whose own fields
+/// the catalog reports as conditionally required ([`required_for_grants`]).
+pub const OAUTH2_GRANT_AUTHORIZATION_CODE: &str = "AUTHORIZATION_CODE";
+
+/// The member of the OAuth2 configuration a conditional requirement is decided by, which is
+/// the key such a condition names the grant under: `OAuth2Properties$OAuth2GrantType`, "the
+/// OAuth2 grant type", so a client reading a condition addresses the same member a create
+/// states the grant in.
+const OAUTH2_GRANT_TYPE_CONDITION: &str = "OAuth2GrantType";
+
 /// The type of a property's VALUE where that value is text, named by the modelled
 /// `FieldDataType` values ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one
 /// vocabulary this service names data types in. Every property of this catalog takes text
@@ -888,6 +907,7 @@ pub fn authentication_configuration(
     // `AllowedValue$Description`.
     let mut authentication_type =
         required_input("AuthenticationType", AUTHENTICATION_TYPE_DESCRIPTION);
+
     authentication_type.allowed_values = Some(
         authentication_types
             .iter()
@@ -896,14 +916,14 @@ pub fn authentication_configuration(
     );
 
     Some(AuthConfiguration {
-        authentication_type: created_with(authentication_type),
+        authentication_type: supplied_at_credential_phase(authentication_type),
         secret_arn: takes_stored_credentials(authentication_types).then(secret_arn_property),
         o_auth2_properties: supports(AUTHENTICATION_TYPE_OAUTH2)
-            .then(|| at_connection_creation(oauth2_properties())),
+            .then(|| at_credential_phase(oauth2_properties())),
         basic_authentication_properties: supports(AUTHENTICATION_TYPE_BASIC)
-            .then(|| at_connection_creation(basic_authentication_properties(family))),
+            .then(|| at_credential_phase(basic_authentication_properties(family))),
         custom_authentication_properties: supports(AUTHENTICATION_TYPE_CUSTOM)
-            .then(|| at_connection_creation(custom_authentication_properties())),
+            .then(|| at_credential_phase(custom_authentication_properties())),
         __type: Some(AUTH_CONFIGURATION_TYPE_TAG.to_string()),
     })
 }
@@ -912,7 +932,7 @@ pub fn authentication_configuration(
 /// instead of on the connection itself: the one property of the configuration whose value
 /// has a FORM, so it is the one that carries a validation.
 fn secret_arn_property() -> Property {
-    let mut property = created_with(labelled(
+    let mut property = supplied_at_credential_phase(labelled(
         optional_input("SecretArn", SECRET_ARN_DESCRIPTION),
         SECRET_ARN_DISPLAY_NAME,
     ));
@@ -987,9 +1007,9 @@ fn compute_environment_description(environment: &str) -> &'static str {
 /// authorization-code leg: the URL the user is sent to, and the scope the access token is
 /// asked for.
 ///
-/// A property only the AUTHORIZATION_CODE grant calls for is reported as one the caller may
-/// supply, naming the grant it belongs to, because requiredness here is conditional on the
-/// grant rather than on the type.
+/// A property only ONE grant calls for is required CONDITIONALLY — of a create that states
+/// that grant and of no other — so the descriptor states the grants it is required for
+/// ([`required_for_grants`]) rather than being reported required of every create of the type.
 fn oauth2_properties() -> HashMap<String, Property> {
     property_map(vec![
         allowing(
@@ -999,7 +1019,7 @@ fn oauth2_properties() -> HashMap<String, Property> {
             ),
             // The modelled `OAuth2GrantType` values.
             &[
-                "AUTHORIZATION_CODE",
+                OAUTH2_GRANT_AUTHORIZATION_CODE,
                 "CLIENT_CREDENTIALS",
                 "JWT_BEARER",
                 "REFRESH_TOKEN",
@@ -1009,24 +1029,36 @@ fn oauth2_properties() -> HashMap<String, Property> {
             "TokenUrl",
             "The URL of the provider's authentication server, where a token is obtained.",
         ),
-        read_only_property(
-            "AuthorizationCodeUrl",
-            "The URL of the provider's authorization server the user is sent to, to issue an \
-             authorization code for the AUTHORIZATION_CODE grant.",
+        required_for_grants(
+            read_only_property(
+                "AuthorizationCodeUrl",
+                "The URL of the provider's authorization server the user is sent to, to issue \
+                 an authorization code for the AUTHORIZATION_CODE grant.",
+            ),
+            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
         ),
-        optional_secret(
-            "AuthorizationCode",
-            "The single-use authorization code the authorization server issued, exchanged for \
-             an access token by the AUTHORIZATION_CODE grant.",
+        // The code itself is a value the CALLER carries back from the authorization server
+        // and states on the create, and the catalog describes it by what it is: a property
+        // the caller supplies, and not one of the credentials the connection holds (those
+        // are the client application's secret and the token obtained with the code).
+        required_for_grants(
+            optional_input("AuthorizationCode", AUTHORIZATION_CODE_DESCRIPTION),
+            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
         ),
         optional_input(
             "RedirectUri",
             "The URI the authorization server returns the user to with the authorization code, \
              used again when that code is exchanged for an access token.",
         ),
-        optional_input(
-            "Scope",
-            "The scopes the access token is requested with, as the provider names them.",
+        // The scopes a token is asked for are the ones the CONNECTOR asks for: the service
+        // publishes them for the type and the caller reads them, so the property is reported
+        // as one the service supplies, at the phase it is supplied at.
+        required_for_grants(
+            read_only_property(
+                "Scope",
+                "The scopes the access token is requested with, as the provider names them.",
+            ),
+            &[OAUTH2_GRANT_AUTHORIZATION_CODE],
         ),
         optional_input(
             "UserManagedClientApplicationClientId",
@@ -1321,6 +1353,9 @@ fn property(name: &str, description: &str, required: bool, property_type: &str) 
         data_type: Some(DATA_TYPE_STRING.to_string()),
         phase: None,
         validations: Some(Vec::new()),
+        // Requiredness is stated once for a property that is simply required or not;
+        // a condition is reported only where one decides it ([`required_for_grants`]).
+        conditionally_required: None,
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }
 }
@@ -1383,6 +1418,62 @@ pub fn created_with(mut property: Property) -> Property {
     property.phase = Some(PHASE_CONNECTION_CREATION.to_string());
     property
 }
+
+/// The same property of an authentication configuration, stated at the phase its value is
+/// SUPPLIED at, which follows who supplies it: a descriptor the service itself supplies and
+/// the caller only reads ([`PROPERTY_TYPE_READ_ONLY`]) takes its value in the authentication
+/// exchange, so it is reported at [`PHASE_AUTHENTICATION`], while one the caller states is
+/// stated when the connection is created ([`PHASE_CONNECTION_CREATION`]).
+///
+/// One rule for every credential descriptor of the document, whichever kind of type carries
+/// it: a connector the service ships and one an account registered describe the same
+/// property at the same phase, because the phase is a property of how the value is supplied
+/// and not of which catalog the type came from.
+#[must_use]
+pub fn supplied_at_credential_phase(mut property: Property) -> Property {
+    let supplied_by_the_service =
+        property.property_type.as_deref() == Some(PROPERTY_TYPE_READ_ONLY);
+    property.phase = Some(if supplied_by_the_service {
+        PHASE_AUTHENTICATION.to_string()
+    } else {
+        PHASE_CONNECTION_CREATION.to_string()
+    });
+    property
+}
+
+/// The same credential descriptors, each at the phase its own value is supplied at
+/// ([`supplied_at_credential_phase`]).
+#[must_use]
+pub fn at_credential_phase(properties: HashMap<String, Property>) -> HashMap<String, Property> {
+    properties
+        .into_iter()
+        .map(|(key, property)| (key, supplied_at_credential_phase(property)))
+        .collect()
+}
+
+/// The same property, required of the creates that state one of `grants` and of no other:
+/// the catalog states a CONDITION per case the value has to be supplied in, each naming the
+/// member that decides it ([`OAUTH2_GRANT_TYPE_CONDITION`]) and the value of that member the
+/// case is, rather than reporting the property required of every create of the type.
+#[must_use]
+pub fn required_for_grants(mut property: Property, grants: &[&str]) -> Property {
+    property.conditionally_required = Some(
+        grants
+            .iter()
+            .map(|grant| {
+                HashMap::from([(
+                    OAUTH2_GRANT_TYPE_CONDITION.to_string(),
+                    (*grant).to_string(),
+                )])
+            })
+            .collect(),
+    );
+    property
+}
+
+/// What the `AuthorizationCode` property IS, as the catalog publishes the descriptor: the
+/// code itself, which is the whole of what the catalog states about it.
+const AUTHORIZATION_CODE_DESCRIPTION: &str = "Authorization Code";
 
 /// The same properties, each stated when the connection is created ([`created_with`]).
 #[must_use]

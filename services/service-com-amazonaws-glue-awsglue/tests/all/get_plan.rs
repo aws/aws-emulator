@@ -13,8 +13,10 @@
 //! annotated with its
 //! type, arguments, the name it binds and the frame it reads, and named `<kind><position>`
 //! in one counter across the script. Each table is named by the spelling the CATALOG holds,
-//! and a mapping entry that leaves a type unstated takes the type the stored column
-//! declares. `Language` picks the member that carries the code: `SCALA` answers
+//! and the mapped tuples are the ones the REQUEST states — a mapping entry that leaves a
+//! type unstated maps that field as a string, not as the type a stored column of that name
+//! declares, since the proposal of a mapping from a stored schema is the separate
+//! `GetMapping` read. `Language` picks the member that carries the code: `SCALA` answers
 //! `ScalaCode`, `PYTHON` or no language at all answers `PythonScript`, and the other member
 //! is absent. Nothing is persisted.
 //!
@@ -148,7 +150,7 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "an entry stating no type takes the type each stored table declares",
+            case: "an entry stating no type maps the field as a string",
             language: None,
             source: flat("orders", &[("id", Some("int"))]),
             sinks: vec![flat("orders_copy", &[("id", Some("bigint"))])],
@@ -159,7 +161,7 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"bigint\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
                  transformation_ctx = \"selectfields2\")",
                 "resolvechoice3 = ResolveChoice.apply(frame = selectfields2, choice = \
@@ -171,7 +173,7 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a partition key is a column of the data, so its declared type fills in",
+            case: "a partition key is mapped like any other field the request names",
             language: None,
             source: Stored {
                 name: "events",
@@ -183,8 +185,8 @@ fn rows() -> Vec<Row> {
                 &[("id", Some("int")), ("dt", Some("date"))],
             )],
             mapping: vec![
-                json!({ "SourcePath": "id", "TargetPath": "id" }),
-                json!({ "SourcePath": "dt", "TargetPath": "dt" }),
+                typed("events", "id", "int", "events_copy", "id", "int"),
+                typed("events", "dt", "string", "events_copy", "dt", "date"),
             ],
             location: None,
             additional_options: None,
@@ -205,7 +207,7 @@ fn rows() -> Vec<Row> {
             ],
         },
         Row {
-            case: "a field no stored column declares a type for maps as a string",
+            case: "a field whose entry states no type maps as a string, column or not",
             language: None,
             source: flat("payloads", &[("payload", None)]),
             sinks: vec![flat("payloads_copy", &[("payload", None)])],
@@ -245,7 +247,7 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"order_id\", \"bigint\")], transformation_ctx = \
+                 \"string\", \"order_id\", \"string\")], transformation_ctx = \
                  \"applymapping1\")",
                 "selectfields2 = SelectFields.apply(frame = applymapping1, paths = \
                  [\"order_id\"], transformation_ctx = \"selectfields2\")",
@@ -273,7 +275,7 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "selectfields2 = SelectFields.apply(frame = applymapping1, paths = [\"id\"], \
                  transformation_ctx = \"selectfields2\")",
                 "resolvechoice3 = ResolveChoice.apply(frame = selectfields2, choice = \
@@ -342,10 +344,10 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_only/\"}, format = \"json\", transformation_ctx = \
+                 \"s3://bucket/orders_only/\"}, format = \"csv\", transformation_ctx = \
                  \"datasink2\")",
             ],
         },
@@ -366,7 +368,7 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
                  \"s3://bucket/orders_out/\"}, format = \"parquet\", transformation_ctx = \
@@ -387,7 +389,7 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"jdbc\", connection_options = \
                  {\"connectionName\": \"warehouse\"}, transformation_ctx = \"datasink2\")",
@@ -407,7 +409,7 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"dynamodb\", connection_options = \
                  {\"dynamodb.output.tableName\": \"orders_out\"}, transformation_ctx = \
@@ -430,10 +432,10 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_out/\"}, format = \"json\", transformation_ctx = \
+                 \"s3://bucket/orders_out/\"}, format = \"csv\", transformation_ctx = \
                  \"datasink2\")",
             ],
         },
@@ -451,10 +453,10 @@ fn rows() -> Vec<Row> {
                 "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \
                  \"plan_db\", table_name = \"orders\", transformation_ctx = \"datasource0\")",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
-                 \"int\", \"id\", \"int\")], transformation_ctx = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/orders_out/\"}, format = \"json\", transformation_ctx = \
+                 \"s3://bucket/orders_out/\"}, format = \"csv\", transformation_ctx = \
                  \"datasink2\")",
             ],
         },
@@ -471,8 +473,8 @@ fn rows() -> Vec<Row> {
                  tableName = \"orders\", redshiftTmpDir = \"\", transformationContext = \
                  \"datasource0\").getDynamicFrame()",
                 "val applymapping1 = datasource0.applyMapping(mappings = Seq((\"id\", \
-                 \"int\", \"id\", \"bigint\")), caseSensitive = false, transformationContext \
-                 = \"applymapping1\")",
+                 \"string\", \"id\", \"string\")), caseSensitive = false, \
+                 transformationContext = \"applymapping1\")",
                 "val selectfields2 = applymapping1.selectFields(paths = Seq(\"id\"), \
                  transformationContext = \"selectfields2\")",
                 "val resolvechoice3 = selectfields2.resolveChoice(choiceOption = \
@@ -499,11 +501,11 @@ fn rows() -> Vec<Row> {
                  tableName = \"orders\", redshiftTmpDir = \"\", transformationContext = \
                  \"datasource0\").getDynamicFrame()",
                 "val applymapping1 = datasource0.applyMapping(mappings = Seq((\"id\", \
-                 \"int\", \"id\", \"int\")), caseSensitive = false, transformationContext = \
-                 \"applymapping1\")",
+                 \"string\", \"id\", \"string\")), caseSensitive = false, \
+                 transformationContext = \"applymapping1\")",
                 "val datasink2 = glueContext.getSinkWithFormat(connectionType = \"s3\", \
                  options = JsonOptions(\"\"\"{\"path\": \
-                 \"s3://bucket/orders_out/\"}\"\"\"), format = \"json\", \
+                 \"s3://bucket/orders_out/\"}\"\"\"), format = \"csv\", \
                  transformationContext = \"datasink2\").writeDynamicFrame(applymapping1)",
             ],
         },
@@ -697,12 +699,12 @@ async fn the_script_carries_the_annotation_of_every_node() {
         "datasource0 = glueContext.create_dynamic_frame.from_catalog(database = \"plan_db\", \
          table_name = \"orders\", transformation_ctx = \"datasource0\")\n",
         "## @type: ApplyMapping\n",
-        "## @args: [mapping = [(\"id\", \"int\", \"id\", \"bigint\")], transformation_ctx = \
-         \"applymapping1\"]\n",
+        "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
+         transformation_ctx = \"applymapping1\"]\n",
         "## @return: applymapping1\n",
         "## @inputs: [frame = datasource0]\n",
-        "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \"int\", \
-         \"id\", \"bigint\")], transformation_ctx = \"applymapping1\")\n",
+        "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = [(\"id\", \
+         \"string\", \"id\", \"string\")], transformation_ctx = \"applymapping1\")\n",
         "## @type: SelectFields\n",
         "## @args: [paths = [\"id\"], transformation_ctx = \"selectfields2\"]\n",
         "## @return: selectfields2\n",
@@ -781,11 +783,12 @@ async fn the_plan_names_the_catalogs_own_spelling() {
             "the plan must name {named:?}, the catalog's own spelling; got {script:?}"
         );
     }
-    // The stored column's declared type still fills the mapping, matched case-insensitively
-    // like every other catalog name.
+    // The mapped tuple is the one the REQUEST stated: the entry names only the field it
+    // reads, matched case-insensitively like every other catalog name, so both its types are
+    // the type of a field the request states none for.
     assert!(
-        script.contains("mappings = [(\"Id\", \"int\", \"Id\", \"int\")]"),
-        "the mapped field must take the stored column's type; got {script:?}"
+        script.contains("mappings = [(\"Id\", \"string\", \"Id\", \"string\")]"),
+        "the mapped field must carry the types the entry states; got {script:?}"
     );
 }
 

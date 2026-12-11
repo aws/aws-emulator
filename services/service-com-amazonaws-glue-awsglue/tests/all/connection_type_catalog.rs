@@ -336,11 +336,12 @@ async fn an_oauth2_connection_type_is_described_with_the_oauth2_property_descrip
             "case {case}: the authorization code is required only of the AUTHORIZATION_CODE \
              grant, got {properties}"
         );
-        assert!(
-            string_list(&properties["AuthorizationCode"], "PropertyTypes")
-                .iter()
-                .any(|property_type| property_type == "SECRET"),
-            "case {case}: the authorization code is a credential, got {properties}"
+        // And it is a value the CALLER carries back from the authorization server and states
+        // on the create, not one of the credentials the connection holds.
+        assert_eq!(
+            string_list(&properties["AuthorizationCode"], "PropertyTypes"),
+            vec!["USER_INPUT".to_string()],
+            "case {case}: the authorization code is stated by the caller, got {properties}"
         );
     }
 }

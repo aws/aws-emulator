@@ -15,12 +15,15 @@
 //! has to match, and a write to a `Location`, which holds no schema of its own, takes the
 //! mapped frame as it is.
 //!
-//! The plan is computed from the STORED table definitions: every table the request names
-//! is resolved in the Data Catalog, the script names the catalog's own spelling of its
-//! database and table, and a mapping entry that leaves a field's type unstated takes the
-//! type the stored column declares. A request naming a database or table the catalog does
-//! not hold is refused with `InvalidInputException` — there is no code to generate for a
-//! table nothing can read, and this operation models no entity-miss error of its own.
+//! Every table the request names is resolved in the Data Catalog and the script names the
+//! catalog's own spelling of its database and table. What the pipeline MAPS is the mapping
+//! the request states: the tuple written out is the entry's own paths and the types it
+//! states for them, and a type an entry leaves unstated is mapped as a string rather than as
+//! the type the stored column declares — the mapping a stored schema implies is what the
+//! separate proposal answers ([`crate::ops::get_mapping`]). A request naming a database or
+//! table the catalog does not hold is refused with `InvalidInputException` — there is no
+//! code to generate for a table nothing can read, and this operation models no entity-miss
+//! error of its own.
 //!
 //! A `Mapping` entry that names a target table belongs to that target's pipeline alone, and
 //! one that names none belongs to every pipeline. `Location` is where the mapped data goes
@@ -112,8 +115,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use ::std::collections::HashMap;
-
 use super::get_mapping::{states_a_destination, MAX_MAPPING_ENTRIES, MAX_MAPPING_SINKS};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -156,9 +157,9 @@ impl From<GetPlanErrorModeled> for GetPlanError {
 /// this handler runs, so these two are all that reach it.
 pub(crate) const SCALA_LANGUAGE: &str = "SCALA";
 
-/// The type a mapped field carries when neither the request's mapping entry nor the stored
-/// column it names declares one: `Column$Type` is not required, and a DynamicFrame field of
-/// unstated type is read as a string.
+/// The type a mapped field carries when the request's mapping entry states none:
+/// `MappingEntry$SourceType` and `$TargetType` are not required, and a DynamicFrame field
+/// of unstated type is read as a string.
 const UNTYPED_FIELD_TYPE: &str = "string";
 
 /// The `ResolveChoice` choice a catalog target is written through: the generated pipeline
@@ -176,13 +177,14 @@ const MATCH_CATALOG_CHOICE: &str = "MATCH_CATALOG";
 /// any other way is one of the connection options rather than this one.
 const FORMAT_ARGUMENT: &str = "format";
 
-/// The format files are written in where the location names none: JSON, the format Glue's
-/// generated code writes a file target in by default. A write of FILES — the `S3` member of
-/// `Location` ([`crate::ops::get_mapping::S3_CONNECTION_TYPE`]) — is a write through a
-/// format, so the generated call names one whether the location does or not; a location
-/// reached by a driver (JDBC, DynamoDB) is written through that driver, which takes a format
-/// only where the location itself states one.
-const DEFAULT_FILE_FORMAT: &str = "json";
+/// The format files are written in where the location names none: the format the service's
+/// own codegen writes a file target in when the plan states no other, which the recorded
+/// plan of a file location carrying no `format` argument shows to be CSV. A write of FILES —
+/// the `S3` member of `Location` ([`crate::ops::get_mapping::S3_CONNECTION_TYPE`]) — is a
+/// write through a format, so the generated call names one whether the location does or not;
+/// a location reached by a driver (JDBC, DynamoDB) is written through that driver, which
+/// takes a format only where the location itself states one.
+const DEFAULT_FILE_FORMAT: &str = "csv";
 
 /// Which language's member of the answer carries the generated code.
 ///
@@ -205,21 +207,14 @@ pub(crate) fn requested_language(language: Option<&String>) -> ScriptLanguage {
 }
 
 /// A table of the plan as the Data Catalog holds it: the catalog's own spelling of the
-/// database and table, and the type each of its columns declares, keyed by the folded name
-/// a column is matched by ([`crate::state::fold_name`]).
+/// database and table, which is what the generated read and write name it by.
+///
+/// The table's own SCHEMA is no part of this: what a plan maps is the mapping the REQUEST
+/// states ([`field`]), and the mapping a stored schema implies is the separate proposal
+/// ([`crate::ops::get_mapping`]) a caller builds that request from.
 struct Resolved {
     database: String,
     table: String,
-    columns: HashMap<String, String>,
-}
-
-impl Resolved {
-    /// The type the stored table declares for the field at `path`, if it declares a column
-    /// of that name at all. A nested path names no column of the table and so takes no
-    /// declared type.
-    fn declared_type(&self, path: &str) -> Option<String> {
-        self.columns.get(&crate::state::fold_name(path)).cloned()
-    }
 }
 
 /// This operation's modelled client refusal, carrying `message`.
@@ -229,30 +224,6 @@ fn invalid_input(message: String) -> GetPlanError {
         from_federation_source: None,
     })
     .into()
-}
-
-/// The type each column of a stored table's DATA declares: its storage-descriptor columns
-/// ("a column in a Table", `StorageDescriptor$Columns`) and then its partition keys ("a
-/// list of columns by which the table is partitioned", `Table$PartitionKeys`), which a
-/// reader of the table reads as columns of every record. The FIRST column of a name in
-/// that order is the one the table declares, and a column stating no type contributes none.
-fn declared_types(table: &crate::state::TableEntry) -> HashMap<String, String> {
-    let mut declared: HashMap<String, String> = HashMap::new();
-    let columns = table
-        .storage_descriptor
-        .as_ref()
-        .and_then(|descriptor| descriptor.columns.as_deref())
-        .unwrap_or_default()
-        .iter()
-        .chain(table.partition_keys.as_deref().unwrap_or_default().iter());
-    for column in columns {
-        if let Some(declared_type) = &column.r#type {
-            declared
-                .entry(crate::state::fold_name(&column.name))
-                .or_insert_with(|| declared_type.clone());
-        }
-    }
-    declared
 }
 
 /// The stored table a [`CatalogEntry`] addresses, or this operation's refusal for a
@@ -282,7 +253,6 @@ fn resolve(
     Ok(Resolved {
         database: table.database_name.clone(),
         table: table.name.clone(),
-        columns: declared_types(table),
     })
 }
 
@@ -307,17 +277,25 @@ fn applies_to(entry: &MappingEntry, target: Option<&Resolved>) -> bool {
     }
 }
 
-/// The field one mapping entry maps, with every type it leaves unstated taken from the
-/// stored tables: the source table's declared type for the field it reads, the target
-/// table's for the field it writes. An entry stating no `SourcePath` names no field to
-/// read, so it maps nothing; one stating no `TargetPath` writes the field under the name it
-/// was read by.
-fn field(source: &Resolved, target: Option<&Resolved>, entry: &MappingEntry) -> Option<Field> {
+/// The field one mapping entry maps, as the REQUEST states it: this operation generates the
+/// code that performs "a specified mapping", so the tuple written out is the entry's own —
+/// the path it reads, the path it writes and the types it states for them.
+///
+/// A type the entry leaves unstated is the type a frame's field has when nothing states one
+/// ([`UNTYPED_FIELD_TYPE`]), and NOT the type a stored column of that name declares: the
+/// mapping a stored schema implies is what the separate proposal answers
+/// ([`crate::ops::get_mapping`]), which a caller states in the entry if it wants it mapped
+/// that way — so the generated code maps what was asked for rather than a type the request
+/// never named. A field written under the name it was read by takes the type it was read
+/// with, for the same reason: that is what the entry states about it.
+///
+/// An entry stating no `SourcePath` names no field to read, so it maps nothing; one stating
+/// no `TargetPath` writes the field under the name it was read by.
+fn field(entry: &MappingEntry) -> Option<Field> {
     let source_path = entry.source_path.clone()?;
     let source_type = entry
         .source_type
         .clone()
-        .or_else(|| source.declared_type(&source_path))
         .unwrap_or_else(|| UNTYPED_FIELD_TYPE.to_string());
     let target_path = entry
         .target_path
@@ -326,7 +304,6 @@ fn field(source: &Resolved, target: Option<&Resolved>, entry: &MappingEntry) -> 
     let target_type = entry
         .target_type
         .clone()
-        .or_else(|| target.and_then(|held| held.declared_type(&target_path)))
         .unwrap_or_else(|| source_type.clone());
     Some(Field {
         source_path,
@@ -337,11 +314,11 @@ fn field(source: &Resolved, target: Option<&Resolved>, entry: &MappingEntry) -> 
 }
 
 /// The fields one target's pipeline maps.
-fn fields_of(source: &Resolved, target: Option<&Resolved>, mapping: &[MappingEntry]) -> Vec<Field> {
+fn fields_of(target: Option<&Resolved>, mapping: &[MappingEntry]) -> Vec<Field> {
     mapping
         .iter()
         .filter(|entry| applies_to(entry, target))
-        .filter_map(|entry| field(source, target, entry))
+        .filter_map(field)
         .collect()
 }
 
@@ -478,7 +455,7 @@ fn plan(
         // the mapped frame to the location the request named, if it named one. A location
         // holds no schema of its own for the frame to be conformed to, so the mapped frame
         // is what is written — nothing selects or resolves between the two.
-        let fields = fields_of(source, None, mapping);
+        let fields = fields_of(None, mapping);
         let mapped = push(&mut nodes, NodeKind::ApplyMapping { fields }, Some(SOURCE));
         if let Some(sink) = location_sink(location) {
             push(&mut nodes, sink, Some(mapped));
@@ -489,7 +466,7 @@ fn plan(
     // One pipeline per target table, in the order the request named the sinks; each reads
     // the one source node.
     for sink in sinks {
-        let fields = fields_of(source, Some(sink), mapping);
+        let fields = fields_of(Some(sink), mapping);
         let paths = fields.iter().map(|held| held.target_path.clone()).collect();
         let mapped = push(&mut nodes, NodeKind::ApplyMapping { fields }, Some(SOURCE));
         let selected = push(&mut nodes, NodeKind::SelectFields { paths }, Some(mapped));

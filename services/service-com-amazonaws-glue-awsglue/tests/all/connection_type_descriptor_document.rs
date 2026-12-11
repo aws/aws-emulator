@@ -48,6 +48,14 @@ const CREATION_PHASE_MAPS: &[&str] = &["ConnectionProperties"];
 /// The phase a property of the connection's own configuration is supplied at.
 const CONNECTION_CREATION: &str = "CONNECTION_CREATION";
 
+/// The phase a credential value the SERVICE supplies is supplied at: the authentication
+/// exchange it is read in.
+const AUTHENTICATION: &str = "AUTHENTICATION";
+
+/// The property type of a value the service supplies and the caller only reads, one of the
+/// modelled `PropertyType` values (`smithy_query shape=PropertyType`).
+const READ_ONLY: &str = "READ_ONLY";
+
 /// The data types a descriptor's value may carry, which are values of the modelled
 /// `FieldDataType` enum (`smithy_query shape=FieldDataType`).
 const DATA_TYPES: &[&str] = &["STRING", "BOOLEAN"];
@@ -354,11 +362,24 @@ async fn the_credential_descriptors_carry_their_envelope_and_the_secrets_form() 
         ] {
             for (key, descriptor) in descriptors(configuration, member) {
                 assert_descriptor(case, &key, &descriptor);
+                // The phase a credential value is supplied at follows WHO supplies it: a
+                // value the service supplies and the caller only reads is supplied in the
+                // authentication exchange, which [`crate::connection_type_credential_supply_phase`]
+                // pins; what is asserted here is that every credential descriptor states one
+                // of the two phases and never none.
+                let supplied_by_the_service = descriptor
+                    .get("PropertyType")
+                    .and_then(Value::as_str)
+                    .is_some_and(|property_type| property_type == READ_ONLY);
+                let expected = if supplied_by_the_service {
+                    AUTHENTICATION
+                } else {
+                    CONNECTION_CREATION
+                };
                 assert_eq!(
                     descriptor.get("Phase").and_then(Value::as_str),
-                    Some(CONNECTION_CREATION),
-                    "case {case}: {member}.{key} is stated when the connection is created, \
-                     got {descriptor}"
+                    Some(expected),
+                    "case {case}: {member}.{key} is supplied at {expected}, got {descriptor}"
                 );
             }
         }

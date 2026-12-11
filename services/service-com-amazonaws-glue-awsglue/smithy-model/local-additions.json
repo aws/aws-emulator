@@ -65,8 +65,18 @@
         "DataType": { "target": "smithy.api#String" },
         "Phase": { "target": "smithy.api#String" },
         "Validations": { "target": "com.amazonaws.glue#Validations" },
+        "ConditionallyRequired": { "target": "com.amazonaws.glue#PropertyConditions" },
         "__type": { "target": "smithy.api#String" }
       }
+    },
+    "com.amazonaws.glue#PropertyConditions": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#PropertyCondition" }
+    },
+    "com.amazonaws.glue#PropertyCondition": {
+      "type": "map",
+      "key": { "target": "smithy.api#String" },
+      "value": { "target": "smithy.api#String" }
     },
     "com.amazonaws.glue#Validations": {
       "type": "list",

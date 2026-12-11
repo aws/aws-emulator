@@ -58,7 +58,8 @@ pub struct DescribeConnectionTypeOutput {
 /// overlay model (`smithy-model/local-additions.json`, see
 /// `smithy-model/LOCAL-ADDITIONS.md`): the snapshot's own nine members, plus the primary
 /// property type, the human label, the value's data type, the phase it is supplied at, the
-/// validation list and the type discriminator the catalog writes beside them.
+/// validation list, the condition that makes it required and the type discriminator the
+/// catalog writes beside them.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Property",
     model = "smithy-model/local-additions.json"
@@ -92,6 +93,12 @@ pub struct Property {
     /// The validations the catalog declares for this property's value beyond its type and
     /// its allowed values — the empty list for a property constrained by nothing else.
     pub validations: Option<Vec<Validation>>,
+    /// What makes this property required where its requiredness is CONDITIONAL rather than
+    /// stated once: one entry per case the value has to be supplied in, each naming the
+    /// member of the authentication configuration that decides it and the value of that
+    /// member the case is — the OAuth2 grant a credential belongs to, say. Reported only
+    /// for a property whose requiredness is conditional at all.
+    pub conditionally_required: Option<Vec<std::collections::HashMap<String, String>>>,
     /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
     /// nested structure — this shape's own name. Stamped by the catalog's own property
     /// builders (`crate::state::connection_type_catalog`), which is how every descriptor a

@@ -10,10 +10,10 @@
 //! write stands directly on it. The write names the location's own parameters as the
 //! writer's arguments: the connection type the addressing member names, the location's other
 //! arguments as the connection options it is handed, and the format it is written in — the
-//! `format` argument of the location, or, for a file target, the JSON a Glue script writes
-//! files in by default — as the writer's own `format` argument. A location reached through a
-//! driver is written through that driver, which is named a format only where the location
-//! itself states one.
+//! `format` argument of the location, or, for a file target that names none, the format the
+//! service's own codegen writes files in — as the writer's own `format` argument. A location
+//! reached through a driver is written through that driver, which is named a format only
+//! where the location itself states one.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -73,22 +73,22 @@ fn cases() -> Vec<Case> {
                  \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
                  \"datasource0\")",
                 "## @type: ApplyMapping",
-                "## @args: [mapping = [(\"id\", \"int\", \"id\", \"int\")], \
+                "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
                  transformation_ctx = \"applymapping1\"]",
                 "## @return: applymapping1",
                 "## @inputs: [frame = datasource0]",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = \
-                 [(\"id\", \"int\", \"id\", \"int\")], transformation_ctx = \
+                 [(\"id\", \"string\", \"id\", \"string\")], transformation_ctx = \
                  \"applymapping1\")",
                 "## @type: DataSink",
                 "## @args: [connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/out/\"}, format = \"json\", transformation_ctx = \
+                 \"s3://bucket/out/\"}, format = \"csv\", transformation_ctx = \
                  \"datasink2\"]",
                 "## @return: datasink2",
                 "## @inputs: [frame = applymapping1]",
                 "datasink2 = glueContext.write_dynamic_frame.from_options(frame = \
                  applymapping1, connection_type = \"s3\", connection_options = {\"path\": \
-                 \"s3://bucket/out/\"}, format = \"json\", transformation_ctx = \
+                 \"s3://bucket/out/\"}, format = \"csv\", transformation_ctx = \
                  \"datasink2\")",
             ],
         },
@@ -117,13 +117,14 @@ fn cases() -> Vec<Case> {
                  \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
                  \"datasource0\")",
                 "## @type: ApplyMapping",
-                "## @args: [mapping = [(\"id\", \"int\", \"id\", \"int\"), (\"name\", \
+                "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\"), (\"name\", \
                  \"string\", \"customer\", \"string\")], transformation_ctx = \
                  \"applymapping1\"]",
                 "## @return: applymapping1",
                 "## @inputs: [frame = datasource0]",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = \
-                 [(\"id\", \"int\", \"id\", \"int\"), (\"name\", \"string\", \"customer\", \
+                 [(\"id\", \"string\", \"id\", \"string\"), (\"name\", \"string\", \
+                 \"customer\", \
                  \"string\")], transformation_ctx = \"applymapping1\")",
                 "## @type: DataSink",
                 "## @args: [connection_type = \"s3\", connection_options = {\"path\": \
@@ -157,12 +158,12 @@ fn cases() -> Vec<Case> {
                  \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
                  \"datasource0\")",
                 "## @type: ApplyMapping",
-                "## @args: [mapping = [(\"id\", \"int\", \"id\", \"int\")], \
+                "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
                  transformation_ctx = \"applymapping1\"]",
                 "## @return: applymapping1",
                 "## @inputs: [frame = datasource0]",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = \
-                 [(\"id\", \"int\", \"id\", \"int\")], transformation_ctx = \
+                 [(\"id\", \"string\", \"id\", \"string\")], transformation_ctx = \
                  \"applymapping1\")",
                 "## @type: DataSink",
                 "## @args: [connection_type = \"jdbc\", connection_options = \
@@ -196,12 +197,12 @@ fn cases() -> Vec<Case> {
                  \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
                  \"datasource0\")",
                 "## @type: ApplyMapping",
-                "## @args: [mapping = [(\"id\", \"int\", \"id\", \"int\")], \
+                "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
                  transformation_ctx = \"applymapping1\"]",
                 "## @return: applymapping1",
                 "## @inputs: [frame = datasource0]",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = \
-                 [(\"id\", \"int\", \"id\", \"int\")], transformation_ctx = \
+                 [(\"id\", \"string\", \"id\", \"string\")], transformation_ctx = \
                  \"applymapping1\")",
                 "## @type: DataSink",
                 "## @args: [connection_type = \"jdbc\", connection_options = \
@@ -232,12 +233,12 @@ fn cases() -> Vec<Case> {
                  \"plan_location_db\", table_name = \"orders\", transformation_ctx = \
                  \"datasource0\")",
                 "## @type: ApplyMapping",
-                "## @args: [mapping = [(\"id\", \"int\", \"id\", \"int\")], \
+                "## @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
                  transformation_ctx = \"applymapping1\"]",
                 "## @return: applymapping1",
                 "## @inputs: [frame = datasource0]",
                 "applymapping1 = ApplyMapping.apply(frame = datasource0, mappings = \
-                 [(\"id\", \"int\", \"id\", \"int\")], transformation_ctx = \
+                 [(\"id\", \"string\", \"id\", \"string\")], transformation_ctx = \
                  \"applymapping1\")",
                 "## @type: DataSink",
                 "## @args: [connection_type = \"dynamodb\", connection_options = \
@@ -271,12 +272,12 @@ fn cases() -> Vec<Case> {
                  \"plan_location_db\", tableName = \"orders\", redshiftTmpDir = \"\", \
                  transformationContext = \"datasource0\").getDynamicFrame()",
                 "// @type: ApplyMapping",
-                "// @args: [mapping = [(\"id\", \"int\", \"id\", \"int\")], \
+                "// @args: [mapping = [(\"id\", \"string\", \"id\", \"string\")], \
                  transformation_ctx = \"applymapping1\"]",
                 "// @return: applymapping1",
                 "// @inputs: [frame = datasource0]",
                 "val applymapping1 = datasource0.applyMapping(mappings = Seq((\"id\", \
-                 \"int\", \"id\", \"int\")), caseSensitive = false, transformationContext = \
+                 \"string\", \"id\", \"string\")), caseSensitive = false, transformationContext = \
                  \"applymapping1\")",
                 "// @type: DataSink",
                 "// @args: [connection_type = \"s3\", connection_options = {\"path\": \
@@ -346,6 +347,153 @@ async fn a_location_is_written_from_the_mapped_frame_with_its_own_parameters() {
             expected,
             "case {case:?}: expected the node blocks {expected:?}, got the script {script:?}",
             case = case.case,
+        );
+    }
+}
+
+/// The format the service's own codegen writes a FILE target in when the plan states no
+/// other, which is the one value every file location naming no `format` argument resolves
+/// to. Not the emulator's pick: it is the format the recorded plan of such a location is
+/// written in.
+const DEFAULT_FILE_FORMAT: &str = "csv";
+
+/// One row of the format rule: the `Location` the request states, and the `format` argument
+/// the generated write carries for it — the location's own format where it names one, the
+/// codegen's own where a FILE location names none, and no format argument at all for a
+/// location reached through a driver.
+struct FormatRow {
+    case: &'static str,
+    /// `Language`, or `None` for a request asking for none.
+    language: Option<&'static str>,
+    location: Value,
+    /// The value of the write's `format` argument, or `None` where the write carries none.
+    format: Option<&'static str>,
+}
+
+/// The rows: a file location with no format, with the default's own value stated, and with
+/// another format; a driver-reached location with and without one; in both languages.
+fn format_rows() -> Vec<FormatRow> {
+    vec![
+        FormatRow {
+            case: "a file location naming no format is written in the codegen's own",
+            language: None,
+            location: json!({ "S3": [{ "Name": "path", "Value": "s3://bucket/out/" }] }),
+            format: Some(DEFAULT_FILE_FORMAT),
+        },
+        FormatRow {
+            case: "the same file location asked for as Scala code",
+            language: Some("SCALA"),
+            location: json!({ "S3": [{ "Name": "path", "Value": "s3://bucket/out/" }] }),
+            format: Some(DEFAULT_FILE_FORMAT),
+        },
+        FormatRow {
+            case: "a file location carrying other options and no format",
+            language: Some("PYTHON"),
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "compression", "Value": "gzip" },
+                ],
+            }),
+            format: Some(DEFAULT_FILE_FORMAT),
+        },
+        FormatRow {
+            case: "a file location naming a format of its own is written in that one",
+            language: None,
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "format", "Value": "parquet" },
+                ],
+            }),
+            format: Some("parquet"),
+        },
+        FormatRow {
+            case: "a file location naming a format the codegen does not default to",
+            language: None,
+            location: json!({
+                "S3": [
+                    { "Name": "path", "Value": "s3://bucket/out/" },
+                    { "Name": "format", "Value": "json" },
+                ],
+            }),
+            format: Some("json"),
+        },
+        FormatRow {
+            case: "a driver-reached location naming no format carries none",
+            language: None,
+            location: json!({ "Jdbc": [{ "Name": "connectionName", "Value": "warehouse" }] }),
+            format: None,
+        },
+        FormatRow {
+            case: "a driver-reached location naming one carries that one",
+            language: Some("SCALA"),
+            location: json!({
+                "Jdbc": [
+                    { "Name": "connectionName", "Value": "warehouse" },
+                    { "Name": "format", "Value": "avro" },
+                ],
+            }),
+            format: Some("avro"),
+        },
+        FormatRow {
+            case: "a DynamoDB location naming no format carries none",
+            language: None,
+            location: json!({
+                "DynamoDB": [{ "Name": "dynamodb.output.tableName", "Value": "orders_out" }],
+            }),
+            format: None,
+        },
+    ]
+}
+
+/// The `format` arguments of a script's write, as its annotation and its statement spell
+/// them: one entry per `format = <value>` the script's sink lines carry.
+fn written_formats(script: &str, scala: bool) -> Vec<String> {
+    script_body(script, scala)
+        .into_iter()
+        .filter(|line| line.contains("datasink"))
+        .filter_map(|line| {
+            line.split_once("format = \"").map(|(_, rest)| {
+                rest.split_once('"')
+                    .map_or_else(|| rest.to_string(), |(value, _)| value.to_string())
+            })
+        })
+        .collect()
+}
+
+/// The write of a location names the format the plan states, and a file location that states
+/// none is written in the format the codegen itself writes files in — on both the node's
+/// annotation and its statement, so the two cannot disagree.
+#[tokio::test]
+async fn a_file_location_that_names_no_format_is_written_in_the_codegens_own() {
+    for row in &format_rows() {
+        // One store per row, so no row can see another's tables.
+        let router = emulator();
+        given_source(&router).await;
+
+        let mut request = json!({
+            "Source": { "DatabaseName": DATABASE, "TableName": SOURCE_TABLE },
+            "Mapping": id_entry(),
+            "Location": row.location.clone(),
+        });
+        if let Some(language) = row.language {
+            request["Language"] = json!(language);
+        }
+        let answered = ok(&router, "GetPlan", &request).await;
+        let scala = row.language == Some("SCALA");
+        let script = generated(row.case, &answered, scala);
+        let written = written_formats(&script, scala);
+        // The annotation and the statement of the one sink node, each naming the format.
+        let expected: Vec<String> = row
+            .format
+            .map(|format| vec![format.to_string(), format.to_string()])
+            .unwrap_or_default();
+        assert_eq!(
+            written, expected,
+            "case {case:?}: expected the write's format arguments {expected:?}, got {written:?} \
+             in the script {script:?}",
+            case = row.case,
         );
     }
 }

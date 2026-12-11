@@ -247,15 +247,15 @@ impl RegisteredConnectionTypeEntry {
         let mut descriptors = authentication_configuration(&types, CUSTOM_CONNECTION_FAMILY)?;
         if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
             descriptors.basic_authentication_properties =
-                Some(at_connection_creation(basic_descriptors(basic)));
+                Some(at_credential_phase(basic_descriptors(basic)));
         }
         if let Some(oauth2) = configuration.o_auth2_properties.as_ref() {
             descriptors.o_auth2_properties =
-                Some(at_connection_creation(oauth2_descriptors(oauth2)));
+                Some(at_credential_phase(oauth2_descriptors(oauth2)));
         }
         if let Some(custom) = configuration.custom_authentication_properties.as_ref() {
             descriptors.custom_authentication_properties =
-                Some(at_connection_creation(custom_descriptors(custom)));
+                Some(at_credential_phase(custom_descriptors(custom)));
         }
         Some(descriptors)
     }
@@ -356,6 +356,8 @@ fn required_connection_property(name: &str, description: &str) -> Property {
         data_type: Some(DATA_TYPE_STRING.to_string()),
         phase: None,
         validations: Some(Vec::new()),
+        // A declaration states one requiredness and no condition on it, so none is reported.
+        conditionally_required: None,
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }
 }
@@ -402,6 +404,8 @@ fn descriptor_of(property: &ConnectorProperty) -> Property {
         data_type: Some(DATA_TYPE_STRING.to_string()),
         phase: None,
         validations: Some(Vec::new()),
+        // See [`required_connection_property`]: a declaration states no condition.
+        conditionally_required: None,
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }
 }
