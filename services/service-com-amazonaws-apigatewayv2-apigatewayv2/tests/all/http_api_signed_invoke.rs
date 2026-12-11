@@ -15,13 +15,13 @@
 //!
 //! What a route whose `AuthorizationType` is `AWS_IAM` admits is part of that answer: its
 //! caller is admitted only by a credential the emulator serving the request can VERIFY under
-//! this plane's signing name, so on an emulator that verifies signatures a credential it
-//! cannot verify earns a `403`: an access key id it holds no secret for, and a credential
-//! scoped to another service, are `{"message":"Forbidden"}`, exactly as carrying no credential
-//! at all is, while a SIGNATURE that is not the one that credential's secret produces over
-//! this request is answered with AWS's signature-mismatch message, which quotes back the
-//! canonical request and the string-to-sign the gateway computed
-//! ([`SIGNATURE_MISMATCH_SENTENCE`], and the test that reads those two values). On an emulator
+//! this plane's signing name, and every credential it cannot verify earns the ONE refusal this
+//! endpoint words them all with — `403` `{"message":"Forbidden"}`: an access key id it holds no
+//! secret for, a credential scoped to another service, a signature that is not the one that
+//! credential's secret produces over this request, and no credential at all. The endpoint tells
+//! the caller nothing of the verification that refused it — not the sentence a SigV4 verifier
+//! words a mismatch with, and neither of the values such a verifier quotes back
+//! ([`assert_gateway_sentence`]). On an emulator
 //! that verifies none every presented credential is admitted as it stands, and a route "open to
 //! everyone" (`NONE`) is reached either way, signed or not.
 //!
@@ -75,27 +75,29 @@ const INTEGRATION_REACHED_MESSAGE: &str = "Internal Server Error";
 const FORBIDDEN: u16 = 403;
 const FORBIDDEN_MESSAGE: &str = "Forbidden";
 
-/// The sentence AWS refuses a SIGNATURE that is not the one the presented credential's secret
+/// The sentence a SigV4 VERIFIER words a signature that is not the one a credential's secret
 /// produces over the request with, up to the two values it then quotes back.
 ///
-/// `pub(crate)` with the two labels and [`assert_sentence`]: every suite of this crate that
-/// drives a forged signature at one of the two `execute-api` planes expects the same answer.
-/// It is the tree's one statement of that sentence
-/// (`service_common::authentication_refusal`), so a row asserts what AWS words rather than a
-/// copy of it.
+/// `pub(crate)` with the two labels and [`assert_sentence`]: it is the tree's one statement of
+/// that sentence (`service_common::authentication_refusal`), so a row asserts what a verifier
+/// words rather than a copy of it. An HTTP api's `execute-api` endpoint states NO refusal that
+/// way — what a caller it does not admit reads is the gateway's own sentence, which is what
+/// [`assert_gateway_sentence`] holds a refusal of this plane against — while a WEBSOCKET api's
+/// opening handshake does state it, which is the suite that asserts it.
 pub(crate) const SIGNATURE_MISMATCH_SENTENCE: &str =
     service_common::authentication_refusal::SIGNATURE_MISMATCH_MESSAGE;
 
-/// The lines AWS introduces each quoted value with, after that sentence.
+/// The lines such a verifier introduces each value it quotes back with — the canonical request
+/// and the string-to-sign it computed.
 pub(crate) const CANONICAL_STRING_LABEL: &str =
     "The Canonical String for this request should have been";
 pub(crate) const STRING_TO_SIGN_LABEL: &str = "The String-to-Sign should have been";
 
 /// Assert the `message` an `execute-api` refusal carries is the sentence `expected`.
 ///
-/// For every class but one that is the sentence itself. A SIGNATURE MISMATCH is the one AWS
-/// words with values of the request being signed — the canonical request and the string-to-sign
-/// the gateway computed, which carry the authority dialled, the instant signed at and the
+/// For every class but one that is the sentence itself. A SIGNATURE MISMATCH is the one worded
+/// with values of the request being signed — the canonical request and the string-to-sign the
+/// gateway computed, which carry the authority dialled, the instant signed at and the
 /// credential scope — so what is asserted there is the FIXED text: the sentence it opens with
 /// and the two labels it quotes each value under.
 pub(crate) fn assert_sentence(case: &str, stated: &str, expected: &str) {
@@ -113,6 +115,34 @@ pub(crate) fn assert_sentence(case: &str, stated: &str, expected: &str) {
         stated, expected,
         "case {case:?}: expected the sentence {expected:?}, got {stated:?}"
     );
+}
+
+/// Assert the `message` an HTTP api's `execute-api` refusal carries is the GATEWAY's own
+/// sentence `expected` — and that it discloses nothing of the verification behind it: neither
+/// the sentence a SigV4 verifier words a mismatch with nor either of the values such a verifier
+/// quotes back.
+///
+/// `pub(crate)`: every suite of this crate that drives a credential an HTTP api's `AWS_IAM`
+/// route does not admit expects the same answer, whichever way that credential failed, and
+/// what differs between the ways is written to this emulator's log rather than to the caller.
+/// The WEBSOCKET handshake plane is the one surface that DOES state the verifier's detail, and
+/// asserts it through [`assert_sentence`].
+pub(crate) fn assert_gateway_sentence(case: &str, stated: &str, expected: &str) {
+    assert_eq!(
+        stated, expected,
+        "case {case:?}: expected the gateway's own sentence {expected:?}, got {stated:?}"
+    );
+    for withheld in [
+        SIGNATURE_MISMATCH_SENTENCE,
+        CANONICAL_STRING_LABEL,
+        STRING_TO_SIGN_LABEL,
+    ] {
+        assert!(
+            !stated.contains(withheld),
+            "case {case:?}: an HTTP api's execute-api refusal states nothing of the \
+             verification behind it, got {withheld:?} in {stated:?}"
+        );
+    }
 }
 
 /// The status and sentence a request matching no route of the api earns.
@@ -277,14 +307,15 @@ struct Row<'c> {
     verified: (u16, &'c str),
 }
 
-/// Assert one invoke was answered with the status and `{"message": …}` sentence expected.
+/// Assert one invoke was answered with the status and `{"message": …}` sentence expected,
+/// which on this plane is the gateway's own and nothing of the verification behind it.
 fn answered(case: &str, answer: &Answer, status: u16, sentence: &str) {
     assert_eq!(
         answer.status, status,
         "case {case:?}: expected {status}, got {}",
         answer.summary()
     );
-    assert_sentence(case, &message(answer), sentence);
+    assert_gateway_sentence(case, &message(answer), sentence);
 }
 
 #[tokio::test]
@@ -435,9 +466,8 @@ async fn every_signed_invoke_of_a_deployed_http_stage_is_answered_by_the_stage()
 /// RULE: a verifying emulator admits an `AWS_IAM` route's caller on the signature it can
 /// VERIFY — the one the credential this emulator published produces over this very request,
 /// under the data plane's own signing name — and on nothing else: the same request signed for
-/// another signing name is the route's own `403` `{"message":"Forbidden"}`, one altered after
-/// it was signed is `403` with AWS's signature-mismatch message, and a route open to everyone
-/// is reached either way.
+/// another signing name and one altered after it was signed are both the route's own `403`
+/// `{"message":"Forbidden"}`, and a route open to everyone is reached either way.
 #[tokio::test]
 async fn an_aws_iam_route_admits_the_caller_whose_signature_this_emulator_verifies() {
     let mut emulator = emulator();
@@ -476,7 +506,7 @@ async fn an_aws_iam_route_admits_the_caller_whose_signature_this_emulator_verifi
             signing_name: INVOKE_SIGNING_NAME,
             route: "signed",
             altered: true,
-            answered: (FORBIDDEN, SIGNATURE_MISMATCH_SENTENCE),
+            answered: (FORBIDDEN, FORBIDDEN_MESSAGE),
         },
         SignedRow {
             case: "a route open to everyone, signed for this plane's own signing name",
@@ -555,41 +585,23 @@ struct SignedRow<'c> {
     answered: (u16, &'c str),
 }
 
-/// One row of the mismatch table: how the request was altered after it was signed, and what the
-/// canonical request the refusal quotes back has to state about the request that arrived.
+/// One row of the mismatch table: how the request was altered after it was signed.
 struct MismatchRow<'c> {
     case: &'c str,
     /// The query the request is SENT with, which its signature does not cover.
     sent_query: &'c str,
     /// A header SIGNED with one value and SENT with another: `(name, signed, sent)`.
     rewritten_header: Option<(&'c str, &'c str, &'c str)>,
-    /// What the quoted canonical request has to state, beside the verb and the path.
-    stated: &'c [&'c str],
 }
 
-/// The value the refusal quotes under `label`: the text between the single quotes after it.
-fn quoted(stated: &str, label: &str) -> String {
-    let after = stated
-        .split_once(label)
-        .map_or("", |(_before, rest)| rest)
-        .trim_start();
-    let opened = after.strip_prefix('\'').unwrap_or(after);
-    opened
-        .split_once('\'')
-        .map_or(opened, |(value, _rest)| value)
-        .to_string()
-}
-
-/// RULE: a request to an `AWS_IAM` route whose SigV4 signature does not verify is refused `403`
-/// with AWS's signature-mismatch message: the fixed sentence, then \u2014 each under its own label
-/// \u2014 the canonical request and the string-to-sign THIS gateway computed from the request as it
-/// ARRIVED (its verb, its path, its canonical query string, the headers its own `SignedHeaders`
-/// element declares, and the credential scope and instant that element names). Those are the
-/// two values a signing client diffs against its own to find which part of the request its
-/// signer read differently, so they state the request that was sent rather than the one the
-/// signature covered.
+/// RULE: a request to an `AWS_IAM` route whose SigV4 signature does not verify is refused with
+/// the gateway's own answer — `403` `{"message":"Forbidden"}`, the same one every other
+/// credential this plane does not admit earns — and the refusal states NOTHING of the
+/// verification behind it: not the sentence a SigV4 verifier words a mismatch with, and neither
+/// the canonical request nor the string-to-sign such a verifier quotes back, both of which
+/// carry the request as it arrived.
 #[tokio::test]
-async fn a_signature_that_does_not_verify_is_refused_with_the_canonical_request_it_computed() {
+async fn a_signature_that_does_not_verify_is_refused_with_the_gateways_own_forbidden() {
     let mut emulator = emulator();
     let deployed = deploy(&emulator).await;
     emulator.set_request_authentication(true);
@@ -598,27 +610,24 @@ async fn a_signature_that_does_not_verify_is_refused_with_the_canonical_request_
     let path = format!("/{STAGE}/signed");
 
     // The rows span HOW a correctly signed request can arrive altered — a query parameter the
-    // signature does not cover, two of them (which the canonical query string states in its
-    // own order, by name), and a signed header whose value was rewritten on the way — because
-    // what the rule generalises over is which part of the request the two quoted values state.
+    // signature does not cover, two of them, and a signed header whose value was rewritten on
+    // the way — because the rule is that the answer does not turn on which part of the request
+    // the verification read differently.
     let rows: &[MismatchRow<'_>] = &[
         MismatchRow {
             case: "a query parameter added after signing",
             sent_query: "?altered=1",
             rewritten_header: None,
-            stated: &["altered=1"],
         },
         MismatchRow {
             case: "two query parameters added after signing",
             sent_query: "?second=b&first=a",
             rewritten_header: None,
-            stated: &["first=a&second=b"],
         },
         MismatchRow {
             case: "a signed header rewritten after signing",
             sent_query: "",
             rewritten_header: Some(("x-amz-meta-case", "signed", "rewritten")),
-            stated: &["x-amz-meta-case:rewritten"],
         },
     ];
 
@@ -671,31 +680,140 @@ async fn a_signature_that_does_not_verify_is_refused_with_the_canonical_request_
             answer.summary()
         );
         let stated = message(&answer);
-        assert_sentence(case, &stated, SIGNATURE_MISMATCH_SENTENCE);
-        let canonical = quoted(&stated, CANONICAL_STRING_LABEL);
-        assert!(
-            canonical.starts_with("GET\n"),
-            "case {case:?}: expected the canonical request to open with the verb sent, got \
-             {canonical:?}"
-        );
-        assert!(
-            canonical.contains(&path),
-            "case {case:?}: expected the canonical request to state the path addressed \
-             ({path:?}), got {canonical:?}"
-        );
-        for expected in row.stated {
-            assert!(
-                canonical.contains(expected),
-                "case {case:?}: expected the canonical request to state {expected:?}, got \
-                 {canonical:?}"
-            );
-        }
-        let string_to_sign = quoted(&stated, STRING_TO_SIGN_LABEL);
-        let scope = format!("/{REGION}/{INVOKE_SIGNING_NAME}/aws4_request");
-        assert!(
-            string_to_sign.starts_with("AWS4-HMAC-SHA256\n") && string_to_sign.contains(&scope),
-            "case {case:?}: expected the string-to-sign to state the algorithm and the \
-             credential scope {scope:?}, got {string_to_sign:?}"
+        // The gateway's own sentence, and nothing of the verification that refused it.
+        assert_gateway_sentence(case, &stated, FORBIDDEN_MESSAGE);
+        assert_eq!(
+            answer.body.as_object().map(serde_json::Map::len),
+            Some(1),
+            "case {case:?}: expected the gateway's own envelope and nothing else, got {}",
+            answer.summary()
         );
     }
+}
+
+/// RULE: on an HTTP api's `execute-api` endpoint, every credential an `AWS_IAM` route does not
+/// admit earns the SAME answer — `403` carrying the one body `{"message":"Forbidden"}` — so what
+/// a caller reads does not say WHICH way its credential failed, and the gateway discloses
+/// nothing of the verification that refused it. What differs between the classes is written to
+/// this emulator's own log instead.
+///
+/// The rows span the classes a credential fails in: none presented at all, an access key id
+/// this emulator holds no secret for (in the `Authorization` field and in a presigned URL's
+/// query), a credential scoped to another Region, and a signature that really was computed with
+/// the credential this emulator vends but over another request. Every refused body is held
+/// against the FIRST one as well as against the sentence, because a body that differs between
+/// two classes tells the caller them apart.
+#[tokio::test]
+async fn every_credential_an_aws_iam_route_refuses_earns_the_one_forbidden_body() {
+    let mut emulator = emulator();
+    let deployed = deploy(&emulator).await;
+    emulator.set_request_authentication(true);
+    assert_authenticating(&emulator).await;
+    let callback = EmbeddedEmulator::from_router(emulator.clone());
+    let path = format!("/{STAGE}/signed");
+
+    let header = authorization(REGION);
+    let other_region = authorization("ap-southeast-2");
+    let presigned = presigned_query(REGION);
+    let mut sent: Vec<Refused> = vec![
+        Refused {
+            case: "no credential at all".to_string(),
+            addressed: path.clone(),
+            fields: Vec::new(),
+        },
+        Refused {
+            case: "an access key id this emulator holds no secret for".to_string(),
+            addressed: path.clone(),
+            fields: vec![
+                ("authorization".to_string(), header.clone()),
+                ("x-amz-date".to_string(), AMZ_DATE.to_string()),
+            ],
+        },
+        Refused {
+            case: "the same key id in a presigned URL's query".to_string(),
+            addressed: format!("{path}{presigned}"),
+            fields: Vec::new(),
+        },
+        Refused {
+            case: "a credential scoped to another Region".to_string(),
+            addressed: path.clone(),
+            fields: vec![
+                ("authorization".to_string(), other_region.clone()),
+                ("x-amz-date".to_string(), AMZ_DATE.to_string()),
+            ],
+        },
+    ];
+
+    // The one row whose signature this emulator CAN verify, over another request than the one
+    // sent: correctly signed with the credential this emulator vends, then given a query
+    // parameter the signature does not cover.
+    let case = "a signature computed over another request";
+    let mut request = http::Request::builder()
+        .method("GET")
+        .uri(format!("https://{}{path}", deployed.endpoint_host))
+        .header("host", &deployed.endpoint_host)
+        .body(Vec::new())
+        .expect("a well-formed request");
+    ::service_common::in_process_sigv4::sign_callback_request(
+        &mut request,
+        INVOKE_SIGNING_NAME,
+        REGION,
+        &callback,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("case {case:?}: the request must sign: {error}"));
+    sent.push(Refused {
+        case: case.to_string(),
+        addressed: format!("{path}?altered=1"),
+        fields: request
+            .headers()
+            .iter()
+            // `send` carries the `Host` itself, and a field line stated twice is a different
+            // canonical request from the one the signature was computed over.
+            .filter(|(name, _)| name.as_str() != "host")
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_string(),
+                    value.to_str().unwrap_or_default().to_string(),
+                )
+            })
+            .collect(),
+    });
+
+    let owed = json!({ "message": FORBIDDEN_MESSAGE });
+    for row in &sent {
+        let case = row.case.as_str();
+        let headers: Vec<(&str, &str)> = row
+            .fields
+            .iter()
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        let answer = send(
+            &emulator,
+            &deployed.endpoint_host,
+            "GET",
+            &row.addressed,
+            &headers,
+        )
+        .await;
+        assert_eq!(
+            answer.status, FORBIDDEN,
+            "case {case:?}: expected {FORBIDDEN}, got {}",
+            answer.summary()
+        );
+        assert_gateway_sentence(case, &message(&answer), FORBIDDEN_MESSAGE);
+        assert_eq!(
+            answer.body, owed,
+            "case {case:?}: expected the one refusal body {owed}, got {}",
+            answer.summary()
+        );
+    }
+}
+
+/// One invoke whose credential an `AWS_IAM` route does not admit: the class it fails in, the
+/// path as SENT (with any presigned query) and the fields as SENT.
+struct Refused {
+    case: String,
+    addressed: String,
+    fields: Vec<(String, String)>,
 }

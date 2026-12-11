@@ -11,8 +11,8 @@
 //! > invoke of a deployed stage is signed with (`execute-api`). The canonical request a SigV4
 //! > signature is computed over includes the hash of the payload, so a request altered in ANY
 //! > part the signature covers — the body's bytes, its length, the query, the signing name —
-//! > carries a signature over a request nobody sent and earns a `403` whose message is AWS's
-//! > signature-mismatch text, with the route's integration not performed; only the request as
+//! > carries a signature over a request nobody sent and earns the gateway's own `403`
+//! > `{"message":"Forbidden"}`, with the route's integration not performed; only the request as
 //! > signed reaches the function.
 //!
 //! The rows span what the rule generalises over: WHICH part of the signed request was altered
@@ -37,7 +37,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::{http, EmbeddedEmulator, MultiServiceRouter};
 
 use crate::http_api_backend_dispatch::{activate, package};
-use crate::http_api_signed_invoke::{assert_sentence, SIGNATURE_MISMATCH_SENTENCE};
+use crate::http_api_signed_invoke::assert_gateway_sentence;
 use crate::websocket_handshake_data_plane::{send_with_body, Answer};
 
 /// The Region every request below is signed for.
@@ -407,10 +407,10 @@ async fn sent(
 }
 
 /// RULE: an `AWS_IAM` route serves the request as SIGNED and refuses every alteration of it
-/// `403` — with AWS's signature-mismatch message for a signature that did not verify, and
-/// `{"message":"Forbidden"}` for a credential scoped to another service — with its integration
-/// never performed, while a route open to everyone serves them all, because no credential
-/// decides that route.
+/// `403` `{"message":"Forbidden"}` — the gateway's own answer, whether the signature did not
+/// verify or the credential was scoped to another service — with its integration never
+/// performed, while a route open to everyone serves them all, because no credential decides
+/// that route.
 #[tokio::test]
 async fn an_aws_iam_route_refuses_a_request_altered_after_it_was_signed() {
     let (emulator, engine) = verifying_emulator();
@@ -464,23 +464,17 @@ async fn an_aws_iam_route_refuses_a_request_altered_after_it_was_signed() {
                 "case {case:?}: expected the route's own {FORBIDDEN}, got {}",
                 answer.summary()
             );
-            // The sentence the gateway's own envelope carries: a SIGNATURE that did not verify
-            // is answered with AWS's mismatch message, which quotes back the canonical request
-            // and string-to-sign the gateway computed, while a credential scoped to another
-            // service is the gateway's own `Forbidden`. Either way the envelope is the
-            // gateway's and nothing the function produced is in it.
-            let expected = if row.signing_name == INVOKE_SIGNING_NAME {
-                SIGNATURE_MISMATCH_SENTENCE
-            } else {
-                FORBIDDEN_MESSAGE
-            };
+            // The sentence the gateway's own envelope carries: one answer for every credential
+            // this plane does not admit — a signature that did not verify and a credential
+            // scoped to another service alike — with nothing of the verification behind it and
+            // nothing the function produced in it.
             let stated = answer
                 .body
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            assert_sentence(&case, &stated, expected);
+            assert_gateway_sentence(&case, &stated, FORBIDDEN_MESSAGE);
             assert_eq!(
                 answer.body.as_object().map(serde_json::Map::len),
                 Some(1),

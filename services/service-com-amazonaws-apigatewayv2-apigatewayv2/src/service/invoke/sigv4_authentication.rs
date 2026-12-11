@@ -49,11 +49,14 @@
 //! decides the same thing there too.
 //!
 //! Nothing here reads or writes this service's records, and nothing it reads reaches a response
-//! except what the CALLER itself sent: a signature that did not match is answered the way AWS
-//! answers one — the mismatch sentence, with the canonical request and the string-to-sign this
-//! plane computed from the request being signed ([`Refused::signature_mismatch`]), which is how
-//! a signing client finds its own bug — and every other class is the gateway's own sentence
-//! ([`super::forbidden`]), with the class written only to this emulator's log.
+//! except what the CALLER itself sent. WHICH of it a refusal states is the ASKING plane's to
+//! decide, because the two surfaces this module answers for do not word a refusal alike: an
+//! HTTP api's `execute-api` endpoint answers every credential it does not admit with the
+//! gateway's own sentence ([`super::forbidden`]) and discloses nothing of the verification,
+//! while a WEBSOCKET api's opening handshake states the mismatch sentence with the canonical
+//! request and the string-to-sign this plane computed from the request being signed
+//! ([`Refused::signature_mismatch`], [`Refused::message`]), which is how a signing client finds
+//! its own bug. The class is written to this emulator's log either way.
 
 use ::aws_smithy_runtime_api::http::Request as RtRequest;
 use ::emulator_server::{RequestAuthenticator, SigV4Authenticator};
@@ -159,6 +162,10 @@ impl Refused {
 
     /// The sentence the CALLER reads for this refusal, in the `{"message": …}` envelope every
     /// answer of these planes carries.
+    ///
+    /// Asked by the WEBSOCKET opening handshake, which is the surface that states the
+    /// verification's own detail (see this module's docs); an HTTP api's endpoint words every
+    /// refusal of a credential with the gateway's own sentence and asks nothing of this.
     pub(crate) fn message(&self) -> &str {
         self.stated
             .as_deref()

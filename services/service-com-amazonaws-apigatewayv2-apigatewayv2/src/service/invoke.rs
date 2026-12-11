@@ -255,7 +255,7 @@ use super::data_plane::{
     identity_source_value, json_response, not_found, path_of, path_segments,
     presents_identity_source, query_of, query_parameter_values, query_parameters,
     service_named_by_host, split_first_segment, FieldValues, EXECUTE_API_LABEL,
-    FORBIDDEN_STATUS, LOCAL_ENDPOINT_PREFIX, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS,
+    LOCAL_ENDPOINT_PREFIX, UNAUTHORIZED_MESSAGE, UNAUTHORIZED_STATUS,
     UNPLACEABLE_STATUS,
 };
 use super::jwt;
@@ -2188,11 +2188,12 @@ enum Authorization {
 /// `NONE` admits every request — "NONE for open access" (`Route$AuthorizationType`).
 ///
 /// `AWS_IAM` needs a credential that AUTHENTICATES: a request carrying none at all, and one
-/// carrying a credential whose signature this emulator's own authenticator does not verify
-/// under this plane's signing name ([`sigv4_authentication`]), are both `403`
-/// `{"message":"Forbidden"}` — one refusal class to the client, since what differs between
-/// them is about the caller's credential rather than about the api, and the class is written
-/// to this emulator's log instead. A credential that DID authenticate is then AUTHORIZED:
+/// carrying a credential this emulator's own authenticator does not verify under this plane's
+/// signing name ([`sigv4_authentication`]) — an access key id it holds no secret for, a
+/// credential it cannot verify at all, and a signature that is not the one that credential's
+/// secret produces over the request — are all `403` `{"message":"Forbidden"}`: one refusal
+/// class to the client, since what differs between them is about the caller's credential
+/// rather than about the api, and the class is written to this emulator's log instead. A credential that DID authenticate is then AUTHORIZED:
 /// `execute-api:Invoke` on the route's own `execute-api` resource ARN, for the principal that
 /// credential speaks for ([`iam_invoke_authorization`]) — the second of the two decisions AWS
 /// takes for such a route, which is what makes a policy scoped to one route of an api reach
@@ -2314,15 +2315,10 @@ fn authorization<Eng: Send + Sync + 'static>(
                     "refusing an invoke of an AWS_IAM route whose credential did not \
                      authenticate"
                 );
-                // The sentence AWS words THIS class with: a signature that did not match is
-                // answered with the canonical request and string-to-sign the gateway computed,
-                // and every other class with the gateway's own `Forbidden`
-                // ([`sigv4_authentication::Refused::message`]).
-                return Authorization::Refused(json_response(
-                    FORBIDDEN_STATUS,
-                    refused.message(),
-                    None,
-                ));
+                // One refusal for every class: what differs between them is about the
+                // caller's credential rather than about the api, so the client reads the
+                // gateway's own sentence and the class is written to the log above alone.
+                return Authorization::Refused(forbidden());
             }
         }
     }
