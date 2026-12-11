@@ -3212,6 +3212,10 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // service minted for it — the one return value these naming rules compute a stand-in for
     // before the group exists.
     AIOPS_INVESTIGATION_GROUP,
+    // The Amazon Application Recovery Controller REGION SWITCH plan, publishing the ARN that
+    // service minted for it — which is also what its `Ref` returns — beside the account that
+    // owns it and the version it is held at.
+    crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
     APIGATEWAY_ACCOUNT,
     APIGATEWAY_API_KEY,
     APIGATEWAY_AUTHORIZER,

@@ -47,6 +47,14 @@ pub struct ReadOnlyProperties {
 /// document as settable, which is the same classification Cloud Control API reads a
 /// resource model's identity out of.
 pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
+    // `AWS::ARCRegionSwitch::Plan`: the ARN ARC Region Switch minted for the plan and the two
+    // members of its record that service decides — the account that owns it and the version it
+    // is held at. `CreatePlan` takes the plan's name and no identifier at all, and none of the
+    // three is a member of that call or of `UpdatePlan`.
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
+        read_only: crate::state::provisioner::arc_region_switch_plans::PLAN_ATTRIBUTES,
+    },
     // `AWS::ApplicationInsights::Application`: the `ApplicationARN` Application Insights
     // addresses the application by, which that service builds from the resource group the
     // application monitors and no member of `CreateApplication` accepts.

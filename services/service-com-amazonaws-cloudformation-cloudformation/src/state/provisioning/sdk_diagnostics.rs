@@ -175,6 +175,25 @@ pub(super) const SDK_SERVICE_NAMES: &[(&str, &str, SdkDiagnostic)] = &[
     // provisions over this signing name is that service's (a GraphQL API's own estate,
     // the two custom-domain types, and the Event API types beside them).
     ("appsync", "AppSync", SdkDiagnostic::Attempts),
+    // ARC Region Switch's SDK names it `ArcRegionSwitch` — that model's own `sdkId` (`ARC Region
+    // switch`, `smithy_query(query="service_info")` on that service's model) written with only
+    // the initial of each word capitalised, which is the client name its SDK carries, exactly as
+    // Amplify UI Builder's above is; it is also that model's `awsService.cloudFormationName`
+    // (`ARCRegionSwitch`) read that way, so it is neither the signing name
+    // (`arc-region-switch`) nor that name initial-capped. The shape is the ATTEMPT-counting one,
+    // as the recorded `ResourceStatusReason` of an `AWS::ARCRegionSwitch::Plan` whose declared
+    // `Regions` name one Region twice carries it (in the behavioral corpus
+    // `simparity-behavioral-aws-v1`, check
+    // `arc-region-switch__cloudformation.deploy-arcregionswitch-plan-duplicate-regions-\
+    // rejected`, whose reason reads `<the service's sentence> (Service: ArcRegionSwitch, Status
+    // Code: 400, Request ID: …) (SDK Attempt Count: …)`). The one resource type this emulator
+    // provisions over this signing name is that service's
+    // ([`crate::state::provisioner::arc_region_switch_plans`]).
+    (
+        crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_SIGNING_NAME,
+        "ArcRegionSwitch",
+        SdkDiagnostic::Attempts,
+    ),
     // Amazon Athena's SDK names it by that model's own `sdkId` (`Athena`,
     // `smithy_query(query="service_info")` on that service's model), which is also the
     // `cloudFormationName` the type names of its resources carry. The shape is the

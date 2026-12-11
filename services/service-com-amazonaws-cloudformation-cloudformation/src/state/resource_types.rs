@@ -429,6 +429,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // autoshift observer notification setting an account and Region hold.
     ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
     ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
+    // The same service's REGION SWITCH plane. The PLAN is the definition of a switch between
+    // two Regions, created in that service itself (`super::provisioner`): `CreatePlan`, which
+    // answers the ARN it minted for it.
+    crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN,
     // Amazon Athena
     crate::state::provisioning::athena_resources::ATHENA_CAPACITY_RESERVATION,
     "AWS::Athena::DataCatalog",

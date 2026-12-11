@@ -811,6 +811,15 @@ impl Provisioner {
                 )
                 .await
             }
+            // `AWS::ARCRegionSwitch::Plan` does publish `Tags`, which is the tag MAP
+            // `CreatePlan`'s own `tags` member takes, so a plan a stack creates carries the
+            // tags CloudFormation gives it beside the ones the declaration asks for.
+            Self::ArcRegionSwitchPlan => {
+                arc_region_switch_plans::create_arc_region_switch_plan(
+                    ctx, region, resource, propagated,
+                )
+                .await
+            }
             // `AWS::SSM::Document` publishes `Tags` as the `[{Key, Value}]` list most types
             // do, which is the shape `CreateDocument`'s own `Tags` member takes, so a
             // document a stack creates carries the tags CloudFormation gives it beside the

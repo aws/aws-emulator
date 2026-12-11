@@ -38,6 +38,8 @@ mod gamelift_estate;
 /// The account's own ARC Zonal Shift notification-status row, carried in a file of its own
 /// for the same reason.
 mod arc_zonal_shift;
+/// The ARC Region Switch plan row, carried in a file of its own for the same reason.
+mod arc_region_switch;
 /// The Amazon SageMaker AI family's rows — the five types that control plane holds the
 /// resources of, and the three STUDIO types — carried in a file of their own for the same
 /// reason.
@@ -3870,6 +3872,12 @@ pub(crate) fn return_values(
             );
             attributes.insert(DETECTIVE_GRAPH_ARN_ATTRIBUTE.to_string(), arn.clone());
             (arn, attributes)
+        }
+        // ARC Region Switch's own control plane: the PLAN an `AWS::ARCRegionSwitch::Plan`
+        // declares, whose identity is the ARN that service minted — carried beside the rest of
+        // its own naming ([`arc_region_switch`]) rather than inline here.
+        crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
+            arc_region_switch::plan_return_values(name, attributes)
         }
 
         // Amazon Redshift Serverless' own control plane: the namespace an

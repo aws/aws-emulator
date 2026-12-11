@@ -169,6 +169,19 @@ impl Provisioner {
                 .await
                 .map(Some)
             }
+            // `UpdatePlan` takes a Region switch plan's ARN together with every property the
+            // model marks updatable, so a changed declaration of one reaches that service as a
+            // change to the SAME plan — which keeps the ARN the stack published and every
+            // execution recorded against it. Its create-only properties are no members of that
+            // call at all, so a declaration restating one of them is a replacement rather than
+            // a change carried here, and its `Tags` travel separately ([`Self::retag`]).
+            Self::ArcRegionSwitchPlan => {
+                arc_region_switch_plans::update_arc_region_switch_plan(
+                    ctx, region, resource, declared,
+                )
+                .await
+                .map(Some)
+            }
             // `UpdateGroup` "updates any of the properties for precedence, IAM role, or
             // description" of a group the pool already holds, so a changed declaration of
             // those reaches Amazon Cognito through it — while the two members that make the
@@ -1868,6 +1881,17 @@ impl Provisioner {
                 Box::pin(retag_service_catalog_product(
                     ctx, region, resource, declared, propagated,
                 ))
+                .await
+            }
+            // A Region switch plan's tags are that service's own `TagResource`/`UntagResource`,
+            // addressed by the ARN the create answered: `CreatePlan`'s `tags` map applies to the
+            // plan that call creates and to no plan that already exists, and `UpdatePlan`
+            // carries no tag member at all — so this is where the set a carried-forward plan is
+            // to end up carrying is reconciled.
+            Self::ArcRegionSwitchPlan => {
+                arc_region_switch_plans::retag_arc_region_switch_plan(
+                    ctx, region, resource, declared, propagated,
+                )
                 .await
             }
             // Every other type's re-tagging is its own entry here, for the same reason its

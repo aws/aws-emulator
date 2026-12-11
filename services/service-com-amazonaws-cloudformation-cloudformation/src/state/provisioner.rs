@@ -1357,6 +1357,16 @@ pub(super) enum Provisioner {
     /// The call takes no identifier at all, so the resource's identity is the account and the
     /// Region whose setting it is ([`arc_zonal_shift`]).
     ArcZonalShiftAutoshiftObserverNotificationStatus,
+    /// `AWS::ARCRegionSwitch::Plan`: the Region switch PLAN Amazon Application Recovery
+    /// Controller holds, which `CreatePlan` makes, `UpdatePlan` rewrites and `DeletePlan`
+    /// removes.
+    ///
+    /// Its identity is the ARN that service MINTS: `CreatePlan` takes the plan's `name` and no
+    /// identifier at all — the ARN it answers carries that name and a suffix the service drew
+    /// — and every later call on a plan takes that ARN, which is why
+    /// `template::identity_is_service_assigned` names the type and the create replaces the
+    /// stand-in the naming rules computed ([`arc_region_switch_plans`]).
+    ArcRegionSwitchPlan,
     /// `AWS::SSM::Document`: a document of AWS Systems Manager — a command document, a
     /// runbook, a session document — which `CreateDocument` creates under the name the stack
     /// decided, `UpdateDocument` adds a new version to and `DeleteDocument` removes.
@@ -2963,6 +2973,16 @@ impl Provisioner {
             Self::ArcZonalShiftAutoshiftObserverNotificationStatus => {
                 arc_zonal_shift::delete_autoshift_observer_notification_status(ctx, region).await
             }
+            // A Region switch plan is removed by the ARN it was created under, which
+            // `DeletePlan` takes and which is this resource's physical id.
+            Self::ArcRegionSwitchPlan => {
+                arc_region_switch_plans::delete_arc_region_switch_plan(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             Self::StepFunctionsActivity => {
                 delete_activity(ctx, region, physical_resource_id).await
             }
@@ -4186,6 +4206,12 @@ pub(in crate::state) mod ssm_service_settings;
 /// the registry of recognised types, the return-value catalogue and the naming rules each key
 /// their entries by.
 pub(in crate::state) mod arc_zonal_shift;
+/// The Amazon Application Recovery Controller REGION SWITCH arm: the plan an
+/// `AWS::ARCRegionSwitch::Plan` declares, beside the type's own name, the attributes it
+/// publishes and its create-only properties — which the registry of recognised types, the
+/// return-value catalogue, the primary-identifier reading and the replacement rules each key
+/// their entries by.
+pub(in crate::state) mod arc_region_switch_plans;
 /// The AWS Systems Manager DOCUMENT arms: visible to the rest of this service's state because
 /// the type's own NAME lives here, beside the arms that provision it.
 pub(in crate::state) mod ssm_documents;

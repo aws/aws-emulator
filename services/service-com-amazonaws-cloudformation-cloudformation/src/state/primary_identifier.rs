@@ -363,6 +363,13 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // takes. The type declares no name at all: an account administers one graph per
         // Region, and the ARN is the only handle to it.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ARN_ATTRIBUTE,
+        // An ARC Region switch plan, identified by the ARN that service minted for it ("Ref
+        // returns the plan ARN") — the `arn` every later call of that service on a plan takes.
+        // Its own `Name` is only what the plan is called: the ARN carries that name beside a
+        // suffix only that service can draw, and two plans of one name are two plans.
+        crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
+            crate::state::provisioner::arc_region_switch_plans::PLAN_ARN_ATTRIBUTE
+        }
         // An Amazon AppIntegrations data integration, identified by the `Id` that service
         // minted for it ("Ref returns the DataIntegration Id") — one of the two forms the
         // `Identifier` of every later call on the integration takes, the ARN built around it

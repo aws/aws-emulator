@@ -202,6 +202,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS => {
             Some(Provisioner::ArcZonalShiftAutoshiftObserverNotificationStatus)
         }
+        // The Amazon Application Recovery Controller REGION SWITCH plan, created in that
+        // service itself ([`arc_region_switch_plans`]).
+        arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => Some(Provisioner::ArcRegionSwitchPlan),
         STEP_FUNCTIONS_ACTIVITY => Some(Provisioner::StepFunctionsActivity),
         SCHEDULER_SCHEDULE_GROUP => Some(Provisioner::SchedulerScheduleGroup),
         SCHEDULER_SCHEDULE => Some(Provisioner::SchedulerSchedule),

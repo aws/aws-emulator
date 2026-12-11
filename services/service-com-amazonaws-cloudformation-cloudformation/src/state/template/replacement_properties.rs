@@ -100,6 +100,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // An ARC REGION SWITCH plan keeps the switch it DESCRIBES: the two Regions traffic
+        // moves between, the recovery approach it takes and the Region the application normally
+        // runs in are all `create-and-read` in that service's own model, and `UpdatePlan` takes
+        // no member for any of them — so a declaration restating one asks for a DIFFERENT plan,
+        // which CloudFormation replaces. (Its `Name` is in that position through
+        // [`name_is_create_only`], and every other property of the type is a member of that
+        // update.)
+        crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
+            crate::state::provisioner::arc_region_switch_plans::PLAN_REPLACEMENT_PROPERTIES
+        }
         // An IAM INSTANCE PROFILE keeps the PATH it was created under: that path is part of
         // the profile's ARN, and the only calls IAM publishes on a profile that exists put a
         // role in it, take a role out of it or read it — none of them moves a profile to

@@ -752,6 +752,14 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS => {
             crate::state::provisioner::arc_zonal_shift::AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_ATTRIBUTES
         }
+        // A REGION SWITCH plan of the same service publishes the ARN that service minted for it
+        // — the string its `Ref` returns as well — beside the two read-only members of the
+        // plan's own record, the account that owns it and the version it is held at. All three
+        // are values only that service can produce, so each reaches the resource off the
+        // create's own answer ([`crate::state::provisioner::arc_region_switch_plans`]).
+        crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN => {
+            crate::state::provisioner::arc_region_switch_plans::PLAN_ATTRIBUTES
+        }
         // An Application Signals service level objective publishes the ARN these naming rules
         // compute from its name beside the four read-only values that service decides; a
         // GROUPING CONFIGURATION publishes the one instant its put recorded; and an
@@ -2035,6 +2043,16 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // later call on a graph takes as its `GraphArn`, and no name CloudFormation decides is
         // such an ARN, so the identity in force is the one that service answered.
         || resource_type == DETECTIVE_GRAPH
+        // An ARC REGION SWITCH plan is one more: `CreatePlan` takes the plan's `name` and no
+        // identifier at all, and answers the `arn` that service minted, whose resource field is
+        // `plan/<name>:<suffix>` — the six-character suffix being that service's own
+        // (`PlanArn`:
+        // `^arn:aws[a-zA-Z-]*:arc-region-switch::[0-9]{12}:plan/(…):([a-z0-9]{6})$`). That ARN
+        // is what the type's `Ref` returns and what every later call on a plan takes as its
+        // `arn`, and no name CloudFormation decides carries that suffix, so the identity in
+        // force is the one that service answered.
+        || resource_type
+            == crate::state::provisioner::arc_region_switch_plans::ARC_REGION_SWITCH_PLAN
         // The four Amazon Personalize types this emulator provisions are four more: each type's
         // `Ref` returns the resource's ARN, every call of that service on one takes that ARN as
         // its one required member (`DescribeDatasetGroup$datasetGroupArn`,

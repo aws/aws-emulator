@@ -575,6 +575,16 @@ impl Provisioner {
             Self::ArcZonalShiftAutoshiftObserverNotificationStatus => {
                 arc_zonal_shift::describe_autoshift_observer_notification_status(ctx, region).await
             }
+            // That service's own read of the Region switch plan the stack created, by the ARN
+            // it minted for it — which is the resource's physical id.
+            Self::ArcRegionSwitchPlan => {
+                arc_region_switch_plans::describe_arc_region_switch_plan(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                )
+                .await
+            }
             // Systems Manager's own read of the document the stack created, by the name it was
             // created under.
             Self::SsmDocument => {

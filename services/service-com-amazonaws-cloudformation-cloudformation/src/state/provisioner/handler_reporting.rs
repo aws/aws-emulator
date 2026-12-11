@@ -194,6 +194,22 @@ impl Provisioner {
         if matches!(self, Self::AcmPcaPermission) && code == ACMPCA_VALIDATION_EXCEPTION {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The `AWS::ARCRegionSwitch::Plan` provider maps none of ARC Region Switch's own
+        // validation refusals — a plan whose two Regions name one Region twice is one — so the
+        // plugin reports it under the same class for a service that failed. Recorded behaviour,
+        // read from the reason of the failed resource of a stack declaring such a plan (in the
+        // behavioral corpus `simparity-behavioral-aws-v1`, check
+        // `arc-region-switch__cloudformation.deploy-arcregionswitch-plan-duplicate-regions-\
+        // rejected`, whose reason closes `HandlerErrorCode: GeneralServiceException`), and
+        // decided — as everywhere here — by the CODE that service answered rather than by its
+        // message, so every refusal it answers under that code is reported this way whichever
+        // value earned it. Its refusals carrying another code keep the class their own codes
+        // fall in, the missing-plan exception of its own read and delete among them.
+        if matches!(self, Self::ArcRegionSwitchPlan)
+            && code == arc_region_switch_plans::ARC_VALIDATION_EXCEPTION
+        {
+            return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
+        }
         // The `AWS::ApiGatewayV2::Api` provider reads the definition a declaration holds in
         // Amazon S3 itself ([`super::provisioning::apigateway_definitions`]), and a read it
         // could not make is an exception the plugin has no mapping for: the provider
