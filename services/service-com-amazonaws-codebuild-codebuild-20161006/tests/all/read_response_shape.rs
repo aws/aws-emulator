@@ -571,7 +571,11 @@ async fn a_started_run_reports_the_configuration_it_runs_with() {
 #[tokio::test]
 async fn a_constraint_violation_renders_the_value_in_its_members_wire_type() {
     let router = emulator();
-    let report_arn = expected_arn("report/coverage-report:1");
+    // A report ARN of this service, whose report id is the UUID a report run is identified
+    // by: the constraint walk answers before any handler runs, so no report need be held
+    // under it — but the value still has to be one that addresses a report at all, since a
+    // value that addresses none is refused by the handler for that instead.
+    let report_arn = expected_arn("report/coverage-report:3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11");
 
     // (case, member, the JSON value sent, the clause the refusal must state)
     let refused: Vec<(&str, &str, Value, String)> = vec![
@@ -644,9 +648,9 @@ async fn a_constraint_violation_renders_the_value_in_its_members_wire_type() {
     }
 
     // Values INSIDE the range are not refused at all — the rendering above is a
-    // property of the refusal, not a refusal of every numeric member. The operation
-    // itself is still scaffolded, so a request that satisfies every constraint reaches
-    // the 501 channel rather than a 400.
+    // property of the refusal, not a refusal of every numeric member. The ARN names no
+    // report this account holds, which is a report that counted no coverage rather than a
+    // refusable request, so such a call is answered rather than refused.
     for inside in [json!(0), json!(100), json!(50.5)] {
         let request = json!({"reportArn": report_arn, "minLineCoveragePercentage": inside});
         let (status, body) = call(&router, "DescribeCodeCoverages", request.clone()).await;

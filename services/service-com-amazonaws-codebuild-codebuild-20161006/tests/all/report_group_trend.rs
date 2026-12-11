@@ -247,6 +247,8 @@ fn seed(engine: &Arc<engine::InMemoryEngine>, runs: Vec<Report>) {
                 // A seeded run stands for one whose files held no case to read: what this
                 // suite reads is the trend over the runs themselves.
                 test_cases: Vec::new(),
+                // Nor any source file's coverage, for the same reason.
+                code_coverages: Vec::new(),
             },
         );
     }

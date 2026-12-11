@@ -362,14 +362,19 @@ async fn an_unmodelled_sort_order_is_refused_in_codebuilds_own_words() {
         json!({"type": state::NO_SOURCE_TYPE, "buildspec": "version: 0.2"}),
     )
     .await;
+    // A report ARN of this service whose report id is the UUID a report run is identified
+    // by: no report is held under it, which the coverage read answers as a report that
+    // counted no coverage — but a value that addresses no report at all is refused for
+    // that instead, which is not the refusal under test here.
     let report_arn = format!(
-        "arn:aws:codebuild:{REGION}:{}:report/sorted-report:1",
+        "arn:aws:codebuild:{REGION}:{}:report/sorted-report:\
+         3f3ec2b3-57b1-4a16-9a6a-4a4d2b9c9a11",
         engine::EMULATOR_ACCOUNT_ID
     );
 
     // Operations whose input models a `sortOrder`, with the other members each one
-    // requires. The last one is still a scaffolded handler, which is the point: the
-    // refusal belongs to the sort order, not to what the operation goes on to do.
+    // requires. The last one reads a report rather than listing a resource, which is the
+    // point: the refusal belongs to the sort order, not to what the operation goes on to do.
     let operations: [(&str, Value); 6] = [
         ("ListBuildsForProject", json!({"projectName": "sorted-proj"})),
         ("ListBuilds", json!({})),

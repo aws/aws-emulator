@@ -40,7 +40,7 @@ use super::{
     StoredReportGroup, MAX_REPORT_GROUPS, REPORT_GROUP_ACTIVE_STATUS,
 };
 use crate::ops::types::{
-    CodeCoverageReportSummary, Report, ReportExportConfig, ReportGroup, TestCase,
+    CodeCoverage, CodeCoverageReportSummary, Report, ReportExportConfig, ReportGroup, TestCase,
     TestCaseFilter, TestReportSummary,
 };
 
@@ -97,6 +97,11 @@ const MAX_TEST_CASES: usize = 5_000;
 /// Files ONE report run is read from, bounding the same growth [`MAX_TEST_CASES`] bounds for
 /// the same reason: the patterns a section declares are matched against a whole working tree.
 const MAX_REPORT_FILES: usize = 100;
+
+/// Source files ONE coverage report run reports the coverage of, bounding the same growth
+/// [`MAX_TEST_CASES`] bounds for the same reason: a coverage document states one entry per
+/// file of the code under test, and the document is written by the build's own commands.
+const MAX_COVERAGE_FILES: usize = 5_000;
 
 /// Report runs this emulator retains, across every report group.
 ///
@@ -220,6 +225,26 @@ pub struct ReportRun {
     /// The coverage counted — `None` for a run that is not of code coverage, or one whose
     /// files counted nothing.
     pub code_coverage_summary: Option<CodeCoverageReportSummary>,
+    /// The coverage counted PER SOURCE FILE of the code under test, in path order — empty
+    /// for a run that is not of code coverage, and for one whose files counted nothing. They
+    /// are what `DescribeCodeCoverages` reports for the report this run mints.
+    pub code_coverage_files: Vec<FileCoverage>,
+}
+
+/// What a coverage report counted for ONE source file of the code under test.
+///
+/// The three members are what `CodeCoverage` reports of one file: the path the report states
+/// it under (`filePath`, "the path of the test report file"), and the covered and uncovered
+/// count of each dimension the report counted in it — a dimension it counted nothing for is
+/// absent rather than zero, exactly as it is in the whole report's summary.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct FileCoverage {
+    /// The path the report states the file under.
+    pub file_path: String,
+    /// `(covered, missed)` lines, when the report counts lines for this file.
+    pub lines: Option<(i64, i64)>,
+    /// `(covered, missed)` conditional branches, when it counts branches for this file.
+    pub branches: Option<(i64, i64)>,
 }
 
 /// One test case as a report run counts it: the status it ended in, how long it took, the
@@ -317,6 +342,7 @@ fn read_run(group: &str, format: ReportFormat, files: &[(String, String)]) -> Re
         test_summary: None,
         test_cases: Vec::new(),
         code_coverage_summary: None,
+        code_coverage_files: Vec::new(),
     };
     let read_from = files.iter().take(MAX_REPORT_FILES);
     if report_type == REPORT_TYPE_TEST {
@@ -355,8 +381,23 @@ fn read_run(group: &str, format: ReportFormat, files: &[(String, String)]) -> Re
         return run;
     }
     let mut tally = code_coverage::CoverageTally::default();
+    // The same documents, read a second way: what each of them counted per SOURCE FILE of
+    // the code under test. A file several of the declared documents counted is the total of
+    // what each counted in it, and the map keeps them in the path order a read reports.
+    let mut per_file: BTreeMap<String, code_coverage::CoverageTally> = BTreeMap::new();
     for (_, contents) in read_from {
         tally = tally.added(coverage(format, contents));
+        for (path, counted) in coverage_files(format, contents) {
+            if per_file.len() >= MAX_COVERAGE_FILES && !per_file.contains_key(&path) {
+                ::tracing::debug!(
+                    group = %run.declared_group,
+                    "a coverage report counted more source files than one run reports"
+                );
+                break;
+            }
+            let entry = per_file.entry(path).or_default();
+            *entry = entry.added(counted);
+        }
     }
     if !tally.counted() {
         return run;
@@ -364,6 +405,14 @@ fn read_run(group: &str, format: ReportFormat, files: &[(String, String)]) -> Re
     // A coverage report has no outcome of its own to fail on: it counted what it counted.
     run.status = REPORT_STATUS_SUCCEEDED;
     run.code_coverage_summary = Some(coverage_summary(tally));
+    run.code_coverage_files = per_file
+        .into_iter()
+        .map(|(file_path, counted)| FileCoverage {
+            file_path,
+            lines: counted.lines,
+            branches: counted.branches,
+        })
+        .collect();
     run
 }
 
@@ -389,6 +438,19 @@ fn coverage(format: ReportFormat, contents: &str) -> code_coverage::CoverageTall
         ReportFormat::SimpleCov => code_coverage::simplecov(contents),
         // Reached for no test format: `read_run` reads those through `test_cases`.
         _ => code_coverage::CoverageTally::default(),
+    }
+}
+
+/// What one coverage file counted PER SOURCE FILE of the code under test, in the format it
+/// was declared in.
+fn coverage_files(format: ReportFormat, contents: &str) -> Vec<code_coverage::FileTally> {
+    match format {
+        ReportFormat::CloverXml => code_coverage::clover_files(contents),
+        ReportFormat::CoberturaXml => code_coverage::cobertura_files(contents),
+        ReportFormat::JacocoXml => code_coverage::jacoco_files(contents),
+        ReportFormat::SimpleCov => code_coverage::simplecov_files(contents),
+        // Reached for no test format, which states no source file's coverage.
+        _ => Vec::new(),
     }
 }
 
@@ -524,6 +586,7 @@ pub fn record_build_reports(
             code_coverage_summary: run.code_coverage_summary.clone(),
         };
         let expired = report.expired;
+        let created = report.created;
         state.reports.insert(
             arn.clone(),
             StoredReport {
@@ -535,6 +598,23 @@ pub fn record_build_reports(
                     .test_cases
                     .iter()
                     .map(|case| test_case(case, &arn, expired))
+                    .collect(),
+                // The coverage this run counted per source file, written once by the same
+                // build and for the same reason.
+                code_coverages: run
+                    .code_coverage_files
+                    .iter()
+                    .enumerate()
+                    .map(|(sequence, file)| {
+                        code_coverage_of_file(
+                            file,
+                            &arn,
+                            &report_id,
+                            i64::try_from(sequence).unwrap_or_default(),
+                            created_millis,
+                            created,
+                        )
+                    })
                     .collect(),
             },
         );
@@ -557,6 +637,10 @@ pub struct StoredReport {
     /// The cases the run was read from, in the order the files stated them — empty for a
     /// run of code coverage, and for one whose files held no case.
     pub test_cases: Vec<TestCase>,
+    /// The coverage the run counted per source file of the code under test, in path order —
+    /// empty for a run of test cases, and for one whose files counted nothing. They are what
+    /// `DescribeCodeCoverages` reports for this report.
+    pub code_coverages: Vec<CodeCoverage>,
 }
 
 /// One read case as `TestCase` reports it, for the report `report_arn`.
@@ -580,6 +664,44 @@ fn test_case(
         message: read.message.clone(),
         expired,
         test_suite_name: read.suite_name.clone(),
+    }
+}
+
+/// One file's counts as `CodeCoverage` reports them, for the report `report_arn`.
+///
+/// `reportARN` is the report the coverage belongs to, and `id` is "the identifier of the code
+/// coverage report" — derived the way every other identifier of this service is
+/// ([`super::derived_uuid`]), from the report the entry belongs to, the file it is of and the
+/// instant the run was produced at, so two entries of one report can never collide and a
+/// re-read of the same report answers the same identifier. `expired` is "the date and time
+/// that the tests were run", which is the instant the run that counted this coverage
+/// occurred — the report's own `created` ("the date and time this report run occurred").
+/// Every counted member is what the document counted for that file ([`FileCoverage`]); a
+/// dimension it counted nothing for is absent.
+fn code_coverage_of_file(
+    read: &FileCoverage,
+    report_arn: &str,
+    report_id: &str,
+    sequence: i64,
+    created_millis: i64,
+    created: Option<::aws_smithy_types::DateTime>,
+) -> CodeCoverage {
+    CodeCoverage {
+        id: Some(super::derived_uuid(
+            "code-coverage",
+            &format!("{report_id}/{}", read.file_path),
+            sequence,
+            created_millis,
+        )),
+        report_arn: Some(report_arn.to_string()),
+        file_path: Some(read.file_path.clone()),
+        line_coverage_percentage: read.lines.map(percentage),
+        lines_covered: read.lines.map(|(covered, _)| count(covered)),
+        lines_missed: read.lines.map(|(_, missed)| count(missed)),
+        branch_coverage_percentage: read.branches.map(percentage),
+        branches_covered: read.branches.map(|(covered, _)| count(covered)),
+        branches_missed: read.branches.map(|(_, missed)| count(missed)),
+        expired: created,
     }
 }
 
@@ -755,6 +877,97 @@ pub fn page_of_test_cases(
         .filter_map(|ordinal| ordinal.parse::<usize>().ok())
         .filter_map(|at| cases.get(at))
         .map(|case| (*case).clone())
+        .collect();
+    Some((page, next_token))
+}
+
+/// The `ReportCodeCoverageSortByType` value that orders a coverage read by the share of each
+/// file's lines the tests covered: "LINE_COVERAGE_PERCENTAGE The results are sorted by the
+/// percentage of lines that are covered." The other value, `FILE_PATH`, orders by the path.
+pub const SORT_CODE_COVERAGE_BY_LINE_PERCENTAGE: &str = "LINE_COVERAGE_PERCENTAGE";
+
+/// The coverage entries of one report the stated line-coverage window selects, in the order
+/// `sort_by` and `sort_order` ask for.
+///
+/// The window is the two members a coverage read states it with — "the minimum line coverage
+/// percentage to report" and "the maximum" — so an entry is selected when the share of its
+/// lines the tests covered is within every bound the request stated. A file the report counted
+/// no LINE coverage for has no such share, so a request stating either bound selects none of
+/// those files; a request stating neither selects every entry.
+///
+/// The criterion is the record `sortBy` names (the file's path, or the share of its lines
+/// that are covered), with the path breaking a tie so two files with the same share still
+/// have exactly one order, and `sortOrder` reverses it. The model documents no default for
+/// either member, so an absent `sortBy` takes the path — the record every entry has exactly
+/// one of, which is also the order the store holds them in — and an absent `sortOrder` leaves
+/// the criterion's own ascending order, the way every other listing of this service reads
+/// them (`crate::ops::list_report_groups`).
+#[must_use]
+pub fn selected_code_coverages<'a>(
+    coverages: &'a [CodeCoverage],
+    minimum: Option<f64>,
+    maximum: Option<f64>,
+    sort_by: Option<&str>,
+    sort_order: Option<&str>,
+) -> Vec<&'a CodeCoverage> {
+    let mut selected: Vec<&CodeCoverage> = coverages
+        .iter()
+        .filter(|coverage| {
+            if minimum.is_none() && maximum.is_none() {
+                return true;
+            }
+            let Some(share) = coverage.line_coverage_percentage else {
+                return false;
+            };
+            minimum.is_none_or(|minimum| share >= minimum)
+                && maximum.is_none_or(|maximum| share <= maximum)
+        })
+        .collect();
+    if sort_by == Some(SORT_CODE_COVERAGE_BY_LINE_PERCENTAGE) {
+        selected.sort_by(|left, right| {
+            share_of(left)
+                .total_cmp(&share_of(right))
+                .then_with(|| left.file_path.cmp(&right.file_path))
+        });
+    } else {
+        selected.sort_by(|left, right| left.file_path.cmp(&right.file_path));
+    }
+    if sort_order == Some(DESCENDING_SORT_ORDER) {
+        selected.reverse();
+    }
+    selected
+}
+
+/// The share of a file's lines the tests covered, as the ordering above compares it: zero for
+/// a file the report counted no line coverage for, there being no share to place it by.
+fn share_of(coverage: &CodeCoverage) -> f64 {
+    coverage.line_coverage_percentage.unwrap_or_default()
+}
+
+/// The `SortOrderType` value that asks for the reverse of the criterion's own order; the only
+/// other value is `ASCENDING`.
+const DESCENDING_SORT_ORDER: &str = "DESCENDING";
+
+/// One page of `coverages`, resuming where `next_token` left off, and the token of the page
+/// after it — `None` for a token that opens no page of this selection.
+///
+/// [`page_of_test_cases`]'s pager for the other half of a report's raw data, and for the same
+/// reason: a report's coverage entries are written ONCE, by the build that minted the run, so
+/// nothing can be inserted before the entry a token names, and the cut itself is this
+/// service's one pager ([`super::page_limited`]).
+#[must_use]
+pub fn page_of_code_coverages(
+    coverages: &[&CodeCoverage],
+    next_token: Option<&str>,
+    max_results: Option<i32>,
+) -> Option<(Vec<CodeCoverage>, Option<String>)> {
+    let ordinals: Vec<String> = (0..coverages.len()).map(|at| at.to_string()).collect();
+    let (page, next_token) = super::page_limited(&ordinals, next_token, max_results)?;
+    let page: Vec<CodeCoverage> = page
+        .iter()
+        .filter_map(|ordinal| ordinal.parse::<usize>().ok())
+        .filter_map(|at| coverages.get(at))
+        .map(|coverage| (*coverage).clone())
         .collect();
     Some((page, next_token))
 }

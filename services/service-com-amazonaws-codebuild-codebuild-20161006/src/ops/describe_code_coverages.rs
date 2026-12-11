@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeCodeCoverages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeCodeCoverages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeCodeCoverages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the code coverage [`crate::state`] holds for the report the request named, per
+//! source file of the code under test, selected, ordered and paged as the request asks: this
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -147,23 +141,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DESCRIBE_CODE_COVERAGES_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
+    /// Report the code coverage of the report the request names, one page at a time.
+    ///
+    /// A file's coverage is part of the raw data a REPORT was read from, so the coverage a
+    /// report holds is what the build that minted it counted
+    /// (`crate::state::build_reports`): the runs the clock owes are produced before this read
+    /// reports anything — the same settle every reader of a build makes, and the only write
+    /// this read performs — and a value that is not a report ARN at all is refused with the
+    /// operation's own input error, the way `crate::ops::describe_test_cases` refuses one.
+    ///
+    /// A well-formed report ARN this account holds no run under is reported as holding no
+    /// coverage rather than refused: this operation models the input error alone, so it has no
+    /// missing-resource error to answer with, and a paginator reads the list either way.
     async fn handle(
         &self,
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeCodeCoverages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeCodeCoveragesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeCodeCoverages"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable through the router, which always builds the shared
+            // `InMemoryEngine`: this operation models no server fault, and 501 is the
+            // only honest answer for "this emulator cannot serve the call at all".
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "DescribeCodeCoverages (this engine carries no CodeBuild state)",
+            ));
+        };
+
+        // The ARN's own FIELDS are read first, and in order, exactly as every other
+        // ARN-addressed read of this service reads them: a region field that cannot be a
+        // Region is the first one at fault, so it is what the refusal names, and the resource
+        // behind it is never read.
+        if let Some(message) = crate::state::arn_region_violation(&input.report_arn) {
+            return Err(DescribeCodeCoveragesErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+        // `reportArn` targets a `NonEmptyString`, so any non-empty text reaches this handler.
+        // A value that is not a report ARN of this service addresses no report at all — there
+        // is no account, region or store in which it could name one — so it is refused with
+        // the operation's own input error, by the one reading of a report ARN this service has
+        // (`crate::state::report_arn_violation`), the same one
+        // `crate::ops::describe_test_cases` applies.
+        if let Some(message) = crate::state::report_arn_violation(&input.report_arn) {
+            return Err(DescribeCodeCoveragesErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The runs the clock owes are produced BEFORE this read reports anything: a build
+        // reads its source and writes its output through the account's object store, so it
+        // is run from here, where that store can be reached
+        // (`crate::state::build_run::settle_due_builds`).
+        crate::state::settle_due_builds(
+            ctx.callback(),
+            &self.engine,
+            &state,
+            &crate::state::request_region(ctx.parts()),
+        )
+        .await;
+
+        let guard = state.lock();
+        // The ARN is the report's whole identity, so a report this account does not hold —
+        // including one an ARN of another partition, region, account or resource type names —
+        // counted no coverage for this read to report.
+        let held = guard
+            .code_coverages_of_report(&input.report_arn)
+            .unwrap_or_default();
+        let selected = crate::state::selected_code_coverages(
+            held,
+            input.min_line_coverage_percentage,
+            input.max_line_coverage_percentage,
+            input.sort_by.as_deref(),
+            input.sort_order.as_deref(),
+        );
+        let paged = crate::state::page_of_code_coverages(
+            &selected,
+            input.next_token.as_deref(),
+            input.max_results,
+        );
+        drop(guard);
+        let Some((code_coverages, next_token)) = paged else {
+            return Err(DescribeCodeCoveragesErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(crate::state::INVALID_CONTINUATION_TOKEN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        };
+
+        Ok(DescribeCodeCoveragesOutput {
+            // Always serialized, `[]` when the report counted no coverage this window
+            // selected: a paginator must read a list either way.
+            code_coverages: Some(code_coverages),
+            next_token,
+        })
     }
 }

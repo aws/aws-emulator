@@ -41,7 +41,7 @@
 use std::collections::BTreeMap;
 
 use crate::ops::types::{
-    Build, BuildArtifacts, BuildBatch, BuildBatchPhase, BuildPhase, CommandExecution,
+    Build, BuildArtifacts, BuildBatch, BuildBatchPhase, BuildPhase, CodeCoverage, CommandExecution,
     EnvironmentVariable, Fleet, FleetStatus, PhaseContext, Project, ProjectArtifacts, ProjectCache,
     ProjectEnvironment, ProjectSource, Report, ReportExportConfig, ReportGroup, ResolvedArtifact,
     SSMSession, Sandbox, SandboxSession, SandboxSessionPhase, SourceCredentialsInfo, TestCase,
@@ -2166,6 +2166,18 @@ impl ComAmazonawsCodebuildCodebuild20161006State {
         self.reports
             .get(arn)
             .map(|stored| stored.test_cases.as_slice())
+    }
+
+    /// The code coverage of the report `arn` names, per source file of the code under
+    /// test, if this account holds that report.
+    ///
+    /// [`Self::test_cases_of_report`]'s read for the other half of a run's raw data, held
+    /// with the run itself for the same reason, so a report that counted none — a report of
+    /// test cases, or one whose files counted nothing — answers an empty slice.
+    pub fn code_coverages_of_report(&self, arn: &str) -> Option<&[CodeCoverage]> {
+        self.reports
+            .get(arn)
+            .map(|stored| stored.code_coverages.as_slice())
     }
 
     /// Every report of the report group `report_group_arn`, MOST RECENT FIRST.

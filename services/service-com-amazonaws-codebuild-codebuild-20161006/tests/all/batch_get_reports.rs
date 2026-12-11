@@ -121,6 +121,9 @@ fn engine_holding(reports: Vec<Report>) -> Arc<engine::InMemoryEngine> {
                 // The cases a run was read from are the build's own; a seeded run stands
                 // for one that holds none, which is what this suite reads reports about.
                 test_cases: Vec::new(),
+                // The coverage a run counted is the build's own too, and a seeded run
+                // counted none.
+                code_coverages: Vec::new(),
             },
         );
     }
