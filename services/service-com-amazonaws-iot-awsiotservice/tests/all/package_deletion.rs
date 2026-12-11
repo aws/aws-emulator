@@ -17,8 +17,14 @@
 //!   package that still holds versions is refused and stays whole;
 //! * a version its package designates as the default is refused until the designation
 //!   is removed;
-//! * both deletes are `@idempotent` and model no not-found error, so a name the catalog
-//!   does not hold is a 200 that removed nothing.
+//! * both deletes are `@idempotent` and model no not-found error, so a VERSION name the
+//!   package does not hold is a 200 that removed nothing, and so is a package name the
+//!   catalog does not hold for `DeletePackage` — the resource the caller asked to be gone
+//!   is gone;
+//! * `DeletePackageVersion` resolves the OWNING package first, so a `packageName` the
+//!   catalog does not hold is refused with the modelled `ValidationException` in that
+//!   class's wording for an unresolved package, rather than answered as a delete that
+//!   happened;
 //!
 //! The tables span what the rules generalise over — how many versions a package holds
 //! and which of them is deleted, the order the deletes arrive in, a repeat of a delete,
@@ -28,7 +34,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_iot_awsiotservice::state::{
-    missing_package_message, missing_package_version_message, ComAmazonawsIotAwsiotserviceState,
+    missing_package_message, missing_package_validation_message, missing_package_version_message,
+    ComAmazonawsIotAwsiotserviceState,
 };
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -300,13 +307,23 @@ async fn deleting_a_package_version_removes_only_that_version() {
         );
     }
 
-    // A package name nothing created holds no version either, so the delete is the same
-    // 200 rather than a refusal this operation cannot express.
+    // A package name nothing created leaves the request addressed at nothing: the version
+    // delete resolves its owning package first, so it is refused rather than answered as a
+    // delete that happened.
     let unknown = emulator.delete_version("pkg-never-created", "1.0.0").await;
     assert_eq!(
-        unknown.status, 200,
-        "case \"a package nothing created\": expected 200, got {} {:?}",
-        unknown.status, unknown.body
+        (unknown.status, unknown.error_code.as_deref()),
+        (400, Some("ValidationException")),
+        "case \"a package nothing created\": expected 400 ValidationException, got {} {:?}",
+        unknown.status,
+        unknown.body
+    );
+    assert_eq!(
+        unknown.message(),
+        missing_package_validation_message("pkg-never-created"),
+        "case \"a package nothing created\": expected the validation wording for an \
+         unresolved package, got {:?}",
+        unknown.body
     );
 }
 

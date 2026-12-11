@@ -12,9 +12,10 @@
 //!
 //! A version lives INSIDE the package named by the `{packageName}` path label, so a name
 //! the catalog does not hold holds no versions at all: the request is refused with this
-//! operation's modelled `ValidationException`, in the catalog's own not-found wording
-//! ([`crate::state::missing_package_message`]), rather than answered with an empty page —
-//! an empty page would state that the package exists and holds nothing.
+//! operation's modelled `ValidationException`, in that class's own wording for an
+//! unresolved package ([`crate::state::missing_package_validation_message`]), rather than
+//! answered with an empty page — an empty page would state that the package exists and
+//! holds nothing.
 //!
 //! `maxResults` bounds the page and `nextToken` resumes it: the token is opaque, carries
 //! the listing's own package and status filter, and a token issued for another listing is
@@ -188,11 +189,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The versions are the package's own: a `packageName` the catalog does not hold
         // names no version set to page through, which this operation states with the
         // modelled `ValidationException` (HTTP 400, "The request is not valid") — the one
-        // refusal it models for a request it cannot serve — exactly as
-        // `CreatePackageVersion` states it.
+        // refusal it models for a request it cannot serve — in that class's own wording for
+        // an unresolved package ([`crate::state::missing_package_validation_message`]),
+        // exactly as `CreatePackageVersion` and `DeletePackageVersion` state it.
         let package = store.packages.get(&input.package_name).ok_or_else(|| {
             ListPackageVersionsErrorModeled::ValidationException(ValidationException {
-                message: Some(crate::state::missing_package_message(&input.package_name)),
+                message: Some(crate::state::missing_package_validation_message(
+                    &input.package_name,
+                )),
             })
         })?;
 

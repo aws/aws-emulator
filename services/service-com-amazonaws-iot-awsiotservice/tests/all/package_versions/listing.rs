@@ -706,8 +706,9 @@ async fn a_listing_of_a_package_the_catalog_does_not_hold_is_refused() {
         );
         assert_eq!(
             refused.text("message"),
-            Some(format!("Package {package} not found")),
-            "case {package:?}: expected the catalog's not-found wording, got {:?}",
+            Some(format!("Package with packageName: {package} not found")),
+            "case {package:?}: expected the validation wording for an unresolved package, \
+             got {:?}",
             refused.body
         );
         assert_eq!(

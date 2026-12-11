@@ -4535,6 +4535,20 @@ pub fn missing_package_message(package_name: &str) -> String {
     format!("Package {package_name} not found")
 }
 
+/// How this service states that a `packageName` names no software package in a refusal of
+/// the request as INVALID rather than as a miss of the resource it addressed.
+///
+/// An operation addressed INSIDE a package — a version of it — resolves the owning package
+/// before it touches version state, and one whose model declares no not-found error can
+/// state that unresolved parent only as its `ValidationException` (HTTP 400). That error
+/// class is about the request's own members, so the sentence names the MEMBER the
+/// unresolved name arrived in and then the name itself; the reader's not-found sentence
+/// ([`missing_package_message`]) names the resource alone. Both are fixed text around the
+/// `packageName` the request carried.
+pub fn missing_package_validation_message(package_name: &str) -> String {
+    format!("Package with packageName: {package_name} not found")
+}
+
 /// How this service states that a `(packageName, versionName)` pair names no package
 /// version.
 ///

@@ -198,10 +198,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // what holds the version, so a name the catalog does not hold holds no version
         // and the request is refused instead of conjuring the package. This operation
         // models no not-found error, so the refusal is its modelled
-        // `ValidationException` (HTTP 400, "The request is not valid").
+        // `ValidationException` (HTTP 400, "The request is not valid"), in that class's
+        // own wording for an unresolved package
+        // ([`crate::state::missing_package_validation_message`]).
         let package = store.packages.get_mut(&input.package_name).ok_or_else(|| {
             CreatePackageVersionErrorModeled::ValidationException(ValidationException {
-                message: Some(crate::state::missing_package_message(&input.package_name)),
+                message: Some(crate::state::missing_package_validation_message(
+                    &input.package_name,
+                )),
             })
         })?;
 

@@ -6,10 +6,16 @@
 //! ([`crate::state::RegisteredPackage::versions`]), so no reader of that version finds
 //! it afterwards and its package holds one version fewer.
 //!
-//! The operation is `@idempotent` and models NO not-found error, so a
-//! `(packageName, versionName)` pair the catalog does not hold is a 200 that removed
-//! nothing — the state the caller asked for is the state it gets — rather than a
-//! refusal this operation cannot express.
+//! The operation is `@idempotent` and models NO not-found error, so a `versionName` the
+//! owning package does not hold is a 200 that removed nothing — the state the caller asked
+//! for is the state it gets — rather than a refusal this operation cannot express.
+//!
+//! The owning PACKAGE is a different matter: it is what HOLDS the version, so it is
+//! resolved first, and a `packageName` the account holds no package under leaves this
+//! request addressed at nothing. That is a failure of the request itself rather than a miss
+//! of the version it named, stated as the modelled `ValidationException` (HTTP 400) in that
+//! class's own wording ([`crate::state::missing_package_validation_message`]) instead of
+//! being answered as a delete that happened.
 //!
 //! "If a package version is designated as default, you must remove the designation
 //! from the software package using the `UpdatePackage` action": a version its package
@@ -158,11 +164,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let mut store = state.lock();
-        // A package the catalog does not hold holds no version either, and an
-        // `@idempotent` delete that models no not-found error answers with the state the
-        // caller asked for: that version is gone.
+        // "Deletes a specific version from a software package": the package is what HOLDS
+        // the version, so the owning package is resolved before any version state is
+        // touched. A `packageName` the account holds no package under leaves this request
+        // addressed at nothing, which is a failure of the request itself rather than a
+        // miss of the version it named — and this operation models no not-found error, so
+        // it is stated as the modelled `ValidationException` (HTTP 400, "The request is
+        // not valid") in that class's own wording
+        // ([`crate::state::missing_package_validation_message`]).
         let Some(package) = store.packages.get_mut(&input.package_name) else {
-            return Ok(DeletePackageVersionOutput {});
+            return Err(DeletePackageVersionErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::missing_package_validation_message(
+                        &input.package_name,
+                    )),
+                },
+            )
+            .into());
         };
 
         // The designation has to be removed first, so a package never names a default
