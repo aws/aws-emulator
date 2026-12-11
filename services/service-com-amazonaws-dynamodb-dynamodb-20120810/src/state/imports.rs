@@ -522,21 +522,25 @@ impl ComAmazonawsDynamodbDynamodb20120810State {
         })
     }
 
-    /// Whether an import is STILL RUNNING into that table of that region at `now`.
+    /// Whether a still-running import is the one CREATING the table of that name in that
+    /// region at `now`.
     ///
-    /// What makes an import's target in use: the running import is the one creating that
-    /// table, so a second import of the same target would be a second task writing it
-    /// ("You tried to update a resource that was already being updated" —
-    /// `ResourceInUseException`). An import that has settled holds nothing: its target is
-    /// a table like any other from then on.
-    pub fn import_in_progress_for_table(
-        &self,
-        region: &str,
-        table: &str,
-        now: SystemTime,
-    ) -> bool {
+    /// The one question either reader of this asks: an import CREATES its target table and
+    /// loads it, so while such a job runs the table is that job's work — a second import of
+    /// the same target would be a second task writing it ("You tried to update a resource
+    /// that was already being updated" — `ResourceInUseException`), and a caller polling the
+    /// table is asking whether that job has finished. An import that has settled claims
+    /// nothing: its target is a table like any other from then on.
+    ///
+    /// WHICH running job owns the table is read off the table id the record reports
+    /// (`ImportTableDescription$TableId`, "the table id corresponding to the table created
+    /// by the import task"): a running job that created no table — one that lost the race
+    /// for the name — claims nothing, so it never makes the name look like work in flight.
+    pub fn import_creating_table(&self, region: &str, table: &str, now: SystemTime) -> bool {
         self.imports_in(region).any(|import| {
-            import.table_name == table && import.status(now) == IMPORT_STATUS_IN_PROGRESS
+            import.table_name == table
+                && import.details.table_id.is_some()
+                && import.status(now) == IMPORT_STATUS_IN_PROGRESS
         })
     }
 }

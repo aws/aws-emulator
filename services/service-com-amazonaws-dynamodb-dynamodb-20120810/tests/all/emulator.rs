@@ -1001,6 +1001,36 @@ pub fn export_arn(body: &Value) -> String {
         .to_string()
 }
 
+/// The two `ImportStatus` values an import task has NOT finished in: "IN_PROGRESS | COMPLETED |
+/// CANCELLING | CANCELLED | FAILED" (`ImportTableDescription$ImportStatus`), of which the first
+/// two of those five are the ones a poll keeps waiting on.
+const RUNNING_IMPORT_STATUSES: [&str; 2] = ["IN_PROGRESS", "CANCELLING"];
+
+/// Poll `DescribeImport` until the import `arn` names reports a TERMINAL `ImportStatus`, and
+/// answer the `ImportTableDescription` it reported then — the loop a client runs after an
+/// `ImportTable`, shared by every suite that waits for a task to settle.
+///
+/// Every poll must answer 200: an import an accepted call registered is addressable from then
+/// on. The wait is bounded by [`ACTIVE_DEADLINE`], and a task that never settles panics naming
+/// the last description it gave rather than hanging. `case` names the row the assertions belong
+/// to.
+pub async fn import_when_terminal(router: &MultiServiceRouter, case: &str, arn: &str) -> Value {
+    let started = std::time::Instant::now();
+    let mut last = Value::Null;
+    while started.elapsed() < ACTIVE_DEADLINE {
+        let described = ok(router, "DescribeImport", json!({"ImportArn": arn})).await
+            ["ImportTableDescription"]
+            .clone();
+        let status = described["ImportStatus"].as_str().unwrap_or_default();
+        if !RUNNING_IMPORT_STATUSES.contains(&status) {
+            return described;
+        }
+        last = described;
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("case {case:?}: {arn} never reached a terminal status within {ACTIVE_DEADLINE:?}, last {last}")
+}
+
 /// The `message` a refusal carries, under either of the casings a client reads it by.
 pub fn message(body: &Value) -> String {
     body.get("message")

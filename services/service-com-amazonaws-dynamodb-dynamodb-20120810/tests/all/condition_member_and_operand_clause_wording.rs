@@ -70,13 +70,13 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 }
 
 /// Every `AttributeValue` type NEITHER update operator accepts, as a value of that type,
-/// beside the type name an operand-type clause spells it with — the type's own name in upper
-/// case — and whether a clause about it names the ADD-operand set whichever operator refused
-/// it.
+/// beside the type name an operand-type clause spells it with — the name DynamoDB publishes
+/// for that type in this clause — and whether a clause about it names the ADD-operand set
+/// whichever operator refused it.
 fn operands_outside_both_domains() -> Vec<(&'static str, bool, Value)> {
     vec![
         ("STRING", true, json!({"S": "text"})),
-        ("BINARY", false, json!({"B": "AQI="})),
+        ("Binary", false, json!({"B": "AQI="})),
         ("MAP", false, json!({"M": {"inner": {"S": "v"}}})),
         ("LIST", false, json!({"L": [{"S": "v"}]})),
         ("NULL", false, json!({"NULL": true})),

@@ -13,10 +13,12 @@
 //! that were accepted — and the table holding the name is left exactly as it stands.
 //!
 //! WHAT THAT TABLE IS DOING makes no difference, which is what the rows vary: a settled
-//! table, a table whose create has not settled yet, and a table an earlier import is still
-//! filling are each a table of that name. The last of them is the one a caller reaches by
-//! retrying an import it already started, which is what makes the refusal the idempotency
-//! guard a client reads it as: the retry cannot race a second task into the same table.
+//! table, a table whose create has not settled yet, and a table an import that has FINISHED
+//! created are each a table of that name.
+//!
+//! The boundary: a name whose table another import's task is still CREATING is held by no
+//! table yet, so a request naming it is accepted and the conflict is settled on the losing
+//! job — the rule `import_target_name_race` pins.
 //!
 //! Every call is driven over the wire, with Amazon S3 mounted beside DynamoDB on one engine
 //! so the source an import reads is a bucket that service really holds, and the status a
@@ -93,26 +95,30 @@ async fn an_import_naming_a_table_the_account_already_holds_is_refused() {
 
     // The destination of each row comes to be a table a different way, and the refusal is
     // the same: the name is taken. `registered` is how many imports the catalogue must hold
-    // for that name once the conflicting call has been refused — the accepted import for
-    // the row whose table an import is filling, and none for the rows whose table no import
-    // created.
+    // for that name once the conflicting call has been refused — the import that created the
+    // table for the row whose table an import created, and none for the rows whose table no
+    // import created.
     let settled = "ConflictSettled";
     ok(&router, "CreateTable", parameters(settled)).await;
     describe_when_active(&router, "a settled destination", settled).await;
     let creating = "ConflictCreating";
     ok(&router, "CreateTable", parameters(creating)).await;
-    let importing = "ConflictImporting";
-    let accepted = ok(&router, "ImportTable", import_request(importing)).await;
+    let imported = "ConflictImported";
+    let accepted = ok(&router, "ImportTable", import_request(imported)).await;
     assert_eq!(
         accepted["ImportTableDescription"]["ImportStatus"],
         json!("IN_PROGRESS"),
         "case a free name: the first import is accepted and runs, got {accepted}"
     );
+    // The table an import creates is a table of that name once the task that created it has
+    // FINISHED, which is the instant this poll waits for — while the task runs, the name is
+    // the race the suite beside this one pins.
+    describe_when_active(&router, "a table a finished import created", imported).await;
 
     let rows: [(&str, &str, usize); 3] = [
         ("a settled table", settled, 0),
         ("a table whose create has not settled", creating, 0),
-        ("a table an earlier import is still filling", importing, 1),
+        ("a table a finished import created", imported, 1),
     ];
     for (case, name, registered) in rows {
         let (status, answered) = call(&router, "ImportTable", import_request(name)).await;

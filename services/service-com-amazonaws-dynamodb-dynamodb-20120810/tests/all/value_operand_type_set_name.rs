@@ -5,8 +5,9 @@
 //!
 //! RULE: a value operand of an update action that is outside the closed set of types that
 //! action accepts is refused `400 ValidationException` naming the OPERATOR the expression
-//! wrote, the operand's own type in ONE vocabulary — the type's own name in UPPER case
-//! (`BINARY` for a binary scalar, `BOOL` for a boolean), whichever set the clause names — and
+//! wrote, the operand's own type in ONE vocabulary — the name DynamoDB publishes for that type
+//! in this clause (`Binary` for a binary scalar, `BOOL` for a boolean), whichever set the
+//! clause names — and
 //! the
 //! value-operand type set the operand's own TYPE names: the ADD-operand set for a NUMBER or
 //! a STRING, whichever operator refused it, and otherwise the set the refusing operator's
@@ -81,7 +82,7 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 fn refused_types(operator: &str) -> Vec<(&'static str, bool, Value)> {
     let mut refused: Vec<(&'static str, bool, Value)> = vec![
         ("STRING", true, json!({"S": "text"})),
-        ("BINARY", false, json!({"B": "AQI="})),
+        ("Binary", false, json!({"B": "AQI="})),
         ("MAP", false, json!({"M": {"inner": {"S": "v"}}})),
         ("LIST", false, json!({"L": [{"S": "v"}]})),
         ("NULL", false, json!({"NULL": true})),

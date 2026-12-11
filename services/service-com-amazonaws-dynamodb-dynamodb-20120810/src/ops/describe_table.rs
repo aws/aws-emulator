@@ -185,7 +185,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // import runs, and a caller polling it is asking whether the import has
             // finished. Waiting that span out here would report the table ready while the
             // task that fills it is still running, which is exactly what the poll is for.
-            settles_in.filter(|_| !store.import_in_progress_for_table(&region, &name, now))
+            // The job that OWNS the table is the one that created it
+            // ([`crate::state::ComAmazonawsDynamodbDynamodb20120810State::import_creating_table`]):
+            // another job running against the same name created nothing, so it is not work
+            // this table waits for.
+            settles_in.filter(|_| !store.import_creating_table(&region, &name, now))
         };
         // A client confirms a new table is usable by polling THIS operation, at an
         // interval orders of magnitude longer than the span the emulator compresses the

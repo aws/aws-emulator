@@ -9,8 +9,42 @@ Issue-Key: dynamodb|ImportTable|ResourceInUseException
 Issue-Key: dynamodb.update-delete-from-binary-scalar-attribute-rejected|run#12|AssertionError|assert got == ("ValidationException", _SCALAR_OPERAND), (
 Issue-Key: dynamodb.update-item-delete-action-subtracts-members-from-binary-set|run#15|AssertionError|assert got == want, f'DELETE with a scalar binary operand answered {got!r}, expected {want!r}'
 Issue-Commit: c40a4c08d281528f5647c12fa3f7e5ef1aae1a1f
+Issue-Resolution: PARTIAL — causes 2, 3 and 4 are fixed (their four replay keys report `fixed`); cause 1, the pre-auth 413's reason phrase, stays still_failing and is blocked in the read-only core at `vendor/server/src/lib.rs:993-1018` (see "Resolution" below)
 
 # dynamodb: 4 net-new causes — 413 reason phrase, concurrent online-index UpdateTable accepted, ImportTable race refused synchronously, and uppercased operand type in UpdateExpression ValidationException
+
+## Resolution — three causes fixed, one blocked in the core
+
+* **Cause 2 (a second online index operation while a GSI builds) — fixed, already on mainline.**
+  `services/service-com-amazonaws-dynamodb-dynamodb-20120810/src/ops/update_table.rs`
+  (`index_build_refusal`, `ONLINE_INDEX_ACTIONS_AT_ONCE`) refuses a create or delete of a
+  different index with `LimitExceededException` while any index is being built, and serves the
+  self-delete of the index being built; the tree had drifted since the commit above, and the
+  key replays `fixed`.
+* **Cause 3 (two imports racing for one free table name) — fixed.** `ImportTable` refuses
+  `ResourceInUseException` only for a name the account already holds a table of; a name only a
+  running import's task has claimed is accepted as a job of its own, and the job that does not
+  create the table settles `FAILED` with `FailureCode` `TableAlreadyExists`
+  (`src/ops/import_table.rs`, `src/state/imports.rs`; suite
+  `tests/all/import_target_name_race.rs`).
+* **Cause 4 (the operand type in the UpdateExpression ValidationException) — fixed.** The
+  value-operand clause publishes `Binary` for a binary scalar
+  (`src/state/expressions.rs::operand_type_name`; suite
+  `tests/all/refused_update_operand_type_names.rs`). The upper-cased names of the other types
+  are left as the recorded refusals for those types state them.
+* **Cause 1 (the pre-auth 413's reason phrase) — NOT fixed, blocked in `vendor/`.** The refusal
+  is produced by the core before any service sees the request: `read_production_body` /
+  `refused_unread` in `vendor/server/src/lib.rs:993-1018` answer
+  `http::StatusCode::PAYLOAD_TOO_LARGE` from an `axum` response builder, bounded by the private
+  `const MAX_PRODUCTION_BODY_BYTES` (`vendor/server/src/lib.rs:913`), which has no per-service
+  override; the phrase on the status line is then hyper's canonical phrase for 413, settable
+  only by a `hyper::ext::ReasonPhrase` attached to that response. `vendor/` is read-only, so no
+  edit under `services/` can change the gate or the phrase, and the key stays still_failing.
+  **Required core change:** have that 413 carry the reason phrase AWS writes
+  (`Request Entity Too Large`), and/or expose the cap and its response writer per service. The
+  same vendor cap is on record as an open core-side blocker in
+  `issues/things-that-do-not-work/20261118T090000Z-s3-2-causes-left-open-a-32-mib-putobject-and-the-v1-metadata-table-sentence.md`
+  (cause 1).
 
 > _Note: this issue was identified against the code base at commit `c40a4c08d281528f5647c12fa3f7e5ef1aae1a1f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

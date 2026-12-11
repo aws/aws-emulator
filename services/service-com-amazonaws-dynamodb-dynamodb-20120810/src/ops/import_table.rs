@@ -28,8 +28,16 @@
 //! A target name the account ALREADY HOLDS A TABLE OF is not one of them: it is answered to
 //! the caller, as the resource already being written that `ResourceInUseException` states,
 //! and no import is registered for it ([`target_in_use`]). Which table holds the name makes
-//! no difference — a settled one, one still being created, or one an earlier import is still
-//! filling are all a table of that name.
+//! no difference — a settled one, one a create is still settling, and one an import that has
+//! finished created are all a table of that name.
+//!
+//! A name no table is there under YET is different: the table an import creates is the task's
+//! own work, so two imports naming one such name are two tasks racing for it and BOTH are
+//! accepted, each with its own `ImportArn` and `IN_PROGRESS`. The one that does not get to
+//! create the table learns that from its own task — it settles `FAILED` with the
+//! `FailureCode` for a name already taken ([`crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS`])
+//! and creates nothing ([`race_lost_import`]), which is a job that failed rather than a
+//! request that was refused.
 //!
 //! The record the task leaves behind is [`crate::state::Import`], which `DescribeImport`
 //! and `ListImports` report, so the three of them answer one thing about one import.
@@ -372,7 +380,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything this call decides about the catalogue and the target name is decided
         // under the store's own guard, and the guard is released at the end of this
         // block: reading the source below must run with no lock held.
-        {
+        let target = {
             let mut store = state.lock();
             store.apply_due_transitions(now);
             // "Providing a ClientToken makes the call to ImportTableInput idempotent,
@@ -390,15 +398,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // to, plus the catalogue's own.
             check_quotas(&store, &region)?;
             // "You attempted to recreate an existing table" (the `ResourceInUseException`
-            // doc): a target the account ALREADY HOLDS A TABLE OF is refused here and
-            // now, whatever that table is doing — settled, still being created, or being
-            // filled by an import that named it first. The name is the whole selector a
-            // created table is addressed by, so a second request for it asks to create a
-            // table that is already there; the refusal is synchronous, no import is
-            // registered for it, and the table holding the name is left exactly as it is.
-            if store.contains_table(&region, &name) {
+            // doc): a target the account ALREADY HOLDS A TABLE OF is refused here and now.
+            // A name whose table is still being CREATED BY ANOTHER IMPORT's task is not
+            // one of those: nothing holds that name yet but a task, so the two tasks race
+            // for it ([`target_name`] tells the two apart).
+            let target = target_name(&store, &region, &name, now);
+            if matches!(target, TargetName::HeldByATable) {
                 return Err(target_in_use(&name));
             }
+            target
+        };
+        // The loser of that race is accepted and reports its own job: the conflict is the
+        // TASK's, so it is recorded on the record this call answers with rather than
+        // answered to the caller.
+        if matches!(target, TargetName::BeingCreatedByAnImport) {
+            return race_lost_import(
+                &*self.engine,
+                &state,
+                ctx,
+                &input,
+                ResolvedRequest {
+                    region: &region,
+                    name: &name,
+                    compression: &compression,
+                    signature: &signature,
+                    now,
+                },
+            )
+            .await;
         }
 
         // The source objects this import reads, out of Amazon S3's own store on this
@@ -598,7 +625,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // below ([`Settled`] says why).
         let log_group = crate::state::import_log_group(&*self.engine, &region, now);
 
-        let settled = {
+        let settled = 'settled: {
             let mut store = state.lock();
             store.apply_due_transitions(now);
             // Every decision of the first block again, under the guard this insert happens
@@ -609,8 +636,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return answer;
             }
             check_quotas(&store, &region)?;
-            if store.contains_table(&region, &name) {
-                return Err(target_in_use(&name));
+            match target_name(&store, &region, &name, now) {
+                TargetName::Free => {}
+                TargetName::HeldByATable => return Err(target_in_use(&name)),
+                // Another import's task started creating the table under this name while
+                // this call read its source: the two tasks race for it, and this one lost —
+                // the same answer the first block gives, from the same rule. Carried out of
+                // this block so the job is recorded with the store's guard released.
+                TargetName::BeingCreatedByAnImport => break 'settled None,
             }
             {
                 // The imported items are the store's own growth, so they are measured
@@ -670,7 +703,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let published = import.clone();
                 store.insert_table(table);
                 store.insert_import(import);
-                Settled {
+                Some(Settled {
                     description,
                     import: published,
                     // Every row the task read and could not apply, in the order it read
@@ -678,8 +711,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // table could not hold.
                     dropped_rows: read.errors.into_iter().chain(keyed.errors).collect(),
                     created_table_encryption: Some(encryption),
-                }
+                })
             }
+        };
+        // The loser of the race for the target name, recorded as the job it is with no store
+        // guard held.
+        let Some(settled) = settled else {
+            return race_lost_import(
+                &*self.engine,
+                &state,
+                ctx,
+                &input,
+                ResolvedRequest {
+                    region: &region,
+                    name: &name,
+                    compression: &compression,
+                    signature: &signature,
+                    now,
+                },
+            )
+            .await;
         };
         // The imported table is encrypted exactly as a created one is, so it holds the same
         // permission on its KMS key: the grant for this service, constrained to that table
@@ -821,16 +872,154 @@ fn requested_on_demand_ceilings(
 /// `ResourceInUseException` — "You attempted to recreate an existing table" — in the
 /// sentence this service states for a name that is already taken.
 ///
-/// Every table of the name earns it, whatever that table is doing: a settled one, one a
-/// create is still settling, and one an earlier import is still filling are each a table
-/// the account already holds under the name this declaration asks for. The refusal is
-/// synchronous and registers no import, so the catalogue keeps reporting only the imports
-/// that were accepted.
+/// Every table of the name earns it: a settled one, one a create is still settling, and one
+/// a FINISHED import created are each a table the account already holds under the name this
+/// declaration asks for. The refusal is synchronous and registers no import, so the
+/// catalogue keeps reporting only the imports that were accepted. A name a RUNNING import's
+/// task is still creating its table under is not a table the account holds — that is the
+/// race [`race_lost_import`] answers.
 fn target_in_use(name: &str) -> ImportTableError {
     ImportTableErrorModeled::ResourceInUseException(ResourceInUseException {
         message: Some(crate::state::table_already_exists_message(name)),
     })
     .into()
+}
+
+/// What the name a request asks its new table to be created under IS, when the request
+/// lands.
+///
+/// The three states decide the three answers: a free name starts an import that creates the
+/// table, a name the account holds a table of is the synchronous refusal
+/// ([`target_in_use`]), and a name only another import's TASK has claimed so far is a race
+/// the losing job reports ([`race_lost_import`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetName {
+    /// No table of this name in this Region, and no import creating one.
+    Free,
+    /// A table of this name is there: created outright, still settling its create, or left
+    /// behind by an import that has finished.
+    HeldByATable,
+    /// No table the account holds yet — only the table ANOTHER import's running task is
+    /// creating under this name.
+    BeingCreatedByAnImport,
+}
+
+/// Which of those three the target name of this request is, read off the catalogue at `now`.
+///
+/// "The table is created ... while the import is in progress" — creating the target table is
+/// the import TASK's own work, so a table that exists only because a task that is still
+/// running created it is not yet a table the account holds: a second request naming it is
+/// one of two tasks racing for a name neither held when it was requested. A table whose
+/// import has settled is a table like any other from then on, and so is one no import
+/// created.
+fn target_name(
+    store: &crate::state::ComAmazonawsDynamodbDynamodb20120810State,
+    region: &str,
+    name: &str,
+    now: ::std::time::SystemTime,
+) -> TargetName {
+    if !store.contains_table(region, name) {
+        return TargetName::Free;
+    }
+    if store.import_creating_table(region, name, now) {
+        return TargetName::BeingCreatedByAnImport;
+    }
+    TargetName::HeldByATable
+}
+
+/// What ONE `ImportTable` call RESOLVED out of its request, beside the input itself: the
+/// values every decision of the call and every record it writes are taken from.
+///
+/// Grouped because they travel together: the Region the request reached, the table name it
+/// asks to create resolved inside that Region, the compression its source is read with
+/// resolved to the member's default, the form two requests are compared in for a replayed
+/// `ClientToken`, and the instant the call is answered at.
+struct ResolvedRequest<'r> {
+    region: &'r str,
+    name: &'r str,
+    compression: &'r str,
+    signature: &'r str,
+    now: ::std::time::SystemTime,
+}
+
+/// Accept the import that LOST the race for its target name, and record the job that lost
+/// it: an `ImportArn` of its own, `IN_PROGRESS` while its span runs and `FAILED` from there,
+/// with the `FailureCode` for a name already taken — "the error code corresponding to the
+/// failure that the import job ran into during execution"
+/// (`ImportTableDescription$FailureCode`).
+///
+/// The job creates no table and writes no item: the table under that name is the winning
+/// task's, and it is left exactly as that task is filling it. Its figures are a task that
+/// applied nothing — the name was taken before there was a table of this job's to write into,
+/// so whatever of its source it had read by then landed nowhere.
+async fn race_lost_import<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    state: &::engine::ServiceState<crate::state::ComAmazonawsDynamodbDynamodb20120810State>,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    input: &ImportTableInput,
+    resolved: ResolvedRequest<'_>,
+) -> Result<ImportTableOutput, ImportTableError> {
+    let ResolvedRequest {
+        region,
+        name,
+        compression,
+        signature,
+        now,
+    } = resolved;
+    // The log group this job reports itself in, made with no store guard held, exactly as
+    // the accepted path makes it: the group lives in CloudWatch Logs' own store.
+    let log_group = crate::state::import_log_group(engine, region, now);
+    let started_at = crate::state::at_timestamp_precision(now);
+    let import = recorded_import(
+        input,
+        region,
+        name,
+        compression,
+        started_at,
+        log_group,
+        TaskOutcome {
+            failure: Some(crate::state::ImportFailure {
+                code: crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS.to_string(),
+                message: crate::state::table_already_exists_message(name),
+            }),
+            ..TaskOutcome::default()
+        },
+    );
+    let (description, published) = {
+        let mut store = state.lock();
+        store.apply_due_transitions(now);
+        // Every decision the accepted path takes under its guard, in the same order: the
+        // guard was released while the log group was made, so another call may have
+        // replayed this token or the winning task may have settled since — and a name a
+        // SETTLED import left behind is a table the account holds, which is the
+        // synchronous refusal rather than a second racing job.
+        if let Some(answer) = replayed(&store, region, input, signature, now) {
+            return answer;
+        }
+        check_quotas(&store, region)?;
+        if !matches!(
+            target_name(&store, region, name, now),
+            TargetName::BeingCreatedByAnImport
+        ) {
+            return Err(target_in_use(name));
+        }
+        let description = import.describe(now);
+        audited(
+            <ImportTable<Eng> as smithy_server_runtime::Operation>::NAME,
+            ctx,
+            &import,
+            0,
+        );
+        let published = import.clone();
+        store.insert_import(import);
+        (description, published)
+    };
+    // The line the job leaves in its own log group, published with the store released like
+    // the accepted path's: it dropped no row, because it read no source.
+    crate::state::publish_import_log(ctx.callback(), &published, &[]).await;
+    Ok(ImportTableOutput {
+        import_table_description: description,
+    })
 }
 
 /// What one import task made of the request: the table it created, the figures it

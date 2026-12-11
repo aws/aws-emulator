@@ -13,10 +13,10 @@
 //! `DELETE` given a NUMBER or a STRING names the ADD-operand set, while a `DELETE` given
 //! any other type outside its domain — a binary scalar, a list, a map, a boolean, a null —
 //! names the DELETE-operand set, and `ADD` names its own set for every type it refuses.
-//! The type is spelled in ONE vocabulary whichever set the clause names: the type's own
-//! name in UPPER case (`BOOL` for a boolean, `STRING` for a string, `LIST` for a list), which
-//! is neither the union member tag a type-mismatch clause reports nor the mixed-case word the
-//! member documentation uses for that type
+//! The type is spelled in ONE vocabulary whichever set the clause names: the name DynamoDB
+//! publishes for that type in this clause (`BOOL` for a boolean, `STRING` for a string,
+//! `LIST` for a list, `Binary` for a binary scalar), which is neither the union member tag a
+//! type-mismatch clause reports nor one rendering of the type's name
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`).
 //!
 //! The two domains come from the model's own doc for that member
@@ -71,7 +71,8 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
 /// One operand type: a value of that type, beside the name the value-operand clause spells
 /// it with.
 struct OperandType {
-    /// The name a value-operand clause gives it: the type's own name, upper-cased.
+    /// The name a value-operand clause gives it: the name DynamoDB publishes for that type
+    /// in this clause.
     type_name: &'static str,
     value: Value,
 }
@@ -91,7 +92,7 @@ fn every_attribute_type() -> Vec<OperandType> {
             value: json!({"N": "1"}),
         },
         OperandType {
-            type_name: "BINARY",
+            type_name: "Binary",
             value: json!({"B": "AQI="}),
         },
         OperandType {
@@ -303,7 +304,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "DELETE of a binary scalar from a stored binary set",
             "DELETE",
-            "BINARY",
+            "Binary",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "DELETE bs :v",
                    "ExpressionAttributeValues": {":v": {"B": "AQI="}}}),
@@ -311,7 +312,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
         (
             "DELETE of a binary scalar from a stored string set",
             "DELETE",
-            "BINARY",
+            "Binary",
             json!({"TableName": TABLE, "Key": key(),
                    "UpdateExpression": "DELETE ss :v",
                    "ExpressionAttributeValues": {":v": {"B": "AQI="}}}),
@@ -350,7 +351,7 @@ async fn the_refusal_does_not_depend_on_the_item_or_the_operation() {
     // is why the clause is matched rather than the whole message.
     for (operator, type_name, expression, operand) in [
         ("ADD", "STRING", "ADD n :v", json!({"S": "c"})),
-        ("DELETE", "BINARY", "DELETE bs :v", json!({"B": "AQI="})),
+        ("DELETE", "Binary", "DELETE bs :v", json!({"B": "AQI="})),
     ] {
         let (status, body) = call(
             &router,

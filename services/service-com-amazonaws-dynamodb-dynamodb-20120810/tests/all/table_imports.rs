@@ -22,9 +22,11 @@
 //!    any other parameter is refused with `ImportConflictException`;
 //! 4. an import creates a table, so what its target already IS decides the answer: a
 //!    target the account already holds a table of is refused with `ResourceInUseException`,
-//!    whatever that table is doing — settled, still being created, or still being filled by
-//!    an earlier import — leaving that table untouched and registering no import; and a
-//!    declaration `CreateTable` would refuse is refused up front, in the same words;
+//!    however that table came to be — created outright, still settling its create, or left
+//!    behind by an import that has finished — leaving that table untouched and registering no
+//!    import, while a target whose table another import's task is still CREATING is held by
+//!    no table yet and is accepted as a job of its own; and a declaration `CreateTable` would
+//!    refuse is refused up front, in the same words;
 //! 5. a source the object store holds no bucket for leaves the task `FAILED`, with the
 //!    reason it failed;
 //! 6. the readers answer from that one record: `DescribeImport` reports it by its
@@ -709,7 +711,7 @@ async fn a_client_token_makes_the_call_idempotent() {
 }
 
 #[tokio::test]
-async fn a_target_that_is_already_a_table_is_refused_whatever_that_table_is_doing() {
+async fn a_target_that_is_already_a_table_is_refused_however_it_came_to_be() {
     let router = emulator_with_source().await;
     put_object(
         &router,
@@ -773,8 +775,10 @@ async fn a_target_that_is_already_a_table_is_refused_whatever_that_table_is_doin
         "a refused import records nothing, got {listed}"
     );
 
-    // A target an earlier import is STILL FILLING is a table of that name too: the second
-    // call is refused where the first was accepted, and registers nothing.
+    // A target whose table another import's task is STILL CREATING is held by no table yet:
+    // the second call is accepted as a job of its own, and the two race for the name. Which
+    // of them settles which way is the rule `import_target_name_race` pins; here the point
+    // is that BOTH are registered, where a table that is already there registers nothing.
     let first = ok(&router, "ImportTable", simple_request("Racing")).await;
     assert_eq!(
         described(&first)["ImportStatus"],
@@ -783,22 +787,19 @@ async fn a_target_that_is_already_a_table_is_refused_whatever_that_table_is_doin
     );
     let (status, second) = call(&router, "ImportTable", simple_request("Racing")).await;
     assert_eq!(
-        (status, error_code(&second).as_str(), message(&second)),
-        (
-            400,
-            "ResourceInUseException",
-            "Table already exists: Racing".to_string()
-        ),
-        "case a target an import is still filling: expected the name to be in use, got \
+        (status, described(&second)["ImportStatus"].clone()),
+        (200, json!("IN_PROGRESS")),
+        "case a target an import's task is still creating: expected a job of its own, got \
          {status} with {second}"
     );
-    // The catalogue holds only the imports that were accepted: the one that created
-    // "Imported" and the one filling "Racing".
+    // The catalogue holds every accepted import: the one that created "Imported" and the two
+    // racing for "Racing".
     let listed = ok(&router, "ListImports", json!({})).await;
     assert_eq!(
         listed["ImportSummaryList"].as_array().map(Vec::len),
-        Some(2),
-        "a refused import registers nothing, got {listed}"
+        Some(3),
+        "a refused import registers nothing and an accepted one registers its job, got \
+         {listed}"
     );
     let racing = ok(
         &router,
@@ -808,9 +809,8 @@ async fn a_target_that_is_already_a_table_is_refused_whatever_that_table_is_doin
     .await;
     assert_eq!(
         racing["ImportSummaryList"].as_array().map(Vec::len),
-        Some(1),
-        "the target of the refused import has only the import that took the name, got \
-         {racing}"
+        Some(2),
+        "the target both imports named holds both of their jobs, got {racing}"
     );
 
     settle().await;

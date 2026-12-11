@@ -7,9 +7,11 @@
 //!
 //! RULE: the clause an update operator earns for an operand of a type it cannot take —
 //! `Incorrect operand type for operator or function; operator: <OP>, operand type: <TYPE>,
-//! typeSet: <SET>` — spells `<TYPE>` as the type's own name in UPPER case (`BOOL` for a
-//! boolean, `STRING` for a string, `LIST` for a list, `NULL` for a null), never in the
-//! mixed-case wording the model's member documentation uses for that type
+//! typeSet: <SET>` — spells `<TYPE>` with the name DynamoDB PUBLISHES for that type in this
+//! clause. That vocabulary is a catalogue rather than one rendering of the type's name: a
+//! boolean is `BOOL`, a string `STRING`, a list `LIST` and a null `NULL` — the type's own
+//! name upper-cased — while a binary scalar is `Binary`, the mixed-case word, and never
+//! `BINARY`. Neither rendering is the one the model's member documentation uses throughout
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#AttributeValue")`). The
 //! vocabulary is a property of THIS clause: the sibling clause about an operand a FUNCTION
 //! cannot take (`operator or function: begins_with, operand type: M`) keeps the union member
@@ -50,16 +52,17 @@ async fn seeded() -> smithy_server_runtime::MultiServiceRouter {
     router
 }
 
-/// Every `AttributeValue` type an update operator refuses, as `(the NAME this clause spells it
-/// with, the mixed-case word the model's member documentation uses for it, a value of that
-/// type)`.
+/// Every `AttributeValue` type an update operator refuses, as `(the NAME this clause publishes
+/// it under, a rendering of that type this clause does NOT publish, a value of that type)`.
 ///
-/// The mixed-case word is carried beside each row so the assertion can state that it is NOT
-/// what the clause publishes: the two renderings differ for every type here.
+/// The second column is carried beside each row so the assertion can state what the clause is
+/// not: the mixed-case word the model's member documentation uses, for every type whose
+/// published name is the upper-cased one — and, for the binary scalar, whose published name IS
+/// the mixed-case word, that upper-cased name.
 fn refused_types() -> Vec<(&'static str, &'static str, Value)> {
     vec![
         ("STRING", "String", json!({"S": "text"})),
-        ("BINARY", "Binary", json!({"B": "AQI="})),
+        ("Binary", "BINARY", json!({"B": "AQI="})),
         ("MAP", "Map", json!({"M": {"inner": {"S": "v"}}})),
         ("LIST", "List", json!({"L": [{"S": "v"}]})),
         ("NULL", "Null", json!({"NULL": true})),
@@ -88,14 +91,14 @@ fn type_set(operator: &str, type_name: &str) -> &'static str {
 }
 
 #[tokio::test]
-async fn a_refused_value_operand_names_its_type_in_upper_case() {
+async fn a_refused_value_operand_names_its_published_type_name() {
     let router = seeded().await;
 
     for operator in ["ADD", "DELETE"] {
         // A path the operator COULD be applied to, so a row is refused for its operand's type
         // and for nothing else.
         let path = if operator == "ADD" { "n" } else { "ss" };
-        for (type_name, documented_word, operand) in refused_types() {
+        for (type_name, other_rendering, operand) in refused_types() {
             let case = format!("{operator} {path} an operand of type {type_name}");
             let (status, body) = call(
                 &router,
@@ -119,9 +122,9 @@ async fn a_refused_value_operand_names_its_type_in_upper_case() {
                 "case {case:?}: expected {expected:?}, got {status} with {body}"
             );
             assert!(
-                !stated.contains(&format!("operand type: {documented_word},")),
-                "case {case:?}: expected the upper-case name, got the documented word in \
-                 {stated:?}"
+                !stated.contains(&format!("operand type: {other_rendering},")),
+                "case {case:?}: expected the published name {type_name:?}, got the \
+                 {other_rendering:?} rendering in {stated:?}"
             );
         }
     }

@@ -2241,23 +2241,29 @@ fn appends_lists(member: &str) -> bool {
 }
 
 /// The data type a value-operand clause names, in the vocabulary that clause spells types
-/// with: the type's own name in upper case, which is neither the union member tag a
-/// type-mismatch clause reports ([`crate::state::attribute_value_type`], which spells the
-/// same types `S`, `SS` and `L`) nor the mixed-case word the model's member documentation
-/// uses.
+/// with: the name DynamoDB PUBLISHES for that type in this clause, which is neither the union
+/// member tag a type-mismatch clause reports ([`crate::state::attribute_value_type`], which
+/// spells the same types `S`, `SS` and `L`) nor a mechanical rendering of either the tag or
+/// the word the model's member documentation uses.
 ///
-/// Recorded behaviour: a refused BOOLEAN operand is named `BOOL`, a refused STRING operand
-/// `STRING`, a refused NUMBER operand `NUMBER` and a refused LIST operand `LIST`, so the slot
-/// carries the type's name upper-cased, with the compound set names joined by an underscore.
+/// The vocabulary is a CATALOGUE, one name per type, because the published names are not one
+/// rendering of the type's name: recorded behaviour names a refused BOOLEAN operand `BOOL`, a
+/// refused STRING operand `STRING`, a refused NUMBER operand `NUMBER` and a refused LIST
+/// operand `LIST` — the type's own name upper-cased — while a refused BINARY operand is named
+/// `Binary`, the mixed-case word, and not `BINARY`. Each entry is the name recorded for that
+/// type, so a type is spelled here as DynamoDB spells it rather than as its neighbours are
+/// spelled.
+///
 /// The three set types are admitted by both actions — "The ADD action only supports Number and
 /// set data types", "The DELETE action only supports set data types"
 /// (`UpdateItem$UpdateExpression`) — so no refusal of a value operand names one; they are
-/// spelled here for the one vocabulary this slot has.
+/// spelled here, with the compound names joined by an underscore, for the one vocabulary this
+/// slot has.
 fn operand_type_name(value: &AttributeValue) -> &'static str {
     match value {
         AttributeValue::S(_) => "STRING",
         AttributeValue::N(_) => "NUMBER",
-        AttributeValue::B(_) => "BINARY",
+        AttributeValue::B(_) => "Binary",
         AttributeValue::Ss(_) => "STRING_SET",
         AttributeValue::Ns(_) => "NUMBER_SET",
         AttributeValue::Bs(_) => "BINARY_SET",
