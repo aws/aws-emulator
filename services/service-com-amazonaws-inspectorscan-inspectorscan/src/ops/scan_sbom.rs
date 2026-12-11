@@ -20,10 +20,12 @@
 //!
 //! Those assigned refs hold the uniqueness rule CycloneDX states for the
 //! member, on the ANSWER as well as on the input: a document is refused for
-//! naming two components by one ref ([`collect_component_refs`]), and the
-//! report in turn names every ref it mints past the refs it carries over from
-//! the submitted document ([`ReportRefs`]), so one ref of the answered document
-//! names exactly one element of it.
+//! naming two components by one ref ([`collect_component_refs`]) and for naming
+//! two of the elements the report KEEPS by one ref ([`ReportRefs::carried_over`],
+//! which the report cannot rename), and the report in turn names every ref it
+//! mints past the refs it carries over from the submitted document
+//! ([`ReportRefs`]), so one ref of the answered document names exactly one
+//! element of it.
 //!
 //! The report ADDS to the submitted document rather than restating it, so a
 //! member it is built from that carries a JSON type CycloneDX does not allow
@@ -1287,7 +1289,8 @@ struct ReportRefs {
 }
 
 impl ReportRefs {
-    /// The refs `document` carries at the sites the report keeps VERBATIM.
+    /// The refs `document` carries at the sites the report keeps VERBATIM, or a
+    /// refusal when two of those sites are named by one ref.
     ///
     /// Everything except the component tree's own refs: the scan re-identifies
     /// every `components[]` entry it reports ([`resolve_component_tree`]), so
@@ -1299,19 +1302,26 @@ impl ReportRefs {
     /// a list of the sites CycloneDX puts a ref at, so a ref the specification
     /// allows somewhere this operation does not read reserves its spelling just
     /// the same.
-    fn carried_over(document: &Map<String, Value>) -> Self {
+    ///
+    /// Those sites are copied into the report as submitted, so a ref repeated
+    /// across two of them would make the answered document name two elements by
+    /// one ref — the ambiguity CycloneDX's uniqueness rule forbids, and the one
+    /// a submitted document is refused for at the component tree
+    /// ([`collect_component_refs`]). The collection therefore REFUSES a repeat
+    /// instead of collapsing it to one set entry.
+    fn carried_over(document: &Map<String, Value>) -> Result<Self, ScanSbomError> {
         let mut used = BTreeSet::new();
         for (member, value) in document {
             if member.as_str() == "components" {
-                collect_carried_tree_refs(value, 0, &mut used);
+                collect_carried_tree_refs(value, 0, &mut used)?;
             } else {
-                collect_carried_refs(value, 0, &mut used);
+                collect_carried_refs(value, 0, &mut used)?;
             }
         }
-        Self {
+        Ok(Self {
             used,
             minted_component_ordinal: 0,
-        }
+        })
     }
 
     /// The `bom-ref` for the next component of the report: the first `comp-N`,
@@ -1359,73 +1369,108 @@ impl ReportRefs {
     }
 }
 
-/// Collect every `bom-ref` `value` carries, at any depth and under any member.
+/// Collect every `bom-ref` `value` carries, at any depth and under any member,
+/// refusing the document for the first ref that names a second element of it.
+///
+/// Every ref reaching this walk sits at a site the report keeps verbatim
+/// ([`ReportRefs::carried_over`]), so a repeat is a document naming two elements
+/// of the ANSWER by one ref: it is refused for that member, with the sentence
+/// the component tree's own repeat is refused with ([`collect_component_refs`]),
+/// rather than collapsed into the one set entry a `BTreeSet` keeps. The length
+/// of the ref does not decide this: a ref too long for the mint to ever collide
+/// with is still a ref the report carries, so it is retained and compared like
+/// any other — what bounds the retained set is the number of refs the document
+/// carries, which its own size and [`MAX_SBOM_DEPTH`] already bound.
+///
+/// Every STRING the member carries is compared, whatever it spells: the report
+/// copies the site over as submitted, so a consumer of the answered document
+/// reads the two sites as named the same whether or not the spelling is one a
+/// generator would choose.
 ///
 /// Bounded by [`MAX_SBOM_DEPTH`], which the submitted document was already
 /// refused for exceeding ([`document_to_json`]): the bound belongs at every site
-/// that recurses over caller-chosen input. A ref longer than
-/// [`MAX_BOM_REF_LEN`] is not RETAINED, for the reason that bound exists
-/// ([`submitted_bom_ref`]): no ref this scan mints can be that long — both
-/// spellings are built from an ordinal and a stored advisory id — so such a ref
-/// cannot collide with one, and keeping it would tie what a request allocates to
-/// the size of a ref rather than to the number of them.
-fn collect_carried_refs(value: &Value, depth: usize, into: &mut BTreeSet<String>) {
+/// that recurses over caller-chosen input.
+fn collect_carried_refs(
+    value: &Value,
+    depth: usize,
+    into: &mut BTreeSet<String>,
+) -> Result<(), ScanSbomError> {
     if depth > MAX_SBOM_DEPTH {
-        return;
+        return Ok(());
     }
     match value {
         Value::Array(entries) => {
             for entry in entries {
-                collect_carried_refs(entry, depth + 1, into);
+                collect_carried_refs(entry, depth + 1, into)?;
             }
         }
         Value::Object(members) => {
             for (member, member_value) in members {
                 if member.as_str() == "bom-ref" {
-                    if let Some(carried) = member_value
-                        .as_str()
-                        .filter(|carried| carried.chars().count() <= MAX_BOM_REF_LEN)
-                    {
-                        into.insert(carried.to_string());
+                    if let Some(carried) = member_value.as_str() {
+                        claim_carried_ref(carried, into)?;
                     }
                 }
-                collect_carried_refs(member_value, depth + 1, into);
+                collect_carried_refs(member_value, depth + 1, into)?;
             }
         }
         _ => {}
     }
+    Ok(())
+}
+
+/// Record `carried` as naming an element of the report, or refuse the document
+/// because something else is named by it already.
+///
+/// The carried-over counterpart of [`ReportRefs::claim`]: both keep
+/// [`BTreeSet::insert`]'s answer, so that a ref already naming an element is
+/// never given to a second one — the mint moves on to the next spelling, while a
+/// submitted document, whose sites the report cannot rename, is refused.
+fn claim_carried_ref(carried: &str, into: &mut BTreeSet<String>) -> Result<(), ScanSbomError> {
+    if into.insert(carried.to_string()) {
+        return Ok(());
+    }
+    // CycloneDX requires `bom-ref` to be unique within a document, so a repeat
+    // is not a value that member can hold.
+    Err(invalid(SbomDefect::InvalidValue("bom-ref")))
 }
 
 /// Collect the refs a `components[]` subtree carries that the report keeps: the
 /// entries' OWN refs are re-assigned by the scan, so they reserve nothing, while
-/// anything else they carry a ref at is carried over verbatim and does.
+/// anything else they carry a ref at is carried over verbatim and does — and a
+/// ref repeated across two of those carried sites is refused, wherever in the
+/// tree the two sit ([`collect_carried_refs`]).
 ///
 /// A nested assembly is the same rule one level down, because the scan
 /// re-identifies the whole tree; a `components` member that is not an array is
 /// no component list at all (refused by [`submitted_components`]) and is read as
 /// an ordinary carried-over value.
-fn collect_carried_tree_refs(entries: &Value, depth: usize, into: &mut BTreeSet<String>) {
+fn collect_carried_tree_refs(
+    entries: &Value,
+    depth: usize,
+    into: &mut BTreeSet<String>,
+) -> Result<(), ScanSbomError> {
     if depth > MAX_SBOM_DEPTH {
-        return;
+        return Ok(());
     }
     let Some(entries) = entries.as_array() else {
-        collect_carried_refs(entries, depth, into);
-        return;
+        return collect_carried_refs(entries, depth, into);
     };
     for entry in entries {
         let Some(object) = entry.as_object() else {
-            collect_carried_refs(entry, depth + 1, into);
+            collect_carried_refs(entry, depth + 1, into)?;
             continue;
         };
         for (member, value) in object {
             match member.as_str() {
                 // Re-assigned by this scan, so it reserves nothing.
                 "bom-ref" => {}
-                "components" => collect_carried_tree_refs(value, depth + 1, into),
-                _ => collect_carried_refs(value, depth + 1, into),
+                "components" => collect_carried_tree_refs(value, depth + 1, into)?,
+                _ => collect_carried_refs(value, depth + 1, into)?,
             }
         }
     }
+    Ok(())
 }
 
 /// SECOND PASS over the component tree: resolve every entry to a scannable
@@ -1606,8 +1651,10 @@ fn parse_sbom(sbom: &Value) -> Result<ParsedSbom, ScanSbomError> {
     // What the report will already name an element by, read off the submitted
     // document BEFORE anything is identified: the refs the scan assigns are
     // minted past these, so the answered document holds the same uniqueness
-    // rule it refuses a submitted one for breaking.
-    let mut refs = ReportRefs::carried_over(object);
+    // rule it refuses a submitted one for breaking. A document naming two of
+    // these kept sites by one ref is refused here, since the report carries
+    // both of them over as submitted and could not name either differently.
+    let mut refs = ReportRefs::carried_over(object)?;
 
     // The same accessor every assembly level reads this member through, so the
     // document level cannot drift from them about what `components` may hold:
