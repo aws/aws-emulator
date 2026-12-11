@@ -163,7 +163,8 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
 }
 
 /// WHICH of the two sentences the ONE not-found code of the public key routes carries, decided
-/// by the form the submitted `Id` is written in ([`unresolved_public_key_id`]).
+/// by the value the submitted `Id` is written as and by the records this account holds
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]).
 ///
 /// `GetPublicKey`, `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey` address their
 /// key by an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and no `@length`, and
@@ -171,21 +172,23 @@ fn an_id_predicate_admits_only_the_shape_its_mint_renders() {
 /// (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 /// DeletePublicKey",model_path="services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/\
 /// smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json")`), so one code and one
-/// status cover two conditions and the MESSAGE separates them: a value written as an identifier a
-/// public key could have been ISSUED as is resolved against the store, and the key the account
-/// holds none under is the key reported ABSENT, while every other value — written outside the
-/// identifier alphabet, or claiming a namespace of this mint another kind owns, which is how an
-/// identifier issued for another of this service's kinds arrives on such a route — is the
-/// identifier the route reports it cannot READ. Both sentences are fixed text, so neither echoes
-/// the submitted value.
+/// status cover two conditions and the MESSAGE separates them. An identifier this service issued
+/// names exactly ONE record, so the identifier the route reports it cannot READ is the answer to
+/// a value that was issued for another KIND — written exactly as that kind's identifiers are
+/// issued, or really naming a record of that kind in this account — and EVERY other value is
+/// carried through to the store, where the key the account holds none under is the key reported
+/// ABSENT. The width this service mints a public key id at, and the alphabet a value is written
+/// in, are no part of that reading: they say nothing about which kind could have answered to the
+/// value. Both sentences are fixed text, so neither echoes the submitted value.
 ///
-/// The rows span what the rule generalises over — the FORM of the value — and every row of the
-/// crossed-kind half is drawn from this crate's OWN allocators rather than written out, so the
-/// table follows the mint instead of restating it: each kind of the shared `prefix` + body mint,
-/// each kind keyed by a UUID, and each kind keyed under a namespace label. The hand-written rows
-/// span the public key's own namespace letter at the issued width and at widths either side of
-/// it, a letter no kind of this service issues an identifier under at three widths, and values
-/// outside the identifier alphabet altogether.
+/// The rows span what the rule generalises over — which kind, if any, the value was issued for.
+/// Every crossed-kind row is drawn from this crate's OWN allocators rather than written out, so
+/// the table follows the mint instead of restating it: each kind of the shared `prefix` + body
+/// mint, whose form alone says it was issued for that kind, and each kind keyed OUTSIDE that mint
+/// (by a UUID, under a namespace label), whose record this account is made to really hold. The
+/// hand-written rows span the public key's own namespace letter at the issued width and at widths
+/// either side of it, a letter no kind of this service issues an identifier under at three
+/// widths, and values outside the identifier alphabet altogether.
 ///
 /// The end-to-end answers of all four routes over the same rule are pinned by the crate's
 /// `public_key_identifier_form_decides_the_sentence` suite; what is pinned here is the selector
@@ -208,6 +211,8 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         .unwrap_or_else(|| panic!("a minted public key id carries its namespace letter: {minted_key:?}"))
         .chars()
         .count();
+    // The kinds of the SHARED mint: the value's own form says it was issued for one of them,
+    // whether or not this account holds the record.
     let crossed: Vec<(&str, String)> = vec![
         ("a distribution id", state.allocate_distribution_id()),
         (
@@ -230,28 +235,28 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
             "a field-level encryption configuration id",
             state.allocate_field_level_encryption_config_id(),
         ),
-        ("a key group id, drawn as a UUID", state.allocate_key_group_id()),
-        (
-            "a response headers policy id, drawn as a UUID",
-            state.allocate_response_headers_policy_id(),
-        ),
-        (
-            "a key value store id, drawn as a UUID",
-            state.allocate_key_value_store_id(),
-        ),
-        (
-            "an Anycast static IP list id, under a namespace label",
-            state.allocate_anycast_ip_list_id(),
-        ),
-        (
-            "a distribution tenant id, under a namespace label",
-            state.allocate_distribution_tenant_id(),
-        ),
-        (
-            "a connection group id, under a namespace label",
-            state.allocate_connection_group_id(),
-        ),
     ];
+    // A kind keyed OUTSIDE that mint: a key group's id is a UUID, a form nothing about the value
+    // ties to a kind, so what says it was issued for the group is that this account really holds
+    // the group under it.
+    let held_group_id = state.allocate_key_group_id();
+    let group_etag = state.next_etag();
+    state.key_groups.insert(
+        held_group_id.clone(),
+        StoredKeyGroup {
+            id: held_group_id.clone(),
+            config: crate::ops::types::KeyGroupConfig {
+                name: "the key group this account holds".to_string(),
+                items: vec![minted_key.clone()],
+                comment: None,
+            },
+            last_modified_time: SystemTime::UNIX_EPOCH,
+            etag: group_etag,
+        },
+    );
+    // The same form, never issued: the store holds no record under it, so nothing says it could
+    // not have been a public key's.
+    let unheld_uuid = state.allocate_key_group_id();
 
     // (case, the `Id` submitted, the sentence the one code carries for it).
     let mut rows: Vec<(String, String, &str)> = vec![
@@ -263,17 +268,17 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "the public key's own letter over a body narrower than the issued width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "the public key's own letter over a body wider than the issued width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "the public key's own letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a letter no kind of this service issues an identifier under, at the issued width"
@@ -295,22 +300,32 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
         (
             "the minted id in lower case".to_string(),
             minted_key.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a hyphenated name, as a caller names a resource of its own".to_string(),
             "a-public-key-of-my-own".to_string(),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "a value of the identifier alphabet around a separator".to_string(),
             format!("K_{}", "A".repeat(body_width - 1)),
-            UNREADABLE_IDENTIFIER,
+            ABSENT_KEY,
         ),
         (
             "no identifier at all".to_string(),
             String::new(),
+            ABSENT_KEY,
+        ),
+        (
+            "a key group id this account really holds, drawn as a UUID".to_string(),
+            held_group_id.clone(),
             UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a UUID of that same form this account holds no record under".to_string(),
+            unheld_uuid,
+            ABSENT_KEY,
         ),
     ];
     rows.extend(crossed.into_iter().map(|(kind, id)| {
@@ -322,7 +337,7 @@ fn a_public_key_path_identifier_decides_which_sentence_the_one_code_carries() {
     }));
 
     for (case, id, expected) in &rows {
-        let refusal = unresolved_public_key_id(id);
+        let refusal = state.unresolved_public_key_id(id);
         let message = refusal.message.clone().unwrap_or_default();
         assert_eq!(
             message, *expected,

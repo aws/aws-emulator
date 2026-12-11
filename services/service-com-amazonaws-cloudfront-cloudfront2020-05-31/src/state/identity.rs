@@ -1390,6 +1390,27 @@ pub fn claims_another_namespace(issued_under: Option<char>, value: &str) -> bool
         && issued_under.is_none_or(|letter| !is_prefixed_token(value, letter))
 }
 
+/// Whether `value` is written exactly as ANOTHER kind of this mint issues its identifiers: one of
+/// the namespace letters this service issues an identifier under ([`ID_NAMESPACE_LETTERS`]) other
+/// than `issued_under`, over a body of the issued width ([`is_prefixed_token`]).
+///
+/// The NARROWEST reading of a crossed identifier, and the one a route gives a value when the
+/// width of a body under its OWN letter says nothing about which kind could have answered to it:
+/// the width this service mints at is one width CloudFront writes an identifier in rather than the
+/// only one, so a value under the addressed kind's own letter is the STORE's to answer for at
+/// every width, while one written as another kind's identifier was issued for that kind.
+///
+/// Wider readings of the same question live beside this one — [`claims_another_namespace`], which
+/// also disqualifies the addressed kind's own letter at a width it is not issued at, and
+/// [`could_be_an_identifier_of`], which reads the alphabet as well — and WHICH of them a route
+/// gives its identifier is that resource kind's own recorded contract (see the `path_identifiers`
+/// module).
+pub fn is_another_kinds_issued_identifier(issued_under: char, value: &str) -> bool {
+    ID_NAMESPACE_LETTERS
+        .iter()
+        .any(|letter| *letter != issued_under && is_prefixed_token(value, *letter))
+}
+
 /// Whether `value` could be an identifier CloudFront issued for the kind whose identifiers this
 /// service mints under `issued_under` — all a REQUEST alone settles about a value bound to the
 /// path of a route whose recorded answers read the identifier's own FORM before they resolve it.

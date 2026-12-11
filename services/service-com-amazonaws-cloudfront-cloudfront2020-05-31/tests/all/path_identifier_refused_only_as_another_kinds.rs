@@ -30,11 +30,12 @@
 //! they report they cannot read, as is an identifier another kind really HOLDS, which names that
 //! record, while a value opening under no namespace letter of this mint claims none and is
 //! resolved against their store; the public
-//! key's routes read that same claim with the ALPHABET beside it, so a value written outside the
-//! alphabet — in lower case, around separators, as a UUID another kind of this service is keyed
-//! by — and an identifier another kind really holds a record under are each the identifier they
-//! report they cannot read, while a value that could have been issued as a public key's is
-//! resolved against their store and reported as the key that is simply absent.
+//! key's routes read that one claim ALONE, so a value written exactly as another kind of this
+//! mint issues its identifiers, and an identifier another kind really holds a record under, are
+//! each the identifier they report they cannot read, while every other value — outside the
+//! alphabet, in lower case, around separators, as a UUID nobody was issued, at any width under
+//! their own letter — is resolved against their store and reported as the key that is simply
+//! absent.
 //!
 //! The rows span what the rule generalises over — the RELATION the submitted value has to the
 //! namespaces this service issues identifiers in, at the widths it writes them at:
@@ -326,12 +327,11 @@ fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &
 }
 
 /// RULE, on the four operations addressed by a PUBLIC KEY `Id`: these routes read whether the
-/// submitted value could have been ISSUED as one of their identifiers — written in the identifier
-/// alphabet and claiming no namespace of this mint the public key does not own — so such a value
-/// is resolved against the store and the key it holds none under is the key reported ABSENT,
-/// while every other value (one outside that alphabet, one claiming another kind's namespace, and
-/// an identifier this account really holds another kind's record under) is the identifier the
-/// route reports it cannot READ.
+/// submitted value was written as another kind's identifier — the identifier alphabet at the
+/// issued width under a namespace letter of this mint the public key does not own — or really
+/// NAMES another kind's record, and report the identifier they cannot READ for those two alone;
+/// every other value is resolved against the store and the key it holds none under is the key
+/// reported ABSENT, whatever width, alphabet or namespace it is written in.
 #[tokio::test]
 async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_in() {
     let router = emulator();
@@ -342,15 +342,20 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
         .next()
         .expect("a minted public key id");
     let issued = held.public_key.len();
-    // The sentence a public key route owes `id`: the store's answer for a value that could have
-    // been issued as one of its identifiers, and the unreadable-identifier sentence for one that
-    // could not — the same reading of a namespace claim the field-level encryption arm below
-    // makes, with the ALPHABET read beside it.
+    // The sentence a public key route owes `id`: the store's answer for every value that was
+    // not written as another kind's identifier, and the unreadable-identifier sentence for one
+    // that was — the namespace claim the field-level encryption arm below reads too, except that
+    // the public key's routes read it of ANOTHER kind's letter alone.
     let sentence = |id: &str| {
-        if is_identifier_alphabet(id) && !claims_another_namespace(letter, issued, id) {
-            NO_SUCH_PUBLIC_KEY
-        } else {
+        // A value written exactly as ANOTHER kind of this mint issues its identifiers: that
+        // kind's namespace letter over a body of the issued width.
+        let another_kinds_identifier = id.chars().next().is_some_and(|opening| {
+            ISSUED_NAMESPACE_LETTERS.contains(&opening) && opening != letter
+        }) && id.len() == issued;
+        if is_identifier_alphabet(id) && another_kinds_identifier {
             UNREADABLE_IDENTIFIER
+        } else {
+            NO_SUCH_PUBLIC_KEY
         }
     };
 
@@ -367,20 +372,21 @@ async fn a_public_key_route_reads_the_form_an_identifier_of_its_kind_is_issued_i
     rows.push((
         "a lower-case hyphenated name of no identifier form".to_string(),
         format!("{REFERENCE}-nonexistent-pubkey"),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
     rows.push((
         "the stored identifier in lower case".to_string(),
         held.public_key.to_lowercase(),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
     rows.push((
-        "a UUID, the form CloudFront issues its other kinds' identifiers in".to_string(),
+        "a UUID nobody was issued, the form CloudFront issues its other kinds' identifiers in"
+            .to_string(),
         UUID_FORM.to_string(),
-        UNREADABLE_IDENTIFIER,
+        NO_SUCH_PUBLIC_KEY,
     ));
-    // And the class the form rules out: an identifier this account really holds for another kind
-    // of this service, which claims that kind's namespace and so could never have named a key.
+    // And the class ruled out: an identifier this account really holds for another kind of this
+    // service, which NAMES that record and so could never have named a key.
     rows.push((
         "the field-level encryption profile this account holds".to_string(),
         held.profile.clone(),

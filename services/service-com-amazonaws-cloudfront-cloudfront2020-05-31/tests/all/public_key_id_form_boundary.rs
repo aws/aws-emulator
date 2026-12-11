@@ -8,13 +8,13 @@
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`
 //! reports it and `AccessDenied` and no argument error) — over an `Id` that is a plain `string`
 //! `@httpLabel` the model constrains no further, so one code and one status carry two sentences
-//! and the value's form chooses between them. Under this kind's OWN namespace letter the ISSUED
-//! width is the form an identifier of it is written in: a body of that width is carried through
-//! to the store, because WHICH identifier of that form was ever issued is a property of the
-//! STORE, and the key the store holds none under is the key reported ABSENT — while that letter
-//! over a body of any other width, or over characters the identifier alphabet does not admit, was
-//! written as no identifier this service ever issued and earns the identifier the route reports
-//! it cannot READ, as does a body of the issued width under another kind's letter.
+//! and the value chooses between them. The WIDTH is no part of that choice: the width this
+//! service MINTS an identifier at is one width CloudFront writes one in rather than the only
+//! one, and WHICH identifier was ever issued is a property of the STORE — so under this kind's
+//! own namespace letter a body of ANY width, in any alphabet, is carried through to the store and
+//! the key the store holds none under is the key reported ABSENT, while a body of the ISSUED
+//! width under ANOTHER kind's letter was written as that kind's identifier and earns the
+//! identifier the route reports it cannot READ.
 //!
 //! The sibling suites span the NAMESPACE the value belongs to
 //! ([`crate::public_key_id_is_resolved_against_the_store`],
@@ -68,12 +68,11 @@ async fn update_key(router: &MultiServiceRouter, id: &str, body: &str, if_match:
     .await
 }
 
-/// RULE: under this kind's own namespace letter the ISSUED width is the form an identifier is
-/// written in — a body of that width is resolved against the store and earns the absent-key
-/// sentence, while any other width under that letter, a body the alphabet does not admit and a
-/// body of the issued width under another kind's letter were never a public key's identifier and
-/// earn the one the route cannot read — and the key the account really holds is left alone by
-/// every row.
+/// RULE: under this kind's own namespace letter EVERY width is resolved against the store and
+/// earns the absent-key sentence — the width this service mints at is one width CloudFront writes
+/// an identifier in, not the only one — while a body of the ISSUED width under another kind's
+/// letter was written as that kind's identifier and earns the one the route cannot read; and the
+/// key the account really holds is left alone by every row.
 #[tokio::test]
 async fn the_width_under_this_kinds_letter_decides_the_sentence() {
     let router = emulator();
@@ -111,7 +110,7 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
         (
             "a body one character short of the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a body of exactly the minted width, never issued".to_string(),
@@ -126,12 +125,12 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
         (
             "a body one character past the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a body of the minted width in lower case".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "a".repeat(body_width)),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a body of the minted width carrying a separator".to_string(),
@@ -140,17 +139,23 @@ async fn the_width_under_this_kinds_letter_decides_the_sentence() {
                 "A".repeat(body_width - 3),
                 "AA"
             ),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a body of the minted width under another namespace letter".to_string(),
             format!("E{}", "A".repeat(body_width)),
             UNREADABLE_IDENTIFIER,
+        ),
+        (
+            "a body one character short of the minted width under another namespace letter"
+                .to_string(),
+            format!("E{}", "A".repeat(body_width - 1)),
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a body of the minted width under a letter no kind of this service issues an \

@@ -6,16 +6,13 @@
 //! `GetPublicKeyConfig`, `UpdatePublicKey` and `DeletePublicKey`
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,DeletePublicKey")`)
 //! — model one 404 error, `NoSuchPublicKey`, over an `Id` that is a plain `string` the model
-//! constrains no further, so that one code and one status carry TWO sentences and the value's own
-//! FORM chooses between them: a value written as an identifier a public key could have been
-//! ISSUED as — this kind's namespace letter over a body of the issued width, or the identifier
-//! alphabet under a letter no kind of this service issues an identifier under — is resolved
-//! against the STORE and the key it holds none under is the key that is ABSENT, because WHICH
-//! identifier of that form was ever issued is a property of the store; every other value was
-//! never a public key's identifier (written outside that alphabet, or claiming a namespace
-//! another kind of this mint owns, which is how an identifier CloudFront issued for another kind
-//! arrives here) and earns the identifier the route cannot READ. Both sentences echo nothing the
-//! request submitted.
+//! constrains no further, so that one code and one status carry TWO sentences and what the value
+//! was ISSUED FOR chooses between them: a value written exactly as another kind of this mint
+//! issues its identifiers, and a value this account really HOLDS another kind's record under,
+//! were issued for that kind and earn the identifier the route cannot READ; every other value is
+//! resolved against the STORE — whatever width, alphabet or namespace it is written in, because
+//! WHICH identifier was ever issued is a property of the store — and the key it holds none under
+//! is the key that is ABSENT. Both sentences echo nothing the request submitted.
 //!
 //! The rows span what the rule generalises over — a value's RELATION to this service's
 //! identifier namespaces. The point this suite adds to the
@@ -106,9 +103,9 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
     // (case, the `Id` the read is addressed with, the sentence the one code carries) — a live id
     // of another kind, each other
     // namespace this service mints ids in, a value in the public key namespace of no minted
-    // id's width, and ids that could have been public keys CloudFront issued. The last are the
-    // STORE's to decide and earn the absent-key sentence; the rest were never a public key's
-    // identifier at all and earn the one the route cannot read.
+    // id's width, and ids that could have been public keys CloudFront issued. Everything but an
+    // identifier issued for another kind is the STORE's to decide and earns the absent-key
+    // sentence.
     let rows: Vec<(&str, String, &str)> = vec![
         (
             "a key group id that really names a key group",
@@ -118,7 +115,7 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
         (
             "the public key prefix with a body of no minted id's width",
             format!("{PUBLIC_KEY_ID_PREFIX}2AA"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a field-level encryption profile id",
@@ -149,17 +146,17 @@ async fn a_public_key_id_of_the_issued_form_is_resolved_against_the_store() {
         (
             "the stored id in lower case",
             key_id.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the caller reference rather than the id",
             key.caller_reference.clone(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a word of no CloudFront id shape at all",
             "..".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
     ];
 

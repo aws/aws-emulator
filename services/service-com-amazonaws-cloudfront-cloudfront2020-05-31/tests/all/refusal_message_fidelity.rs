@@ -29,8 +29,8 @@
 //! ids in (a distribution's, both field-level encryption namespaces), and
 //! identifiers CloudFront could have issued (one never minted, one character off the stored
 //! one, the stored id in lower case, the caller reference, a bare digit, a word of no id shape
-//! at all, and a key group's UUID, the other form CloudFront issues an identifier in) — the
-//! sentence each one's form decides — over every operation that addresses a public
+//! at all, and a key group's UUID this account really holds the group under) — the
+//! sentence each one decides — over every operation that addresses a public
 //! key by `Id`; and for the listing, the
 //! configuration named by `Name`, by `ARN` and by both.
 //!
@@ -437,15 +437,12 @@ struct IdRow {
 }
 
 /// Every operation that addresses a public key by `Id` answers `NoSuchPublicKey` (404) for an
-/// `Id` it cannot resolve, under the one of its TWO sentences the value's own form decides: the
-/// key reported ABSENT for a value written as an identifier a public key could have been ISSUED
-/// as — this kind's own letter over a body of the issued width, or the identifier alphabet under a
-/// letter no kind of this service issues an identifier under — and the identifier the route
-/// reports it cannot READ for a value that could never have been issued as one: this kind's letter
-/// at another width, a value claiming another namespace of this mint, a well-formed identifier of
-/// another resource kind this service mints (a distribution, a key group's UUID, a field-level
-/// encryption profile or configuration), and anything written outside that alphabet. No refusal
-/// touches the key the account really holds.
+/// `Id` it cannot resolve, under the one of its TWO sentences the value decides: the identifier
+/// the route reports it cannot READ for a value issued for ANOTHER kind — written exactly as that
+/// kind of the letter mint issues its identifiers (a distribution's, a field-level encryption
+/// profile's or configuration's), or really naming a record this account holds of another kind (a
+/// key group's UUID) — and the key reported ABSENT for every other value, at any width, in any
+/// alphabet. No refusal touches the key the account really holds.
 #[tokio::test]
 async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decides() {
     let router = emulator();
@@ -508,8 +505,8 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         },
         IdRow {
             // A UUID is the form the kinds of this service's OTHER mint are issued in — its key
-            // groups and its policy kinds — so a value written as one IS an identifier of one of
-            // them and could never have been issued as a public key's.
+            // groups and its policy kinds — and this account really HOLDS the group under it, so
+            // the value NAMES that record and could never have named a public key.
             case: "a key group id, which this service draws as a UUID",
             id: group_id,
             message: UNREADABLE_PUBLIC_KEY_ID,
@@ -531,21 +528,21 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         },
         IdRow {
             // In the public key namespace (`PUBLIC_KEY_ID_PREFIX`) though narrower than any
-            // identifier of it is issued: the value claims this kind's namespace without being
-            // written as one of its identifiers, so no key was ever issued as it.
+            // identifier of it is issued: the width this service mints at is one width CloudFront
+            // writes one in rather than the only one, so the STORE answers for it.
             case: "the public key prefix with too short a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAA"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "the public key prefix with too long a body",
             id: format!("{PUBLIC_KEY_ID_PREFIX}2AAAAAAAAAAAAAAAAAAA"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "the stored id with one character appended",
             id: format!("{known}9"),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "a public key id of this namespace that was never minted",
@@ -565,12 +562,12 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         IdRow {
             case: "the stored id in lower case",
             id: known.to_lowercase(),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "the caller reference rather than the id",
             id: present.caller_reference.clone(),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
         IdRow {
             case: "a bare digit",
@@ -580,7 +577,7 @@ async fn every_id_the_store_holds_no_public_key_for_is_refused_as_its_form_decid
         IdRow {
             case: "a word of no CloudFront id shape at all",
             id: "not-a-public-key-id".to_string(),
-            message: UNREADABLE_PUBLIC_KEY_ID,
+            message: NO_SUCH_PUBLIC_KEY,
         },
     ];
 

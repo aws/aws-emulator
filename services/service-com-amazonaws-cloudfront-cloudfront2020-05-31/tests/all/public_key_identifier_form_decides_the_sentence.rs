@@ -9,19 +9,17 @@
 //! `@length`, and model `AccessDenied` (403) and `NoSuchPublicKey` (404) and no argument error at
 //! all (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,\
 //! UpdatePublicKey,DeletePublicKey")`), so ONE code and ONE status cover two conditions and the
-//! MESSAGE is what tells them apart. What the request alone settles is whether the value is
-//! written as an identifier a public key could have been ISSUED as — this kind's namespace letter
-//! over a body of the issued width, or the identifier alphabet under a letter no kind of this
-//! service issues an identifier under: such a value is resolved against the STORE, because WHICH
-//! identifier of that form was ever issued is a property of the store, and the key the account
-//! holds none under is the key reported ABSENT. Every other value was never a public key's
-//! identifier — written outside that alphabet (in lower case, around a separator, as a UUID, as a
-//! word), or claiming a namespace of this mint that another kind owns, which is how an identifier
-//! CloudFront issued for another of its kinds arrives on this route — so no stored key could
-//! answer to it and the route reports the identifier it cannot READ. Both sentences are fixed
-//! text: neither echoes the submitted value.
+//! MESSAGE is what tells them apart. An identifier CloudFront issued names exactly one record, so
+//! what rules a public key out is that the value was issued for ANOTHER kind: written exactly as
+//! that kind of the letter mint issues its identifiers, or really NAMING a record of another kind
+//! this account holds — each the identifier the route reports it cannot READ. Every other value is
+//! resolved against the STORE, because WHICH identifier was ever issued is a property of the
+//! store and the width this service mints at is one width CloudFront writes one in rather than the
+//! only one, and the key the account holds none under is the key reported ABSENT. Both sentences
+//! are fixed text: neither echoes the submitted value.
 //!
-//! The rows span what the rule generalises over — the FORM the submitted value is written in:
+//! The rows span what the rule generalises over — which kind, if any, the submitted value was
+//! issued for:
 //!
 //! * identifiers this account REALLY HOLDS for other kinds, each minted by its own create and
 //!   read back through its own reader in this test, across the forms this service issues an
@@ -118,9 +116,9 @@ async fn assert_key_survives(router: &MultiServiceRouter, id: &str, etag: &str, 
 }
 
 /// RULE: every operation addressed by a public key `Id` answers `NoSuchPublicKey` (404) for an
-/// `Id` it cannot resolve, under the ABSENT-key sentence for a value that could have been issued
-/// as one and the UNREADABLE-identifier sentence for a value that could not — an identifier
-/// another kind of this account really holds included.
+/// `Id` it cannot resolve, under the UNREADABLE-identifier sentence for a value issued for
+/// another KIND — written as that kind's identifier, or really naming a record this account holds
+/// — and the ABSENT-key sentence for every other value.
 #[tokio::test]
 async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
     let router = emulator();
@@ -222,12 +220,12 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "the public key's own letter over a body narrower than the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width - 1)),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key's own letter over a body wider than the minted width".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", "A".repeat(body_width + 1)),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key's own letter over a body of the minted width, never issued".to_string(),
@@ -242,22 +240,22 @@ async fn the_form_of_an_unresolved_identifier_decides_the_sentence() {
         (
             "a UUID nobody minted".to_string(),
             "00000000-0000-0000-0000-000000000000".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
-            "a namespace label over an opaque body".to_string(),
+            "a namespace label over an opaque body no record is held under".to_string(),
             "dt_3JO1OQa51Jb3BZh7XQh6pbvF3Wa".to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the stored id in lower case".to_string(),
             stored.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a hyphenated name, as a caller names a resource of its own".to_string(),
             format!("{REFERENCE}-absent"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         ("a bare digit".to_string(), "5".to_string(), NO_SUCH_PUBLIC_KEY),
     ];

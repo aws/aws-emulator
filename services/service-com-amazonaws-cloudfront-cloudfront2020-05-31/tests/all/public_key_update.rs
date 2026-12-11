@@ -613,10 +613,9 @@ async fn a_comment_past_the_documented_bound_is_refused() {
     .await;
 }
 
-/// An id no stored key holds is `NoSuchPublicKey` (HTTP 404) under the sentence the value's own
-/// FORM decides — the absent-key sentence for a value that could have been issued as a public
-/// key's identifier, the unreadable-identifier sentence for one that could not — and the refused
-/// update creates nothing under it.
+/// An id no stored key holds is `NoSuchPublicKey` (HTTP 404) under the sentence the value decides
+/// — the unreadable-identifier sentence for a value written as another kind's identifier, the
+/// absent-key sentence for every other one — and the refused update creates nothing under it.
 #[tokio::test]
 async fn an_id_no_key_holds_is_refused() {
     let router = emulator();
@@ -651,12 +650,12 @@ async fn an_id_no_key_holds_is_refused() {
         (
             "the existing id in lower case",
             id.to_lowercase(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_PUBLIC_KEY_MESSAGE,
         ),
         (
             "a token of no public key id's shape",
             "not-a-key".to_string(),
-            UNREADABLE_IDENTIFIER_MESSAGE,
+            NO_SUCH_PUBLIC_KEY_MESSAGE,
         ),
         (
             "an identifier issued for another kind of this service",

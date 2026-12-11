@@ -3712,13 +3712,15 @@ pub fn public_key_name_illegal_characters_message() -> String {
 ///
 /// This is the answer a route ADDRESSED by a public key `Id` gives an `Id` that could have been
 /// issued as a public key's and that the store holds no key under
-/// ([`public_key_id_is_resolvable`]): WHICH identifier of that form was ever issued is a property
+/// ([`public_key_id_is_resolvable`]): WHICH identifier was ever issued is a property
 /// of the STORE rather than of the value, so the key is simply not there. A value no public key
-/// could ever have been issued as — one written outside the identifier alphabet, or claiming a
-/// namespace of this mint another kind owns, which is how an identifier CloudFront issued for
-/// another of this service's kinds (a key group's UUID, a distribution's entity id) arrives on
-/// such a route — is the identifier the route reports it cannot READ instead
-/// ([`unresolved_public_key_id`]), under this same code and status. A public key id borne by a
+/// could ever have answered to — one written exactly as another kind of this mint issues its
+/// identifiers, or one this account really holds another kind's record under, which is how an
+/// identifier CloudFront issued for another of this service's kinds (a key group's UUID, a
+/// distribution's entity id) arrives on such a route — is the identifier the route reports it
+/// cannot READ instead
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]), under this same
+/// code and status. A public key id borne by a
 /// submitted DOCUMENT rather than by the request's path addresses nothing, and is resolved
 /// against the store alone.
 pub fn no_such_public_key() -> crate::ops::types::NoSuchPublicKey {

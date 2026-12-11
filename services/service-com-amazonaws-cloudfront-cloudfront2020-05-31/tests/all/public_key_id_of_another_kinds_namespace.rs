@@ -8,25 +8,25 @@
 //! beside `AccessDenied`, and no argument error at all
 //! (`smithy_query(query="operation",operation="GetPublicKey,GetPublicKeyConfig,UpdatePublicKey,\
 //! DeletePublicKey")`, over an `Id` that is a plain `string` `@httpLabel` with no `@pattern` and
-//! no `@length`) — so one code and one status carry TWO sentences and the submitted value's own
-//! form chooses between them. A value written as an identifier a public key could have been
-//! ISSUED as — this kind's namespace letter over a body of the issued width, or the identifier
-//! alphabet under a letter no kind of this service issues an identifier under — is carried through
-//! to the STORE, and the key the account holds none under is the key reported ABSENT, because
-//! WHICH identifier of that form was ever issued is a property of the store. Every value written
-//! as an identifier of ANOTHER kind of this service — a UUID, a namespace label, another kind's
-//! namespace letter, this kind's own letter at a width no identifier of it is issued at — or
-//! outside that alphabet altogether was never a public key's identifier, so no stored key could
-//! answer to it and the route reports the identifier it cannot READ.
+//! no `@length`) — so one code and one status carry TWO sentences and what the submitted value
+//! was ISSUED FOR chooses between them. Two things say a public key was not: the value is
+//! written exactly as ANOTHER kind of the LETTER mint issues its identifiers — that kind's
+//! namespace letter over a body of the issued width — or this account really HOLDS a record of
+//! another kind under it, which NAMES that record. Each is the identifier the route reports it
+//! cannot READ. EVERY other value is carried through to the STORE, and the key the account holds
+//! none under is the key reported ABSENT, because WHICH identifier was ever issued is a property
+//! of the store and the width this service mints at is one width CloudFront writes an identifier
+//! in rather than the only one.
 //!
 //! The rows span what the rule generalises over — the FORM the submitted value is written in,
 //! across every namespace and mint this service issues an identifier in: a live distribution id
 //! and a live key group's UUID (both minted here, so they really name another kind's record),
-//! both field-level encryption namespaces, each namespace LABEL this service mints an opaque
-//! identifier under, the Anycast static IP list's form, the public key's own letter at widths no
-//! identifier of it is issued at (one short, one long, the bare letter), another kind's letter at
-//! a width no identifier is issued at, the issued form never minted, a letter no kind issues
-//! under, lower case, separators, a caller reference and a bare digit. Each row is driven through
+//! both field-level encryption namespaces at the issued width, each namespace LABEL this service
+//! mints an opaque identifier under with no record held under it, the Anycast static IP list's
+//! form, the public key's own letter at widths no identifier of it is issued at (one short, one
+//! long, the bare letter), another kind's letter at a width no identifier is issued at, the
+//! issued form never minted, a letter no kind issues under, lower case, separators, a caller
+//! reference and a bare digit. Each row is driven through
 //! all four operations addressed by a public key `Id`, and the key the account really holds is
 //! read back afterwards: these are reporting calls and refused mutations, so none of them may
 //! change what a later caller sees.
@@ -109,8 +109,8 @@ fn opaque_body(width: usize) -> String {
 }
 
 /// The rows every assertion below runs over: `(case, the `Id` submitted, the sentence the one
-/// code carries for it — the absent-key sentence for a value that could have been issued as a
-/// public key's identifier, and the unreadable-identifier sentence for one that could not)`.
+/// code carries for it — the unreadable-identifier sentence for a value issued for another kind,
+/// and the absent-key sentence for every other one)`.
 ///
 /// `issued` is the width a public key id is written at, read off one this test minted.
 fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) -> Vec<(String, String, &'static str)> {
@@ -128,7 +128,8 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
             group_id,
             UNREADABLE_IDENTIFIER,
         ),
-        // The other two namespaces of the LETTER mint.
+        // The other two namespaces of the LETTER mint, at the width an identifier is issued at:
+        // the value is written as that kind's identifier whether or not a record answers to it.
         (
             "a field-level encryption profile id".to_string(),
             format!("{FIELD_LEVEL_ENCRYPTION_PROFILE_ID_PREFIX}{body}"),
@@ -142,29 +143,29 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         (
             "another kind's letter at a width no identifier is issued at".to_string(),
             format!("E{body}{body}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
-        // The public key's OWN letter at a width no identifier of it is issued at: the value
-        // claims this namespace without being written as one of its identifiers.
+        // The public key's OWN letter at a width no identifier of it is issued at: the width this
+        // service mints at is one width CloudFront writes one in, so the store decides.
         (
             "the public key's own letter over a body one character short".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{}", &body[..body.len() - 1]),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key's own letter over a body one character too long".to_string(),
             format!("{PUBLIC_KEY_ID_PREFIX}{body}7"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "the public key's own namespace letter with no body at all".to_string(),
             PUBLIC_KEY_ID_PREFIX.to_string(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
-        // The Anycast static IP list's own form: its label over lower-case hex of the width this
-        // service issues one at.
+        // The Anycast static IP list's own form, with no list held under it: nothing was ever
+        // issued it, so no kind's record it could name.
         (
-            "an Anycast static IP list id".to_string(),
+            "an Anycast static IP list id no list is held under".to_string(),
             format!(
                 "{ANYCAST_IP_LIST_ID_PREFIX}{}",
                 "0123456789abcdef0"
@@ -173,7 +174,7 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
                     .take(ANYCAST_IP_LIST_ID_HEX_LEN)
                     .collect::<String>()
             ),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         // Values written as an identifier a public key could have been issued as: the store is
         // what says none was.
@@ -197,27 +198,29 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         (
             "the stored id in lower case".to_string(),
             stored.to_lowercase(),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
         (
             "a name a caller writes for a resource of its own".to_string(),
             format!("{REFERENCE}-absent"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ),
     ];
     // Every namespace LABEL this service mints an opaque identifier under, each over a body of
-    // the width it issues one at: the value IS an identifier of that kind. The labels this
-    // service writes over a body of the identifier ALPHABET instead (a VPC origin, a trust
-    // store) carry that body, so each row is written exactly as its own kind's ids are issued.
+    // the width it issues one at, with NO record of that kind held under it: the form says which
+    // kind would issue such a value, but nothing says one ever was, so the store decides. The
+    // labels this service writes over a body of the identifier ALPHABET instead (a VPC origin, a
+    // trust store) carry that body, so each row is written exactly as its own kind's ids are
+    // issued.
     for (kind, label) in [
         ("a distribution tenant id", DISTRIBUTION_TENANT_ID_PREFIX),
         ("a connection group id", CONNECTION_GROUP_ID_PREFIX),
         ("a connection function id", CONNECTION_FUNCTION_ID_PREFIX),
     ] {
         rows.push((
-            kind.to_string(),
+            format!("{kind} no record is held under"),
             format!("{label}{opaque}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ));
     }
     for (kind, label) in [
@@ -225,18 +228,18 @@ fn rows(issued: usize, distribution_id: String, group_id: String, stored: &str) 
         ("a trust store id", TRUST_STORE_ID_PREFIX),
     ] {
         rows.push((
-            kind.to_string(),
+            format!("{kind} no record is held under"),
             format!("{label}{body}"),
-            UNREADABLE_IDENTIFIER,
+            NO_SUCH_PUBLIC_KEY,
         ));
     }
     rows
 }
 
 /// RULE: over all four operations addressed by a public key `Id`, the one 404 code carries the
-/// absent-key sentence for every value that could have been issued as a public key's identifier
-/// and the account holds no key under, and the unreadable-identifier sentence for every form this
-/// service issues an identifier for another of its kinds in.
+/// unreadable-identifier sentence for a value written as another kind of the letter mint issues
+/// its identifiers and for one this account really holds another kind's record under, and the
+/// absent-key sentence for every other value the account holds no key under.
 #[tokio::test]
 async fn an_identifier_of_another_kind_is_reported_unreadable_by_a_public_key_route() {
     let router = emulator();

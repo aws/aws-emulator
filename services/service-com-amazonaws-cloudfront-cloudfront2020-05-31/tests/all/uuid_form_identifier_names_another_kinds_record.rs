@@ -15,19 +15,18 @@
 //! and uppercase letters, whose leading character names the kind that issued it, and the UUID its
 //! key groups, its policy kinds and its key value stores are minted with, written in lower-case
 //! hex around separators. A value of the UUID form opens under no namespace letter of the TOKEN
-//! mint, so it claims none for a route to read: the field-level encryption profile's routes, whose
-//! recorded answers read that claim alone, resolve it against the store and report the profile
-//! that is ABSENT, while the PUBLIC KEY's routes read whether the value is written as an
-//! identifier a key of theirs could have been ISSUED as — which a value around separators and in
-//! lower case is not — and report the identifier they cannot READ. A UUID another kind of this
-//! service was really issued earns the same answers as one nobody minted: the FORM is what rules
-//! the addressed kind out.
+//! mint, so its FORM says nothing about which kind could have answered to it: what says it was
+//! issued for another kind is that this account really HOLDS that kind's record under it. So the
+//! PUBLIC KEY's routes report the identifier they cannot READ for a UUID that really names a key
+//! group of this account and the key that is ABSENT for one nobody was issued, while the
+//! field-level encryption profile's routes, which read only the namespace a value claims, report
+//! the profile that is ABSENT for every one of them.
 //!
 //! The rows span what the rule generalises over:
 //!
 //! * the PROVENANCE of the UUID: one a `CreateKeyGroup` of this account really minted (so the
-//!   value is an identifier of another kind that really resolves), and three nobody minted — the
-//!   FORM is what rules the addressed kind out, not the lookup;
+//!   value names another kind's record), and three nobody minted — the record, not the form, is
+//!   what rules the addressed kind out;
 //! * the BODY of the UUID: both extremes of its hex alphabet (all zeros and all `f`s) and a
 //!   mixed one;
 //! * the ADDRESSED KIND: a public key, through every operation addressed by one of its
@@ -70,26 +69,25 @@ pub(crate) const NO_SUCH_PROFILE: &str =
 /// reason.
 pub(crate) const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
 
-/// Whether `id` is written as an identifier a public key could have been ISSUED as: the
-/// identifier alphabet (decimal digits and uppercase ASCII, carrying no separator) under a
-/// leading character that is no namespace letter of this service's token mint
-/// ([`ID_NAMESPACE_LETTERS`]), or the public key's own letter ([`PUBLIC_KEY_ID_PREFIX`]) over a
-/// body of the issued width ([`ISSUED_ENTITY_ID_LEN`]).
+/// Whether `id` was issued for a kind OTHER than a public key, which is the whole of what a
+/// public key route reads of a value it cannot resolve: it is written exactly as another kind of
+/// this service's TOKEN mint issues its identifiers — the identifier alphabet (decimal digits and
+/// uppercase ASCII, carrying no separator) under one of the namespace letters
+/// ([`ID_NAMESPACE_LETTERS`]) other than the public key's own ([`PUBLIC_KEY_ID_PREFIX`]), over a
+/// body of the issued width ([`ISSUED_ENTITY_ID_LEN`]) — or this account really HOLDS a record of
+/// another kind under it, which is what an identifier of a kind keyed OUTSIDE that mint (a key
+/// group's UUID) is recognised by.
 ///
 /// Written out from the mint's own constants rather than taken from the producer under test, so
 /// the rows are held to the rule rather than to the code that implements it.
-pub(crate) fn could_have_been_issued_as_a_public_key_id(id: &str) -> bool {
+pub(crate) fn issued_for_another_kind(id: &str, held: &Held) -> bool {
     let alphabet =
         !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase());
-    if !alphabet {
-        return false;
-    }
-    match id.chars().next() {
-        Some(letter) if ID_NAMESPACE_LETTERS.contains(&letter) => {
-            letter == PUBLIC_KEY_ID_PREFIX && id.chars().count() == ISSUED_ENTITY_ID_LEN
-        }
-        _ => true,
-    }
+    let another_kinds_letter = id.chars().next().is_some_and(|letter| {
+        ID_NAMESPACE_LETTERS.contains(&letter) && letter != PUBLIC_KEY_ID_PREFIX
+    });
+    (alphabet && another_kinds_letter && id.chars().count() == ISSUED_ENTITY_ID_LEN)
+        || held.names_another_kinds_record(id)
 }
 
 /// The sentence the kind behind `code` answers the value `id`, which IS an identifier CloudFront
@@ -100,14 +98,13 @@ pub(crate) fn could_have_been_issued_as_a_public_key_id(id: &str) -> bool {
 /// recorded contract. The field-level encryption profile's routes read the NAMESPACE a value
 /// claims, and a value of the UUID form opens under no namespace letter of this mint, so they
 /// carry it through to the store and report the profile that is ABSENT. The public key's routes
-/// read whether the value could have been ISSUED as one of their identifiers
-/// ([`could_have_been_issued_as_a_public_key_id`]): such a value is the store's to answer for and
-/// earns the absent-key sentence, and every other one is the identifier they report they cannot
-/// READ.
-pub(crate) fn sentence(code: &str, id: &str) -> &'static str {
+/// read whether the value was issued for another KIND ([`issued_for_another_kind`]): such a value
+/// is the identifier they report they cannot READ, and every other one is the store's to answer
+/// for and earns the absent-key sentence.
+pub(crate) fn sentence(code: &str, id: &str, held: &Held) -> &'static str {
     match code {
-        "NoSuchPublicKey" if could_have_been_issued_as_a_public_key_id(id) => NO_SUCH_PUBLIC_KEY,
-        "NoSuchPublicKey" => UNREADABLE_IDENTIFIER,
+        "NoSuchPublicKey" if issued_for_another_kind(id, held) => UNREADABLE_IDENTIFIER,
+        "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
         _ => NO_SUCH_PROFILE,
     }
 }
@@ -150,6 +147,15 @@ pub(crate) struct Held {
     profile_id: String,
     /// The `PublicKeyConfig` document every refused update submits, which no refusal may store.
     key_document: String,
+}
+
+impl Held {
+    /// Whether `id` really names a record this account holds of a kind OTHER than a public key —
+    /// the key group drawn as a UUID and the field-level encryption profile, each created by
+    /// [`hold`].
+    pub(crate) fn names_another_kinds_record(&self, id: &str) -> bool {
+        id == self.group_id || id == self.profile_id
+    }
 }
 
 /// Stand up the records the rows are driven against, asserting each create answered.
@@ -295,13 +301,12 @@ pub(crate) async fn assert_held_records_survived(router: &MultiServiceRouter, he
     );
 }
 
-/// RULE: a value written in the UUID form CloudFront issues identifiers in IS an identifier of
-/// one of the kinds issued in that form, and it opens under no namespace letter of the kinds
-/// minted under one — so a public key route, which reads whether a value could have been issued
-/// as one of its identifiers, reports the identifier it cannot READ, while the field-level
-/// encryption profile's routes, which read only the namespace a value claims, resolve it against
-/// their store and report the profile that is ABSENT — whether or not the UUID really names a
-/// resource of another kind.
+/// RULE: a value written in the UUID form CloudFront issues identifiers in opens under no
+/// namespace letter of the kinds minted under one, so its form rules no kind out — what does is
+/// the RECORD it names: a public key route reports the identifier it cannot READ for a UUID this
+/// account really holds a key group under and the key that is ABSENT for one nobody was issued,
+/// while the field-level encryption profile's routes, which read only the namespace a value
+/// claims, resolve every one of them against their store and report the profile that is ABSENT.
 #[tokio::test]
 async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
     let router = emulator();
@@ -338,7 +343,7 @@ async fn a_value_of_the_uuid_form_earns_the_sentence_its_own_kind_decides() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                sentence(code, id),
+                sentence(code, id, &held),
                 id,
             );
         }

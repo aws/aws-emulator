@@ -13,11 +13,9 @@
 //! own contract. The field-level encryption profile's routes read the NAMESPACE a value claims,
 //! which a value opening under no namespace letter of this mint claims none of, so they carry
 //! every row through to their store and report the profile that is ABSENT. The public key's
-//! routes read whether the value is written as an identifier a key of theirs could have been
-//! ISSUED as: the row that lands inside the identifier alphabet under a leading digit could have
-//! been one, so the STORE answers for it and it earns the absent-key sentence, while a value
-//! around separators or in lower case could never have been issued as one and earns the
-//! identifier the route reports it cannot READ.
+//! routes read whether the value was issued for another KIND — written as that kind's identifier,
+//! or really naming its record here — which none of these rows is, so the STORE answers for every
+//! one of them and each earns the absent-key sentence.
 //!
 //! The half of the rule where the value IS of the UUID form is
 //! [`crate::uuid_form_identifier_names_another_kinds_record`]'s, whose records, request helpers
@@ -40,11 +38,10 @@ use crate::uuid_form_identifier_names_another_kinds_record::{
 };
 
 /// The RULE's boundary: a value that only LOOKS like a UUID is of neither form CloudFront issues
-/// an identifier in, and what each route does with it is its kind's own contract — the
-/// field-level encryption profile's routes read the NAMESPACE a value claims and find none in a
-/// value opening under no namespace letter of this mint, so they resolve every row against their
-/// store, while the public key's routes read whether the value could have been ISSUED as one of
-/// their identifiers, which only the row inside the identifier alphabet could.
+/// an identifier in and names no record of any kind, so neither surface reports an identifier it
+/// cannot read — the field-level encryption profile's routes find no namespace claim in a value
+/// opening under no namespace letter of this mint, and the public key's routes find no kind the
+/// value was issued for, so both resolve every row against their store.
 #[tokio::test]
 async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
     let router = emulator();
@@ -86,7 +83,7 @@ async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                sentence(code, id),
+                sentence(code, id, &held),
                 id,
             );
         }

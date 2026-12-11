@@ -141,14 +141,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
 
         // "The identifier of the public key you are getting": the model constrains this label's
-        // form in no way, so the one thing the REQUEST settles is whether the value is written as
-        // an identifier a public key could have been ISSUED as
-        // ([`crate::state::unresolved_public_key_id`]) — read before the store is consulted. Every
-        // such `Id` the account holds no key under is the key that is absent; every other one is
-        // the identifier this route reports it cannot read.
+        // form in no way, so an `Id` this account holds no key under is the key that is ABSENT,
+        // and only a value that was written as — or really NAMES — another kind's record is the
+        // identifier this route reports it cannot read
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]).
         let Some(stored) = store.public_key(&input.id) else {
             return Err(GetPublicKeyErrorModeled::NoSuchPublicKey(
-                crate::state::unresolved_public_key_id(&input.id),
+                store.unresolved_public_key_id(&input.id),
             )
             .into());
         };

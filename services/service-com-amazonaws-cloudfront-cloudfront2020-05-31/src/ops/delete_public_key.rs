@@ -189,13 +189,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The key being deleted is resolved first: every refusal below is about the record
         // this id names, and nothing is removed for an id the store does not hold. The model
-        // constrains this label's form in no way, so the one thing the REQUEST settles is whether
-        // the value is written as an identifier a public key could have been ISSUED as
-        // ([`crate::state::unresolved_public_key_id`]): every such `Id` no key answers to is the
-        // key that is absent, and every other one is the identifier this route cannot read.
+        // constrains this label's form in no way, so an `Id` no key answers to is the key that is
+        // ABSENT, and only a value that was written as — or really NAMES — another kind's record
+        // is the identifier this route cannot read
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`]).
         let Some(key) = store.public_key(&input.id) else {
             return Err(DeletePublicKeyErrorModeled::NoSuchPublicKey(
-                crate::state::unresolved_public_key_id(&input.id),
+                store.unresolved_public_key_id(&input.id),
             )
             .into());
         };

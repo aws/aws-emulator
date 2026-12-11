@@ -602,17 +602,16 @@ async fn create_persists_the_configuration_every_read_then_reports() {
     // An id no public key holds, in the forms such a value takes: an id of this namespace
     // that was never minted, a bare digit, a word of no id shape at all and a well-formed
     // identifier of another resource kind this service mints. One code carries two sentences and
-    // the value's own form chooses: a value written as an identifier a public key could have been
-    // ISSUED as is resolved against the STORE and reported as the key that is ABSENT, while one
-    // that could never have been issued as a public key's is the identifier the route reports it
-    // cannot READ. Both sentences are fixed text naming no part of the request, and BOTH readers
-    // of the one record answer the same way.
+    // what the value was ISSUED FOR chooses: a value written as another kind's identifier is the
+    // identifier the route reports it cannot READ, while every other one is resolved against the
+    // STORE and reported as the key that is ABSENT. Both sentences are fixed text naming no part
+    // of the request, and BOTH readers of the one record answer the same way.
     // The wider table over this service's other namespaces is asserted in
     // `refusal_message_fidelity`.
     for (id, sentence) in [
         ("K1AAAAAAAAAAAA", NO_SUCH_PUBLIC_KEY),
         ("0", NO_SUCH_PUBLIC_KEY),
-        ("not-an-id", UNREADABLE_IDENTIFIER),
+        ("not-an-id", NO_SUCH_PUBLIC_KEY),
         ("E1AAAAAAAAAAAA", UNREADABLE_IDENTIFIER),
     ] {
         for (reader, missing) in [

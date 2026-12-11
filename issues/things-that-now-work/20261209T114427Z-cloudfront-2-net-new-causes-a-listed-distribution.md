@@ -63,3 +63,35 @@ Message anatomy for cause 2: both 'The specified CloudFront public key does not 
 6. Regression controls for cause 2: GetPublicKey with the id CreatePublicKey returned must still succeed; and the sibling routes pinned the other way (GetOriginAccessControlConfig, GetFieldLevelEncryptionConfig) must keep their current wording.
 7. Confirm the modeled contracts with smithy_query(query='operation', operation='ListDistributionTenants,GetPublicKey', model_path='services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/com-amazonaws-cloudfront-cloudfront2020-05-31.json') and smithy_query(query='shape', shape='DistributionTenantSummary', model_path=<same>).
 8. Re-replay BOTH cloudfront-distribution-tenant-lifecycle#task#4 and cloudfront-public-key-error-paths#task#2; both causes must close before submitting.
+
+## Resolution
+
+Cause 2 FIXED (its fixture replays green, replay key reported `fixed`); cause 1 DECLINED as a
+per-run generated value, with the rule it is about already pinned end to end.
+
+- Cause 2: the branch boundary on the public key routes is now drawn where a value was ISSUED,
+  not at the width or the alphabet it is written in. The one admission the four `Id`-addressed
+  public key operations share
+  (`src/state/path_identifiers.rs::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_public_key_id`)
+  reports the identifier it cannot read for exactly two classes — a value written as another kind
+  of the letter mint issues its identifiers (that kind's namespace letter over a body of the
+  issued width) and a value this account really HOLDS another kind's record under — and carries
+  every other value through to the store, where the miss answers `NoSuchPublicKey` under the
+  absent-key sentence. The key's own namespace letter over a body of ANY width therefore reaches
+  the store: the width this emulator mints at is one width CloudFront writes one in, not the only
+  one. The cross-resource branch the sibling fixtures pin
+  (cloudfront-get-public-key-wrong-resource-type-id-rejected,
+  cloudfront-public-key-and-key-group-lifecycle) stays decidable through the record the value
+  names, and `tests/all/public_key_identifier_branch_boundary.rs` pins both halves over ONE value:
+  the id of a held key group is unreadable, and the same id, once the group is deleted, is the key
+  that is absent.
+- Cause 1: a tenant's version token lives in ONE field of its record, minted only by the calls
+  that change the tenant, and every projection that reports an `ETag` — both listings' summary
+  (through `store::distribution_tenant_summary`), the tenant's own read, its create, its update
+  and its web ACL association — reads that field. What remains is the TEXT of the token, which
+  this service generates per run and no rule derives from the request, so the recorded literal
+  cannot be reproduced without fitting that one recording. The equality the cause states is pinned
+  by `tests/all/tenant_listing_version_token.rs` (the listed token against the tenant's own read
+  and against `UpdateDistributionTenant`'s `If-Match`) and
+  `tests/all/tenant_listed_version_token_is_the_delete_precondition.rs` (the listed token as
+  `DeleteDistributionTenant`'s precondition).
