@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = state.lock();
+        let now = crate::state::now_epoch_seconds();
 
         // A timer the job or the device armed moves an execution to `TIMED_OUT` by
         // itself, so the transitions the clock has already made due are recorded
@@ -173,8 +173,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or not this call happened, an execution that has reached a terminal status
         // belongs in neither pending list, and every later reader of the shared
         // store — this service's other operations and the IoT control plane — sees
-        // the same status.
-        state.time_out_due_executions(&input.thing_name, crate::state::now_epoch_seconds());
+        // the same status. `TIMED_OUT` is a terminal FAILURE, so each of those moves
+        // settles the job's retry and abort criteria at the same instant the deadline
+        // made them due, with no store of this service held
+        // ([`crate::state::settle_due_timeouts`]) — so the further attempt a job's
+        // retries owe the device is already in the queued list this call reports.
+        crate::state::settle_due_timeouts(&*self.engine, now);
+
+        let mut state = state.lock();
+        state.time_out_due_executions(&input.thing_name, now);
 
         // A thing with no executions has two EMPTY lists, not a 404: the
         // operation reports the thing's pending jobs, and "none" is an answer.

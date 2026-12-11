@@ -216,6 +216,13 @@ impl Emulator {
         );
     }
 
+    /// The shared engine this emulator was built from — for a suite that has to seed a
+    /// store ANOTHER service owns (the IoT jobs store a job's rollout criteria live in)
+    /// the way that service's own create writes it.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
+    }
+
     /// The status and `lastUpdatedAt` the SHARED store holds — what the IoT control
     /// plane, reading the same record, would report.
     pub(crate) fn stored(&self, thing: &str, job_id: &str) -> (String, i64) {

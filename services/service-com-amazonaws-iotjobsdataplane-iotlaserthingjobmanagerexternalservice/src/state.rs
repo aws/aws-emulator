@@ -363,3 +363,26 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<JobExecutionStore>)
 }
+
+/// Materialise the `TIMED_OUT` transitions the clock has already made due and settle the
+/// JOB rollout each of them owes, announcing the work a retry criterion handed back.
+///
+/// `TIMED_OUT` is a terminal FAILURE of an execution, so the job's
+/// `jobExecutionsRetryConfig` and `abortConfig` fall due the instant the deadline passes,
+/// exactly as they do for a failure a device reports through `UpdateJobExecution` — one
+/// rule, settled in one place
+/// ([`service_common::iot_job_rollout::settle_due_timeouts`]). Every handler of this plane
+/// materialises those transitions, and each of them holds only the execution store, so the
+/// settlement is made HERE: before the handler takes that store, in the documented lock
+/// order (the jobs store first), and with nothing of this service's own held.
+///
+/// A requeued execution is work its device is owed again, so its NEXT pending execution has
+/// changed — which the IoT control plane's reserved-topic exchange announces on
+/// `$aws/things/{thingName}/jobs/notify-next`, the same announcement a device-reported
+/// failure's retry makes.
+pub fn settle_due_timeouts<Eng: Send + Sync + 'static>(engine: &Eng, now: i64) {
+    let settled = ::service_common::iot_job_rollout::settle_due_timeouts_of(engine, now);
+    for thing_name in &settled.requeued_things {
+        ::service_com_amazonaws_iot_awsiotservice::state::notify_next(engine, thing_name);
+    }
+}

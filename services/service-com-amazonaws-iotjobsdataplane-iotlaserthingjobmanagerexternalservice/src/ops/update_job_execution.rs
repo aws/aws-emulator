@@ -24,6 +24,13 @@
 //! so a device reporting after its own deadline is refused as having finished rather
 //! than overwriting the status the deadline already decided.
 //!
+//! `TIMED_OUT` is a terminal FAILURE of an execution, so a transition this call
+//! materialises makes the JOB's `jobExecutionsRetryConfig` and `abortConfig` due exactly
+//! as the failure a device reports here does — one event, settled in the one place both
+//! rules live (`service_common::iot_job_rollout`). The device's report is answered first
+//! and the settlement is made afterwards, on every path including those two refusals,
+//! because the move that owes it was materialised either way.
+//!
 //! Both of those refusals are decided against the STORED execution, so each reports
 //! that execution's current state in its error body — the `executionState` object the
 //! model's own documentation says such a body carries, written by
@@ -193,40 +200,18 @@ impl<Eng> UpdateJobExecution<Eng> {
     }
 }
 
-impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
-    for UpdateJobExecution<Eng>
-{
-    type Input = UpdateJobExecutionInput;
-    /// The modelled output, written as a COMPLETE document: `executionState` and
-    /// `jobDocument` reach the wire as JSON `null` when the request did not ask for
-    /// them (or there is no document), never as keys the body leaves out.
-    type Output = ResponseDocument<UpdateJobExecutionOutput>;
-    type Error = UpdateJobExecutionError;
-
-    const NAME: &'static str = "UpdateJobExecution";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_JOB_EXECUTION_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_JOB_EXECUTION_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
-
-    async fn handle(
-        &self,
-        input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
-    ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries request metadata only; this operation needs none of it.
-        let _ = ctx;
-        let unavailable = || -> UpdateJobExecutionError {
-            UpdateJobExecutionErrorModeled::ServiceUnavailableException(
-                ServiceUnavailableException {
-                    message: Some("the job execution store is unavailable".to_string()),
-                },
-            )
-            .into()
-        };
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            return Err(unavailable());
-        };
-
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> UpdateJobExecution<Eng> {
+    /// The refusals this operation decides from the REQUEST's own members alone, answered
+    /// before the store is reached at all.
+    ///
+    /// They are a step of their own because nothing about the stored execution — the
+    /// `TIMED_OUT` transition the clock owes it included — enters them: a request carrying
+    /// one of these faults is refused without reading or writing any execution, which is
+    /// what keeps the member at fault the thing the caller is told about rather than a 404
+    /// for an execution that does not exist or a 409 for one that has already finished.
+    fn refuse_from_request(
+        input: &UpdateJobExecutionInput,
+    ) -> Result<(), UpdateJobExecutionError> {
         // `status` is a modeled enum, so the boundary validator has already
         // refused anything outside it; checking it here as well keeps the
         // store's invariant local — only a value of the generated catalog is
@@ -302,15 +287,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        Ok(())
+    }
+
+    /// The device's report applied to the stored execution, answered exactly as the wire
+    /// carries it — every refusal decided against that execution included.
+    ///
+    /// It is a step of its own because what the CLOCK owes is settled after it, on every
+    /// path: see [`Self::handle`].
+    fn apply(
+        &self,
+        input: UpdateJobExecutionInput,
+        now: i64,
+    ) -> Result<ResponseDocument<UpdateJobExecutionOutput>, UpdateJobExecutionError> {
+        let unavailable = || -> UpdateJobExecutionError {
+            UpdateJobExecutionErrorModeled::ServiceUnavailableException(
+                ServiceUnavailableException {
+                    message: Some("the job execution store is unavailable".to_string()),
+                },
+            )
+            .into()
+        };
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(unavailable());
+        };
+
         let mut state = state.lock();
-        let now = crate::state::now_epoch_seconds();
 
         // A timer the job or the device armed moves an execution to `TIMED_OUT` by
         // itself, so the transitions the clock has already made due are recorded
         // before the execution is looked up: each was owed at its own deadline
         // whether or not this call happened, so a device that reports after its
         // deadline finds a FINISHED execution — refused below as a conflict — rather
-        // than a live one it can still carry to a status of its own choosing.
+        // than a live one it can still carry to a status of its own choosing. What each
+        // of those moves OWES the job's rollout is settled once this call has answered,
+        // on every path ([`Self::handle`]).
         state.time_out_due_executions(&input.thing_name, now);
 
         let Some(index) =
@@ -512,6 +523,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        Ok(ResponseDocument::new(output, Self::OUTPUT_SCHEMA))
+        Ok(ResponseDocument::new(
+            output,
+            <Self as smithy_server_runtime::Operation>::OUTPUT_SCHEMA,
+        ))
+    }
+}
+
+impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
+    for UpdateJobExecution<Eng>
+{
+    type Input = UpdateJobExecutionInput;
+    /// The modelled output, written as a COMPLETE document: `executionState` and
+    /// `jobDocument` reach the wire as JSON `null` when the request did not ask for
+    /// them (or there is no document), never as keys the body leaves out.
+    type Output = ResponseDocument<UpdateJobExecutionOutput>;
+    type Error = UpdateJobExecutionError;
+
+    const NAME: &'static str = "UpdateJobExecution";
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_JOB_EXECUTION_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_JOB_EXECUTION_OUTPUT_SCHEMA;
+    const SUCCESS_STATUS: u16 = 200u16;
+
+    async fn handle(
+        &self,
+        input: Self::Input,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+    ) -> Result<Self::Output, Self::Error> {
+        // `ctx` carries request metadata only; this operation needs none of it.
+        let _ = ctx;
+        // A fault in the request's own members is answered before the store is reached at
+        // all, so such a request neither reads nor writes any execution — the clock's own
+        // transitions included ([`Self::refuse_from_request`]).
+        Self::refuse_from_request(&input)?;
+
+        // ONE instant decides this call: the deadlines it materialises, the stamps it
+        // writes and the criteria it settles are all weighed at it.
+        let now = crate::state::now_epoch_seconds();
+        let answered = self.apply(input, now);
+
+        // The report is answered first, and what the CLOCK owes is settled afterwards —
+        // on EVERY path, the refusals included, because the move that owes it is one this
+        // call materialised whether it went on to accept the device's status or to refuse
+        // it ([`Self::apply`]).
+        //
+        // A `TIMED_OUT` transition is a terminal FAILURE of an execution, so the job's
+        // `jobExecutionsRetryConfig` and `abortConfig` fall due on it exactly as they do on
+        // the failure a device reports here: one event, settled in the one place both rules
+        // live. It is settled with no store of this service held, so the stores are taken
+        // in the documented order — the jobs store the criteria live on first
+        // ([`crate::state::settle_due_timeouts`]) — and a device whose work a retry
+        // criterion hands back finds the further attempt queued for its next poll.
+        crate::state::settle_due_timeouts(&*self.engine, now);
+
+        answered
     }
 }

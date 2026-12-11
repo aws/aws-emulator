@@ -676,6 +676,23 @@ pub struct JobExecutionRecord {
     /// a record of its own — [`Self::next_attempt`]), which is what bounds the retries one
     /// execution takes against the `numberOfRetries` its criterion allows.
     pub retry_attempt: i64,
+    /// Whether this execution reached a terminal FAILURE that the JOB's own rollout
+    /// configuration has not been weighed over yet.
+    ///
+    /// A failure a DEVICE reports arrives through a call that settles the rollout itself
+    /// ([`crate::iot_job_rollout::settle_failed_execution`]) while it still holds the
+    /// request, so nothing is owed afterwards. A failure the SERVICE's own timer reached
+    /// ([`Self::time_out_if_due`]) is materialised wherever a handler next touches the
+    /// record — including handlers that hold only this store, and so cannot take the jobs
+    /// store the criteria live on — so the settlement that move owes is RECORDED here and
+    /// discharged by [`crate::iot_job_rollout::settle_due_timeouts`], which takes both
+    /// stores in the documented order. It is taken once
+    /// ([`JobExecutionStore::take_due_timeout_settlements`]), so one timed-out execution
+    /// settles the rollout exactly once however many callers discharge it.
+    ///
+    /// No response carries it: it is a note about work the clock owes, not a modelled
+    /// member.
+    pub rollout_settlement_due: bool,
 }
 
 impl JobExecutionRecord {
@@ -712,6 +729,7 @@ impl JobExecutionRecord {
             // Stamped by the store when it accepts the record; see the field.
             enqueue_sequence: 0,
             retry_attempt: 0,
+            rollout_settlement_due: false,
         }
     }
 
@@ -759,6 +777,7 @@ impl JobExecutionRecord {
             // Stamped by the store when it accepts the record; see the field.
             enqueue_sequence: 0,
             retry_attempt: self.retry_attempt.saturating_add(1),
+            rollout_settlement_due: false,
         }
     }
 
@@ -828,6 +847,13 @@ impl JobExecutionRecord {
     /// ([`CommandStatusReason::no_device_response`]). That reason is the reason for the
     /// status THIS move reaches, so it stands in place of any reason a device gave for an
     /// earlier, non-terminal status of the same execution.
+    ///
+    /// `TIMED_OUT` is a terminal FAILURE of a job execution, so the move makes the JOB's
+    /// retry and abort criteria due exactly as a device-reported failure does; the
+    /// settlement is noted on the record ([`Self::rollout_settlement_due`]) because this
+    /// write is made by callers holding only the execution store, and discharged by
+    /// [`crate::iot_job_rollout::settle_due_timeouts`]. A COMMAND execution belongs to no
+    /// job ([`Self::is_command_execution`]), so its timer owes no rollout settlement.
     pub fn time_out_if_due(&mut self, now: i64) -> bool {
         match self.timeout_deadline() {
             Some(deadline) if deadline <= now => {
@@ -838,6 +864,8 @@ impl JobExecutionRecord {
                 self.expired_without_device_report = true;
                 if self.is_command_execution() {
                     self.command_status_reason = Some(CommandStatusReason::no_device_response());
+                } else {
+                    self.rollout_settlement_due = true;
                 }
                 true
             }
@@ -937,6 +965,22 @@ impl JobExecutionRecord {
             }
         }
     }
+}
+
+/// WHICH execution of which job on which device — the three values that address one
+/// execution record ([`JobExecutionStore::execution_index`]).
+///
+/// It is what [`JobExecutionStore::take_due_timeout_settlements`] hands back: the records
+/// themselves are borrowed from the store the settlement then writes, so the executions
+/// whose rollout is owed a settlement are named rather than held.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExecutionAddress {
+    /// The job the execution belongs to.
+    pub job_id: String,
+    /// The device the execution was queued on.
+    pub thing_name: String,
+    /// Which attempt of that job on that device it is.
+    pub execution_number: i64,
 }
 
 /// What one `clientToken` of `StartCommandExecution` committed, so a replay of the
@@ -1452,6 +1496,31 @@ impl JobExecutionStore {
             }
         }
         moved
+    }
+
+    /// Name every execution whose timer reached a terminal failure that the job's rollout
+    /// has not been weighed over yet, CLEARING the note as it does
+    /// ([`JobExecutionRecord::rollout_settlement_due`]).
+    ///
+    /// Taking the notes rather than reading them is what makes one timed-out execution
+    /// settle the rollout exactly ONCE: the caller that takes them is the one that settles
+    /// them ([`crate::iot_job_rollout::settle_due_timeouts`]), and a second caller — or the
+    /// same one called again — finds nothing owed. The addresses come back in store order,
+    /// so the settlement a pass makes does not depend on which device reported last.
+    pub fn take_due_timeout_settlements(&mut self) -> Vec<ExecutionAddress> {
+        let mut due = Vec::new();
+        for record in self.things.values_mut().flatten() {
+            if !record.rollout_settlement_due {
+                continue;
+            }
+            record.rollout_settlement_due = false;
+            due.push(ExecutionAddress {
+                job_id: record.job_id.clone(),
+                thing_name: record.thing_name.clone(),
+                execution_number: record.execution_number,
+            });
+        }
+        due
     }
 
     /// Remember what a `clientToken` committed, evicting the oldest remembered token

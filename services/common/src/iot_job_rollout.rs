@@ -38,6 +38,15 @@
 //! the settlement writes is the job's own status and its executions'
 //! ([`crate::iot_job_executions`]).
 //!
+//! A device's report is not the only cause of a terminal failure: a job's or a device's own
+//! TIMER reaches `TIMED_OUT`, which is a failure of both kinds of criteria, and the service
+//! is what moves the execution there. That move is materialised wherever a handler next
+//! touches the record, by callers that hold only the execution store, so it NOTES the
+//! settlement it owes on the record
+//! ([`crate::iot_job_executions::JobExecutionRecord::rollout_settlement_due`]) and
+//! [`settle_due_timeouts`] discharges the note through [`settle_failed_execution`]: the two
+//! causes of one terminal failure settle the same rollout the same way.
+//!
 //! LOCK ORDER: the JOBS store first, the EXECUTIONS store second — the order every service
 //! that writes both already takes. [`settle_failed_execution`] is handed both guards, so a
 //! caller that holds one releases it and takes them in that order
@@ -437,6 +446,89 @@ pub fn settle_failed_execution_of<Eng: Send + Sync + 'static>(
         execution_number,
         now,
     )
+}
+
+/// What ONE pass of [`settle_due_timeouts`] settled, for the caller that announces the
+/// consequences afterwards.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TimeoutSettlements {
+    /// How many timed-out executions the criteria were weighed over.
+    pub settled: usize,
+    /// The devices that were handed work AGAIN, each named once however many of its
+    /// executions were requeued — what a caller announces on the device's reserved
+    /// jobs topic, exactly as it does for a failure a device reported itself.
+    pub requeued_things: Vec<String>,
+    /// The jobs an abort criterion cancelled, each named once.
+    pub aborted_jobs: Vec<String>,
+    /// How many executions those aborts cancelled with the jobs.
+    pub canceled_executions: usize,
+}
+
+/// Materialise every `TIMED_OUT` transition the clock has already made due and settle the
+/// rollout of each execution it moved — the SERVICE's own timer reaching a terminal
+/// failure, weighed over the job's criteria by exactly the code a device's own report of a
+/// failure is ([`settle_failed_execution`]).
+///
+/// `TIMED_OUT` is one of the [`FAILURE_STATUSES`], and a `RetryableFailureType` as well, so
+/// a job configured to retry or to abort on it is owed that outcome at the instant the
+/// deadline passed, whether a device reported anything or not. The move itself is made
+/// wherever a handler next touches the record — including handlers holding only the
+/// execution store, which cannot reach the criteria — so each move NOTES the settlement it
+/// owes on the record it moved
+/// ([`JobExecutionRecord::rollout_settlement_due`]) and this is where the note is
+/// discharged: the notes are TAKEN, so one timed-out execution settles the rollout exactly
+/// once however many callers pass through here.
+///
+/// It is safe for a reporting handler to call: every write it makes was owed at an
+/// execution's own deadline, which had passed before the call.
+pub fn settle_due_timeouts(
+    jobs: &mut IotJobStore,
+    executions: &mut JobExecutionStore,
+    now: i64,
+) -> TimeoutSettlements {
+    executions.time_out_due_executions_everywhere(now);
+    let mut outcome = TimeoutSettlements::default();
+    for address in executions.take_due_timeout_settlements() {
+        let settled = settle_failed_execution(
+            jobs,
+            executions,
+            &address.job_id,
+            &address.thing_name,
+            Some(address.execution_number),
+            now,
+        );
+        outcome.settled = outcome.settled.saturating_add(1);
+        if settled.requeued && !outcome.requeued_things.contains(&address.thing_name) {
+            outcome.requeued_things.push(address.thing_name);
+        }
+        if settled.aborted && !outcome.aborted_jobs.contains(&address.job_id) {
+            outcome.aborted_jobs.push(address.job_id);
+        }
+        outcome.canceled_executions = outcome
+            .canceled_executions
+            .saturating_add(settled.canceled_executions);
+    }
+    outcome
+}
+
+/// [`settle_due_timeouts`] for a caller that holds the shared engine rather than the two
+/// stores: it takes them in the documented order (jobs, then executions) and releases both
+/// before answering, so a handler calls it BEFORE it takes the execution store of its own.
+///
+/// `None`-safe for an engine this emulator did not build, which vends no stores.
+pub fn settle_due_timeouts_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    now: i64,
+) -> TimeoutSettlements {
+    let Some(shared) = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()
+    else {
+        return TimeoutSettlements::default();
+    };
+    let jobs = shared.state::<IotJobStore>();
+    let executions = shared.state::<JobExecutionStore>();
+    let mut jobs = jobs.lock();
+    let mut executions = executions.lock();
+    settle_due_timeouts(&mut jobs, &mut executions, now)
 }
 
 #[cfg(test)]
@@ -900,6 +992,306 @@ mod tests {
             ],
             "expected every attempt kept, each under its own executionNumber and retry \
              count, got {held:?}"
+        );
+    }
+
+    /// Which armed timer the row lets expire — both reach `TIMED_OUT` by themselves, so the
+    /// settlement cannot depend on which one did.
+    #[derive(Debug, Clone, Copy)]
+    enum Timer {
+        /// The step timer a device armed (`UpdateJobExecution$stepTimeoutInMinutes`).
+        Step,
+        /// The job's in-progress timer (`TimeoutConfig$inProgressTimeoutInMinutes`).
+        InProgress,
+        /// Neither has expired yet.
+        None,
+    }
+
+    /// RULE: a terminal failure the SERVICE's own timer reached settles the job's rollout
+    /// exactly as a device-reported failure does — the same retry criteria hand the device a
+    /// further attempt, the same abort criteria cancel the job and the executions still
+    /// queued — and it settles exactly once however many callers discharge it.
+    #[test]
+    fn a_timed_out_execution_settles_the_rollout_like_a_reported_failure() {
+        struct Row {
+            case: &'static str,
+            timer: Timer,
+            /// How many retries the timed-out execution has already taken.
+            attempts_taken: i64,
+            abort: Vec<AbortCriterion>,
+            retry: Vec<RetryCriterion>,
+            expect_timed_out: bool,
+            expect_requeued: bool,
+            expect_aborted: bool,
+            /// The status the SECOND thing's still-queued execution must hold afterwards.
+            sibling_status: &'static str,
+        }
+        // The rows span what the rule generalises over: which timer expired, the failure
+        // type the criteria name (`TIMED_OUT` itself, `ALL`, and another type that covers
+        // nothing), retries left against retries spent, an abort criterion whose bounds are
+        // and are not satisfied, and a deadline that has not passed at all.
+        let rows = vec![
+            Row {
+                case: "a step timer that expired, retried on TIMED_OUT",
+                timer: Timer::Step,
+                attempts_taken: 0,
+                abort: vec![criterion(FAILURE_TYPE_ALL, 1.0, 1)],
+                retry: vec![RetryCriterion {
+                    failure_type: FAILURE_TYPE_TIMED_OUT.to_string(),
+                    number_of_retries: 1,
+                }],
+                expect_timed_out: true,
+                expect_requeued: true,
+                expect_aborted: false,
+                sibling_status: STATUS_QUEUED,
+            },
+            Row {
+                case: "an in-progress timer that expired, retried on ALL",
+                timer: Timer::InProgress,
+                attempts_taken: 0,
+                abort: vec![criterion(FAILURE_TYPE_TIMED_OUT, 1.0, 1)],
+                retry: vec![RetryCriterion {
+                    failure_type: FAILURE_TYPE_ALL.to_string(),
+                    number_of_retries: 2,
+                }],
+                expect_timed_out: true,
+                expect_requeued: true,
+                expect_aborted: false,
+                sibling_status: STATUS_QUEUED,
+            },
+            Row {
+                case: "a timer that expired with the retries already spent",
+                timer: Timer::Step,
+                attempts_taken: 1,
+                abort: vec![criterion(FAILURE_TYPE_TIMED_OUT, 100.0, 1)],
+                retry: vec![RetryCriterion {
+                    failure_type: FAILURE_TYPE_TIMED_OUT.to_string(),
+                    number_of_retries: 1,
+                }],
+                expect_timed_out: true,
+                expect_requeued: false,
+                expect_aborted: true,
+                sibling_status: "CANCELED",
+            },
+            Row {
+                case: "a timer that expired under criteria naming another failure type",
+                timer: Timer::InProgress,
+                attempts_taken: 0,
+                abort: vec![criterion(FAILURE_TYPE_FAILED, 1.0, 1)],
+                retry: vec![RetryCriterion {
+                    failure_type: FAILURE_TYPE_FAILED.to_string(),
+                    number_of_retries: 10,
+                }],
+                expect_timed_out: true,
+                expect_requeued: false,
+                expect_aborted: false,
+                sibling_status: STATUS_QUEUED,
+            },
+            Row {
+                case: "a timer that expired short of the minimum number of executed things",
+                timer: Timer::Step,
+                attempts_taken: 0,
+                abort: vec![criterion(FAILURE_TYPE_ALL, 1.0, 2)],
+                retry: Vec::new(),
+                expect_timed_out: true,
+                expect_requeued: false,
+                expect_aborted: false,
+                sibling_status: STATUS_QUEUED,
+            },
+            Row {
+                case: "a timer that expired on a job that configured neither",
+                timer: Timer::Step,
+                attempts_taken: 0,
+                abort: Vec::new(),
+                retry: Vec::new(),
+                expect_timed_out: true,
+                expect_requeued: false,
+                expect_aborted: false,
+                sibling_status: STATUS_QUEUED,
+            },
+            Row {
+                case: "a deadline that has not passed yet",
+                timer: Timer::None,
+                attempts_taken: 0,
+                abort: vec![criterion(FAILURE_TYPE_ALL, 1.0, 1)],
+                retry: vec![RetryCriterion {
+                    failure_type: FAILURE_TYPE_ALL.to_string(),
+                    number_of_retries: 10,
+                }],
+                expect_timed_out: false,
+                expect_requeued: false,
+                expect_aborted: false,
+                sibling_status: STATUS_QUEUED,
+            },
+        ];
+        // The deadline the rows arm is in the past of `NOW`, except the row that arms one
+        // still ahead of it.
+        const NOW: i64 = 1_000;
+        const PASSED: i64 = 900;
+        const AHEAD: i64 = 1_100;
+        for row in rows {
+            let case = row.case;
+            let (mut jobs, mut executions) = rolling_out(
+                "timeout",
+                &[("first", STATUS_IN_PROGRESS), ("second", STATUS_QUEUED)],
+                row.abort,
+                row.retry,
+            );
+            let index = executions
+                .execution_index("first", "timeout", None)
+                .expect("the execution is stored");
+            {
+                let record = executions
+                    .record_mut("first", index)
+                    .expect("the index came from this store");
+                record.retry_attempt = row.attempts_taken;
+                record.started_at = Some(NOW - 600);
+                match row.timer {
+                    Timer::Step => record.step_timeout_expires_at = Some(PASSED),
+                    Timer::InProgress => record.execution_timeout_expires_at = Some(PASSED),
+                    Timer::None => record.step_timeout_expires_at = Some(AHEAD),
+                }
+            }
+
+            let settled = settle_due_timeouts(&mut jobs, &mut executions, NOW);
+            let expected = TimeoutSettlements {
+                settled: usize::from(row.expect_timed_out),
+                requeued_things: if row.expect_requeued {
+                    vec!["first".to_string()]
+                } else {
+                    Vec::new()
+                },
+                aborted_jobs: if row.expect_aborted {
+                    vec!["timeout".to_string()]
+                } else {
+                    Vec::new()
+                },
+                canceled_executions: usize::from(row.expect_aborted),
+            };
+            assert_eq!(
+                settled, expected,
+                "case {case:?}: expected {expected:?}, got {settled:?}"
+            );
+
+            let first = executions
+                .record("first", index)
+                .expect("the index came from this store")
+                .clone();
+            let expected_status = if row.expect_timed_out {
+                STATUS_TIMED_OUT
+            } else {
+                STATUS_IN_PROGRESS
+            };
+            assert_eq!(
+                first.status, expected_status,
+                "case {case:?}: expected the execution in {expected_status}, got {:?}",
+                first.status
+            );
+            assert!(
+                !first.rollout_settlement_due,
+                "case {case:?}: expected the settlement the timer owed to be discharged, got \
+                 one still owed on {first:?}"
+            );
+            let attempts = executions.executions_for("first").len();
+            let expected_attempts = 1 + usize::from(row.expect_requeued);
+            assert_eq!(
+                attempts, expected_attempts,
+                "case {case:?}: expected {expected_attempts} attempt(s) held for the device, \
+                 got {attempts}"
+            );
+            if row.expect_requeued {
+                let attempt = executions
+                    .resolve_record("first", "timeout", None)
+                    .expect("the further attempt is stored");
+                assert_eq!(
+                    (
+                        attempt.status.as_str(),
+                        attempt.execution_number,
+                        attempt.retry_attempt
+                    ),
+                    (STATUS_QUEUED, 2, row.attempts_taken + 1),
+                    "case {case:?}: expected a queued further attempt under the next ordinal, \
+                     got {attempt:?}"
+                );
+            }
+            let sibling = executions
+                .resolve_record("second", "timeout", None)
+                .expect("the execution is stored")
+                .status
+                .clone();
+            assert_eq!(
+                sibling, row.sibling_status,
+                "case {case:?}: expected the sibling execution in {:?}, got {sibling:?}",
+                row.sibling_status
+            );
+            let job_status = jobs
+                .job("timeout")
+                .expect("the job is stored")
+                .status
+                .clone();
+            let expected_job = if row.expect_aborted {
+                crate::iot_jobs::JOB_STATUS_CANCELED
+            } else {
+                crate::iot_jobs::JOB_STATUS_IN_PROGRESS
+            };
+            assert_eq!(
+                job_status, expected_job,
+                "case {case:?}: expected the job in {expected_job}, got {job_status:?}"
+            );
+
+            // The settlement is owed ONCE: a second pass at a later instant finds nothing,
+            // so no further attempt is queued and no abort is weighed twice.
+            let again = settle_due_timeouts(&mut jobs, &mut executions, NOW + 60);
+            assert_eq!(
+                again,
+                TimeoutSettlements::default(),
+                "case {case:?}: expected a second pass to settle nothing, got {again:?}"
+            );
+            assert_eq!(
+                executions.executions_for("first").len(),
+                expected_attempts,
+                "case {case:?}: expected a second pass to hand the device no further attempt"
+            );
+        }
+    }
+
+    /// RULE: a COMMAND execution belongs to no job, so its own timer owes no rollout
+    /// settlement — nothing is weighed over criteria it has none of.
+    #[test]
+    fn a_timed_out_command_execution_owes_no_rollout_settlement() {
+        let mut record = JobExecutionRecord::queued(
+            "e5f6".to_string(),
+            "device".to_string(),
+            None,
+            10,
+        );
+        record.command_arn =
+            Some("arn:aws:iot:us-east-1:111122223333:command/reboot".to_string());
+        record.status = STATUS_IN_PROGRESS.to_string();
+        record.execution_timeout_expires_at = Some(50);
+        let mut executions = JobExecutionStore::default();
+        executions
+            .try_insert_execution(record)
+            .expect("the execution is admitted");
+        let mut jobs = IotJobStore::default();
+
+        let settled = settle_due_timeouts(&mut jobs, &mut executions, 100);
+        assert_eq!(
+            settled,
+            TimeoutSettlements::default(),
+            "expected a command execution's timer to settle no rollout, got {settled:?}"
+        );
+        let held = executions
+            .resolve_record("device", "e5f6", None)
+            .expect("the execution is stored");
+        assert_eq!(
+            held.status, STATUS_TIMED_OUT,
+            "the timer still moves the command execution itself, got {:?}",
+            held.status
+        );
+        assert!(
+            !held.rollout_settlement_due,
+            "expected no settlement owed for a command execution, got {held:?}"
         );
     }
 }

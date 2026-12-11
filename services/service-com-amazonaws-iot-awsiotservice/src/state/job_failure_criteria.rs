@@ -94,6 +94,30 @@ pub fn reported_retry_config(criteria: &[RetryCriterion]) -> Option<JobExecution
     })
 }
 
+/// Materialise the `TIMED_OUT` transitions the clock has already made due and settle the
+/// criteria above for each of them, announcing the work a retry criterion handed back.
+///
+/// `TIMED_OUT` is a terminal FAILURE of a job execution, so a job's criteria fall due the
+/// instant an execution's deadline passes — the same event, settled by the same code, as a
+/// failure a device reports through the Jobs data plane
+/// ([`::service_common::iot_job_rollout::settle_due_timeouts`]). Every operation here that
+/// materialises those transitions calls this BEFORE it takes either store, so the stores are
+/// taken in the documented order (the jobs store first, the execution store second) and the
+/// job this call then reports is the one the criteria already decided.
+///
+/// A requeued execution is work its device is owed again, so its next pending execution has
+/// changed, which is announced on that device's reserved `jobs/notify-next` topic
+/// ([`super::notify_next`]) exactly as an enqueue is.
+pub fn settle_due_job_timeouts<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    now: i64,
+) {
+    let settled = ::service_common::iot_job_rollout::settle_due_timeouts_of(engine, now);
+    for thing_name in &settled.requeued_things {
+        super::notify_next(engine, thing_name);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

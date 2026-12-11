@@ -210,6 +210,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // A timer the job or a device armed moves an execution to `TIMED_OUT` by itself,
+        // and `TIMED_OUT` is a terminal FAILURE: the job's `jobExecutionsRetryConfig` and
+        // `abortConfig` fall due at that deadline, settled by the one place both rules live
+        // and before either store is taken here
+        // ([`crate::state::settle_due_job_timeouts`]), so the execution this call reports
+        // is the one the clock's own rollout decision left. It is settled AFTER the
+        // request-only refusal above, which reads no store at all.
+        crate::state::settle_due_job_timeouts(&*self.engine, now);
+
         // LOCK ORDER: the shared jobs store first, the shared execution store second,
         // as `crate::state::job_store` documents. A job execution belongs to a job of
         // this account's jobs store (`CreateJob$jobId` is "A job identifier which must

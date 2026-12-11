@@ -217,7 +217,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        let mut state = state.lock();
         let now = crate::state::now_epoch_seconds();
 
         // A timer the job or the device armed moves an execution to `TIMED_OUT` by
@@ -225,7 +224,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the queue is read: each was owed at its own deadline whether or not
         // this call happened, and a terminal execution is not pending — so it is
         // neither handed to the device nor started afresh by a poll that arrives
-        // after its deadline.
+        // after its deadline. `TIMED_OUT` is a terminal FAILURE, so each of those
+        // moves settles the job's retry and abort criteria at the same instant the
+        // deadline made them due, with no store of this service held
+        // ([`crate::state::settle_due_timeouts`]) — so a device polling after its
+        // deadline is handed the further attempt its job's retries owe it.
+        crate::state::settle_due_timeouts(&*self.engine, now);
+
+        let mut state = state.lock();
         state.time_out_due_executions(&input.thing_name, now);
 
         // Pending is "IN_PROGRESS or QUEUED", as this operation documents; an

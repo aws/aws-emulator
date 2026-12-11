@@ -186,6 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::service_common::iot_job_executions::now_epoch_seconds();
 
+        // A timer the job or a device armed moves an execution to `TIMED_OUT` by itself,
+        // and `TIMED_OUT` is a terminal FAILURE: the job's `jobExecutionsRetryConfig` and
+        // `abortConfig` fall due at that deadline, settled by the one place both rules live
+        // and before either store is taken here
+        // ([`crate::state::settle_due_job_timeouts`]), so the jobs this call lists carry
+        // the status and the counts the clock's own rollout decision left.
+        crate::state::settle_due_job_timeouts(&*self.engine, now);
+
         // The EXECUTIONS, in ONE pass and under their own lock, released before any other
         // store is reached: a timer the job or a device armed moves an execution to
         // `TIMED_OUT` by itself, so the transitions the clock has already made due are

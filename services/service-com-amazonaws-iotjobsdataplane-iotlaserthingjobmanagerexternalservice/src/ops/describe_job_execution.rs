@@ -210,7 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let mut state = state.lock();
         let now = crate::state::now_epoch_seconds();
 
         // A timer the job or the device armed moves an execution to `TIMED_OUT` by
@@ -218,6 +217,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before anything is read: each was owed at its own deadline whether or not
         // this call happened, and the status this read reports — and refuses on
         // below — must be the one every later reader of the shared store sees.
+        // `TIMED_OUT` is a terminal FAILURE, so each of those moves settles the job's
+        // retry and abort criteria at the same instant the deadline made them due,
+        // with no store of this service held
+        // ([`crate::state::settle_due_timeouts`]).
+        crate::state::settle_due_timeouts(&*self.engine, now);
+
+        let mut state = state.lock();
         state.time_out_due_executions(&input.thing_name, now);
 
         // ONE lookup, so a job the store does not hold has exactly one answer:
