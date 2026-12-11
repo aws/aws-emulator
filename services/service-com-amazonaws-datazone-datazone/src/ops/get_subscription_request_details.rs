@@ -4,7 +4,9 @@
 //! Reports one stored subscription request — the record
 //! `CreateSubscriptionRequest` made — through this service's shared view of one
 //! ([`crate::state::subscription_request_view`]), so the create and this read cannot
-//! report one request differently.
+//! report one request differently, plus the display name of the user that made the ask,
+//! resolved from that user's stored profile and served by
+//! [`crate::service::recorded_response_members`].
 //!
 //! ## Shape of an operation
 //!
@@ -222,6 +224,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         })?;
+        // The name of the user that made the ask, which the live wire reports beside the
+        // modelled members and no generated shape can carry a member for: it belongs to that
+        // user's own stored profile, so this read — which knows which request it answers
+        // with — resolves it ([`crate::state::user_display_name`]) and the layer that renders
+        // a body writes it (see [`crate::service::recorded_response_members`]).
+        if let Some(creator_name) = crate::state::user_display_name(domain, &request.created_by) {
+            crate::service::recorded_response_members::hold_subscription_request_creator_name(
+                crate::service::recorded_response_members::ServedSubscriptionRequest {
+                    domain_id: rendered.domain_id.clone(),
+                    request_id: rendered.id.clone(),
+                },
+                creator_name,
+            );
+        }
         Ok(GetSubscriptionRequestDetailsOutput {
             id: rendered.id,
             created_by: rendered.created_by,

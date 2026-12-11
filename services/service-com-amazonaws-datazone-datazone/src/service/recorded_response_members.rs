@@ -6,7 +6,7 @@
 //! # The gap this closes
 //!
 //! The model a service crate is generated from is a SNAPSHOT of the API, and the live wire
-//! has moved past it in three places:
+//! has moved past it in four places:
 //!
 //! * The domain listing's 200 body carries its domain summaries under `domains`, while the
 //!   model snapshot declares the member as `items`
@@ -27,6 +27,11 @@
 //!   name, the type it is an instance of and that same rendering configuration. A consumer
 //!   browsing the catalog discovers from it which forms the published asset carries and how
 //!   to lay them out.
+//! * The details of a subscription REQUEST carry, beside the members
+//!   `GetSubscriptionRequestDetailsOutput` declares
+//!   (`smithy_query(query="operation",operation="GetSubscriptionRequestDetails")`), the
+//!   display name of the user that made the ask, under `creatorName`. An approval screen
+//!   showing who asked for the access renders an empty requester without it.
 //!
 //! A member the model does not declare cannot be a field of a generated shape, so it cannot
 //! be written from a handler. It is written HERE instead, at the one seam where this service
@@ -55,6 +60,12 @@
 //!   of the store rather than of the rendered body, so the read that reports the listing
 //!   resolves it ([`hold_asset_forms_metadata`]) and this seam — the only layer that can
 //!   write the member — writes it.
+//! * A requester's display name is that user's own stored profile's
+//!   (`crate::state::user_display_name`), resolved by the read that reports the request —
+//!   the audit member the store holds is the id of the profile, and the name belongs to the
+//!   profile's record — and held for this seam the same way
+//!   ([`hold_subscription_request_creator_name`]). A request whose creator the domain holds
+//!   no profile for carries no name, rather than one invented from its id.
 //!
 //! # The invariant the held metadata rests on
 //!
@@ -64,8 +75,9 @@
 //! `handle`). Beyond that, no answer this service writes leaves a resolution behind: EVERY
 //! success body takes whatever the thread holds, whichever operation is being answered
 //! ([`served_success_body`]), and every FAILURE body drops it
-//! ([`forget_asset_forms_metadata`], called from the seam that renders one), so a resolution
-//! is gone by the time the next answer is rendered. It also names the listing revision it was
+//! ([`forget_resolved_response_members`], called from the seam that renders one), so a
+//! resolution is gone by the time the next answer is rendered. It also names the listing
+//! revision it was
 //! resolved for, in full — a body that reports another one, or that names no listing at all,
 //! matches nothing — so a body is either written from its own call's resolution or reported
 //! without the member, never from another's.
@@ -95,6 +107,13 @@ const SERVED_DOMAIN_SUMMARIES: &str = "domains";
 /// The operation that reports one catalog listing, whose asset listing carries the served
 /// form metadata.
 const GET_LISTING: &str = "GetListing";
+
+/// The operation that reports the details of one subscription request, whose body carries the
+/// served name of the user that made it.
+const GET_SUBSCRIPTION_REQUEST_DETAILS: &str = "GetSubscriptionRequestDetails";
+
+/// The member name the served wire reports that user's display name under.
+const SERVED_CREATOR_NAME: &str = "creatorName";
 
 /// The one operation whose success body is a stored PAYLOAD rather than members this service
 /// rendered: `GetLineageEvent` serves the posted event back as its `@httpPayload` blob
@@ -180,6 +199,14 @@ pub struct ServedListing {
     pub listing_revision: String,
 }
 
+/// WHICH subscription request a resolved creator name belongs to: the two members a
+/// `GetSubscriptionRequestDetails` body names its own answer by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedSubscriptionRequest {
+    pub domain_id: String,
+    pub request_id: String,
+}
+
 thread_local! {
     /// The form metadata of the listing revision THIS response reports, and the listing
     /// revision it was resolved for.
@@ -190,6 +217,15 @@ thread_local! {
     /// service writes, success or failure, so a resolution outlives neither its own call nor
     /// one answer.
     static ASSET_FORMS_METADATA: RefCell<Option<(ServedListing, Vec<ServedFormMetadata>)>> =
+        const { RefCell::new(None) };
+
+    /// The display name of the user that made the subscription request THIS response
+    /// reports, and the request it was resolved for.
+    ///
+    /// Filled by the read that reports the request, because the name belongs to that user's
+    /// stored profile rather than to the rendered body; emptied again by the next answer this
+    /// service writes, success or failure, exactly as the form metadata beside it is.
+    static SUBSCRIPTION_REQUEST_CREATOR_NAME: RefCell<Option<(ServedSubscriptionRequest, String)>> =
         const { RefCell::new(None) };
 }
 
@@ -210,15 +246,29 @@ fn take_asset_forms_metadata() -> Option<(ServedListing, Vec<ServedFormMetadata>
     ASSET_FORMS_METADATA.with(|slot| slot.borrow_mut().take())
 }
 
-/// Drop whatever resolution this thread may still hold: it belongs to no body being written
-/// here.
+/// Drop whatever resolutions this thread may still hold: they belong to no body being
+/// written here.
 ///
 /// Called where this service renders a FAILURE
 /// ([`super::rest_json_error_body::DataZoneRestJson::serialize_error`]), so a call that
-/// resolved a listing and then raised an error leaves nothing behind either — between them,
-/// every answer this service writes empties the slot.
-pub fn forget_asset_forms_metadata() {
+/// resolved a member and then raised an error leaves nothing behind either — between them,
+/// every answer this service writes empties the slots.
+pub fn forget_resolved_response_members() {
     let _ = take_asset_forms_metadata();
+    let _ = take_subscription_request_creator_name();
+}
+
+/// Hold the display name of the user that made the subscription request being reported.
+///
+/// Replaces whatever was held, so one call's answer never leaks into another's.
+pub fn hold_subscription_request_creator_name(request: ServedSubscriptionRequest, name: String) {
+    SUBSCRIPTION_REQUEST_CREATOR_NAME.with(|slot| *slot.borrow_mut() = Some((request, name)));
+}
+
+/// TAKE whatever creator name this thread holds, whether or not the body about to be written
+/// is the one it was resolved for — single-use, the way the form metadata beside it is.
+fn take_subscription_request_creator_name() -> Option<(ServedSubscriptionRequest, String)> {
+    SUBSCRIPTION_REQUEST_CREATOR_NAME.with(|slot| slot.borrow_mut().take())
 }
 
 /// The member `name` of `object` as the non-empty text it carries, or `None` — a listing's own
@@ -239,6 +289,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     // answered and whether or not the rule below writes anything: a resolution belongs to the
     // one answer written after it, so it is gone by the time the next one is rendered.
     let held = take_asset_forms_metadata();
+    let held_creator_name = take_subscription_request_creator_name();
     if PAYLOAD_BODY_OPERATIONS.contains(&operation) {
         return None;
     }
@@ -248,6 +299,7 @@ pub fn served_success_body(operation: &str, body: &[u8]) -> Option<Vec<u8>> {
     // reported form goes through.
     let mut written = with_served_domain_summaries(operation, &mut document);
     written |= with_served_asset_forms_metadata(operation, &mut document, held);
+    written |= with_served_creator_name(operation, &mut document, held_creator_name);
     written |= with_served_rendering_configs(&mut document, MAX_REWRITE_DEPTH);
     if !written {
         return None;
@@ -338,6 +390,48 @@ fn with_served_asset_forms_metadata(
         SERVED_ASSET_FORMS_METADATA.to_string(),
         Value::Array(entries),
     );
+    true
+}
+
+/// The display name of the user that made the subscription request `document` reports, from
+/// `held` — what the read that answered THIS body resolved, already taken off the thread by
+/// the caller.
+///
+/// A body this rule owns nothing about — another operation's, one reporting another request,
+/// or one that names no request in full — is answered unchanged, and the resolution is
+/// discarded with it. A request whose creator the domain holds no profile for resolves no
+/// name at all, and is reported without the member rather than with another answer's or with
+/// a name made up from the creator's id.
+fn with_served_creator_name(
+    operation: &str,
+    document: &mut Value,
+    held: Option<(ServedSubscriptionRequest, String)>,
+) -> bool {
+    if operation != GET_SUBSCRIPTION_REQUEST_DETAILS {
+        return false;
+    }
+    let Some(object) = document.as_object_mut() else {
+        return false;
+    };
+    if object.contains_key(SERVED_CREATOR_NAME) {
+        return false;
+    }
+    // Both identifiers, or no request this body could carry a resolution for: an incomplete
+    // identity is never compared against what was held.
+    let reported = match (text(object, DOMAIN_ID), text(object, ID)) {
+        (Some(domain_id), Some(request_id)) => ServedSubscriptionRequest {
+            domain_id,
+            request_id,
+        },
+        _ => return false,
+    };
+    let Some(name) = held
+        .filter(|(held_for, _)| held_for == &reported)
+        .map(|(_, name)| name)
+    else {
+        return false;
+    };
+    object.insert(SERVED_CREATOR_NAME.to_string(), Value::String(name));
     true
 }
 
@@ -438,9 +532,11 @@ pub fn with_served_success_body(operation: &str, resp: Response) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        forget_asset_forms_metadata, hold_asset_forms_metadata, served_success_body,
-        with_served_success_body, ServedFormMetadata, ServedListing, SERVED_ASSET_FORMS_METADATA,
-        SERVED_DOMAIN_SUMMARIES, SERVED_RENDERING_CONFIG,
+        forget_resolved_response_members, hold_asset_forms_metadata,
+        hold_subscription_request_creator_name, served_success_body, with_served_success_body,
+        ServedFormMetadata, ServedListing, ServedSubscriptionRequest,
+        SERVED_ASSET_FORMS_METADATA, SERVED_CREATOR_NAME, SERVED_DOMAIN_SUMMARIES,
+        SERVED_RENDERING_CONFIG,
     };
     use aws_smithy_types::body::SdkBody;
     use serde_json::{json, Value};
@@ -854,7 +950,7 @@ mod tests {
             ("the one operation whose body is a stored payload", || {
                 let _ = served_success_body("GetLineageEvent", br#"{"eventType":"START"}"#);
             }),
-            ("a failure", forget_asset_forms_metadata),
+            ("a failure", forget_resolved_response_members),
         ];
         let its_own = serde_json::to_vec(&json!({
             "domainId": "dzd_held",
@@ -939,6 +1035,99 @@ mod tests {
             advertised,
             Some(bytes.len().to_string().as_str()),
             "the advertised length must describe the rewritten body, got {advertised:?}"
+        );
+    }
+
+    /// Hold the creator name `name` for the request `dzd_held`/`request1`.
+    fn hold_creator(name: &str) {
+        hold_subscription_request_creator_name(
+            ServedSubscriptionRequest {
+                domain_id: "dzd_held".to_string(),
+                request_id: "request1".to_string(),
+            },
+            name.to_string(),
+        );
+    }
+
+    /// RULE: the body of the subscription request a name was resolved for carries it, and no
+    /// other body does — one resolution serves ONE body, and a body naming another request,
+    /// another operation's body or one that does not name a request in full is answered
+    /// unchanged. The rows differ along which body is rendered after the resolution.
+    #[test]
+    fn the_resolved_creator_name_is_written_onto_its_own_body_only() {
+        let its_own = json!({
+            "domainId": "dzd_held",
+            "id": "request1",
+            "status": "PENDING",
+        });
+        let document = {
+            hold_creator("the asker");
+            let bytes = serde_json::to_vec(&its_own).expect("the body serializes");
+            let rewritten = served_success_body("GetSubscriptionRequestDetails", &bytes)
+                .expect("the body the resolution was made for is rewritten");
+            serde_json::from_slice::<Value>(&rewritten).expect("the rewritten body is JSON")
+        };
+        assert_eq!(
+            document.get(SERVED_CREATOR_NAME),
+            Some(&json!("the asker")),
+            "the resolved name must be on the wire, got {document}"
+        );
+        assert_eq!(
+            document.get("status"),
+            its_own.get("status"),
+            "every other member must be unchanged, got {document}"
+        );
+
+        // (case, the body rendered after the resolution)
+        let not_its_own: &[(&str, &str, Value)] = &[
+            (
+                "another request's details",
+                "GetSubscriptionRequestDetails",
+                json!({ "domainId": "dzd_held", "id": "request2" }),
+            ),
+            (
+                "a body naming no request in full",
+                "GetSubscriptionRequestDetails",
+                json!({ "domainId": "dzd_held" }),
+            ),
+            (
+                "a body that already carries the member",
+                "GetSubscriptionRequestDetails",
+                json!({
+                    "domainId": "dzd_held",
+                    "id": "request1",
+                    SERVED_CREATOR_NAME: "somebody else",
+                }),
+            ),
+            (
+                "another operation's body",
+                "CreateSubscriptionRequest",
+                json!({ "domainId": "dzd_held", "id": "request1" }),
+            ),
+        ];
+        for (case, operation, rendered) in not_its_own {
+            hold_creator("the asker");
+            let bytes = serde_json::to_vec(rendered).expect("the row serializes");
+            assert!(
+                served_success_body(operation, &bytes).is_none(),
+                "case {case:?}: expected no rewrite"
+            );
+            // And the resolution is DISCARDED with it, so the body it was made for is not
+            // written from it afterwards either.
+            let its_own = serde_json::to_vec(&its_own).expect("the body serializes");
+            assert!(
+                served_success_body("GetSubscriptionRequestDetails", &its_own).is_none(),
+                "case {case:?}: a taken resolution must not be written onto a later body"
+            );
+        }
+
+        // A FAILURE drops it too.
+        hold_creator("the asker");
+        forget_resolved_response_members();
+        let bytes = serde_json::to_vec(&its_own).expect("the body serializes");
+        assert!(
+            served_success_body("GetSubscriptionRequestDetails", &bytes).is_none(),
+            "a failure in between must drop the resolution"
         );
     }
 }

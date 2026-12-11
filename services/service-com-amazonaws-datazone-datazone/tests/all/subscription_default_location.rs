@@ -125,8 +125,8 @@ async fn the_asked_default_location_is_reported_by_every_reader_of_the_request()
         let asset_type = format!("DefaultLocationType{index}");
         let created = ask(&dz, &domain, &producer, &consumer, &asset_type, &case.asked).await;
         assert_eq!(
-            created.status, 200,
-            "case {:?}: expected 200, got {} {:?}",
+            created.status, 201,
+            "case {:?}: expected 201, got {} {:?}",
             case.label, created.status, created.body
         );
         assert_eq!(
@@ -272,8 +272,8 @@ async fn a_rejected_request_still_reports_the_location_it_asked_for() {
         let asset_type = format!("RejectedLocationType{index}");
         let created = ask(&dz, &domain, &producer, &consumer, &asset_type, &case.asked).await;
         assert_eq!(
-            created.status, 200,
-            "case {:?}: expected 200, got {} {:?}",
+            created.status, 201,
+            "case {:?}: expected 201, got {} {:?}",
             case.label, created.status, created.body
         );
         let request = created.s("id");

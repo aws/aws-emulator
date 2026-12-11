@@ -228,8 +228,8 @@ async fn a_landed_transfer_moves_the_asset_its_listing_and_what_is_subscribed_to
                     )
                     .await;
                 assert_eq!(
-                    made.status, 200,
-                    "case {:?}: the subscription request expected 200, got {} {:?}",
+                    made.status, 201,
+                    "case {:?}: the subscription request expected 201, got {} {:?}",
                     case.label, made.status, made.body
                 );
                 Some(made.s("id"))

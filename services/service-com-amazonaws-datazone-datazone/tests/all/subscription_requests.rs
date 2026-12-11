@@ -27,6 +27,8 @@
 //! 4. An `assetScopes` entry is reported back with the verdict of the filters it names,
 //!    and an `assetPermissions` entry with the permissions asked for — both on the asset
 //!    they name.
+//! 5. The create answers 201 Created, and the reader names the user that made the ask
+//!    (`creatorName`), resolved from that user's own stored profile.
 
 use crate::harness::Emulator;
 use serde_json::{json, Value};
@@ -40,6 +42,10 @@ use service_com_amazonaws_datazone_datazone::state::{
 /// authenticates every caller as, read from the service's own constant so a drift between
 /// it and the value on the wire fails here.
 const CALLER: &str = service_com_amazonaws_datazone_datazone::state::CALLER_USER_PROFILE_ID;
+
+/// How that user is NAMED: the name of the IAM principal its profile is for, read from the
+/// tree's single definition of that principal rather than spelled here.
+const CALLER_DISPLAY_NAME: &str = ::service_common::caller_principal::AMBIENT_USER_NAME;
 
 /// How long a case waits for a step the clock owes (a domain finishing `CREATING`).
 ///
@@ -360,8 +366,8 @@ async fn a_subscription_request_is_recorded_and_read_back() {
         }
         let created = dz.call("POST", &requests_uri, Some(body)).await;
         assert_eq!(
-            created.status, 200,
-            "case {:?}: expected 200, got {} {:?}",
+            created.status, 201,
+            "case {:?}: expected 201, got {} {:?}",
             case.label, created.status, created.body
         );
 
@@ -572,7 +578,8 @@ async fn a_subscription_request_is_recorded_and_read_back() {
         );
 
         // Rule 1, the round trip: the reader reports the stored record, and a read
-        // changes nothing a later caller sees.
+        // changes nothing a later caller sees. It also names the user that made the ask,
+        // which the create does not report, so what is compared is the record itself.
         let request_uri = format!("{requests_uri}/{id}");
         let read = dz.call("GET", &request_uri, None).await;
         assert_eq!(
@@ -581,7 +588,18 @@ async fn a_subscription_request_is_recorded_and_read_back() {
             case.label, read.status, read.body
         );
         assert_eq!(
-            read.body, created.body,
+            read.body.get("creatorName").and_then(Value::as_str),
+            Some(CALLER_DISPLAY_NAME),
+            "case {:?}: the reader names the user that made the ask, got {:?}",
+            case.label,
+            read.body
+        );
+        let mut reported = read.body.clone();
+        reported
+            .as_object_mut()
+            .and_then(|body| body.remove("creatorName"));
+        assert_eq!(
+            reported, created.body,
             "case {:?}: the reader must report the record the create answered",
             case.label
         );
@@ -845,7 +863,7 @@ async fn a_subscription_request_needs_a_settled_domain_a_listing_and_a_known_pri
         )
         .await;
     assert_eq!(
-        accepted.status, 200,
+        accepted.status, 201,
         "a well-formed request after the refusals: got {} {:?}",
         accepted.status, accepted.body
     );
@@ -877,14 +895,14 @@ async fn a_repeated_client_token_records_one_subscription_request() {
         });
         let first = dz.call("POST", &requests_uri, Some(ask.clone())).await;
         assert_eq!(
-            first.status, 200,
-            "case {token:?}: expected 200, got {} {:?}",
+            first.status, 201,
+            "case {token:?}: expected 201, got {} {:?}",
             first.status, first.body
         );
         let replay = dz.call("POST", &requests_uri, Some(ask)).await;
         assert_eq!(
-            replay.status, 200,
-            "case {token:?}: the replay: expected 200, got {} {:?}",
+            replay.status, 201,
+            "case {token:?}: the replay: expected 201, got {} {:?}",
             replay.status, replay.body
         );
         assert_eq!(
@@ -900,9 +918,23 @@ async fn a_repeated_client_token_records_one_subscription_request() {
         seen.push(id.clone());
 
         let read = dz.call("GET", &format!("{requests_uri}/{id}"), None).await;
+        // The reader also names the user that made the ask (`creatorName`), which the
+        // create does not report, so what is compared is the record itself.
+        let mut reported = read.body.clone();
+        let creator = reported
+            .as_object_mut()
+            .and_then(|body| body.remove("creatorName"));
         assert_eq!(
-            read.body, first.body,
+            reported, first.body,
             "case {token:?}: the one recorded request reads back"
+        );
+        assert!(
+            creator
+                .as_ref()
+                .and_then(Value::as_str)
+                .is_some_and(|name| !name.is_empty()),
+            "case {token:?}: the reader names the user that made the ask, got {:?}",
+            read.body
         );
     }
 }
@@ -1010,8 +1042,8 @@ async fn an_asset_scope_is_reported_with_the_verdict_of_the_filters_it_names() {
             )
             .await;
         assert_eq!(
-            created.status, 200,
-            "case {label:?}: expected 200, got {} {:?}",
+            created.status, 201,
+            "case {label:?}: expected 201, got {} {:?}",
             created.status, created.body
         );
         let item = at(&created.body, &["subscribedListings"]);
@@ -1049,12 +1081,17 @@ async fn an_asset_scope_is_reported_with_the_verdict_of_the_filters_it_names() {
              {item:?}"
         );
 
-        // And the reader reports the same scope, derived from the same stored ask.
+        // And the reader reports the same scope, derived from the same stored ask — beside
+        // the name of the user that made it, which only the reader reports.
         let read = dz
             .call("GET", &format!("{requests_uri}/{}", created.s("id")), None)
             .await;
+        let mut reported = read.body.clone();
+        reported
+            .as_object_mut()
+            .and_then(|body| body.remove("creatorName"));
         assert_eq!(
-            read.body, created.body,
+            reported, created.body,
             "case {label:?}: the reader must report the record the create answered"
         );
     }

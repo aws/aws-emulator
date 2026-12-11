@@ -174,7 +174,7 @@ impl ServerProtocol for DataZoneRestJson {
         // error leaves nothing behind for the next answer: a failure body carries no such
         // member, so whatever was resolved is dropped here (see
         // [`super::recorded_response_members`]).
-        super::recorded_response_members::forget_asset_forms_metadata();
+        super::recorded_response_members::forget_resolved_response_members();
         let resp = self
             .inner
             .serialize_error(error, error_schema, error_code, http_status)?;

@@ -2,8 +2,9 @@
 
 //! @op RejectSubscriptionRequest
 //! A decision on a subscription request: this operation moves a request that is still
-//! awaiting one to `REJECTED`, recording the reviewer and the comment, and refuses a
-//! request that is not awaiting a decision — leaving its stored status and comment
+//! awaiting one to `REJECTED`, recording the reviewer and the comment, reports a request
+//! already resolved `REJECTED` as it stands (the operation is `@idempotent`), and refuses
+//! a request the opposite decision was taken on — leaving its stored status and comment
 //! exactly as they were.
 //!
 //! ## Shape of an operation
@@ -201,10 +202,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The prerequisites, read under the same lock the write takes: a domain already
         // on its way out holds no request to decide, a request this domain does not hold
-        // is as absent as one nothing created, and a request that is not awaiting a
-        // decision cannot be rejected — the refusal names the status it carries NOW, read
+        // is as absent as one nothing created, and a request the OPPOSITE decision was
+        // taken on cannot be rejected — the refusal names the status it carries NOW, read
         // from the store, and nothing about the request is written.
-        {
+        //
+        // The value is whether this call REPEATS the decision the request already
+        // carries: this operation is `@idempotent` (smithy_query
+        // operation="RejectSubscriptionRequest"), so a reject of a request already
+        // resolved REJECTED asks for nothing that is not already so, and is answered with
+        // the stored record rather than refused — the rule
+        // `AcceptSubscriptionRequest` applies to its own side.
+        let repeats_the_recorded_decision = {
             let domain = store.live_domain(&input.domain_identifier).ok_or_else(|| {
                 RejectSubscriptionRequestErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
@@ -222,7 +230,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            if !request.awaits_a_decision() {
+            let repeats = request.carries_decision(SUBSCRIPTION_REQUEST_STATUS_REJECTED);
+            if !repeats && !request.awaits_a_decision() {
                 return Err(RejectSubscriptionRequestErrorModeled::ValidationException(
                     ValidationException {
                         message: cannot_reject_message(&request.status),
@@ -230,7 +239,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-        }
+            repeats
+        };
 
         // Derived from the caller's own credential scope, never from the request body:
         // the reviewer of a decision is whoever took it.
@@ -247,17 +257,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into()
         };
-        store
-            .domains
-            .get_mut(&input.domain_identifier)
-            .and_then(|domain| domain.subscription_requests.get_mut(&input.identifier))
-            .ok_or_else(lost)?
-            .record_decision(
-                SUBSCRIPTION_REQUEST_STATUS_REJECTED,
-                reviewer,
-                input.decision_comment,
-                now,
-            );
+        // A repeat writes NOTHING: the decision it asks for is the one the store already
+        // holds, so the reviewer, the comment and the instant of the last change stay
+        // exactly as they were recorded.
+        if !repeats_the_recorded_decision {
+            store
+                .domains
+                .get_mut(&input.domain_identifier)
+                .and_then(|domain| domain.subscription_requests.get_mut(&input.identifier))
+                .ok_or_else(lost)?
+                .record_decision(
+                    SUBSCRIPTION_REQUEST_STATUS_REJECTED,
+                    reviewer,
+                    input.decision_comment,
+                    now,
+                );
+        }
 
         // Built from the record that was actually stored, so a 200 can never report a
         // decision this call did not persist.

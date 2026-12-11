@@ -10,8 +10,9 @@
 //! one it holds the owner designation in — and `PENDING` otherwise, because an ask for
 //! access to data the asker already owns has nobody left to review it. A request resolved
 //! that way was decided by nobody, so it reports no reviewer and no decision comment,
-//! nothing has updated it, no subscription is materialised for it, and both decision
-//! operations then refuse it: the whole already-resolved arm of the request's state machine,
+//! nothing has updated it, no subscription is materialised for it, and no FURTHER decision
+//! is taken on it — the accept it already carries is answered with the stored record and a
+//! reject is refused: the whole already-resolved arm of the request's state machine,
 //! which only this rule makes reachable.
 //!
 //! The rows differ along what the rule generalises over: which relationship the asker has to
@@ -44,8 +45,8 @@ use service_com_amazonaws_iam_awsidentitymanagementv20100508::state::{
 // The messages and enum members as the service states them, so a drift between these and
 // what goes on the wire fails here.
 use service_com_amazonaws_datazone_datazone::state::{
-    cannot_reject_message, SUBSCRIPTION_ALREADY_DECIDED_MESSAGE,
-    SUBSCRIPTION_REQUEST_STATUS_ACCEPTED, SUBSCRIPTION_REQUEST_STATUS_PENDING,
+    cannot_reject_message, SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
+    SUBSCRIPTION_REQUEST_STATUS_PENDING,
 };
 use std::sync::Arc;
 
@@ -141,8 +142,8 @@ async fn ask_as(
         )
         .await;
     assert_eq!(
-        created.status, 200,
-        "asking for access to {listing}: expected 200, got {} {:?}",
+        created.status, 201,
+        "asking for access to {listing}: expected 201, got {} {:?}",
         created.status, created.body
     );
     created.body
@@ -578,26 +579,29 @@ async fn a_second_identity_owns_only_what_the_domain_records_for_it() {
 }
 
 #[tokio::test]
-async fn a_request_resolved_when_it_was_made_refuses_both_decisions() {
-    // Both decisions, each on a request of its own, so neither refusal is answered out of
-    // what the other left behind: the rows differ along which decision is taken and whether
-    // it carries a comment.
-    let rows: Vec<(&str, &str, Option<&str>, String)> = vec![
+async fn a_request_resolved_when_it_was_made_takes_no_further_decision() {
+    // Both decisions, each on a request of its own, so neither answer is given out of what
+    // the other left behind: the rows differ along which decision is taken and whether it
+    // carries a comment. The decision the ask itself resolved the request with is a REPEAT
+    // of it, answered with the stored record; the other one has none left to take.
+    let rows: Vec<(&str, &str, Option<&str>, Option<String>)> = vec![
         (
-            "a redundant accept",
+            "a repeat of the accept the ask itself resolved",
             "accept",
             None,
-            SUBSCRIPTION_ALREADY_DECIDED_MESSAGE.to_string(),
+            None,
         ),
         (
             "a late reject with a comment",
             "reject",
             Some("too late"),
-            cannot_reject_message(SUBSCRIPTION_REQUEST_STATUS_ACCEPTED),
+            Some(cannot_reject_message(
+                SUBSCRIPTION_REQUEST_STATUS_ACCEPTED,
+            )),
         ),
     ];
 
-    for (label, decision, comment, message) in rows {
+    for (label, decision, comment, refusal) in rows {
         let (dz, _engine) = Emulator::with_engine();
         let catalog = catalog(&dz, &format!("owner-ask-{decision}"), "DecidedType").await;
         let created = ask_as(
@@ -639,7 +643,7 @@ async fn a_request_resolved_when_it_was_made_refuses_both_decisions() {
             listed.body
         );
 
-        let refused = dz
+        let answered = dz
             .call(
                 "PUT",
                 &format!(
@@ -649,19 +653,38 @@ async fn a_request_resolved_when_it_was_made_refuses_both_decisions() {
                 comment.map(|comment| json!({ "decisionComment": comment })),
             )
             .await;
-        assert_eq!(
-            (
-                refused.status,
-                refused.error_code.as_str(),
-                member(&refused.body, "message")
-            ),
-            (400, "ValidationException", message.clone()),
-            "case {label:?}: expected 400 ValidationException {message:?}, got {} {:?}",
-            refused.status,
-            refused.body
-        );
+        match &refusal {
+            // The decision the request already carries: a repeat, reported with the record
+            // the ask left — no reviewer and no comment, because nobody decided it.
+            None => {
+                assert_eq!(
+                    answered.status, 200,
+                    "case {label:?}: expected 200, got {} {:?}",
+                    answered.status, answered.body
+                );
+                assert_eq!(
+                    answered.body, created,
+                    "case {label:?}: the repeat reports the record the ask left, got {:?}",
+                    answered.body
+                );
+            }
+            Some(message) => {
+                assert_eq!(
+                    (
+                        answered.status,
+                        answered.error_code.as_str(),
+                        member(&answered.body, "message")
+                    ),
+                    (400, "ValidationException", message.clone()),
+                    "case {label:?}: expected 400 ValidationException {message:?}, got {} {:?}",
+                    answered.status,
+                    answered.body
+                );
+            }
+        }
 
-        // The refusal wrote nothing: the record still reads exactly as the ask left it.
+        // Neither answer wrote anything: the record still reads exactly as the ask left it,
+        // beside the name of the user that made it, which only the reader reports.
         let read = dz
             .call(
                 "GET",
@@ -669,10 +692,13 @@ async fn a_request_resolved_when_it_was_made_refuses_both_decisions() {
                 None,
             )
             .await;
+        let mut reported = read.body.clone();
+        reported
+            .as_object_mut()
+            .and_then(|body| body.remove("creatorName"));
         assert_eq!(
-            read.body, created,
-            "case {label:?}: a refused decision leaves the stored request untouched, got {} \
-             {:?}",
+            reported, created,
+            "case {label:?}: the stored record is as the ask left it, got {} {:?}",
             read.status, read.body
         );
     }

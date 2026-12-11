@@ -1852,6 +1852,98 @@ pub fn user_profile_details(
     })
 }
 
+/// The DISPLAY NAME of `profile`: what DataZone calls that user when it reports a name
+/// for one rather than the id of its profile.
+///
+/// Resolved from the profile's own `UserProfileDetails` (smithy_query
+/// shape="UserProfileDetails"), the only record of the identity behind a DataZone user
+/// this store holds:
+///
+/// * an identity centre user is named by its first and last name where the profile
+///   carries them, and by its username otherwise;
+/// * an IAM principal is named by the principal's own NAME, as
+///   [`iam_principal_name`] reads it off the ARN the profile carries, plus the
+///   `sessionName` the profile was created with where the ARN does not already name a
+///   session: a role session is addressed by the role AND the session name, so both are
+///   part of what it is called.
+///
+/// `None` when the profile carries neither, which is a profile created from an identity
+/// store id this emulator holds no identity store to resolve: a reader then reports no
+/// name at all rather than one this store invented.
+pub fn user_profile_display_name(profile: &UserProfile) -> Option<String> {
+    use crate::ops::types::UserProfileDetails;
+    match &profile.details {
+        UserProfileDetails::Sso(sso) => {
+            match (sso.first_name.as_deref(), sso.last_name.as_deref()) {
+                (Some(first), Some(last)) => Some(format!("{first} {last}")),
+                (Some(name), None) | (None, Some(name)) => Some(name.to_string()),
+                (None, None) => sso.username.clone(),
+            }
+        }
+        UserProfileDetails::Iam(iam) => {
+            let name = iam_principal_name(iam.arn.as_deref()?)?;
+            Some(match iam.session_name.as_deref() {
+                // A name that already carries a session names one, so the stored session
+                // name adds nothing to it.
+                Some(session) if !name.contains('/') => format!("{name}/{session}"),
+                _ => name,
+            })
+        }
+    }
+}
+
+/// The entity type an ARN gives a ROLE SESSION, whose resource names the role and the
+/// session rather than one principal (`assumed-role/<role>/<session>`).
+const ASSUMED_ROLE_ENTITY: &str = "assumed-role";
+
+/// The NAME of the IAM principal `arn` addresses, as a reader is shown it.
+///
+/// An ARN is `arn:<partition>:<service>:<region>:<account>:<resource>`, and only the
+/// RESOURCE names the principal: the account id, the partition and the service are not
+/// part of what the user is called. Within the resource, the entity type and any PATH are
+/// not either (`user/engineering/ada` is Ada), with one exception — a role SESSION's
+/// resource names the role and the session it was assumed under, the two parts such a
+/// principal is addressed by, so both are kept (`assumed-role/Reader/ada` is
+/// `Reader/ada`). A resource with no path at all names the principal itself (`root`).
+///
+/// `None` for text that is no ARN of a principal: there is then nothing to name the user
+/// by, and a reader reports no name rather than a fragment of the string it was handed.
+fn iam_principal_name(arn: &str) -> Option<String> {
+    let resource = arn
+        .splitn(6, ':')
+        .nth(5)
+        .filter(|resource| !resource.is_empty())?;
+    let Some((entity, path)) = resource.split_once('/') else {
+        // No path at all: the resource IS the name.
+        return Some(resource.to_string());
+    };
+    if path.is_empty() {
+        return None;
+    }
+    if entity == ASSUMED_ROLE_ENTITY {
+        return Some(path.to_string());
+    }
+    path.rsplit('/')
+        .next()
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+}
+
+/// The display name of the DataZone user `user_profile_id` names in `domain`, resolved
+/// through that user's stored profile ([`user_profile_display_name`]).
+///
+/// An audit member reports a user by the id of its profile ([`caller_user_id`]), so a
+/// response that reports a NAME for one resolves it here, on every read, from the profile
+/// that owns it — a renamed or updated profile is then visible to the next read, and a
+/// user the domain holds no profile for is reported with no name.
+pub fn user_display_name(domain: &Domain, user_profile_id: &str) -> Option<String> {
+    domain
+        .user_profiles
+        .values()
+        .find(|profile| profile.id == user_profile_id)
+        .and_then(user_profile_display_name)
+}
+
 /// One stored DataZone catalog asset: the identity the catalog addresses it by, plus
 /// every recorded revision of its metadata.
 ///
@@ -3924,6 +4016,7 @@ impl ResourceKind {
             Self::GlossaryTerm => GLOSSARY_TERM_NOT_FOUND_MESSAGE.to_string(),
             Self::MetadataGenerationRun => METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE.to_string(),
             Self::LineageNode => LINEAGE_NODE_NOT_FOUND_MESSAGE.to_string(),
+            Self::Subscription => SUBSCRIPTION_NOT_FOUND_MESSAGE.to_string(),
             _ => format!("{} not found", self.as_str()),
         }
     }
@@ -3986,6 +4079,15 @@ pub const METADATA_GENERATION_RUN_NOT_FOUND_MESSAGE: &str =
 /// cannot drift.
 pub const LINEAGE_NODE_NOT_FOUND_MESSAGE: &str =
     "The given LineageNode doesn't exist. Try creating LineageNode before accessing it.";
+
+/// The `ResourceNotFoundException` message DataZone answers for an access it cannot find
+/// — [`ResourceKind::Subscription`]'s not-found text, recorded from the service.
+///
+/// Fixed text with no variable part: nothing the caller sent and nothing from the store
+/// appears in it, so every miss of a subscription in every domain is answered with
+/// exactly this sentence. Every handler that resolves a subscription by its identifier
+/// (`GetSubscription`, `RevokeSubscription`) answers this one text, so they cannot drift.
+pub const SUBSCRIPTION_NOT_FOUND_MESSAGE: &str = "subscription entity not found";
 
 impl std::fmt::Display for ResourceKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -4253,4 +4355,153 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsDatazoneDatazoneState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{user_profile_display_name, UserProfile, USER_PROFILE_TYPE_IAM};
+    use crate::ops::types::{IamUserProfileDetails, SsoUserProfileDetails, UserProfileDetails};
+
+    /// A stored profile carrying `details` — the only part of a profile a display name is
+    /// resolved from.
+    fn profile(details: UserProfileDetails) -> UserProfile {
+        UserProfile {
+            id: "e398d0a2-f1b6-4c5d-8e7a-0b9c1d2e3f40".to_string(),
+            domain_id: "dzd_named".to_string(),
+            user_identifier: "whatever".to_string(),
+            session_name: None,
+            profile_type: USER_PROFILE_TYPE_IAM.to_string(),
+            status: super::USER_PROFILE_STATUS_ACTIVATED.to_string(),
+            details,
+        }
+    }
+
+    /// An identity centre profile carrying the names given.
+    fn sso(
+        username: Option<&str>,
+        first_name: Option<&str>,
+        last_name: Option<&str>,
+    ) -> UserProfile {
+        profile(UserProfileDetails::Sso(SsoUserProfileDetails {
+            username: username.map(str::to_string),
+            first_name: first_name.map(str::to_string),
+            last_name: last_name.map(str::to_string),
+        }))
+    }
+
+    /// An IAM profile for `arn`, with the session name given.
+    fn iam(arn: Option<&str>, session_name: Option<&str>) -> UserProfile {
+        profile(UserProfileDetails::Iam(IamUserProfileDetails {
+            arn: arn.map(str::to_string),
+            principal_id: None,
+            session_name: session_name.map(str::to_string),
+            group_profile_id: None,
+        }))
+    }
+
+    /// RULE over every arm of the modelled `UserProfileDetails`: a DataZone user is named
+    /// by its profile's own record — an identity centre user by its first and last name,
+    /// else by whichever single name it carries, else by its username; an IAM principal by
+    /// the NAME in its ARN's resource, which is neither the account, nor the entity type,
+    /// nor the path, plus the session it was assumed under where one is named — and by
+    /// NOTHING at all when the profile carries nothing to name it by.
+    #[test]
+    fn a_user_is_named_by_what_its_own_profile_records() {
+        // (case, the profile, the name it must be reported with)
+        let rows: Vec<(&str, UserProfile, Option<&str>)> = vec![
+            (
+                "an identity centre user with both names",
+                sso(Some("ada@example.com"), Some("Ada"), Some("Lovelace")),
+                Some("Ada Lovelace"),
+            ),
+            (
+                "an identity centre user with a first name only",
+                sso(Some("ada@example.com"), Some("Ada"), None),
+                Some("Ada"),
+            ),
+            (
+                "an identity centre user with a last name only",
+                sso(Some("ada@example.com"), None, Some("Lovelace")),
+                Some("Lovelace"),
+            ),
+            (
+                "an identity centre user with neither, so its username",
+                sso(Some("ada@example.com"), None, None),
+                Some("ada@example.com"),
+            ),
+            (
+                "an identity centre user this store can name at all",
+                sso(None, None, None),
+                None,
+            ),
+            (
+                "an IAM user",
+                iam(Some("arn:aws:iam::000000000000:user/ada"), None),
+                Some("ada"),
+            ),
+            (
+                "an IAM user under a path",
+                iam(
+                    Some("arn:aws:iam::000000000000:user/engineering/data/ada"),
+                    None,
+                ),
+                Some("ada"),
+            ),
+            (
+                "an IAM role",
+                iam(
+                    Some("arn:aws:iam::000000000000:role/service-role/Reader"),
+                    None,
+                ),
+                Some("Reader"),
+            ),
+            (
+                "an IAM role assumed under a session",
+                iam(Some("arn:aws:iam::000000000000:role/Reader"), Some("ada")),
+                Some("Reader/ada"),
+            ),
+            (
+                "a role SESSION, which names the role and the session itself",
+                iam(
+                    Some("arn:aws:sts::000000000000:assumed-role/Reader/ada"),
+                    Some("ada"),
+                ),
+                Some("Reader/ada"),
+            ),
+            (
+                "the account's root principal, whose resource is the whole name",
+                iam(Some("arn:aws:iam::000000000000:root"), None),
+                Some("root"),
+            ),
+            (
+                "a partition of its own",
+                iam(Some("arn:aws-us-gov:iam::000000000000:user/ada"), None),
+                Some("ada"),
+            ),
+            (
+                "an IAM profile carrying no ARN at all",
+                iam(None, Some("ada")),
+                None,
+            ),
+            (
+                "an IAM profile whose ARN names no resource",
+                iam(Some("arn:aws:iam::000000000000:"), None),
+                None,
+            ),
+            (
+                "an IAM profile whose ARN is no ARN",
+                iam(Some("not-an-arn"), None),
+                None,
+            ),
+        ];
+
+        for (case, profile, expected) in rows {
+            let named = user_profile_display_name(&profile);
+            assert_eq!(
+                named.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {named:?}"
+            );
+        }
+    }
 }

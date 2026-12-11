@@ -5,9 +5,9 @@
 //!
 //! The rule under test: **a reference a consumer composes by APPENDING path segments and a tag
 //! to a published `Repository$repositoryUri` keeps the whole published value — the authority it
-//! DIALS and the registry-identity labels it READS the owning account and the Region back out
-//! of — and names the repository in this registry whose own published URI is exactly that
-//! composed value without the tag.** `Repository$repositoryUri` is "The URI for the repository.
+//! DIALS, which is the registry that published it — and names the repository in this registry
+//! whose own published URI is exactly that composed value without the tag.**
+//! `Repository$repositoryUri` is "The URI for the repository.
 //! You can use this URI for container image `push` and `pull` operations":
 //!
 //! ```text
@@ -24,11 +24,11 @@
 //! FIRST pull of it is what mints the cache repository `<prefix>/<upstream path>`.
 //!
 //! What that requires of the published value is that it survive being EXTENDED: whatever a
-//! consumer writes after it, the registry a client dials and the account and Region labels it
-//! reads are still the ones the registry published, and the extended value is still the
-//! published URI of a repository of this registry — the one the pull mints. A value that
-//! carried the registry's identity nowhere, or carried it after the repository's own name,
-//! would lose it the moment a consumer appended anything.
+//! consumer writes after it, the registry a client dials is still the one the registry
+//! published, and the extended value is still the published URI of a repository of this
+//! registry — the one the pull mints. A value whose authority named something else, or that
+//! carried the registry's address after the repository's own name, would lose the registry the
+//! moment a consumer appended anything.
 //!
 //! The published LAYOUT itself, across every operation that reports a `Repository`, is
 //! `crate::repository_uri_registry_layout`; the value read off a repository created under a
@@ -45,9 +45,8 @@
 use serde_json::json;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
-    dialled_repository_reference, emulator_with_engine, ok_in_region, published_registry_authority,
-    published_registry_namespace, published_repository_uri, registry_get,
+    assert_published_registry_authority, at, dialled_repository_reference, emulator_with_engine,
+    ok_in_region, published_registry_authority, published_repository_uri, registry_get,
 };
 
 /// The upstream these rules cache from, and the `UpstreamRegistry` value that URL belongs to
@@ -156,11 +155,10 @@ async fn a_reference_composed_on_a_published_uri_names_the_cache_repository_it_p
         );
         // Split through the one reading every suite of this crate follows a published value
         // past its authority by (`crate::wire::dialled_repository_reference`).
-        let (authority, namespace, repository) = dialled_repository_reference(&case, addressed);
-        let repository_path = format!("{namespace}/{repository}");
+        let (authority, repository_path) = dialled_repository_reference(&case, addressed);
 
         // The registry the composed reference reaches is still the one that published the
-        // value: the address it dials, and the identity labels ahead of the repository path.
+        // value: the address it dials, which is the address that registry answers on.
         assert_eq!(
             authority,
             published_registry_authority(&engine, row.region),
@@ -170,17 +168,9 @@ async fn a_reference_composed_on_a_published_uri_names_the_cache_repository_it_p
         );
         assert_published_registry_authority(&case, &authority);
         assert_eq!(
-            namespace,
-            published_registry_namespace(row.region),
-            "case {case:?}: expected {reference:?} to name the registry of {:?} holding the \
-             image, got {namespace:?}",
-            row.region
-        );
-        assert_published_registry_namespace(&case, &namespace);
-        assert_eq!(
-            repository, cached,
+            repository_path, cached,
             "case {case:?}: expected the composed reference to name the cache repository, got \
-             {repository:?} in {reference:?}"
+             {repository_path:?} in {reference:?}"
         );
 
         // The composed value, tag aside, IS the published URI of the repository it names — so

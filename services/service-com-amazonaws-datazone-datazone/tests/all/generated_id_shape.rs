@@ -261,7 +261,7 @@ async fn every_generated_resource_id_is_a_fourteen_character_lowercase_body() {
             })),
         )
         .await;
-    let request = minted_from("CreateSubscriptionRequest.id", &request, 200, "id");
+    let request = minted_from("CreateSubscriptionRequest.id", &request, 201, "id");
     minted.push(Minted::new(
         "CreateSubscriptionRequest.id",
         &request,

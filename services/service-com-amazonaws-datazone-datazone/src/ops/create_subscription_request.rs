@@ -177,7 +177,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     const NAME: &'static str = "CreateSubscriptionRequest";
     const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_SUBSCRIPTION_REQUEST_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_SUBSCRIPTION_REQUEST_OUTPUT_SCHEMA;
-    const SUCCESS_STATUS: u16 = 200u16;
+    // Recorded behaviour: this create answers 201 Created, as every other create in this
+    // service does, even though the model declares code 200 for it (smithy_query
+    // operation="CreateSubscriptionRequest").
+    const SUCCESS_STATUS: u16 = 201u16;
 
     async fn handle(
         &self,

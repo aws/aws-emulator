@@ -106,6 +106,20 @@ impl SubscriptionRequest {
         self.status == SUBSCRIPTION_REQUEST_STATUS_PENDING
     }
 
+    /// Whether the decision this request already carries is `status`.
+    ///
+    /// Both decision operations are `@idempotent` (smithy_query
+    /// operation="AcceptSubscriptionRequest,RejectSubscriptionRequest"), so a call asking
+    /// for the decision a request was ALREADY resolved with — by an earlier call or by
+    /// the ask itself ([`created_subscription_request_status`]) — is a repeat of that
+    /// decision and is answered with the stored record: it asks for nothing that is not
+    /// already so. Only a request carrying the OPPOSITE decision has none left to take,
+    /// which is the case each decision handler refuses. The one rule both ask, so neither
+    /// can decide differently what counts as a repeat.
+    pub fn carries_decision(&self, status: &str) -> bool {
+        self.status == status
+    }
+
     /// Record a decision on this request: the terminal `status`, the reviewer that took
     /// it, the comment it carried, and the instant it was taken.
     ///
@@ -455,11 +469,19 @@ pub(super) fn subscribed_listing(
 /// entry naming it, each reported only for the asset it names, so a scope asked for on
 /// one asset is never reported against another.
 ///
+/// Every LIST member is reported as a list, EMPTY where the published entity has nothing
+/// of that kind rather than left out — recorded behaviour, and the rule
+/// [`super::listing_item`] already applies to the same members, so a catalog consumer
+/// iterating `glossaryTerms` iterates zero times instead of finding nothing there.
 /// `glossaryTerms` is the terms the listing revision recorded, resolved when the entity
 /// was published ([`super::listing_glossary_terms`]): the same snapshot
 /// [`super::listing_item`] reports, so the two readers cannot disagree about a published
-/// entity's terms. It is left absent where the revision recorded none, since nothing in
-/// the recordings shows this shape reporting an empty list.
+/// entity's terms.
+///
+/// The `forms` are the published entity's own, as [`super::listing_forms`] renders them:
+/// the member is documented as "the forms attached to the published asset for which the
+/// subscription grant is created" (smithy_query shape="SubscribedAssetListing"), so what
+/// is reported is the form payload the pinned listing revision recorded.
 fn subscribed_listing_item(
     domain: &Domain,
     asset_scopes: &[AcceptedAssetScope],
@@ -471,7 +493,7 @@ fn subscribed_listing_item(
         return SubscribedListingItem::productListing(SubscribedProductListing {
             entity_id: Some(listing.entity_id.clone()),
             entity_revision: Some(revision.entity_revision.clone()),
-            glossary_terms: None,
+            glossary_terms: Some(super::detailed_glossary_terms(&revision.glossary_terms)),
             name: Some(revision.name.clone()),
             description: revision.description.clone(),
             // The assets of a data product listing come from the data product's own
@@ -484,8 +506,7 @@ fn subscribed_listing_item(
         entity_revision: Some(revision.entity_revision.clone()),
         entity_type: Some(revision.entity_type_name.clone()),
         forms: super::listing_forms(&revision.forms),
-        glossary_terms: (!revision.glossary_terms.is_empty())
-            .then(|| super::detailed_glossary_terms(&revision.glossary_terms)),
+        glossary_terms: Some(super::detailed_glossary_terms(&revision.glossary_terms)),
         asset_scope: asset_scopes
             .iter()
             .find(|scope| scope.asset_id == listing.entity_id)
