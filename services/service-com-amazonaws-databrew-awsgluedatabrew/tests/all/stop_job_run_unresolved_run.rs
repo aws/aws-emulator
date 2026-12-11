@@ -12,9 +12,9 @@
 //! 64 hexadecimal characters this service mints, the shortest id the model admits and one
 //! at its 255-character maximum — model: `JobRunId`, len 1..255, which states no pattern).
 
-use serde_json::{json, Value};
+use serde_json::json;
 
-use crate::databrew_harness::{Emulator, ROLE_ARN};
+use crate::databrew_harness::{poll_until_terminal, Emulator, ROLE_ARN};
 
 /// The job every stop below addresses, and the one a run really is minted for.
 const JOB: &str = "stoppable-job";
@@ -86,12 +86,23 @@ async fn start(emulator: &Emulator, job: &str) -> String {
     started.text("RunId")
 }
 
-/// The runs `ListJobRuns` reports for `job`.
-async fn runs_of(emulator: &Emulator, job: &str) -> Value {
+/// The ids of the runs `ListJobRuns` reports for `job`.
+///
+/// The IDS rather than the whole listing: a run moves through its own states while the
+/// clock carries it to the one its work reached, and what these cases are about is which
+/// runs the job holds.
+async fn run_ids_of(emulator: &Emulator, job: &str) -> Vec<String> {
     emulator
         .call("GET", &format!("/jobs/{job}/jobRuns"), None)
         .await
         .member("JobRuns")
+        .as_array()
+        .map(|runs| {
+            runs.iter()
+                .map(|run| run["RunId"].as_str().unwrap_or_default().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[tokio::test]
@@ -111,7 +122,7 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
         ("an id at the model's maximum length", "z".repeat(255)),
     ];
 
-    let before = runs_of(&emulator, JOB).await;
+    let before = run_ids_of(&emulator, JOB).await;
     for (case, run_id) in &cases {
         let stopped = emulator
             .call(
@@ -132,7 +143,7 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
             stopped.body
         );
         assert_eq!(
-            runs_of(&emulator, JOB).await,
+            run_ids_of(&emulator, JOB).await,
             before,
             "case {case:?}: the stop must record no run for an id the job holds nothing under"
         );
@@ -147,9 +158,9 @@ async fn stopping_a_run_the_job_does_not_hold_answers_the_id_and_records_nothing
     }
 
     // The other job's own run is untouched by a stop addressed to the wrong job: the run
-    // the pair really resolves to is the only one a stop can move.
-    let other = emulator
-        .call("GET", &format!("/jobs/{OTHER_JOB}/jobRun/{other_run}"), None)
+    // the pair really resolves to is the only one a stop can move, so this one still reaches
+    // the state its own work settled rather than the stop's.
+    let other = poll_until_terminal(&emulator, &format!("/jobs/{OTHER_JOB}/jobRun/{other_run}"))
         .await;
     assert_eq!(
         other.status, 200,

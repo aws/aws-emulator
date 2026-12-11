@@ -1,23 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What an intent's `postFulfillmentStatusSpecification` is allowed to say on a
-//! turn that invoked NO fulfilment function.
+//! What an intent's `postFulfillmentStatusSpecification` says on a turn that
+//! invoked NO fulfilment function.
 //!
 //! The rule, one level above the reported case:
 //!
-//! > Every branch of an intent's `postFulfillmentStatusSpecification` belongs to a
-//! > RUN of that intent's fulfilment Lambda function: the specification "provides
-//! > settings for messages sent to the user for after the Lambda fulfillment
-//! > function completes"
+//! > An intent's `postFulfillmentStatusSpecification` belongs to the FULFILMENT the
+//! > turn reached: the specification "provides settings for messages sent to the
+//! > user for after the Lambda fulfillment function completes"
 //! > (`smithy_query(query="shape",shape="FulfillmentCodeHookSettings,PostFulfillmentStatusSpecification")`
-//! > on the control plane's model), and its branches are selected for a hook that
-//! > "completes successfully", one that "throws an exception or returns with the
-//! > `State` field of the `Intent` object set to `Failed`", and one that "times
-//! > out". A turn that invoked no such function — the hook's `enabled` is false, or
-//! > its `active` is, where "when `active` is false, the code hook doesn't run" —
-//! > completes no run, so it selects no branch and plays nothing of that
-//! > specification, whatever state the dialog itself ended the turn in. Only what
-//! > the intent authored elsewhere (its closing response) still plays.
+//! > on the control plane's model), and its branches are selected for a fulfilment
+//! > that "completes successfully", one that "throws an exception or returns with
+//! > the `State` field of the `Intent` object set to `Failed`", and one that "times
+//! > out". A fulfilment NOTHING RAN came to the successful end: where the hook's
+//! > `enabled` is false, or its `active` is ("when `active` is false, the code hook
+//! > doesn't run"), nothing could have thrown, timed out or reported a failed
+//! > intent — so such a turn plays the response authored for SUCCESS, the same one
+//! > it would play had a function returned it, and never the failure or the timeout
+//! > branch. What the intent authored elsewhere (its closing response) follows it.
 //!
 //! The rows span what the rule generalises over: WHICH flag turned the hook off
 //! (`enabled`, `active`, no hook authored at all), WHICH branches the intent
@@ -58,8 +58,8 @@ fn response(text: &str) -> Value {
 }
 
 /// One intent of the fixture: the name, the utterance that matches it, the
-/// `fulfillmentCodeHook` it authors (or none at all), and whether it authors a
-/// closing response of its own.
+/// `fulfillmentCodeHook` it authors (or none at all), whether it authors a closing
+/// response of its own, and which branch of the specification its turn plays.
 struct Authored {
     /// What makes this row different from the others, named in every assertion.
     case: &'static str,
@@ -67,6 +67,10 @@ struct Authored {
     utterance: &'static str,
     fulfillment_code_hook: Option<Value>,
     closing: bool,
+    /// The branch this row's fulfilment plays: the SUCCESS response where the
+    /// intent authored one, and nothing where it did not — never the failure or
+    /// the timeout branch, which no fulfilment of these rows reached.
+    plays: Option<&'static str>,
 }
 
 /// Every intent the fixture declares, one per row of the table.
@@ -84,9 +88,11 @@ fn authored_intents() -> Vec<Authored> {
                 "postFulfillmentStatusSpecification": {"successResponse": response(ON_SUCCESS)},
             })),
             closing: false,
+            plays: Some(ON_SUCCESS),
         },
         Authored {
-            // The other flag, and every branch authored at once.
+            // The other flag, and every branch authored at once: the successful end
+            // is the one a fulfilment nothing ran came to.
             case: "a hook the intent does not enable, authoring every branch",
             name: "SweepPorch",
             utterance: "sweep the porch",
@@ -99,10 +105,12 @@ fn authored_intents() -> Vec<Authored> {
                 },
             })),
             closing: false,
+            plays: Some(ON_SUCCESS),
         },
         Authored {
-            // Only the branch for a run that failed, on a hook that ran nothing:
-            // a fulfilment nobody performed did not fail either.
+            // Only the branch for a fulfilment that FAILED, on an intent whose
+            // fulfilment nothing ran: such a fulfilment did not fail, so the branch
+            // is not selected and the turn says nothing.
             case: "a hook whose active flag is false, authoring only a failure response",
             name: "WaterPlants",
             utterance: "water the plants",
@@ -112,10 +120,11 @@ fn authored_intents() -> Vec<Authored> {
                 "postFulfillmentStatusSpecification": {"failureResponse": response(ON_FAILURE)},
             })),
             closing: false,
+            plays: None,
         },
         Authored {
-            // Only the branch for a run that timed out, which no invocation
-            // reached because none was made.
+            // Only the branch for a run that timed out, which no fulfilment of this
+            // intent reached either.
             case: "a hook the intent does not enable, authoring only a timeout response",
             name: "WashWindows",
             utterance: "wash the windows",
@@ -124,11 +133,13 @@ fn authored_intents() -> Vec<Authored> {
                 "postFulfillmentStatusSpecification": {"timeoutResponse": response(ON_TIMEOUT)},
             })),
             closing: false,
+            plays: None,
         },
         Authored {
             // The same staged hook on an intent the BOT completes itself: the
-            // dialog ends `Fulfilled`, and the only thing it says is the closing
-            // response the intent authored outside the fulfilment's specification.
+            // dialog ends `Fulfilled`, the successful fulfilment's response plays,
+            // and the closing response the intent authored outside the
+            // specification follows it.
             case: "a staged hook on an intent with a closing response of its own",
             name: "MowLawn",
             utterance: "mow the lawn",
@@ -141,6 +152,7 @@ fn authored_intents() -> Vec<Authored> {
                 },
             })),
             closing: true,
+            plays: Some(ON_SUCCESS),
         },
         Authored {
             // The baseline: an intent that authors no fulfilment hook at all has
@@ -150,6 +162,7 @@ fn authored_intents() -> Vec<Authored> {
             utterance: "rake the leaves",
             fulfillment_code_hook: None,
             closing: false,
+            plays: None,
         },
     ]
 }
@@ -234,22 +247,27 @@ async fn fixture(emulator: &Emulator) -> Bot {
     }
 }
 
-/// RULE: no branch of `postFulfillmentStatusSpecification` plays on a turn that
-/// invoked no fulfilment function, and the intent's own closing response still
-/// does.
+/// RULE: a fulfilment nothing ran is a SUCCESSFUL fulfilment — the success response
+/// of `postFulfillmentStatusSpecification` plays without a function being invoked,
+/// the failure and timeout branches never do, and the intent's own closing response
+/// follows.
 #[tokio::test]
-async fn a_hook_that_never_ran_plays_none_of_its_post_fulfilment_responses() {
+async fn a_fulfilment_nothing_ran_plays_the_response_authored_for_success() {
     let emulator = Emulator::new();
     let bot = fixture(&emulator).await;
 
     for intent in authored_intents() {
-        // The state the dialog ends the turn in, and everything the turn may say:
-        // the intent's own closing response where it authored one, and nothing at
-        // all otherwise — never a branch of a specification no run selected.
+        // The state the dialog ends the turn in, and everything the turn says: the
+        // successful fulfilment's response where the intent authored one, then the
+        // intent's own closing response where it authored one — never a branch this
+        // fulfilment did not reach.
         let (state, said): (&str, Vec<&str>) = if intent.closing {
-            (FULFILLED, vec![CLOSING])
+            (
+                FULFILLED,
+                intent.plays.into_iter().chain([CLOSING]).collect(),
+            )
         } else {
-            (READY_FOR_FULFILLMENT, Vec::new())
+            (READY_FOR_FULFILLMENT, intent.plays.into_iter().collect())
         };
         let case = intent.case;
         let path = format!("{}/text", bot.session(&format!("staged-{}", intent.name)));

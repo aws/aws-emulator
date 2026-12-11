@@ -22,14 +22,13 @@
 //! dataset its `evaluationConfig` names, evaluated on the model its `inferenceConfig` names
 //! and saved under `outputDataConfig.s3Uri` ([`crate::state::evaluation_run`]) — and this
 //! call PERFORMS that run before it answers, so by the time the 202 goes out the results are
-//! saved and the job carries the terminal status its run ended in
-//! ([`crate::state::EvaluationJobRecord::record_run`]): a job's status REPORTS its run, and
-//! once that run is over there is nothing left for the clock to wait for, so the FIRST
-//! `GetEvaluationJob` a client takes after this answer reports it instead of the client
-//! paying one whole polling interval for a span it cannot see. The non-terminal `InProgress`
-//! is still the only status this operation MINTS, and it is what a job whose run established
-//! nothing keeps until the clock settles it
-//! ([`crate::state::EVALUATION_JOB_COMPLETE_AFTER`]). `GetEvaluationJob` reads the job back.
+//! saved and the terminal status the run ended in is the one the job is HEADED for
+//! ([`crate::state::EvaluationJobRecord::record_run`]). WHEN the job reaches it stays with
+//! the clock: the non-terminal `InProgress` this operation mints is the status the job is
+//! reported in until its completion is due
+//! ([`crate::state::EVALUATION_JOB_COMPLETE_AFTER`]), so a client that reads or stops the job
+//! straight after this answer observes the running job the real service reports.
+//! `GetEvaluationJob` reads the job back.
 //!
 //! ## Shape of an operation
 //!
@@ -456,20 +455,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The run is performed HERE, before this call answers: the records of every dataset
         // the job names, evaluated on the model its `inferenceConfig` names and saved under
-        // `outputDataConfig.s3Uri`. So the results are saved and the job carries the terminal
-        // status its run ended in by the time the 202 goes out
-        // (`crate::state::EvaluationJobRecord::record_run`) — nothing is left for the clock
-        // to wait for, which is what the FIRST `GetEvaluationJob` a client takes after this
-        // answer reports.
+        // `outputDataConfig.s3Uri`. So the results are saved by the time the 202 goes out,
+        // and the status the job will settle in is the one that run ended in
+        // (`crate::state::EvaluationJobRecord::record_run`) — while the job itself is still
+        // reported `InProgress` until the clock makes its completion due, which is what the
+        // FIRST `GetEvaluationJob` a client takes after this answer reports.
         if let Some(due) = due {
             let outcome =
                 crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
                     .await;
-            // The instant the run ENDED, which is the instant the status it decided is the
-            // job's from.
-            let ended_at = ::std::time::SystemTime::now();
             if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
-                job.record_run(outcome, ended_at);
+                job.record_run(outcome);
             }
         }
 

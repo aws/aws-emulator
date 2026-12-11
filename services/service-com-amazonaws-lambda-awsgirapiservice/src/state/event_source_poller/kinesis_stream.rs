@@ -40,7 +40,9 @@ use std::borrow::Cow;
 use ::serde_json::{json, Value};
 use ::service_com_amazonaws_kinesis_kinesis_20131202::state as kinesis_store;
 
-use super::{Clients, ShardRecord, ShardSourcedMapping, StreamShards, MAX_SHARD_PAGES};
+use super::{
+    Clients, HeldIterators, ShardRecord, ShardSourcedMapping, StreamShards, MAX_SHARD_PAGES,
+};
 use crate::state::ShardCursor;
 
 /// The `eventSource` a Kinesis record envelope reports, and the `eventName` each record
@@ -155,6 +157,7 @@ pub(super) fn partition_key(envelope: &Value) -> String {
 pub(super) async fn read_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    iterators: &mut HeldIterators,
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
@@ -164,7 +167,7 @@ pub(super) async fn read_batch(
         Some(consumer_arn) => Some(
             subscribed_batch(callback, clients, run, consumer_arn, shard, cursor, limit).await?,
         ),
-        None => iterated_batch(callback, clients, run, shard, cursor, limit).await?,
+        None => iterated_batch(callback, clients, iterators, run, shard, cursor, limit).await?,
     };
     Ok(read.map(|records| {
         records
@@ -185,20 +188,57 @@ pub(super) async fn read_batch(
 /// The records of one read off `shard` through the SHARED-throughput pull reader: the iterator
 /// that reads the mapped stream from `cursor`, and the records it answers, up to `limit` of
 /// them. `None` for a shard that has no position left to read from.
+///
+/// The iterator is CARRIED between reads ([`super::HeldIterators`]): "use the shard iterator
+/// in the `NextShardIterator` parameter of a subsequent `GetRecords` request", so a reader
+/// that is already standing where this read starts reads on with it and asks the shard for a
+/// new one only where it is not — which is what keeps a mapping's looking inside the five
+/// transactions a second per shard `GetShardIterator` is metered at, with the rest of that
+/// rate left for the clients reading the same shard.
 async fn iterated_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    iterators: &mut HeldIterators,
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
     limit: usize,
 ) -> Result<Option<Vec<::aws_sdk_kinesis::types::Record>>, String> {
-    let Some(iterator) = shard_iterator(callback, clients, run, shard, cursor).await? else {
-        return Ok(None);
+    let position = super::position_key(cursor);
+    let iterator = match iterators.held(shard, &position) {
+        Some(held) => held.to_string(),
+        None => {
+            let Some(opened) = shard_iterator(callback, clients, run, shard, cursor).await? else {
+                return Ok(None);
+            };
+            opened
+        }
     };
-    records_at(callback, clients, run, &iterator, limit)
-        .await
-        .map(Some)
+    let read = match records_at(callback, clients, run, &iterator, limit).await {
+        Ok(read) => read,
+        Err(detail) => {
+            // The iterator this read was made with is no longer one to read on with, so it is
+            // given up and the next read takes an iterator of its own.
+            iterators.give_up(shard);
+            return Err(detail);
+        }
+    };
+    match read.next_iterator {
+        // The iterator the read answered stands after the last record it delivered, and
+        // exactly where this read started where it delivered none.
+        Some(next) => {
+            let standing = read.records.last().map_or(position, |record| {
+                super::position_key(&ShardCursor::AfterSequenceNumber(
+                    record.sequence_number().to_string(),
+                ))
+            });
+            iterators.carry(shard, standing, next);
+        }
+        // "If the shard has been closed ... NextShardIterator is `null`": there is no reader
+        // left to carry.
+        None => iterators.give_up(shard),
+    }
+    Ok(Some(read.records))
 }
 
 /// The records of one read off `shard` through the ENHANCED FAN-OUT subscription of the
@@ -324,14 +364,15 @@ async fn shard_iterator(
     Ok(answer.shard_iterator().map(str::to_string))
 }
 
-/// The records one read holds: what the shard has at `iterator`, up to `limit` of them.
+/// The records one read holds: what the shard has at `iterator`, up to `limit` of them, and
+/// the iterator the read leaves standing for the next one.
 async fn records_at(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
     run: &ShardSourcedMapping,
     iterator: &str,
     limit: usize,
-) -> Result<Vec<::aws_sdk_kinesis::types::Record>, String> {
+) -> Result<ReadPage, String> {
     let answer = clients
         .kinesis(callback, &run.region)
         .get_records()
@@ -346,7 +387,17 @@ async fn records_at(
                 ::aws_smithy_types::error::display::DisplayErrorContext(&error)
             )
         })?;
-    Ok(answer.records)
+    Ok(ReadPage {
+        records: answer.records,
+        next_iterator: answer.next_shard_iterator,
+    })
+}
+
+/// What one `GetRecords` answered: the records it delivered and the iterator to read on with
+/// (`None` for a shard that has been closed).
+struct ReadPage {
+    records: Vec<::aws_sdk_kinesis::types::Record>,
+    next_iterator: Option<String>,
 }
 
 /// One record as Lambda hands a Kinesis record to a function: the record's own data,

@@ -827,10 +827,11 @@ def handler(event, context):
     )
 }
 
-/// RULE 4: the intent's `postFulfillmentStatusSpecification` plays for the outcome the run of
-/// its fulfilment function reached — the success response where that run succeeded, the failure
-/// response where it failed, nothing where the function has already said what the turn says,
-/// and nothing at all where the bot turned the fulfilment hook off, so no function ran.
+/// RULE 4: the intent's `postFulfillmentStatusSpecification` plays for the outcome the
+/// fulfilment the turn reached came to — the success response where the run of its fulfilment
+/// function succeeded, the failure response where it failed, nothing where the function has
+/// already said what the turn says, and the SUCCESS response where the bot turned the
+/// fulfilment hook off, since a fulfilment nothing ran is a successful one.
 #[tokio::test]
 async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
     let router = build_router();
@@ -868,7 +869,8 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
             "sampleUtterances": [{"utterance": "tell me a joke"}],
             // "Determines whether the fulfillment code hook is used. When active is false,
             // the code hook doesn't run": a hook the bot turned off invokes no function, so
-            // no run of one completes and no branch of the specification below is selected.
+            // nothing could have thrown, timed out or failed the intent — the fulfilment came
+            // to the successful end the branch below is authored for.
             "fulfillmentCodeHook": {
                 "enabled": true,
                 "active": false,
@@ -896,13 +898,14 @@ async fn the_fulfilment_response_plays_for_the_outcome_the_turn_reached() {
             vec![FAILURE_RESPONSE.to_string()],
         ),
         (
-            // No function ran, so nothing of what the specification authors for a run that
-            // did is selected: the intent is left for the caller to fulfil, and silent.
+            // No function ran, so the fulfilment did not throw, time out or fail: the branch
+            // the specification authors for a successful fulfilment is the one that plays,
+            // and the intent is left for the caller to fulfil.
             "an intent whose fulfilment hook the bot turned off",
             "tell me a joke",
             DISABLED_INTENT,
             "ReadyForFulfillment",
-            Vec::new(),
+            vec![SUCCESS_RESPONSE.to_string()],
         ),
     ];
 

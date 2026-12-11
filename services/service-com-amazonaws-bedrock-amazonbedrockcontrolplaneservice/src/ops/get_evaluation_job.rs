@@ -235,7 +235,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::evaluation_run::run_evaluation(&*self.engine, ctx.callback(), &due)
                     .await;
             if let Some(job) = state.lock().evaluation_jobs.get_mut(&due.arn) {
-                job.record_run(outcome, now);
+                job.record_run(outcome);
             }
         }
 

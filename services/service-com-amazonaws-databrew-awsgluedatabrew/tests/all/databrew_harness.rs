@@ -308,6 +308,9 @@ impl Emulator {
                 log_group_name: None,
                 timeout: 0,
                 stop_requested_on: None,
+                // Nothing has settled a terminal state for this run.
+                pending_outcome: None,
+                finish_due_at: None,
                 job_sample: None,
                 profile_configuration: None,
                 validation_configurations: Vec::new(),

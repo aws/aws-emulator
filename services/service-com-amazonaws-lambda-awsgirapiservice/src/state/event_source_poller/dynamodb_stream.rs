@@ -41,7 +41,9 @@
 
 use ::serde_json::Value;
 
-use super::{Clients, ShardRecord, ShardSourcedMapping, StreamShards, MAX_SHARD_PAGES};
+use super::{
+    Clients, HeldIterators, ShardRecord, ShardSourcedMapping, StreamShards, MAX_SHARD_PAGES,
+};
 use crate::state::ShardCursor;
 
 /// Every shard of the mapped stream, in the order the stream describes them, and the
@@ -133,18 +135,40 @@ pub(super) fn partition_key(envelope: &Value, attribute: Option<&str>) -> String
 /// The records of ONE read off `shard` at `cursor`, up to `limit` of them, each already
 /// rendered as the envelope Lambda hands a DynamoDB stream record over as; `None` for a shard
 /// with no position left to read from.
+///
+/// The iterator is CARRIED between reads ([`super::HeldIterators`]): "use the shard iterator
+/// in the `NextShardIterator` parameter of a subsequent `GetRecords` request"
+/// (`GetRecordsOutput$NextShardIterator`), so a reader standing where this read starts reads
+/// on with it and the shard is asked for a new iterator only where none stands there.
 pub(super) async fn read_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    iterators: &mut HeldIterators,
     run: &ShardSourcedMapping,
     shard: &str,
     cursor: &ShardCursor,
     limit: usize,
 ) -> Result<Option<Vec<ShardRecord>>, String> {
-    let Some(iterator) = shard_iterator(callback, clients, run, shard, cursor).await? else {
-        return Ok(None);
+    let position = super::position_key(cursor);
+    let iterator = match iterators.held(shard, &position) {
+        Some(held) => held.to_string(),
+        None => {
+            let Some(opened) = shard_iterator(callback, clients, run, shard, cursor).await? else {
+                return Ok(None);
+            };
+            opened
+        }
     };
-    let records = records_at(callback, clients, run, &iterator, limit).await?;
+    let read = match records_at(callback, clients, run, &iterator, limit).await {
+        Ok(read) => read,
+        Err(detail) => {
+            // The iterator this read was made with is no longer one to read on with, so it is
+            // given up and the next read takes an iterator of its own.
+            iterators.give_up(shard);
+            return Err(detail);
+        }
+    };
+    let records = read.records;
     let mut batch: Vec<ShardRecord> = Vec::with_capacity(records.len());
     for record in &records {
         let body = record.dynamodb.as_ref();
@@ -153,6 +177,7 @@ pub(super) async fn read_batch(
         // checkpointed past: the batch fails and the records stay in the shard for a later
         // pass rather than the mapping reading on past a record it cannot place.
         let Some(sequence_number) = body.and_then(|body| body.sequence_number.clone()) else {
+            iterators.give_up(shard);
             return Err(format!(
                 "a record of {shard} of {} carries no sequence number to read on from",
                 run.stream_arn
@@ -172,6 +197,21 @@ pub(super) async fn read_batch(
                 &run.region,
             )?,
         });
+    }
+    match read.next_iterator {
+        // The iterator the read answered stands after the last record it delivered, and
+        // exactly where this read started where it delivered none.
+        Some(next) => {
+            let standing = batch.last().map_or(position, |record| {
+                super::position_key(&ShardCursor::AfterSequenceNumber(
+                    record.sequence_number.clone(),
+                ))
+            });
+            iterators.carry(shard, standing, next);
+        }
+        // A shard with no `NextShardIterator` has been closed: there is no reader left to
+        // carry.
+        None => iterators.give_up(shard),
     }
     Ok(Some(batch))
 }
@@ -225,14 +265,15 @@ fn floored_to_the_second(instant: ::std::time::SystemTime) -> ::aws_smithy_types
     ::aws_smithy_types::DateTime::from_secs(::aws_smithy_types::DateTime::from(instant).secs())
 }
 
-/// The records one read holds: what the shard has at `iterator`, up to `limit` of them.
+/// The records one read holds: what the shard has at `iterator`, up to `limit` of them, and
+/// the iterator the read leaves standing for the next one.
 async fn records_at(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
     run: &ShardSourcedMapping,
     iterator: &str,
     limit: usize,
-) -> Result<Vec<::aws_sdk_dynamodbstreams::types::Record>, String> {
+) -> Result<ReadPage, String> {
     let answer = clients
         .dynamodbstreams(callback, &run.region)
         .get_records()
@@ -247,7 +288,17 @@ async fn records_at(
                 ::aws_smithy_types::error::display::DisplayErrorContext(&error)
             )
         })?;
-    Ok(answer.records.unwrap_or_default())
+    Ok(ReadPage {
+        records: answer.records.unwrap_or_default(),
+        next_iterator: answer.next_shard_iterator,
+    })
+}
+
+/// What one `GetRecords` answered: the records it delivered and the iterator to read on with
+/// (`None` for a shard that has been closed).
+struct ReadPage {
+    records: Vec<::aws_sdk_dynamodbstreams::types::Record>,
+    next_iterator: Option<String>,
 }
 
 #[cfg(test)]

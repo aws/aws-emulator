@@ -114,6 +114,9 @@ const CONFIGURATION_URI: &str = "/enforcedGuardrailsConfiguration";
 
 struct Emulator {
     router: MultiServiceRouter,
+    /// The engine the three services share, so a case can read and age the very record the
+    /// handlers serve from ([`owes_its_run_again`]).
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 fn emulator() -> Emulator {
@@ -128,7 +131,7 @@ fn emulator() -> Emulator {
     router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
         Arc::clone(&engine),
     ));
-    Emulator { router }
+    Emulator { router, engine }
 }
 
 impl Emulator {
@@ -1362,7 +1365,8 @@ async fn a_jobs_records_score_the_metrics_computed_from_the_run() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 5. What a POLLING client sees: the first read after the 202 is already terminal.
+// 5. What a POLLING client sees: the job runs for the span the clock owes it, then settles
+//    in the status its run ended in.
 // ---------------------------------------------------------------------------------------
 
 /// One row of the convergence table: what the submission names, and the terminal status the
@@ -1436,11 +1440,12 @@ fn first_read_rows() -> Vec<FirstReadRow> {
 }
 
 /// RULE: a job's `status` REPORTS its run, and the call that accepts the job performs that run
-/// before it answers — so the FIRST `GetEvaluationJob` a client takes after the 202 reports
-/// the terminal status the run ended in, with the run's result objects already listable under
-/// `outputDataConfig.s3Uri`. Nothing is left for the clock to wait for, so a client that
-/// polls the job for a terminal status is never owed a polling interval for a span it cannot
-/// see — which is the one thing such a client depends on.
+/// before it answers — so the result objects of that run are listable under
+/// `outputDataConfig.s3Uri` from the moment the 202 goes out, while WHEN the job leaves the
+/// non-terminal `InProgress` the create minted stays with the clock. The span it owes is
+/// never zero, so the FIRST `GetEvaluationJob` a client takes after the 202 reports the job
+/// still running, and the read taken once that span is up reports the terminal status the run
+/// ended in.
 ///
 /// The rows differ along what the rule generalises over: which dataset the job names (a
 /// built-in one, the caller's own file, two datasets in one job), the task type, how many
@@ -1448,7 +1453,7 @@ fn first_read_rows() -> Vec<FirstReadRow> {
 /// be run at all — a run that cannot be performed ends in the modelled `Failed`, which is
 /// just as terminal and just as observable on that first read.
 #[tokio::test]
-async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
+async fn the_status_a_job_settles_in_is_the_one_its_run_ended_in() {
     let emu = emulator();
     given_bucket(&emu).await;
     given_dataset_object(&emu, "datasets/questions.jsonl", OWN_PROMPTS).await;
@@ -1466,7 +1471,9 @@ async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
         let model_ids: Vec<&str> = row.model_ids.clone();
         let arn = submit(&emu, case, row.name, datasets, &model_ids, &output_uri).await;
 
-        // ONE read, taken straight after the 202 — no poll loop, no waiting.
+        // ONE read, taken straight after the 202: the span the clock owes an accepted job is
+        // never zero, so the job a client reads here is still the running one the real
+        // service reports — whatever the emulator's own run has already done.
         let first = read_job(&emu, &arn).await;
         assert_eq!(
             first.status, 200,
@@ -1475,10 +1482,9 @@ async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
         );
         assert_eq!(
             first.text("status"),
-            row.status,
-            "case {case:?}: the first read after the create reports the terminal status the \
-             run ended in, expected {:?}, got {:?}",
-            row.status,
+            "InProgress",
+            "case {case:?}: the span the clock owes an accepted job is never zero, so the \
+             first read after the create reports it running, got {:?}",
             first.get("status")
         );
 
@@ -1490,7 +1496,11 @@ async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
             first.body, again.body
         );
 
-        // The status is TERMINAL, which is what a client reading it acts on: "Stops an
+        // Once that span is up the job reports the terminal status its own run ended in,
+        // which is what a polling client waits for.
+        let settled = poll_until_status(&emu, case, &arn, row.status).await;
+
+        // The status is now TERMINAL, which is what a client reading it acts on: "Stops an
         // evaluation job that is current being created or running"
         // (`smithy_query(query="operation",operation="StopEvaluationJob")`), so a stop of
         // this job has nothing left to stop and is refused with the modelled 400
@@ -1530,13 +1540,13 @@ async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
                 if row.status == "Failed" {
                     // A job whose run could not be performed reports why, and saves nothing:
                     // the key its results would have been saved under holds no object.
-                    let messages = first.get("failureMessages");
+                    let messages = settled.get("failureMessages");
                     assert!(
                         messages
                             .as_array()
                             .is_some_and(|messages| !messages.is_empty()),
                         "case {case:?}: a job that failed says why, got {:?}",
-                        first.body
+                        settled.body
                     );
                     let (status, _) = emu.s3("GET", &format!("/{BUCKET}/{key}"), &[]).await;
                     assert_eq!(
@@ -1550,10 +1560,10 @@ async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
                 // "A list of strings that specify why the evaluation job failed to create": a
                 // job that ran has none.
                 assert_eq!(
-                    first.get("failureMessages"),
+                    settled.get("failureMessages"),
                     Value::Null,
                     "case {case:?}: a job that ran reports no failureMessages, got {:?}",
-                    first.body
+                    settled.body
                 );
                 // Where a client looks for the results of a job it has just read as
                 // terminal: a listing of the prefix its submission named.
@@ -1561,8 +1571,8 @@ async fn the_first_read_after_the_create_reports_the_status_the_run_ended_in() {
                 let keys = listed_keys(&emu, case, prefix).await;
                 assert!(
                     keys.contains(&key),
-                    "case {case:?}: the results are saved by the time the first read reports \
-                     the job terminal, so a listing of {prefix:?} reports {key:?}, got {keys:?}"
+                    "case {case:?}: the results are saved by the time the job reports \
+                     terminal, so a listing of {prefix:?} reports {key:?}, got {keys:?}"
                 );
                 // And they are the run's own records: one per record of the dataset.
                 let expected_records = match location {
@@ -1679,4 +1689,118 @@ async fn a_job_with_no_run_to_perform_is_reported_by_the_span_the_clock_owes_it(
         "case {case:?}: a stop moves a running job to Stopping, got {:?}",
         stopping.get("status")
     );
+}
+
+// ---------------------------------------------------------------------------------------
+// 6. The run a REPORTING call takes decides the status that call reports.
+// ---------------------------------------------------------------------------------------
+
+/// Put the stored job back to one that still OWES its run, with its completion already
+/// materialised: the state a job is in when the call that claimed its run never wrote back
+/// what it established and the clock has since carried the job into the terminal status it was
+/// headed for. That is the record a reporting call takes the run off
+/// (`crate::state::EvaluationJobRecord::overdue_run`).
+///
+/// Nothing of the earlier run is left on the record — no outcome, no failure sentences — so
+/// the only thing that can decide the status the read below reports is the run that read
+/// performs itself.
+fn owes_its_run_again(emu: &Emulator, arn: &str) {
+    let state = bedrock::state::service_state(&*emu.engine)
+        .expect("the shared engine carries this service's store");
+    let mut store = state.lock();
+    let job = store
+        .evaluation_jobs
+        .get_mut(arn)
+        .unwrap_or_else(|| panic!("the store must hold the created job {arn}"));
+    // The completion the clock owed has been materialised, into the status an accepted job is
+    // headed for until a run says otherwise.
+    job.status = bedrock::state::EVALUATION_JOB_STATUS_COMPLETED;
+    job.terminal_status = bedrock::state::EVALUATION_JOB_STATUS_COMPLETED;
+    job.completed_due_at = None;
+    job.failure_messages.clear();
+    // And the run it was accepted for is one nothing ever wrote back, claimed longer ago than
+    // the span a run in flight is given.
+    job.run_owed = false;
+    job.run_recorded = false;
+    job.run_claimed_at = Some(job.created_at - COMPLETE_AFTER * 2);
+}
+
+/// RULE, the third leg: WHEN a job reaches its terminal status is the clock's, and WHICH
+/// status that is belongs to the run — so a run a REPORTING call takes, once the completion
+/// the clock owed has already been materialised, decides the status that same call reports.
+/// There is no transition left to wait for by then, so a job whose run could not be performed
+/// reports `Failed` with the sentences it failed on rather than the `Completed` it was headed
+/// for, and one whose run was performed reports `Completed` with no failure to show.
+///
+/// The rows differ along what the rule generalises over: whether the run the reporting call
+/// performs can be performed at all, which is what the two terminal statuses divide.
+#[tokio::test]
+async fn the_run_a_reporting_call_takes_decides_the_status_it_reports() {
+    let emu = emulator();
+    given_bucket(&emu).await;
+
+    // (case, the dataset the job names, the terminal status its run ends in)
+    let rows: [(&str, &str, &str); 2] = [
+        (
+            "a run the reporting call performs",
+            TOXICITY_DATASET,
+            "Completed",
+        ),
+        (
+            "a run the reporting call cannot perform",
+            "Builtin.NotADataset",
+            "Failed",
+        ),
+    ];
+
+    for (index, (case, dataset, expected)) in rows.into_iter().enumerate() {
+        let arn = submit(
+            &emu,
+            case,
+            &format!("overdue-run-{index}"),
+            vec![dataset_metric_config(
+                "Generation",
+                dataset,
+                None,
+                &[METRIC_TOXICITY],
+            )],
+            &[EVALUATED_MODEL],
+            &format!("s3://{BUCKET}/overdue-output"),
+        )
+        .await;
+        owes_its_run_again(&emu, &arn);
+
+        let read = read_job(&emu, &arn).await;
+        assert_eq!(
+            read.text("status"),
+            expected,
+            "case {case:?}: the run this read took decides the status it reports, expected \
+             {expected:?}, got {:?}",
+            read.body
+        );
+        let messages = read.get("failureMessages");
+        if expected == "Failed" {
+            assert!(
+                messages
+                    .as_array()
+                    .is_some_and(|messages| !messages.is_empty()),
+                "case {case:?}: a job that failed says why, got {:?}",
+                read.body
+            );
+        } else {
+            assert_eq!(
+                messages,
+                Value::Null,
+                "case {case:?}: a job that ran reports no failureMessages, got {:?}",
+                read.body
+            );
+        }
+        // A read REPORTS: the next one answers the same job, status and instants.
+        let again = read_job(&emu, &arn).await;
+        assert_eq!(
+            again.body, read.body,
+            "case {case:?}: a read reports the job, it does not move it on, got {:?} then {:?}",
+            read.body, again.body
+        );
+    }
 }

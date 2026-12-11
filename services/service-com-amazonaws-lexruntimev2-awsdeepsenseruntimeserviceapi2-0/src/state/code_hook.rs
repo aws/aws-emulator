@@ -846,26 +846,28 @@ fn record_step(
 ///   has to say, which is how a hook that validates and delegates is followed by
 ///   its configured copy and the next question in one turn.
 /// * the intent's own `postFulfillmentStatusSpecification` belongs to the
-///   FULFILMENT FUNCTION's run: it "provides settings for messages sent to the
+///   FULFILMENT the turn reached: it "provides settings for messages sent to the
 ///   user for after the Lambda fulfillment function completes"
-///   (`FulfillmentCodeHookSettings$postFulfillmentStatusSpecification`), and each
-///   of its branches names an end of that run — the success response "when the
-///   fulfillment code hook completes successfully", the failure one where it
-///   "throws an exception or returns with the `State` field of the `Intent`
-///   object set to `Failed`", the timeout one "when the fulfillment code hook
-///   times out". So a turn that invoked NO fulfilment function selects no branch
-///   of it at all and plays nothing from it, however far the dialog itself got:
-///   an intent whose fulfilment hook the bot turned off, or marked not active,
-///   hands the fulfilment to nobody and stays silent for the caller to answer
-///   for. Where the function did run, which branch plays is read off the state
-///   the intent ended the turn in — "success message - returned if the Lambda
+///   (`FulfillmentCodeHookSettings$postFulfillmentStatusSpecification`), and the
+///   branch it takes is the END that fulfilment came to — the success response
+///   "when the fulfillment code hook completes successfully", the failure one
+///   where it "throws an exception or returns with the `State` field of the
+///   `Intent` object set to `Failed`", the timeout one "when the fulfillment code
+///   hook times out". A fulfilment NOTHING RAN came to the successful end: an
+///   intent whose fulfilment hook the bot turned off, or marked not active, hands
+///   the fulfilment to nobody and so has nothing that could have thrown, timed
+///   out or reported a failed intent, which is why the response such a turn plays
+///   is the one authored for success — the same response the turn would play had
+///   a function returned it. Which branch plays is read off the state the intent
+///   ended the turn in either way — "success message - returned if the Lambda
 ///   function completes successfully and the intent state is fulfilled or ready
 ///   fulfillment if the message is present. Failed message - the failed message
 ///   is returned if the Lambda function throws an exception or if the Lambda
 ///   function returns a failed intent state without a message"
 ///   (`RecognizeText`'s own documentation) — and it is played for the turn that
 ///   has nothing else to say, the fulfilment a silent function performed
-///   included.
+///   included. A turn that never reached fulfilment at all selects no branch of
+///   it and plays nothing from it.
 ///
 /// Neither plays over a function's own words: "the messages are ordered based on
 /// the order that you returned the messages from your Lambda function"
@@ -894,7 +896,10 @@ fn outcome_response(
         .as_ref()
         .map(|step| step.post_code_hook_messages(pass.run))
         .unwrap_or_default();
-    if played.is_empty() && turn.messages.is_empty() && pass.fulfillment_ran {
+    if played.is_empty()
+        && ((turn.messages.is_empty() && pass.fulfillment_ran)
+            || fulfilled_without_a_function(authored, reached))
+    {
         played = authored.post_fulfillment_messages(reached);
     }
     if played.is_empty() {
@@ -917,6 +922,30 @@ fn outcome_response(
         messages: session.messages.clone(),
         ..turn
     }
+}
+
+/// Did this turn reach the intent's FULFILMENT with no function of its own to
+/// perform it?
+///
+/// "Enabled — indicates whether a Lambda function should be invoked to fulfill a
+/// specific intent" (`FulfillmentCodeHookSettings`): an intent whose hook is
+/// turned off, or marked not active, invokes none
+/// ([`super::bot_model::ModelIntent::fulfillment_by_code_hook`]) — so once the dialog has
+/// that intent to fulfilment there is nothing left that could throw, time out or
+/// report a failed intent, and the fulfilment is the successful one the bot
+/// authored its success response for. The two states the dialog reaches
+/// fulfilment in are the ones that response is documented for, so they are what
+/// this asks about: a turn still conducting the dialog has reached no fulfilment
+/// and plays nothing of the specification.
+fn fulfilled_without_a_function(
+    authored: &super::bot_model::ModelIntent,
+    reached: Option<&str>,
+) -> bool {
+    !authored.fulfillment_by_code_hook()
+        && matches!(
+            reached,
+            Some(nlu::INTENT_STATE_FULFILLED) | Some(INTENT_STATE_READY_FOR_FULFILLMENT)
+        )
 }
 
 /// Is a dialog pass taken at `step`?

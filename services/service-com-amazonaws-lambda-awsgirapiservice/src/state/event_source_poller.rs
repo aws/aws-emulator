@@ -819,6 +819,9 @@ struct PollerWork {
     /// published once per minute, which is the resolution the series is aggregated at
     /// ([`claims_idle_minute`]). `None` while the poller has published none.
     idle_minute: Option<i64>,
+    /// The shard iterator each shard is being read through ([`HeldIterators`]), so a pass
+    /// carries the reader it already has rather than asking the shard for a new one.
+    iterators: HeldIterators,
 }
 
 /// When the batch at the head of ONE shard was first read, and which batch that is.
@@ -1175,6 +1178,7 @@ async fn move_batches(
         let records: Vec<ShardRecord> = match read_window(
             callback,
             &mut work.clients,
+            &mut work.iterators,
             &stores.arrivals,
             run,
             shard,
@@ -1683,6 +1687,7 @@ fn records_per_pass(run: &ShardSourcedMapping) -> usize {
 async fn read_window(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    iterators: &mut HeldIterators,
     arrivals: &super::event_source_arrival::SourceArrivals,
     run: &ShardSourcedMapping,
     shard: &str,
@@ -1693,6 +1698,7 @@ async fn read_window(
     read_batch(
         callback,
         clients,
+        iterators,
         arrivals,
         run,
         shard,
@@ -2094,9 +2100,11 @@ pub(super) struct StreamShards {
 /// stamped with the instant it was WRITTEN ([`stamped_with_the_write`]).
 ///
 /// `None` for a shard that has no position left to read from.
+#[allow(clippy::too_many_arguments)]
 async fn read_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     clients: &mut Clients,
+    iterators: &mut HeldIterators,
     arrivals: &super::event_source_arrival::SourceArrivals,
     run: &ShardSourcedMapping,
     shard: &str,
@@ -2105,13 +2113,96 @@ async fn read_batch(
 ) -> Result<Option<Vec<ShardRecord>>, String> {
     let read = match run.source {
         ShardSource::Kinesis => {
-            kinesis_stream::read_batch(callback, clients, run, shard, cursor, limit).await?
+            kinesis_stream::read_batch(callback, clients, iterators, run, shard, cursor, limit)
+                .await?
         }
         ShardSource::DynamoDbStream => {
-            dynamodb_stream::read_batch(callback, clients, run, shard, cursor, limit).await?
+            dynamodb_stream::read_batch(callback, clients, iterators, run, shard, cursor, limit)
+                .await?
         }
     };
     Ok(read.map(|batch| stamped_with_the_write(arrivals, run, batch)))
+}
+
+/// The shard iterator each shard of this poller's stream is being read THROUGH, keyed by
+/// shard id, beside the position that iterator stands at.
+///
+/// A reader CARRIES the iterator it reads a shard with: "use the shard iterator in the
+/// `NextShardIterator` parameter of a subsequent `GetRecords` request"
+/// (`GetRecordsOutput$NextShardIterator`), rather than asking for a new one before every
+/// read. That is the rate a shard is metered at: "GetShardIterator has a limit of five
+/// transactions per second per account per open shard", so a poller that took a fresh
+/// iterator per pass would spend a shard's whole published rate on its own looking and leave
+/// a client reading the same shard refused the iterator it asks for. One iterator is taken
+/// per shard and then carried, so however often this poller looks, it costs the shard one
+/// transaction rather than one per pass.
+///
+/// The POSITION the held iterator stands at is kept beside it, so it is carried only where
+/// the next read starts exactly there: a pass whose mapping handed over fewer records than
+/// the read delivered leaves the mapping's cursor behind the iterator, and a read from a
+/// position no held iterator stands at takes one of its own.
+///
+/// Bounded by the shards of the one stream this poller reads, like every other per-shard map
+/// of [`PollerWork`].
+#[derive(Default)]
+pub(super) struct HeldIterators {
+    held: BTreeMap<String, HeldIterator>,
+}
+
+/// One held iterator: where it stands, and the iterator itself.
+struct HeldIterator {
+    /// The position the iterator reads from, as [`position_key`] spells one.
+    position: String,
+    /// The iterator a read is made with.
+    iterator: String,
+}
+
+impl HeldIterators {
+    /// The iterator held for reading `shard` from `position`, and `None` when none is held
+    /// there.
+    pub(super) fn held(&self, shard: &str, position: &str) -> Option<&str> {
+        self.held
+            .get(shard)
+            .filter(|held| held.position == position)
+            .map(|held| held.iterator.as_str())
+    }
+
+    /// Carry `iterator` as the reader of `shard`, standing at `position`.
+    pub(super) fn carry(&mut self, shard: &str, position: String, iterator: String) {
+        self.held.insert(
+            shard.to_string(),
+            HeldIterator {
+                position,
+                iterator,
+            },
+        );
+    }
+
+    /// Give up whatever iterator is held for `shard`, so the next read takes one of its own:
+    /// what a read that could not be made with it, and a shard with no position left to read
+    /// from, leave behind.
+    pub(super) fn give_up(&mut self, shard: &str) {
+        self.held.remove(shard);
+    }
+}
+
+/// The position `cursor` reads from, as the key a held iterator is remembered under
+/// ([`HeldIterators`]).
+///
+/// One spelling for the three positions a mapping's cursor can stand at, so two cursors are
+/// the same position exactly when they read the same record next.
+pub(super) fn position_key(cursor: &ShardCursor) -> String {
+    match cursor {
+        ShardCursor::TrimHorizon => "trim-horizon".to_string(),
+        ShardCursor::AtTimestamp(instant) => format!(
+            "at-timestamp:{}",
+            instant
+                .duration_since(::std::time::UNIX_EPOCH)
+                .map(|since| since.as_nanos())
+                .unwrap_or_default()
+        ),
+        ShardCursor::AfterSequenceNumber(sequence_number) => format!("after:{sequence_number}"),
+    }
 }
 
 /// `batch` with every record carrying the instant it was WRITTEN to the shard, which is the
@@ -2424,9 +2515,101 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use super::{
-        batch_event, checkpointed_through, iterator_age_millis, stamped_with_the_write,
-        ShardCursor, ShardRecord, ShardSource, ShardSourcedMapping,
+        batch_event, checkpointed_through, iterator_age_millis, position_key, stamped_with_the_write,
+        HeldIterators, ShardCursor, ShardRecord, ShardSource, ShardSourcedMapping,
     };
+
+    /// RULE: a reader CARRIES the iterator it reads a shard with and asks the shard for a new
+    /// one only where no reader stands where the next read starts — "GetShardIterator has a
+    /// limit of five transactions per second per account per open shard", so a pass that took
+    /// a fresh iterator each time would spend that whole rate on its own polling.
+    ///
+    /// The rows differ along what the rule generalises over: which of the three positions a
+    /// mapping's cursor can stand at the read starts from, and whether the iterator held for
+    /// the shard stands there.
+    #[test]
+    fn an_iterator_is_carried_only_where_the_next_read_starts() {
+        let instant = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        // (case, the position a read starts from)
+        let rows: [(&str, ShardCursor); 3] = [
+            ("the oldest retained record", ShardCursor::TrimHorizon),
+            ("an instant", ShardCursor::AtTimestamp(instant)),
+            (
+                "after a record",
+                ShardCursor::AfterSequenceNumber("49590338271490256608559692538361571095921575989136588898".to_string()),
+            ),
+        ];
+        let elsewhere = ShardCursor::AfterSequenceNumber("49590338271490256608559692538361571095921575989136588899".to_string());
+
+        for (case, cursor) in rows {
+            let mut held = HeldIterators::default();
+            let position = position_key(&cursor);
+            assert_eq!(
+                held.held("shardId-000000000000", &position),
+                None,
+                "case {case:?}: a shard nothing has read holds no iterator"
+            );
+
+            held.carry("shardId-000000000000", position.clone(), "it-1".to_string());
+            assert_eq!(
+                held.held("shardId-000000000000", &position),
+                Some("it-1"),
+                "case {case:?}: the iterator carried for this position is the one the next \
+                 read is made with"
+            );
+            // The position is what a carried iterator is remembered under: a read starting
+            // anywhere else, and a read of another shard, takes an iterator of its own.
+            assert_eq!(
+                held.held("shardId-000000000000", &position_key(&elsewhere)),
+                None,
+                "case {case:?}: an iterator standing elsewhere is no reader for this read"
+            );
+            assert_eq!(
+                held.held("shardId-000000000001", &position),
+                None,
+                "case {case:?}: an iterator is carried per shard"
+            );
+
+            // A read that could not be made with it, and a shard with no position left to
+            // read from, give it up: the next read takes one of its own.
+            held.give_up("shardId-000000000000");
+            assert_eq!(
+                held.held("shardId-000000000000", &position),
+                None,
+                "case {case:?}: an iterator given up is carried no further"
+            );
+        }
+    }
+
+    /// RULE: two cursors are the same POSITION exactly when they read the same record next,
+    /// which is what decides whether a carried iterator stands where the next read starts.
+    #[test]
+    fn two_cursors_are_one_position_only_where_they_read_the_same_record_next() {
+        let instant = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let positions = [
+            position_key(&ShardCursor::TrimHorizon),
+            position_key(&ShardCursor::AtTimestamp(instant)),
+            position_key(&ShardCursor::AtTimestamp(
+                instant + Duration::from_millis(1),
+            )),
+            position_key(&ShardCursor::AfterSequenceNumber("4959033827149".to_string())),
+            position_key(&ShardCursor::AfterSequenceNumber("4959033827150".to_string())),
+        ];
+        for (left, right) in positions.iter().zip(positions.iter().skip(1)) {
+            assert_ne!(
+                left, right,
+                "case two positions that read different records next: expected different keys, \
+                 got {left:?} for both"
+            );
+        }
+        assert_eq!(
+            position_key(&ShardCursor::AfterSequenceNumber("4959033827149".to_string())),
+            positions[3],
+            "case the same position twice: expected one key, got {:?} and {:?}",
+            position_key(&ShardCursor::AfterSequenceNumber("4959033827149".to_string())),
+            positions[3]
+        );
+    }
 
     /// A record carrying `sequence_number`, as the poller routes one.
     fn record(sequence_number: &str) -> ShardRecord {

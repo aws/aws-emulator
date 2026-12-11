@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use crate::databrew_harness::{
     create_dataset, create_project, job_outputs, label, poll_until_terminal, s3_input,
     seed_dataset_and_recipe, Emulator, ARN_PREFIX, CALLER_PRINCIPAL, ROLE_ARN,
+    TERMINAL_RUN_STATES,
 };
 
 /// `Source` is the input definition the dataset carries, for every value the model
@@ -770,9 +771,10 @@ async fn the_stores_a_caller_can_grow_are_bounded() {
     );
 }
 
-/// A run reports the state its WORK reached, and reports it on the FIRST read after
-/// `StartJobRun` answers: the start performs the run, so a client that describes the run
-/// once — with no window left to poll again — sees the terminal `SUCCEEDED` with the
+/// A run reports the state its WORK reached, and reaches it on the clock: `StartJobRun`
+/// performs the run and records the terminal state its work got to, so the read a client
+/// takes straight after the start reports the run still in flight, and the read taken once
+/// the run's completion falls due reports the terminal `SUCCEEDED` with the
 /// `CompletedOn`/`ExecutionTime` and the output that go with it. Once terminal it stays
 /// put, and `ListJobRuns` reports the same.
 ///
@@ -780,7 +782,7 @@ async fn the_stores_a_caller_can_grow_are_bounded() {
 /// assembled with its own Amazon S3 beside it and the dataset's object is staged there;
 /// what the run writes is the subject of `crate::recipe_job_execution`.
 #[tokio::test]
-async fn a_job_run_reports_the_state_its_work_reached_on_the_first_read() {
+async fn a_job_run_reports_the_state_its_work_reached() {
     let emulator = Emulator::with_object_store_and_iam();
     emulator.given_bucket("brew-bucket").await;
     emulator
@@ -817,12 +819,22 @@ async fn a_job_run_reports_the_state_its_work_reached_on_the_first_read() {
         .text("RunId");
     let run_uri = format!("/jobs/demo-job/jobRun/{run_id}");
 
-    // ONE read, straight after the start answered: no second read, and no waiting.
-    let settled = emulator.call("GET", &run_uri, None).await;
+    // The read a client takes straight after the start: the run is still in flight, which
+    // is the window a second start is refused in and a stop is admitted in.
+    let in_flight = emulator.call("GET", &run_uri, None).await;
+    assert!(
+        !TERMINAL_RUN_STATES.contains(&in_flight.text("State").as_str()),
+        "case \"one read straight after StartJobRun\": a run is accepted in a non-terminal \
+         state, got {:?}",
+        in_flight.body
+    );
+
+    // And the state its work settled, once the clock makes the run's completion due.
+    let settled = poll_until_terminal(&emulator, &run_uri).await;
     assert_eq!(
         settled.text("State"),
         "SUCCEEDED",
-        "case \"one read straight after StartJobRun\": expected SUCCEEDED, got {:?}",
+        "case \"the run the start performed\": expected SUCCEEDED, got {:?}",
         settled.body
     );
     let completed_on = settled.body["CompletedOn"].as_f64().unwrap_or_default();

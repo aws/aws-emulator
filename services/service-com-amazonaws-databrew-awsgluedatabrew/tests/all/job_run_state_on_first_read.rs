@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! THE RULE UNDER TEST: a job run reports the state its WORK reached, and reports it on
-//! the FIRST read after `StartJobRun` answers — `StartJobRun` performs the run, so a
-//! client that calls `DescribeJobRun` once, with no window left to poll again, sees the
-//! terminal state together with the `CompletedOn`, the `ExecutionTime` and the `Outputs`
-//! that go with it, and `ListJobRuns` reports the same. No read reveals a transition that
-//! a clock invented, and no second read is needed to see one.
+//! THE RULE UNDER TEST: a job run reports the state its WORK reached — `StartJobRun`
+//! performs the run and records that state — and it reaches it on the CLOCK: the run is
+//! accepted in a non-terminal state, so the read a client takes straight after the start
+//! reports the run in flight, and the read taken once the run's completion falls due reports
+//! the terminal state together with the `CompletedOn`, the `ExecutionTime` and the `Outputs`
+//! that go with it, which `ListJobRuns` reports alike. No read invents a terminal state the
+//! work did not reach.
 //!
 //! A terminal state is only ever the one the work got to, so the table spans the outcomes
 //! a run's work reaches — the profile or the output written (`SUCCEEDED`), an input the run
@@ -20,7 +21,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES};
+use crate::databrew_harness::{poll_until_terminal, Emulator, Reply, ROLE_ARN, TERMINAL_RUN_STATES};
 
 /// The bucket every case stages its dataset object in and writes its artifact to.
 const BUCKET: &str = "brew-first-read";
@@ -38,7 +39,7 @@ struct Case {
     prefix: &'static str,
     /// The `Timeout` the job is created with, in minutes; 0 asks for none.
     timeout: i64,
-    /// The state the FIRST read after the start must report.
+    /// The state the run reaches once its completion falls due.
     expected: &'static str,
     /// Whether the run must have left exactly one object under `prefix`.
     artifact: bool,
@@ -89,7 +90,7 @@ async fn create_job(emulator: &Emulator, case: &Case, job: &str, dataset: &str) 
 }
 
 #[tokio::test]
-async fn a_run_reports_the_state_its_work_reached_on_the_first_read() {
+async fn a_run_reports_the_state_its_work_reached() {
     let cases = [
         Case {
             case: "a profile run of a readable dataset",
@@ -178,11 +179,25 @@ async fn a_run_reports_the_state_its_work_reached_on_the_first_read() {
             case.case, started.status, started.body
         );
         let run_id = started.text("RunId");
+        let run_uri = format!("/jobs/{job}/jobRun/{run_id}");
 
-        // ONE read, as soon as the start answered: nothing waits, and nothing reads twice.
-        let read = emulator
-            .call("GET", &format!("/jobs/{job}/jobRun/{run_id}"), None)
-            .await;
+        // The read taken as soon as the start answered: a run is accepted in a non-terminal
+        // state, which is the window a stop is admitted in and a second start refused in.
+        let in_flight = emulator.call("GET", &run_uri, None).await;
+        assert_eq!(
+            in_flight.status, 200,
+            "case {:?}: the minted RunId must resolve, got {} {:?}",
+            case.case, in_flight.status, in_flight.body
+        );
+        assert!(
+            !TERMINAL_RUN_STATES.contains(&in_flight.text("State").as_str()),
+            "case {:?}: a run is accepted in a non-terminal state, got {:?}",
+            case.case,
+            in_flight.body
+        );
+
+        // And the state its work settled, once the clock makes the completion due.
+        let read = poll_until_terminal(&emulator, &run_uri).await;
         assert_eq!(
             read.status, 200,
             "case {:?}: the minted RunId must resolve, got {} {:?}",
@@ -191,8 +206,8 @@ async fn a_run_reports_the_state_its_work_reached_on_the_first_read() {
         let state = read.text("State");
         assert!(
             TERMINAL_RUN_STATES.contains(&state.as_str()),
-            "case {:?}: the first read must report a state the run no longer moves out of, \
-             got {state:?}",
+            "case {:?}: the settled run reports a state it no longer moves out of, got \
+             {state:?}",
             case.case
         );
         assert_eq!(

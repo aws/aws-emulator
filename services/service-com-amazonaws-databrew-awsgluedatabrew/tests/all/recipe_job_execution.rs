@@ -44,13 +44,11 @@
 //! prefix at all); how many part files it is split into; and which output format carries
 //! it.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 
 use service_com_amazonaws_databrew_awsgluedatabrew::state::recipe_steps::MAX_CONDITIONS_PER_STEP;
 
-use crate::databrew_harness::{job_outputs, Emulator, Reply};
+use crate::databrew_harness::{job_outputs, poll_until_terminal, Emulator, Reply};
 
 /// The bucket every case stages its dataset object in and writes its output to.
 const BUCKET: &str = "brew-data";
@@ -62,11 +60,6 @@ const INPUT_KEY: &str = "in/people.csv";
 /// coercion and a rename each have more than one row to be observed on.
 const INPUT_CSV: &str = "name,status,size\nhalyard,Active,2\nboom,Inactive,x\ngaff,Active,7\n\
                          sprit,Inactive,11\n";
-
-/// Comfortably past the run's terminal transition span, so a run's terminal state is due.
-/// `tokio`'s `time` feature is not enabled for generated crates, so this blocks the test
-/// thread rather than the runtime's timer.
-const PAST_TERMINAL: Duration = Duration::from_millis(900);
 
 /// The fixed text DataBrew words the untrusted-role refusal with. Pinned as the literal a
 /// client reads, not as the constant the handler carries.
@@ -134,8 +127,10 @@ async fn create_job(emulator: &Emulator, body: Value) -> Reply {
     emulator.call("POST", "/recipeJobs", Some(body)).await
 }
 
-/// Start a run of `job`, wait out its terminal span and answer the `DescribeJobRun` the
-/// caller then reads.
+/// Start a run of `job`, wait for the run to reach a terminal state and answer the
+/// `DescribeJobRun` that reported it. The CONDITION is what is waited for: a run is
+/// accepted in a non-terminal state and reaches the state its work settled once the clock
+/// makes its completion due.
 async fn run_to_completion(emulator: &Emulator, job: &str) -> Reply {
     let started = emulator
         .call("POST", &format!("/jobs/{job}/startJobRun"), None)
@@ -146,10 +141,7 @@ async fn run_to_completion(emulator: &Emulator, job: &str) -> Reply {
         started.status, started.body
     );
     let run_id = started.text("RunId");
-    std::thread::sleep(PAST_TERMINAL);
-    emulator
-        .call("GET", &format!("/jobs/{job}/jobRun/{run_id}"), None)
-        .await
+    poll_until_terminal(emulator, &format!("/jobs/{job}/jobRun/{run_id}")).await
 }
 
 /// A job is deleted by name, with the runs it held, and a delete of a job nobody created
