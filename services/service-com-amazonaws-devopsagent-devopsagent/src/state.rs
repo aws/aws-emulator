@@ -9,6 +9,7 @@
 //! rendered into the modelled wire shape, so `Create`, `Get` and `List` cannot
 //! disagree about what a stored resource looks like.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
@@ -1697,13 +1698,13 @@ impl AssetFileRecord {
     }
 
     /// The metadata document served for this file: the members the caller
-    /// described it with, completed with the media type of the content the service
-    /// holds — the form it is stored in ([`file_media_type`]) — through
-    /// [`metadata_with_maintained`].
+    /// described it with, completed with the media type of THIS file
+    /// ([`file_media_type`]) through [`metadata_with_maintained`].
     fn metadata_to_api(&self) -> Option<::aws_smithy_types::Document> {
+        let media_type = file_media_type(&self.path, &self.body);
         Some(metadata_with_maintained(
             self.metadata.as_ref(),
-            &[(METADATA_MIME_TYPE_FIELD, file_media_type(&self.body))],
+            &[(METADATA_MIME_TYPE_FIELD, media_type.as_ref())],
         ))
     }
 
@@ -1921,34 +1922,52 @@ pub const ASSET_STATUS_ACTIVE: &str = "ACTIVE";
 /// content the service holds for that file.
 pub const METADATA_MIME_TYPE_FIELD: &str = "mimeType";
 
-/// The media type of one stored file's content: the FORM that content is held in.
+/// The media type of ONE stored file: what that individual file is.
 ///
-/// A file's content is stored as one of the two forms the model admits — TEXT or opaque
-/// BYTES — and that form is the whole of what this service knows the content to be: text
-/// is the markdown this service's assets are authored in, and bytes are an opaque stream.
-/// Nothing else about the file types it. Not the NAME it is stored under — the suffix of a
-/// path is part of a path, and a text-bodied file stored at a `.json` path is still the
-/// text it was authored as — and not the SYNTAX the content happens to parse as, so a text
-/// body holding a JSON document is still reported as the text form it is stored in.
+/// A file is typed by the file itself, so the media type reported for it is the one the
+/// name it is stored under names — the suffix of its own `path`, read through this tree's
+/// single reading of which media type a file suffix names
+/// (`service_common::web_media_type`) — and two files of one asset stored under names of
+/// different types are therefore reported as the different types they are.
+///
+/// A name that names no media type at all — no suffix, or a suffix nothing publishes a
+/// type for — says nothing about the file, so what is reported then is the generic type of
+/// the FORM the content is held in ([`stored_form_media_type`]).
 ///
 /// This is only what the service maintains for a file nobody declared a type for: a
 /// media type the caller wrote into the file's own metadata document, on the create or on
 /// a later update, is the file's declared type and is reported instead
 /// ([`metadata_with_maintained`]).
 #[must_use]
-pub fn file_media_type(body: &AssetFileBody) -> &'static str {
+pub fn file_media_type(path: &str, body: &AssetFileBody) -> Cow<'static, str> {
+    match ::service_common::web_media_type::media_type_named_by_path(path) {
+        Some(named) => Cow::Owned(named),
+        None => Cow::Borrowed(stored_form_media_type(body)),
+    }
+}
+
+/// The generic media type of the FORM a file's content is held in: what is reported for a
+/// file whose own name names no media type ([`file_media_type`]).
+///
+/// A file's content is stored as one of the two forms the model admits — TEXT or opaque
+/// BYTES — so where nothing else types the file, that form is all this service knows the
+/// content to be: text is the markdown this service's assets are authored in, and bytes
+/// are an opaque stream.
+#[must_use]
+pub fn stored_form_media_type(body: &AssetFileBody) -> &'static str {
     match body {
         AssetFileBody::Text(_) => MEDIA_TYPE_MARKDOWN,
         AssetFileBody::Bytes(_) => MEDIA_TYPE_OCTET_STREAM,
     }
 }
 
-/// The media type of text content an asset holds.
+/// The media type of text content an asset holds: the markdown this service's assets are
+/// authored in.
 pub const MEDIA_TYPE_MARKDOWN: &str = "text/markdown";
 
 /// The media type of binary content an asset holds: a stream of bytes whose
 /// meaning the service is told nothing about.
-pub const MEDIA_TYPE_OCTET_STREAM: &str = "application/octet-stream";
+pub const MEDIA_TYPE_OCTET_STREAM: &str = ::service_common::web_media_type::GENERIC_MEDIA_TYPE;
 
 /// The metadata document this service SERVES for a resource, given the document
 /// the caller described it with.

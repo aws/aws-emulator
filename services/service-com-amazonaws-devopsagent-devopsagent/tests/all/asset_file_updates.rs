@@ -380,13 +380,15 @@ async fn an_update_mints_a_revision_and_the_previous_one_keeps_its_content() {
         );
         // `AssetFile$metadata` carries the members the file holds after the update,
         // completed with the media type of the file the service stored — see the
-        // `mimeType` rule in `asset_wire_projection`. The content can change body
-        // variant, so the media type follows the file the update left.
+        // `mimeType` rule in `asset_wire_projection`. The file keeps the name it is
+        // stored under, so only a file whose name names no media type moves with the
+        // body variant the update left.
         let mut expected_metadata = match &case.expected_metadata {
             Value::Null => json!({}),
             described => described.clone(),
         };
         expected_metadata["mimeType"] = json!(crate::asset_wire_projection::served_media_type(
+            case.stored_path,
             &case.expected_content
         ));
         assert_eq!(

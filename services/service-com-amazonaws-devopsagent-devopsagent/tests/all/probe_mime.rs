@@ -1,17 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end HTTP probes of the media type this service reports for the content
-//! of an asset file: one probe per body variant the model admits, driven through
-//! `CreateAsset`, `CreateAssetFile` and the `GetAssetFile` read-back.
+//! The media type an asset file's served `metadata` reports when the read names a
+//! REVISION of the asset, rather than the revision the asset is at.
 //!
-//! Every case drives the service through the same router the emulator serves, so
-//! the routes, status codes, protocol envelope and state are all exercised.
+//! THE RULE: the `mimeType` member this service maintains for a file describes that
+//! individual file — the media type the name it is stored under names, and, for a name
+//! that names none, the generic type of the form the content is held in — so a read of an
+//! earlier revision reports the media type of the file THAT revision holds, and a file
+//! whose name names a media type keeps it across a write that changes the form its
+//! content is carried in.
+//!
+//! Every case drives `CreateAsset`, `CreateAssetFile`, `UpdateAssetFile` and the
+//! version-selected `GetAssetFile` / `ListAssetFiles` reads through the same router the
+//! emulator serves, so the routes, status codes, protocol envelope and state are all
+//! exercised.
 
-use std::io::Write;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_devopsagent_devopsagent::state::{
@@ -81,11 +88,11 @@ async fn create_space(router: &MultiServiceRouter, name: &str) -> String {
     let (status, body) = call(router, "POST", "/v1/agentspaces", Some(json!({"name": name}))).await;
     assert_eq!(
         status, 201,
-        "case {name:?}: expected 201 from CreateAgentSpace, got {status}: {body}"
+        "setup {name:?}: expected 201 from CreateAgentSpace, got {status}: {body}"
     );
     body["agentSpace"]["agentSpaceId"]
         .as_str()
-        .unwrap_or_else(|| panic!("case {name:?}: no agentSpaceId in {body}"))
+        .unwrap_or_else(|| panic!("setup {name:?}: no agentSpaceId in {body}"))
         .to_string()
 }
 
@@ -93,266 +100,225 @@ fn asset_file_uri(space: &str, asset: &str, path: &str) -> String {
     format!("/asset/agent-space/{space}/assets/{asset}/files/{path}")
 }
 
-/// A zip archive carrying `entries`, built with the same crate the handler reads
-/// one with.
-fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut buffer = std::io::Cursor::new(Vec::new());
-    {
-        let mut writer = zip::ZipWriter::new(&mut buffer);
-        for (path, content) in entries {
-            writer
-                .start_file(*path, zip::write::SimpleFileOptions::default())
-                .expect("start zip entry");
-            writer.write_all(content).expect("write zip entry");
-        }
-        writer.finish().expect("finish zip");
-    }
-    buffer.into_inner()
-}
-
-/// The document `described` with `field` set to `value` where it names none: the
-/// expectation the rule under test states, written out independently of the
-/// handler's own helper.
-fn completed_with(described: Option<&Value>, field: &str, value: &str) -> Value {
-    let mut members: Map<String, Value> = match described {
-        Some(Value::Object(members)) => members.clone(),
-        Some(other) => return other.clone(),
-        None => Map::new(),
-    };
-    members
-        .entry(field.to_string())
-        .or_insert_with(|| json!(value));
-    Value::Object(members)
-}
-
-/// A media type a caller may declare for a file of their own (IANA `application/json`),
-/// which the service maintains for no stored file. Written out here rather than read off
-/// the service.
-const MEDIA_TYPE_JSON: &str = "application/json";
-
-/// One probe: how the file arrives, what the caller described about it, and the
-/// media type the service reports for the content it holds.
-struct FileCase {
-    name: &'static str,
-    /// The file's path, as the asset holds it.
-    path: &'static str,
-    /// The `content` union the request carries the file's body in.
-    content: Value,
-    /// The `metadata` document the request described the file with, if any.
-    described: Option<Value>,
-    /// The media type the service reports for the stored content.
-    media_type: &'static str,
-}
-
-/// RULE: the `metadata` document this service serves for an asset file carries the
-/// members the caller described it with, completed with the member the SERVICE
-/// maintains — the media type of the file, under `mimeType`: the FORM the file's content
-/// is stored in (text is the markdown this plane's assets are authored in, opaque bytes
-/// are a binary stream), whatever the file is named and whatever its content parses as —
-/// and a member the caller described is never replaced.
-#[tokio::test]
-async fn served_file_metadata_carries_the_media_type_of_its_content() {
-    // The rows differ along what the rule generalises over: the body variant the
-    // content arrived in (text, bytes), what the content IS (a JSON document, other
-    // text, opaque bytes), whether a metadata document was described for the file,
-    // whether it described the service's own member itself, and the shape of the path
-    // (flat, nested, an extension that identifies a media type, none at all).
-    let cases: Vec<FileCase> = vec![
-        FileCase {
-            name: "text body, nothing described",
-            path: "notes.md",
-            content: json!({"text": "# content"}),
-            described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
-        },
-        FileCase {
-            name: "text body at a path whose suffix names another media type",
-            path: "data.json",
-            content: json!({"text": "# content"}),
-            described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
-        },
-        FileCase {
-            name: "text body that IS a JSON document, at a markdown path",
-            path: "settings.md",
-            content: json!({"text": "{\"stage\": \"published\"}"}),
-            described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
-        },
-        FileCase {
-            name: "text body at a path with no extension",
-            path: "dir/README",
-            content: json!({"text": "# content"}),
-            described: None,
-            media_type: MEDIA_TYPE_MARKDOWN,
-        },
-        FileCase {
-            name: "bytes body",
-            path: "payload.bin",
-            content: json!({"bytes": "AAECAw=="}),
-            described: None,
-            media_type: MEDIA_TYPE_OCTET_STREAM,
-        },
-        FileCase {
-            name: "bytes body at a path with no extension",
-            path: "dir/payload",
-            content: json!({"bytes": "AAECAw=="}),
-            described: None,
-            media_type: MEDIA_TYPE_OCTET_STREAM,
-        },
-        FileCase {
-            name: "bytes body at a path whose suffix names a text media type",
-            path: "binary.md",
-            content: json!({"bytes": "AAECAw=="}),
-            described: None,
-            media_type: MEDIA_TYPE_OCTET_STREAM,
-        },
-        FileCase {
-            name: "text body with other members described",
-            path: "described.md",
-            content: json!({"text": "# content"}),
-            described: Some(json!({"reviewed": true, "owner": "team"})),
-            media_type: MEDIA_TYPE_MARKDOWN,
-        },
-        FileCase {
-            name: "the caller describes the service's own member",
-            path: "typed.md",
-            content: json!({"text": "# content"}),
-            described: Some(json!({"mimeType": MEDIA_TYPE_JSON})),
-            media_type: MEDIA_TYPE_MARKDOWN,
-        },
-    ];
-
-    let router = new_router();
-    let space = create_space(&router, "file-media-type-space").await;
-    // An asset of a BUNDLE type holds a set of files, so the file plane can add
-    // each case's file to it.
-    let (status, created) = call(
-        &router,
-        "POST",
-        &format!("/asset/agent-space/{space}/assets"),
-        Some(json!({
-            "assetType": "skill",
-            "metadata": {"name": "file media types"},
-            "content": {
-                "zip": {
-                    "zipFile": aws_smithy_types::base64::encode(
-                        zip_bundle(&[("bundled.md", b"bundled")]),
-                    )
-                }
-            },
-        })),
-    )
-    .await;
+/// The media type `GetAssetFile` reports for one file, read at `query` (an empty string
+/// for the revision the asset is at, `?assetVersion=N` for an earlier one).
+async fn read_media_type(
+    router: &MultiServiceRouter,
+    space: &str,
+    asset: &str,
+    case: &str,
+    path: &str,
+    query: &str,
+) -> Value {
+    let uri = format!("{}{query}", asset_file_uri(space, asset, path));
+    let (status, read) = call(router, "GET", &uri, None).await;
     assert_eq!(
-        status, 201,
-        "expected 201 from CreateAsset, got {status}: {created}"
+        status, 200,
+        "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
     );
-    let asset = created["asset"]["assetId"]
-        .as_str()
-        .expect("no assetId from CreateAsset")
-        .to_string();
+    read["file"]["metadata"]["mimeType"].clone()
+}
 
-    for case in &cases {
-        let name = case.name;
-        let mut request = json!({"content": case.content.clone()});
-        if let Some(described) = &case.described {
-            request["metadata"] = described.clone();
-        }
+/// The media type `ListAssetFiles` reports for one file, read at `query`.
+async fn listed_media_type(
+    router: &MultiServiceRouter,
+    space: &str,
+    asset: &str,
+    case: &str,
+    path: &str,
+    query: &str,
+) -> Value {
+    let uri = format!("/asset/agent-space/{space}/assets/{asset}/files{query}");
+    let (status, listed) = call(router, "GET", &uri, None).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from ListAssetFiles, got {status}: {listed}"
+    );
+    listed["items"]
+        .as_array()
+        .unwrap_or_else(|| panic!("case {case:?}: no items in {listed}"))
+        .iter()
+        .find(|item| item["path"] == json!(path))
+        .map(|item| item["metadata"]["mimeType"].clone())
+        .unwrap_or_else(|| panic!("case {case:?}: no summary for {path:?} in {listed}"))
+}
 
-        let (status, created) = call(
+/// One row: a file whose content is rewritten in the other form, the media type the
+/// revision that created it reports, and the one the revision after the rewrite reports.
+struct RevisionRow {
+    case: &'static str,
+    /// The path the file is stored at.
+    path: &'static str,
+    /// The content the create wrote.
+    created_content: Value,
+    /// The media type the revision holding that content reports.
+    created_media_type: &'static str,
+    /// The content the update wrote, in the other form.
+    updated_content: Value,
+    /// The media type the revision holding THAT content reports.
+    updated_media_type: &'static str,
+}
+
+/// The rows this suite pins. They differ along what the rule generalises over: whether
+/// the file's own name names a media type, which form the content was created in, and
+/// which form the rewrite left it in.
+///
+/// The media types named here are the ones the IANA media-type registry publishes for
+/// those suffixes (`.json`, `.png`); the rows with no suffix name none, so they report
+/// the generic type of the stored form.
+fn rows() -> Vec<RevisionRow> {
+    vec![
+        RevisionRow {
+            case: "a named file rewritten from text into bytes",
+            path: "revisions/config.json",
+            created_content: json!({"text": "{\"stage\": \"draft\"}"}),
+            created_media_type: "application/json",
+            updated_content: json!({"bytes": "AAECAw=="}),
+            // The file is still the file its name names, so the form the rewrite left
+            // moves nothing.
+            updated_media_type: "application/json",
+        },
+        RevisionRow {
+            case: "a named file rewritten from bytes into text",
+            path: "revisions/pixels.png",
+            created_content: json!({"bytes": "AAECAw=="}),
+            created_media_type: "image/png",
+            updated_content: json!({"text": "# not an image"}),
+            updated_media_type: "image/png",
+        },
+        RevisionRow {
+            case: "an unnamed file rewritten from text into bytes",
+            path: "revisions/README",
+            created_content: json!({"text": "read me"}),
+            created_media_type: MEDIA_TYPE_MARKDOWN,
+            updated_content: json!({"bytes": "BAUGBw=="}),
+            // Nothing about this file's name types it, so the revision reports the form
+            // its own content is held in.
+            updated_media_type: MEDIA_TYPE_OCTET_STREAM,
+        },
+        RevisionRow {
+            case: "an unnamed file rewritten from bytes into text",
+            path: "revisions/payload",
+            created_content: json!({"bytes": "BAUGBw=="}),
+            created_media_type: MEDIA_TYPE_OCTET_STREAM,
+            updated_content: json!({"text": "now text"}),
+            updated_media_type: MEDIA_TYPE_MARKDOWN,
+        },
+    ]
+}
+
+/// RULE: a read that names an earlier revision of the asset reports the media type of the
+/// file THAT revision holds, and the read of the revision the asset is at reports the
+/// media type of the file it holds now — the same value from `GetAssetFile` and from the
+/// listing either way.
+#[tokio::test]
+async fn a_revisions_read_reports_the_media_type_of_the_file_that_revision_holds() {
+    let router = new_router();
+    let space = create_space(&router, "media-types-across-revisions").await;
+
+    for row in rows() {
+        let case = row.case;
+        // One asset per row, so the revision a write leaves the asset at is this row's.
+        let (status, created_asset) = call(
             &router,
             "POST",
-            &asset_file_uri(&space, &asset, case.path),
-            Some(request),
+            &format!("/asset/agent-space/{space}/assets"),
+            Some(json!({
+                "assetType": "skill",
+                "metadata": {"name": case},
+                "content": {"file": {"path": "docs/guide.md", "body": {"text": "# guide"}}},
+            })),
         )
         .await;
         assert_eq!(
             status, 201,
-            "case {name:?}: expected 201 from CreateAssetFile, got {status}: {created}"
+            "case {case:?}: expected 201 from CreateAsset, got {status}: {created_asset}"
         );
-        let expected = completed_with(case.described.as_ref(), "mimeType", case.media_type);
-        assert_eq!(
-            created["file"]["metadata"], expected,
-            "case {name:?}: CreateAssetFile served metadata {:?}, expected {expected:?}",
-            created["file"]["metadata"]
-        );
+        let asset = created_asset["asset"]["assetId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no assetId in {created_asset}"))
+            .to_string();
 
-        // READ BACK: the same document comes off a read of the stored file, so the
-        // create and the read cannot disagree about it.
-        let (status, fetched) = call(
+        let uri = asset_file_uri(&space, &asset, row.path);
+        let (status, created) = call(
             &router,
-            "GET",
-            &asset_file_uri(&space, &asset, case.path),
-            None,
+            "POST",
+            &uri,
+            Some(json!({"content": row.created_content.clone()})),
+        )
+        .await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected 201 from CreateAssetFile, got {status}: {created}"
+        );
+        assert_eq!(
+            created["file"]["metadata"]["mimeType"],
+            json!(row.created_media_type),
+            "case {case:?}: CreateAssetFile reported {:?}, expected {:?}",
+            created["file"]["metadata"]["mimeType"],
+            row.created_media_type
+        );
+        let created_version = created["file"]["version"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("case {case:?}: no version in {created}"));
+
+        // The rewrite moves the asset to its next revision, leaving the content it held
+        // readable at the revision the create wrote it in.
+        let (status, updated) = call(
+            &router,
+            "PATCH",
+            &uri,
+            Some(json!({"content": row.updated_content.clone()})),
         )
         .await;
         assert_eq!(
             status, 200,
-            "case {name:?}: expected 200 from GetAssetFile, got {status}: {fetched}"
+            "case {case:?}: expected 200 from UpdateAssetFile, got {status}: {updated}"
         );
         assert_eq!(
-            fetched["file"]["metadata"], expected,
-            "case {name:?}: GetAssetFile served metadata {:?}, expected {expected:?}",
-            fetched["file"]["metadata"]
+            updated["file"]["metadata"]["mimeType"],
+            json!(row.updated_media_type),
+            "case {case:?}: UpdateAssetFile reported {:?}, expected {:?}",
+            updated["file"]["metadata"]["mimeType"],
+            row.updated_media_type
+        );
+
+        // The revision the asset is at: the file as the rewrite left it, read both with
+        // no version named and with the revision the rewrite moved the asset to.
+        let at = format!("?assetVersion={}", created_version + 1);
+        for query in ["", at.as_str()] {
+            let read = read_media_type(&router, &space, &asset, case, row.path, query).await;
+            assert_eq!(
+                read,
+                json!(row.updated_media_type),
+                "case {case:?}: GetAssetFile{query} reported {read:?}, expected {:?}",
+                row.updated_media_type
+            );
+            let listed = listed_media_type(&router, &space, &asset, case, row.path, query).await;
+            assert_eq!(
+                listed,
+                json!(row.updated_media_type),
+                "case {case:?}: ListAssetFiles{query} reported {listed:?}, expected {:?}",
+                row.updated_media_type
+            );
+        }
+
+        // The revision the create wrote the file in: the content THAT revision holds, and
+        // so the media type of the file as it was then.
+        let query = format!("?assetVersion={created_version}");
+        let read = read_media_type(&router, &space, &asset, case, row.path, &query).await;
+        assert_eq!(
+            read,
+            json!(row.created_media_type),
+            "case {case:?}: GetAssetFile{query} reported {read:?}, expected {:?}",
+            row.created_media_type
+        );
+        let listed = listed_media_type(&router, &space, &asset, case, row.path, &query).await;
+        assert_eq!(
+            listed,
+            json!(row.created_media_type),
+            "case {case:?}: ListAssetFiles{query} reported {listed:?}, expected {:?}",
+            row.created_media_type
         );
     }
-
-    // The same rule holds for a file that arrived as an entry of a bundle, whose
-    // content is bytes and which no request described anything about, and for the
-    // one file an asset's content IS.
-    let (status, bundled) = call(
-        &router,
-        "GET",
-        &asset_file_uri(&space, &asset, "bundled.md"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "bundled entry: expected 200 from GetAssetFile, got {status}: {bundled}"
-    );
-    assert_eq!(
-        bundled["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_OCTET_STREAM}),
-        "bundled entry: served metadata {:?}",
-        bundled["file"]["metadata"]
-    );
-
-    let (status, one_file) = call(
-        &router,
-        "POST",
-        &format!("/asset/agent-space/{space}/assets"),
-        Some(json!({
-            "assetType": "artifact",
-            "metadata": {"title": "one file"},
-            "content": {"file": {"path": "whole.json", "body": {"text": "# whole"}}},
-        })),
-    )
-    .await;
-    assert_eq!(
-        status, 201,
-        "one-file asset: expected 201 from CreateAsset, got {status}: {one_file}"
-    );
-    let one_file_asset = one_file["asset"]["assetId"]
-        .as_str()
-        .expect("no assetId from CreateAsset")
-        .to_string();
-    let (status, whole) = call(
-        &router,
-        "GET",
-        &asset_file_uri(&space, &one_file_asset, "whole.json"),
-        None,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "one-file asset: expected 200 from GetAssetFile, got {status}: {whole}"
-    );
-    assert_eq!(
-        whole["file"]["metadata"],
-        json!({"mimeType": MEDIA_TYPE_MARKDOWN}),
-        "one-file asset: served metadata {:?}",
-        whole["file"]["metadata"]
-    );
 }

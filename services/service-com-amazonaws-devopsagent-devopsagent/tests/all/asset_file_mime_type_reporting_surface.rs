@@ -1,37 +1,33 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The media type an asset file's served `metadata` reports, across EVERY operation of the
-//! file plane that serves that document.
+//! The media type an asset file's served `metadata` reports, as an INVARIANT over the
+//! files of one asset: the value tells the asset's files apart.
 //!
-//! THE RULE: the `mimeType` member this service maintains in an asset file's served
-//! `metadata` is a function of the FORM the stored content is held in alone — text is the
-//! markdown this plane's assets are authored in, opaque bytes are a binary stream — so
-//! `CreateAssetFile`, `GetAssetFile`, `ListAssetFiles` and `UpdateAssetFile` all report the
-//! same value for the same stored file, the name the file is stored under never decides it,
-//! and a write that changes the form the content is carried in (text ⇄ bytes) moves it with
-//! the form. Only a media type the caller wrote into the file's own metadata document
-//! replaces the maintained one.
+//! THE RULE (stated as the invariant it implies): the `mimeType` member this service
+//! maintains for a stored asset file describes that individual file — it is the media type
+//! the name the file is stored under names — so one and the same content stored under
+//! names that name DIFFERENT media types is reported as those different types, and under
+//! names that name THE SAME media type (a suffix written either way around) as one value.
+//! Files whose names name no media type at all share the generic type of the form their
+//! content is held in. Only a media type the caller wrote into the file's own metadata
+//! document is reported instead of the maintained one.
 //!
-//! The catalog below is written out here rather than read off the service: each row names a
-//! path suffix together with the media type the IANA media-type registry names for it — the
-//! value a file must NOT be reported as merely for being stored under that name — and the
-//! rows span suffixes the asset plane's other suites store no file under (`.pdf`, `.svg`,
-//! `.css`, `.zip`, `.gif`) beside `.md` and `.json`, so the rule is pinned past the cases
-//! that led to it.
+//! The catalog below is written out here rather than read off the service: each row names
+//! a path suffix together with the media type the IANA media-type registry publishes for
+//! it, and the rows span suffixes the asset plane's other suites store no file under
+//! (`.pdf`, `.svg`, `.css`, `.zip`, `.gif`) beside `.md` and `.json`, so the invariant is
+//! pinned past the cases that led to it.
 //!
 //! Every row drives the operations through the same router the emulator serves, so the
 //! routes, status codes, protocol envelope and state are all exercised.
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
-
-use service_com_amazonaws_devopsagent_devopsagent::state::{
-    MEDIA_TYPE_MARKDOWN, MEDIA_TYPE_OCTET_STREAM,
-};
 
 /// A SigV4 credential scope naming this service's signing name (`aidevops`), which is how
 /// the router resolves which service claims a request. Signature verification is switched
@@ -155,8 +151,8 @@ fn asset_files_uri(space: &str, asset: &str) -> String {
     format!("/asset/agent-space/{space}/assets/{asset}/files")
 }
 
-/// The `metadata` document `ListAssetFiles` reports for the file stored at `path`.
-async fn listed_metadata(
+/// The `mimeType` `ListAssetFiles` reports for the file stored at `path`.
+async fn listed_media_type(
     router: &MultiServiceRouter,
     space: &str,
     asset: &str,
@@ -168,36 +164,40 @@ async fn listed_metadata(
         status, 200,
         "case {case:?}: expected 200 from ListAssetFiles, got {status}: {listed}"
     );
-    let items = listed["items"]
+    listed["items"]
         .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: no items in {listed}"));
-    items
+        .unwrap_or_else(|| panic!("case {case:?}: no items in {listed}"))
         .iter()
         .find(|item| item["path"] == json!(path))
-        .map(|item| item["metadata"].clone())
+        .map(|item| item["metadata"]["mimeType"].clone())
         .unwrap_or_else(|| panic!("case {case:?}: no summary for {path:?} in {listed}"))
 }
 
-/// One row: the suffix a file is stored under, and the media type the registry names for
-/// that suffix (`None` where it names none) — the value the suffix would imply, which the
-/// service must not report for a file just because of its name.
+/// One row: the suffix a file is stored under, and the media type the registry publishes
+/// for that suffix (`None` where it publishes none) — the value a file stored under that
+/// name must be reported as.
 struct ExtensionRow {
     /// The extension, without its dot; the empty string for a path that has none.
     extension: &'static str,
-    /// The media type the IANA media-type registry names for that suffix.
+    /// The media type the IANA media-type registry publishes for that suffix.
     named_by_the_suffix: Option<&'static str>,
 }
 
 /// The suffixes this suite pins, each with the media type the IANA media-type registry
-/// names for it. The last row has no suffix at all, so nothing about the file's name could
-/// name a type either way.
+/// publishes for it. `JSON` repeats `json` in upper case, so one pair of rows must agree;
+/// the last two rows name no media type at all — one suffix the registry does not carry,
+/// and no suffix at all — so they must agree with each other too.
 const EXTENSION_ROWS: &[ExtensionRow] = &[
     ExtensionRow {
         extension: "md",
-        named_by_the_suffix: Some(MEDIA_TYPE_MARKDOWN),
+        named_by_the_suffix: Some("text/markdown"),
     },
     ExtensionRow {
         extension: "json",
+        named_by_the_suffix: Some("application/json"),
+    },
+    ExtensionRow {
+        extension: "JSON",
         named_by_the_suffix: Some("application/json"),
     },
     ExtensionRow {
@@ -221,20 +221,14 @@ const EXTENSION_ROWS: &[ExtensionRow] = &[
         named_by_the_suffix: Some("image/gif"),
     },
     ExtensionRow {
+        extension: "not-a-media-type",
+        named_by_the_suffix: None,
+    },
+    ExtensionRow {
         extension: "",
         named_by_the_suffix: None,
     },
 ];
-
-/// The media type a row's file must report while its content is held as `text` or as
-/// bytes: the form it is held in, whatever the file's name would name.
-fn expected_media_type(text_body: bool) -> &'static str {
-    if text_body {
-        MEDIA_TYPE_MARKDOWN
-    } else {
-        MEDIA_TYPE_OCTET_STREAM
-    }
-}
 
 /// The path a row's file is stored at.
 fn row_path(row: &ExtensionRow) -> String {
@@ -244,120 +238,103 @@ fn row_path(row: &ExtensionRow) -> String {
     }
 }
 
-/// RULE: for the same stored file, every operation that serves its `metadata` reports the
-/// media type of the FORM the file's content is held in — the create that stored it, a read
-/// of it, the listing it appears in, and the update that rewrote it — whatever the file is
-/// named, and a write that changes the form the content is carried in moves that value with
-/// the form.
+/// The media type a row's file must be reported as while its content is held as TEXT: the
+/// type the registry publishes for its name, or — where the name names none — the generic
+/// type of a text body, the markdown this plane's assets are authored in.
+fn implied_media_type(row: &ExtensionRow) -> &'static str {
+    row.named_by_the_suffix.unwrap_or("text/markdown")
+}
+
+/// INVARIANT: for one and the same content, two files are reported as the same media type
+/// exactly when the names they are stored under name the same media type — so the value
+/// tells the asset's files apart, and the create, the read and the listing all report it.
 #[tokio::test]
-async fn every_operation_reports_the_media_type_of_the_form_the_file_holds() {
+async fn one_content_under_many_names_is_reported_as_the_type_each_name_names() {
     let router = new_router();
     let space = create_space(&router, "mime-type-reporting-surface").await;
     let asset = create_bundle_asset(&router, &space, "reporting surface").await;
 
+    // The rows are discriminating: the registry publishes several DIFFERENT media types
+    // for these suffixes, so a service reporting one value for every file could not
+    // answer them all.
+    let published: std::collections::BTreeSet<&str> = EXTENSION_ROWS
+        .iter()
+        .filter_map(|row| row.named_by_the_suffix)
+        .collect();
+    assert!(
+        published.len() > 1,
+        "the suffix catalog publishes only {published:?}, so it cannot tell files apart"
+    );
+
+    // One content for every row — text whose syntax is a JSON document — so nothing but
+    // the name the file is stored under can be the reason two rows differ.
+    let content = json!({"text": "{\"one\": \"content\"}"});
+    let mut reported: BTreeMap<String, Value> = BTreeMap::new();
     for row in EXTENSION_ROWS {
         let path = row_path(row);
-        let uri = asset_file_uri(&space, &asset, &path);
-
-        // CREATE: the file arrives as TEXT, so every row reports the markdown a text body
-        // is held as — including the rows whose suffix names another type entirely.
         let case = format!("{path} created as text");
-        let as_text = expected_media_type(true);
+        let uri = asset_file_uri(&space, &asset, &path);
         let (status, created) = call(
             &router,
             "POST",
             &uri,
-            Some(json!({"content": {"text": "{\"not\": \"typed by its syntax\"}"}})),
+            Some(json!({"content": content.clone()})),
         )
         .await;
         assert_eq!(
             status, 201,
             "case {case:?}: expected 201 from CreateAssetFile, got {status}: {created}"
         );
+        let served = created["file"]["metadata"]["mimeType"].clone();
+        let implied = implied_media_type(row);
         assert_eq!(
-            created["file"]["metadata"],
-            json!({"mimeType": as_text}),
-            "case {case:?}: CreateAssetFile served {:?}, expected {:?}",
-            created["file"]["metadata"],
-            json!({"mimeType": as_text})
+            served,
+            json!(implied),
+            "case {case:?}: CreateAssetFile reported {served:?}, expected the type the name \
+             implies ({implied:?})"
         );
-        // A row whose suffix names some OTHER media type is not reported as that type: the
-        // name the file is stored under decides nothing.
-        if let Some(named) = row.named_by_the_suffix.filter(|named| *named != as_text) {
-            assert_ne!(
-                created["file"]["metadata"]["mimeType"],
-                json!(named),
-                "case {case:?}: reported the type the suffix names, {named:?}, for a text body"
+
+        // The read and the listing report what the create served.
+        let (status, read) = call(&router, "GET", &uri, None).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
+        );
+        assert_eq!(
+            read["file"]["metadata"]["mimeType"], served,
+            "case {case:?}: GetAssetFile reported {:?} where the create reported {served:?}",
+            read["file"]["metadata"]["mimeType"]
+        );
+        let listed = listed_media_type(&router, &space, &asset, &case, &path).await;
+        assert_eq!(
+            listed, served,
+            "case {case:?}: ListAssetFiles reported {listed:?} where the create reported \
+             {served:?}"
+        );
+
+        reported.insert(path, served);
+    }
+
+    // THE INVARIANT ITSELF: two rows agree exactly when the media type their names imply
+    // is the same — the two JSON suffixes, and the rows whose names name none and so fall
+    // back to the same type. Every other pair must be told apart.
+    for left in EXTENSION_ROWS {
+        for right in EXTENSION_ROWS {
+            let (left_path, right_path) = (row_path(left), row_path(right));
+            if left_path >= right_path {
+                continue;
+            }
+            let case = format!("{left_path} against {right_path}");
+            let (left_implied, right_implied) = (implied_media_type(left), implied_media_type(right));
+            let same_implied = left_implied == right_implied;
+            let same_value = reported[&left_path] == reported[&right_path];
+            assert_eq!(
+                same_value, same_implied,
+                "case {case:?}: reported {:?} and {:?} for one content, where the names imply \
+                 {left_implied:?} and {right_implied:?}",
+                reported[&left_path], reported[&right_path],
             );
         }
-
-        // READ: the stored file reports what the create served.
-        let (status, read) = call(&router, "GET", &uri, None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
-        );
-        assert_eq!(
-            read["file"]["metadata"],
-            json!({"mimeType": as_text}),
-            "case {case:?}: GetAssetFile served {:?}, expected {:?}",
-            read["file"]["metadata"],
-            json!({"mimeType": as_text})
-        );
-
-        // LIST: the summary of the same file carries the same document.
-        let listed = listed_metadata(&router, &space, &asset, &case, &path).await;
-        assert_eq!(
-            listed,
-            json!({"mimeType": as_text}),
-            "case {case:?}: ListAssetFiles served {listed:?}, expected {:?}",
-            json!({"mimeType": as_text})
-        );
-
-        // UPDATE: the same file rewritten as BYTES. The content's form has changed, so the
-        // maintained media type moves with it — to the opaque stream bytes are held as —
-        // whatever the file's name says.
-        let case = format!("{path} rewritten as bytes");
-        let as_bytes = expected_media_type(false);
-        let (status, updated) = call(
-            &router,
-            "PATCH",
-            &uri,
-            Some(json!({"content": {"bytes": "AAECAw=="}})),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from UpdateAssetFile, got {status}: {updated}"
-        );
-        assert_eq!(
-            updated["file"]["metadata"],
-            json!({"mimeType": as_bytes}),
-            "case {case:?}: UpdateAssetFile served {:?}, expected {:?}",
-            updated["file"]["metadata"],
-            json!({"mimeType": as_bytes})
-        );
-
-        let (status, read) = call(&router, "GET", &uri, None).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200 from GetAssetFile, got {status}: {read}"
-        );
-        assert_eq!(
-            read["file"]["metadata"],
-            json!({"mimeType": as_bytes}),
-            "case {case:?}: GetAssetFile served {:?}, expected {:?}",
-            read["file"]["metadata"],
-            json!({"mimeType": as_bytes})
-        );
-
-        let listed = listed_metadata(&router, &space, &asset, &case, &path).await;
-        assert_eq!(
-            listed,
-            json!({"mimeType": as_bytes}),
-            "case {case:?}: ListAssetFiles served {listed:?}, expected {:?}",
-            json!({"mimeType": as_bytes})
-        );
     }
 }
 
@@ -371,8 +348,9 @@ async fn a_declared_media_type_is_what_every_operation_reports() {
     let space = create_space(&router, "declared-across-the-surface").await;
     let asset = create_bundle_asset(&router, &space, "declared surface").await;
 
-    // A type neither form of stored content is reported as, so a response carrying it can
-    // only be reporting what the caller declared.
+    // A type the registry publishes for none of these suffixes and the service maintains
+    // for no stored file, so a response carrying it can only be reporting what the caller
+    // declared.
     let declared = "application/vnd.sim2real.declared";
     let described = json!({"mimeType": declared, "reviewed": true});
 
@@ -412,10 +390,11 @@ async fn a_declared_media_type_is_what_every_operation_reports() {
             read["file"]["metadata"]
         );
 
-        let listed = listed_metadata(&router, &space, &asset, &case, &path).await;
+        let listed = listed_media_type(&router, &space, &asset, &case, &path).await;
         assert_eq!(
-            listed, described,
-            "case {case:?}: ListAssetFiles served {listed:?}, expected {described:?}"
+            listed,
+            json!(declared),
+            "case {case:?}: ListAssetFiles reported {listed:?}, expected {declared:?}"
         );
 
         // The content changes form; the declared type is the caller's and stays.
