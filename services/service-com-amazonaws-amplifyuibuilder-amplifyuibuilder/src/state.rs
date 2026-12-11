@@ -87,10 +87,14 @@
 //! same way, and there is ONE place that rule lives: [`ClientTokens`], the map
 //! each stored kind keeps beside its records. A token names the record it
 //! created within the (appId, environmentName) the create addressed, a retry is
-//! answered from that record, and the mapping is released with the record, so no
-//! kind's token map can outlive its records — the three steps differ only in
-//! which collection the record is resolved in and where that record carries its
-//! id, exactly as [`classify_id_miss`], [`record_named`], [`remove_record`] and
+//! answered from that record, and — for every kind this service models a delete
+//! of — the mapping is released with the record, so such a kind's token map
+//! cannot outlive its records. The codegen job is the ONE kind no delete
+//! removes, so nothing releases its tokens and [`CODEGEN_JOB_QUOTA`] bounds its
+//! map through the one entry each start remembers; [`ClientTokens`] states that
+//! carve-out where the rule lives. The three steps differ only in which
+//! collection the record is resolved in and where that record carries its id,
+//! exactly as [`classify_id_miss`], [`record_named`], [`remove_record`] and
 //! [`ComAmazonawsAmplifyuibuilderAmplifyuibuilderState::mint_unused_id`] factor
 //! the store's sibling per-kind rules.
 //!
@@ -296,6 +300,13 @@ pub const CODEGEN_JOB_NOT_RUN: &str = "this emulator does not run the Amplify UI
 /// entry count. Amplify UI Builder publishes no codegen-job quota this emulator
 /// can quote, so this is the emulator's OWN bound, set far above any workflow an
 /// emulator serves.
+///
+/// It is what bounds the job's client tokens too, and the only thing that does:
+/// unlike [`COMPONENT_QUOTA`], [`FORM_QUOTA`] and [`THEME_QUOTA`], whose kinds
+/// release their tokens with the records a delete removes
+/// ([`ClientTokens::release`]), this service models no delete of a job, so a
+/// started job's token entry is held for the life of the process and the map
+/// grows only by the one entry each start remembers.
 pub const CODEGEN_JOB_QUOTA: usize = 1_000;
 
 /// The largest page `ListCodegenJobs` serves: its `maxResults` member targets
@@ -413,9 +424,11 @@ impl ClientTokens {
         self.0.insert((key, token), id);
     }
 
-    /// Forget every token that named the record `id` in that app environment, so
-    /// the map holds no entry for a record the store no longer does. Every remove
-    /// of every kind releases its tokens through here.
+    /// Forget every client token that named the record `id` in that app
+    /// environment, so the map holds no entry for a record the store no longer
+    /// does. Every remove this service models releases its tokens through here —
+    /// the component, the form and the theme; the codegen job, which no delete
+    /// removes, reaches this from nowhere.
     pub fn release(&mut self, key: &EnvironmentKey, id: &str) {
         self.0
             .retain(|(token_key, _), token_id| !(token_key == key && token_id == id));
@@ -427,7 +440,9 @@ impl ClientTokens {
     /// It is the size the release rule bounds: because [`Self::release`] runs with
     /// every remove of the kind, the map never holds an entry for a record the
     /// store no longer does, so its size cannot outgrow the quota that bounds
-    /// those records.
+    /// those records. A kind this service models no delete of — the codegen job —
+    /// releases nothing, and its quota bounds this count through the one entry
+    /// each create remembers instead.
     pub fn remembered(&self) -> usize {
         self.0.len()
     }
@@ -1685,9 +1700,11 @@ fn classify_id_miss<T>(
 /// nothing, when that app environment holds no record of the kind carrying the
 /// id.
 ///
-/// The one place the removal rule lives: every resource of this service that is
-/// addressed by (appId, environmentName, id) is removed the same way — out of
-/// its environment's collection, the collection's entry dropped once that
+/// The one place the removal rule lives: every resource of this service a delete
+/// removes — the component, the form and the theme, each addressed by
+/// (appId, environmentName, id); the codegen job, addressed the same way, is the
+/// one kind no delete removes — is removed the same way: out of its
+/// environment's collection, the collection's entry dropped once that
 /// environment holds no record of the kind any more, and the kind's
 /// [`ClientTokens`] released for the removed id so a token map cannot outlive
 /// the records its entries name. So the per-kind methods above
