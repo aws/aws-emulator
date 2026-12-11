@@ -1988,3 +1988,387 @@ async fn every_live_fleet_reports_its_own_connection_address() {
         addresses.len()
     );
 }
+
+// ---------------------------------------------------------------------------------------
+// Searching the game sessions a fleet is running: `SearchGameSessions` over the wire.
+// ---------------------------------------------------------------------------------------
+
+/// Apply every status change the hosting workflows owe, without waiting for their span to
+/// pass: the store's own `tick` is what materialises a change the clock has made due, so a
+/// test hands it the instant those changes come due instead of sleeping until then.
+fn settle_due_transitions(gamelift: &GameLift) {
+    gamelift
+        .state()
+        .lock()
+        .tick(std::time::SystemTime::now() + WORKFLOW_DELAY * 4);
+}
+
+/// The names of the game sessions a response reports, in the order it reported them
+/// (`<unnamed>` for a session that carries no name).
+fn reported_names(reported: &Value) -> Vec<String> {
+    reported["GameSessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("a game session response must carry GameSessions, got {reported}"))
+        .iter()
+        .map(|session| session["Name"].as_str().unwrap_or("<unnamed>").to_string())
+        .collect()
+}
+
+/// A fleet running three game sessions, each differing in the attributes a search reads:
+/// its name, its game properties, and how many player slots it holds.
+async fn fleet_with_searchable_sessions(gamelift: &GameLift) -> String {
+    let fleet_id = create_fleet(gamelift, ec2_fleet("search-fleet")).await;
+    // A game session can only be placed on an ACTIVE fleet.
+    settle_due_transitions(gamelift);
+    for (name, maximum, difficulty) in [
+        ("alpha", 10, "novice"),
+        ("beta", 4, "expert"),
+        ("gamma", 20, "novice"),
+    ] {
+        gamelift
+            .ok(
+                "CreateGameSession",
+                json!({
+                    "FleetId": &fleet_id,
+                    "Name": name,
+                    "MaximumPlayerSessionCount": maximum,
+                    "GameProperties": [{"Key": "difficulty", "Value": difficulty}],
+                }),
+            )
+            .await;
+    }
+    // A started session becomes ACTIVE, and a search "finds game sessions that are in
+    // ACTIVE status only".
+    settle_due_transitions(gamelift);
+    fleet_id
+}
+
+/// A search reports the fleet's running sessions its criteria select, and nothing else:
+/// one row per element the criteria generalise over — the attribute a condition names, the
+/// comparator, the value's kind, the keywords that chain conditions, and the sort order.
+#[tokio::test]
+async fn a_game_session_search_reports_the_sessions_its_criteria_select() {
+    let gamelift = GameLift::new();
+    let fleet_id = fleet_with_searchable_sessions(&gamelift).await;
+
+    let cases: [(Value, &[&str]); 8] = [
+        // No filter: "the request returns results for all game sessions in the fleet that
+        // are in ACTIVE status".
+        (json!({"FleetId": &fleet_id}), &["alpha", "beta", "gamma"]),
+        (
+            json!({"FleetId": &fleet_id, "FilterExpression": "gameSessionName = 'beta'"}),
+            &["beta"],
+        ),
+        // String values are case sensitive.
+        (
+            json!({"FleetId": &fleet_id, "FilterExpression": "gameSessionName = 'BETA'"}),
+            &[],
+        ),
+        (
+            json!({
+                "FleetId": &fleet_id,
+                "FilterExpression": "gameSessionProperties.difficulty = 'novice'",
+            }),
+            &["alpha", "gamma"],
+        ),
+        (
+            json!({
+                "FleetId": &fleet_id,
+                "FilterExpression":
+                    "maximumSessions >= 10 AND hasAvailablePlayerSessions = true",
+            }),
+            &["alpha", "gamma"],
+        ),
+        (
+            json!({"FleetId": &fleet_id, "SortExpression": "maximumSessions DESC"}),
+            &["gamma", "alpha", "beta"],
+        ),
+        (
+            json!({"FleetId": &fleet_id, "SortExpression": "maximumSessions"}),
+            &["beta", "alpha", "gamma"],
+        ),
+        // A location the fleet hosts no session in narrows the search to none.
+        (
+            json!({"FleetId": &fleet_id, "Location": "eu-central-1"}),
+            &[],
+        ),
+    ];
+    for (request, expected) in cases {
+        let reported = gamelift.ok("SearchGameSessions", request.clone()).await;
+        let actual = reported_names(&reported);
+        assert_eq!(
+            actual, expected,
+            "case {request}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            reported.get("NextToken").is_none(),
+            "case {request}: a search that reported every match hands out no NextToken, got \
+             {reported}"
+        );
+    }
+}
+
+/// "Search finds game sessions that are in ACTIVE status only. To retrieve information on
+/// game sessions in other statuses, use DescribeGameSessions": a session whose activation
+/// has not come due yet is reported by the describe and not by the search.
+#[tokio::test]
+async fn a_game_session_search_finds_only_the_sessions_that_are_active() {
+    let gamelift = GameLift::new();
+    let fleet_id = fleet_with_searchable_sessions(&gamelift).await;
+    gamelift
+        .ok(
+            "CreateGameSession",
+            json!({"FleetId": &fleet_id, "Name": "starting", "MaximumPlayerSessionCount": 8}),
+        )
+        .await;
+
+    let searched = reported_names(
+        &gamelift
+            .ok("SearchGameSessions", json!({"FleetId": &fleet_id}))
+            .await,
+    );
+    assert_eq!(
+        searched,
+        vec!["alpha", "beta", "gamma"],
+        "case a session still activating: expected only the ACTIVE sessions, got {searched:?}"
+    );
+    let described = reported_names(
+        &gamelift
+            .ok("DescribeGameSessions", json!({"FleetId": &fleet_id}))
+            .await,
+    );
+    assert_eq!(
+        described,
+        vec!["alpha", "beta", "gamma", "starting"],
+        "case a session still activating: the describe reports it whatever its status, got \
+         {described:?}"
+    );
+
+    // Once its activation comes due the search finds it too, so what the search narrowed on
+    // is the session's STATUS and not the session.
+    settle_due_transitions(&gamelift);
+    let searched = reported_names(
+        &gamelift
+            .ok("SearchGameSessions", json!({"FleetId": &fleet_id}))
+            .await,
+    );
+    assert_eq!(
+        searched,
+        vec!["alpha", "beta", "gamma", "starting"],
+        "case the session became ACTIVE: expected the search to find it, got {searched:?}"
+    );
+}
+
+/// "Use the pagination parameters to retrieve results as a set of sequential pages": a page
+/// carries at most `Limit` sessions and a token that resumes the search after them.
+#[tokio::test]
+async fn a_game_session_search_pages_through_its_results() {
+    let gamelift = GameLift::new();
+    let fleet_id = fleet_with_searchable_sessions(&gamelift).await;
+
+    let mut walked: Vec<String> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..3 {
+        let mut request = json!({
+            "FleetId": &fleet_id,
+            "SortExpression": "maximumSessions ASC",
+            "Limit": 2,
+        });
+        if let Some(token) = &next_token {
+            request["NextToken"] = json!(token);
+        }
+        let reported = gamelift.ok("SearchGameSessions", request.clone()).await;
+        let page_names = reported_names(&reported);
+        assert!(
+            page_names.len() <= 2,
+            "case page {page}: expected at most the Limit of 2 sessions, got {page_names:?}"
+        );
+        walked.extend(page_names);
+        next_token = reported["NextToken"].as_str().map(str::to_string);
+        if next_token.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        walked,
+        vec!["beta", "alpha", "gamma"],
+        "case a paged walk: expected every session once, in the sorted order, got {walked:?}"
+    );
+    assert!(
+        next_token.is_none(),
+        "case a paged walk: the last page hands out no token, got {next_token:?}"
+    );
+
+    // A token another paginated collection minted is not a boundary in this search.
+    let (status, body) = gamelift
+        .call(
+            "SearchGameSessions",
+            &json!({
+                "FleetId": &fleet_id,
+                "NextToken": service_com_amazonaws_gamelift_gamelift::state::encode_page_token(
+                    service_com_amazonaws_gamelift_gamelift::state::PageKind::Fleets,
+                    0,
+                ),
+            }),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "InvalidRequestException"),
+        "case a token of another collection: expected the request refused, got {status} with \
+         body {body}"
+    );
+}
+
+/// A request whose search criteria the service cannot read, or that names no one fleet to
+/// search, is refused — and the criteria are read before the fleet is, so that refusal does
+/// not depend on what the store holds.
+#[tokio::test]
+async fn a_game_session_search_refuses_a_request_it_cannot_search_on() {
+    let gamelift = GameLift::new();
+    let fleet_id = fleet_with_searchable_sessions(&gamelift).await;
+    let terminal_alias = gamelift
+        .ok(
+            "CreateAlias",
+            json!({
+                "Name": "terminal-alias",
+                "RoutingStrategy": {"Type": "TERMINAL", "Message": "the game has moved"},
+            }),
+        )
+        .await["Alias"]["AliasId"]
+        .as_str()
+        .expect("CreateAlias must report an AliasId")
+        .to_string();
+
+    let cases: [(&str, Value, &str); 9] = [
+        (
+            "an operand that names no game session attribute",
+            json!({"FleetId": &fleet_id, "FilterExpression": "playerCount >= 2"}),
+            "InvalidRequestException",
+        ),
+        (
+            "an unknown operand on a fleet the store does not hold",
+            json!({
+                "FleetId": "fleet-00000000-0000-0000-0000-000000000000",
+                "FilterExpression": "playerCount >= 2",
+            }),
+            "InvalidRequestException",
+        ),
+        (
+            "a string value that is not enclosed in single quotes",
+            json!({"FleetId": &fleet_id, "FilterExpression": "gameSessionName = beta"}),
+            "InvalidRequestException",
+        ),
+        (
+            "a comparator a string value cannot be compared with",
+            json!({"FleetId": &fleet_id, "FilterExpression": "gameSessionName > 'beta'"}),
+            "InvalidRequestException",
+        ),
+        (
+            "a sort operand that names no game session attribute",
+            json!({"FleetId": &fleet_id, "SortExpression": "playerCount ASC"}),
+            "InvalidRequestException",
+        ),
+        (
+            "neither a fleet nor an alias",
+            json!({"FilterExpression": "gameSessionName = 'alpha'"}),
+            "InvalidRequestException",
+        ),
+        (
+            "both a fleet and an alias",
+            json!({"FleetId": &fleet_id, "AliasId": &terminal_alias}),
+            "InvalidRequestException",
+        ),
+        (
+            "an alias no store holds",
+            json!({"AliasId": "alias-00000000-0000-0000-0000-000000000000"}),
+            "NotFoundException",
+        ),
+        (
+            "an alias that routes nowhere",
+            json!({"AliasId": &terminal_alias}),
+            "TerminalRoutingStrategyException",
+        ),
+    ];
+    for (case, request, expected) in cases {
+        let (status, body) = gamelift.call("SearchGameSessions", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, expected),
+            "case {case:?}: expected HTTP 400 {expected}, got {status} with body {body}"
+        );
+    }
+
+    // The refusal names which of the two expressions the service could not read, the text
+    // the request spelled it with, and the operand that is no game session attribute. Written
+    // out here rather than read from the code that produces it, so the sentence is pinned.
+    let (_, body) = gamelift
+        .call(
+            "SearchGameSessions",
+            &json!({"FleetId": &fleet_id, "FilterExpression": "playerCount >= 2"}),
+        )
+        .await;
+    assert_eq!(
+        error_message(&body),
+        "Invalid Filter Expression: playerCount >= 2. Unknown operand: playerCount",
+        "case the refusal wording: got {body}"
+    );
+    let (_, body) = gamelift
+        .call(
+            "SearchGameSessions",
+            &json!({"FleetId": &fleet_id, "SortExpression": "playerCount ASC"}),
+        )
+        .await;
+    assert_eq!(
+        error_message(&body),
+        "Invalid Sort Expression: playerCount ASC. Unknown operand: playerCount",
+        "case the sort refusal wording: got {body}"
+    );
+}
+
+/// An alias names the fleet to search, and a fleet the store does not hold runs no session,
+/// so a search over it reports an empty page rather than failing.
+#[tokio::test]
+async fn a_game_session_search_follows_an_alias_to_the_fleet_it_routes_to() {
+    let gamelift = GameLift::new();
+    let fleet_id = fleet_with_searchable_sessions(&gamelift).await;
+    let alias_id = gamelift
+        .ok(
+            "CreateAlias",
+            json!({
+                "Name": "live-alias",
+                "RoutingStrategy": {"Type": "SIMPLE", "FleetId": &fleet_id},
+            }),
+        )
+        .await["Alias"]["AliasId"]
+        .as_str()
+        .expect("CreateAlias must report an AliasId")
+        .to_string();
+
+    let through_alias = reported_names(
+        &gamelift
+            .ok(
+                "SearchGameSessions",
+                json!({"AliasId": &alias_id, "FilterExpression": "gameSessionName = 'beta'"}),
+            )
+            .await,
+    );
+    assert_eq!(
+        through_alias,
+        vec!["beta"],
+        "case a search through an alias: expected the routed fleet's session, got \
+         {through_alias:?}"
+    );
+
+    let empty = gamelift
+        .ok(
+            "SearchGameSessions",
+            json!({"FleetId": "fleet-00000000-0000-0000-0000-000000000000"}),
+        )
+        .await;
+    assert_eq!(
+        reported_names(&empty),
+        Vec::<String>::new(),
+        "case a fleet the store does not hold: expected an empty page, got {empty}"
+    );
+}

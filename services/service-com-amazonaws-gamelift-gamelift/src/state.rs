@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sha2::{Digest, Sha256};
 
 pub mod managed_locations;
+pub mod session_search;
 pub mod upload_session;
 
 pub use managed_locations::*;
@@ -592,6 +593,9 @@ pub enum PageKind {
     Fleets,
     /// `DescribeGameSessions`.
     GameSessions,
+    /// `SearchGameSessions`, whose page walks the sessions ITS criteria select and order,
+    /// not the collection a describe pages through.
+    SearchedGameSessions,
     /// `DescribeGameSessionQueues`.
     GameSessionQueues,
     /// `ListLocations`.
@@ -613,6 +617,7 @@ impl PageKind {
             Self::Aliases => 'a',
             Self::Fleets => 'f',
             Self::GameSessions => 'g',
+            Self::SearchedGameSessions => 'h',
             Self::GameSessionQueues => 'q',
             Self::Locations => 'l',
             Self::Computes => 'm',

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchGameSessions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchGameSessions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchGameSessions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the ACTIVE game sessions of the one fleet a request searches that satisfy its
+//! search criteria, in the order its sort criteria ask for, a page at a time.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -227,20 +221,160 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchGameSessions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchGameSessionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchGameSessions"))
+        use crate::state::session_search::{SessionFilter, SessionSort};
+        use crate::state::GAME_SESSION_STATUS_ACTIVE;
+
+        let invalid = |message: String| -> Self::Error {
+            SearchGameSessionsErrorModeled::InvalidRequestException(InvalidRequestException {
+                message: Some(message),
+            })
+            .into()
+        };
+        let not_found = |message: String| -> Self::Error {
+            SearchGameSessionsErrorModeled::NotFoundException(NotFoundException {
+                message: Some(message),
+            })
+            .into()
+        };
+
+        // The two expressions are the REQUEST's own text — "you specify exactly where you
+        // want to search and provide a search filter expression, a sort expression, or
+        // both" — so they are read before the store is reached, and text that is no search
+        // criterion at all is refused whatever the fleet holds.
+        let filter = input
+            .filter_expression
+            .as_deref()
+            .map(SessionFilter::parse)
+            .transpose()
+            .map_err(|refusal| invalid(refusal.message().to_string()))?;
+        let sort = input
+            .sort_expression
+            .as_deref()
+            .map(SessionSort::parse)
+            .transpose()
+            .map_err(|refusal| invalid(refusal.message().to_string()))?;
+
+        // "Each request must reference either a fleet ID or alias ID, but not both", and
+        // "a search request can search only one fleet".
+        let fleet_reference = match (&input.fleet_id, &input.alias_id) {
+            (Some(_), Some(_)) => {
+                return Err(invalid(
+                    "Specify either FleetId or AliasId to name the fleet to search, not both."
+                        .to_string(),
+                ))
+            }
+            (None, None) => {
+                return Err(invalid(
+                    "Either FleetId or AliasId is required to name the fleet to search."
+                        .to_string(),
+                ))
+            }
+            (Some(fleet_reference), None) => fleet_reference.clone(),
+            (None, Some(alias_reference)) => alias_reference.clone(),
+        };
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(SearchGameSessionsErrorModeled::InternalServiceException(
+                InternalServiceException {
+                    message: Some("the GameLift emulator state is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // "provide a fleet or alias ID": an alias names the fleet its routing strategy
+        // points at, so a search through an alias searches that fleet. An identifier no
+        // stored alias matches is the modelled `NotFoundException` — the alias is a resource
+        // the request names, not a criterion over the reported sessions — and a terminal
+        // alias "does not resolve to a fleet", so it answers the modelled
+        // `TerminalRoutingStrategyException`. Resolved exactly as `DescribeGameSessions`
+        // resolves the same two members.
+        let fleet_reference = if input.alias_id.is_some() {
+            let Some(alias) = state.resolve_alias(&fleet_reference) else {
+                return Err(not_found(crate::state::alias_not_found_message(
+                    &fleet_reference,
+                )));
+            };
+            match alias.routing() {
+                crate::state::AliasRouting::Fleet(fleet_id) => fleet_id.to_string(),
+                crate::state::AliasRouting::Terminal(message) => {
+                    return Err(
+                        SearchGameSessionsErrorModeled::TerminalRoutingStrategyException(
+                            TerminalRoutingStrategyException {
+                                message: message.map(str::to_string),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            }
+        } else {
+            fleet_reference
+        };
+
+        // A fleet this service does not hold runs no game session, so the search over it
+        // finds none: the reported collection is empty rather than an error, the same
+        // reading `DescribeGameSessions` gives the same member.
+        let fleet_id = state.resolve_fleet_id(&fleet_reference);
+        let mut selected: Vec<&crate::state::GameSessionRecord> = match &fleet_id {
+            Some(fleet_id) => state
+                .game_sessions_in_order()
+                .into_iter()
+                .filter(|session| &session.fleet_id == fleet_id)
+                // "Search finds game sessions that are in ACTIVE status only. To retrieve
+                // information on game sessions in other statuses, use DescribeGameSessions."
+                .filter(|session| session.status == GAME_SESSION_STATUS_ACTIVE)
+                // "To search all game sessions that are currently running on a specific
+                // fleet location, provide a fleet or alias ID and a location name"; without
+                // one the search covers "all locations in a fleet".
+                .filter(|session| {
+                    input
+                        .location
+                        .as_deref()
+                        .is_none_or(|location| session.location == location)
+                })
+                .filter(|session| filter.as_ref().is_none_or(|filter| filter.matches(session)))
+                .collect(),
+            None => Vec::new(),
+        };
+
+        // "If no sort expression is included, the request returns results in random order":
+        // any order serves such a request, and the stable one the stored sessions come in is
+        // what lets a page token resume where the previous page ended instead of skipping or
+        // repeating a session.
+        if let Some(sort) = &sort {
+            sort.apply(&mut selected);
+        }
+        let selected: Vec<GameSession> = selected
+            .into_iter()
+            .map(crate::state::GameSessionRecord::to_modelled)
+            .collect();
+
+        // "The maximum number of results returned is 20, even if this value is not set or is
+        // set higher than 20."
+        let limit = input.limit.unwrap_or(MAX_RESULTS).clamp(1, MAX_RESULTS);
+        let Some((page, next_token)) = crate::state::paginate(
+            crate::state::PageKind::SearchedGameSessions,
+            &selected,
+            Some(limit),
+            input.next_token.as_deref(),
+        ) else {
+            return Err(invalid(
+                "NextToken is not a pagination token this service issued.".to_string(),
+            ));
+        };
+
+        Ok(SearchGameSessionsOutput {
+            game_sessions: Some(page),
+            next_token,
+        })
     }
 }
+
+/// The most game sessions one response reports: `Limit`'s own doc — "The maximum number of
+/// results returned is 20, even if this value is not set or is set higher than 20."
+const MAX_RESULTS: i32 = 20;

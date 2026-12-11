@@ -33,6 +33,10 @@ serde_json = { workspace = true }
 # (`state::compute_endpoint`).
 service-common = { path = "../common" }
 tracing = { workspace = true }
+# Reads the `WHERE`-clause expression a game session search filters on, so the operators,
+# the quoting and the precedence its member documents are the SQL parser's and not
+# hand-scanned here (`state::session_search`).
+sqlparser = "0.59"
 # Mints the opaque UUID-shaped ids the GameLift resources carry (`fleet-<uuid>`,
 # `psess-<uuid>`, a game session's id string), as `state::mint_uuid` does it.
 sha2 = { workspace = true }
