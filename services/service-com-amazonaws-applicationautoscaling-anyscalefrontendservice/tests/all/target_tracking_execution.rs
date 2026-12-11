@@ -235,17 +235,36 @@ const EXECUTION_CATALOG: &[ExecutionRow] = &[
     },
 ];
 
-/// The middle of the `index`-th most recent period window that has already CLOSED.
+/// How wide the period windows this suite seeds its series into are, in seconds: the minute a
+/// regular-resolution series is aggregated into, which is the period the alarms a
+/// target-tracking policy mints grade their series in.
+const WINDOW_SECS: f64 = 60.0;
+
+/// Which `period`-wide window the wall clock is in, counted as whole windows since the epoch.
 ///
 /// A metric is aggregated into periods anchored at multiples of the period and an alarm grades
-/// the periods that are complete, so a datapoint meant to decide an alarm now is stamped in a
-/// closed window rather than in the one the clock is still in.
-fn graded_window_stamp(period: f64, index: i64) -> f64 {
+/// the periods that are COMPLETE, so this index is what decides which window is the newest
+/// CLOSED one: while it holds, a value seeded `index` windows back from it is the value graded
+/// `index` windows back from the end of the evaluation's range, and when it advances every
+/// seeded value has moved one window older than the window it was seeded for.
+#[allow(clippy::cast_possible_truncation)]
+fn current_window(period: f64) -> i64 {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("the clock is after the epoch")
         .as_secs_f64();
-    ((now / period).floor() - index as f64) * period + period / 2.0
+    (now / period).floor() as i64
+}
+
+/// The middle of the window `index` windows older than `anchor` ([`current_window`]) — the
+/// `index`-th most recent period window that had already CLOSED while the clock was in `anchor`,
+/// and so a datapoint an evaluation running in that window grades.
+///
+/// Every datapoint of one seeding is stamped against ONE read of the clock rather than against a
+/// fresh read per window: a seeding reading the clock per datapoint puts two of its values into
+/// one window and none into another whenever the clock crosses a window boundary while it runs.
+fn window_stamp(period: f64, anchor: i64, index: i64) -> f64 {
+    (anchor - index) as f64 * period + period / 2.0
 }
 
 /// The three identity members of the scalable target a row registers.
@@ -301,12 +320,13 @@ fn tracked_series_of<'a>(
 /// Seed the series a row's policy tracks, in every window its alarms grade.
 fn seed_load(emulator: &Emulator, row: &ExecutionRow, resource: &str) {
     let (namespace, metric, dimensions) = tracked_series_of(row, resource);
+    let anchor = current_window(WINDOW_SECS);
     for index in 1..=SEEDED_WINDOWS {
         emulator.seed_metric_data(
             namespace,
             metric,
             &dimensions,
-            graded_window_stamp(60.0, index),
+            window_stamp(WINDOW_SECS, anchor, index),
             &[row.measured],
         );
     }
@@ -410,21 +430,30 @@ async fn await_capacity(
     resource: &str,
     expected: i64,
 ) -> i64 {
-    await_capacity_within(emulator, row, resource, expected, CLOCK_WAIT).await
+    await_capacity_within(emulator, row, resource, expected, CLOCK_WAIT, None).await
 }
 
 /// [`await_capacity`] over the window the caller chooses, for a row that waits on a longer
 /// chain of clocks than one this suite has already stepped by hand.
+///
+/// `in_window` is the period window the caller's case was seeded against ([`current_window`]),
+/// where the case has one: the wait then gives up as soon as the wall clock leaves that window,
+/// because a reading taken once the windows have moved is not a reading of the load the case
+/// seeded ([`observe_graded_range`]).
 async fn await_capacity_within(
     emulator: &Emulator,
     row: &ExecutionRow,
     resource: &str,
     expected: i64,
     within: Duration,
+    in_window: Option<i64>,
 ) -> i64 {
     let deadline = Instant::now() + within;
     let mut last = capacity_of(emulator, row, resource).await;
-    while last != expected && Instant::now() < deadline {
+    while last != expected
+        && Instant::now() < deadline
+        && in_window.is_none_or(|anchor| current_window(WINDOW_SECS) == anchor)
+    {
         tokio::time::sleep(CLOCK_POLL).await;
         last = capacity_of(emulator, row, resource).await;
     }
@@ -853,9 +882,15 @@ async fn a_managed_alarm_is_graded_with_no_cloudwatch_request_at_all() {
         // The load, as the service that owns the resource publishes it.
         seed_load(&emulator, row, resource);
 
-        let moved =
-            await_capacity_within(&emulator, row, resource, row.capacity, QUIET_CLOUDWATCH_WAIT)
-                .await;
+        let moved = await_capacity_within(
+            &emulator,
+            row,
+            resource,
+            row.capacity,
+            QUIET_CLOUDWATCH_WAIT,
+            None,
+        )
+        .await;
         assert_eq!(
             moved, row.capacity,
             "case {case:?}: expected the published load to move the capacity to {} with no \
@@ -983,7 +1018,10 @@ const GRADED_RANGE_CATALOG: &[GradedRangeRow] = &[
 
 /// Seed the series `range` tracks so the windows its scale-out alarm grades take
 /// `range.graded`, newest last, and every older window takes the smallest of them.
-fn seed_graded_range(emulator: &Emulator, range: &GradedRangeRow, resource: &str) {
+///
+/// `anchor` is the window the clock was in when the row was stood up ([`current_window`]), so
+/// every value of the pattern lands on the grid of ONE evaluation instant.
+fn seed_graded_range(emulator: &Emulator, range: &GradedRangeRow, resource: &str, anchor: i64) {
     let (namespace, metric, dimensions) = tracked_series_of(&range.row, resource);
     let floor = range
         .graded
@@ -1002,9 +1040,82 @@ fn seed_graded_range(emulator: &Emulator, range: &GradedRangeRow, resource: &str
             namespace,
             metric,
             &dimensions,
-            graded_window_stamp(60.0, index),
+            window_stamp(WINDOW_SECS, anchor, index),
             &[value],
         );
+    }
+}
+
+/// How long one row of [`a_breach_answers_the_peak_of_the_range_its_alarm_graded`] keeps standing
+/// its case up again while the wall clock goes on crossing a window boundary mid-flight.
+///
+/// Generous: an attempt is a fraction of a second of requests and crossing a boundary inside one
+/// is the rare case, so this is a budget for many attempts rather than a wait anything spends.
+const GRADED_RANGE_BUDGET: Duration = Duration::from_secs(30);
+
+/// What ONE attempt at a graded-range row observed.
+#[derive(Debug)]
+struct GradedObservation {
+    /// Whether the attempt ran inside the one period window it seeded against, which is the
+    /// condition under which the two readings below are readings of the range the row seeded
+    /// ([`observe_graded_range`]).
+    in_one_window: bool,
+    /// The capacity the service that owns the resource last reported for it.
+    capacity: i64,
+    /// The scaling activities the target recorded, newest first.
+    activities: Vec<Value>,
+}
+
+/// Stand `range` up on an emulator of its own and observe what the breach of its scale-out alarm
+/// did — or `None` for an attempt the wall clock left the window it seeded against during.
+///
+/// WHICH windows an alarm grades is decided by the clock: an evaluation covers the periods behind
+/// the newest one that has CLOSED ([`current_window`]). So a row seeding a PATTERN of values
+/// across those windows is reading back the pattern it seeded only while the clock stays in the
+/// window it anchored on — crossing that boundary moves every seeded value one window older,
+/// which is a different range, with a different peak and with nothing seeded for the window that
+/// has just closed. An attempt that crossed one has therefore observed a load the row did not
+/// state, and the caller stands the row up again rather than deciding anything by it: what the
+/// assertions see is the range the row seeded, on a host of any speed and wherever in a period it
+/// started.
+async fn observe_graded_range(range: &GradedRangeRow) -> GradedObservation {
+    let row = &range.row;
+    let case = row.case;
+    let emulator = Emulator::empty();
+    let resource = "tracked";
+    let resource_id = given_resource(&emulator, row, resource).await;
+    let target = target_of(row, &resource_id);
+
+    let mut registration = target.clone();
+    registration["MinCapacity"] = json!(row.min);
+    registration["MaxCapacity"] = json!(row.max);
+    let (status, body) = emulator.call("RegisterScalableTarget", registration).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected RegisterScalableTarget to answer 200, got {status} {body:?}"
+    );
+    put_policy(&emulator, row, &target, "tracker").await;
+
+    let anchor = current_window(WINDOW_SECS);
+    seed_graded_range(&emulator, range, resource, anchor);
+    await_alarm(&emulator, Direction::Out.alarm_kind(), case).await;
+
+    let capacity = await_capacity_within(
+        &emulator,
+        row,
+        resource,
+        row.capacity,
+        CLOCK_WAIT,
+        Some(anchor),
+    )
+    .await;
+    let activities = activities(&emulator, &target, case).await;
+    GradedObservation {
+        // Read AFTER both readings: a boundary crossed between them is a boundary crossed during
+        // the observation too, since a later evaluation grades another range and may answer it.
+        in_one_window: current_window(WINDOW_SECS) == anchor,
+        capacity,
+        activities,
     }
 }
 
@@ -1017,44 +1128,48 @@ async fn a_breach_answers_the_peak_of_the_range_its_alarm_graded() {
     for range in GRADED_RANGE_CATALOG {
         let row = &range.row;
         let case = row.case;
-        let emulator = Emulator::empty();
-        let resource = "tracked";
-        let resource_id = given_resource(&emulator, row, resource).await;
-        let target = target_of(row, &resource_id);
+        // Each row is observed inside ONE window of the grid its alarm grades, which is the
+        // condition under which what it read is the range it seeded at all: a boundary crossed
+        // mid-flight stands the row up again instead of deciding what it asserts
+        // ([`observe_graded_range`]).
+        let deadline = Instant::now() + GRADED_RANGE_BUDGET;
+        let mut attempts = 0_usize;
+        let observed = loop {
+            attempts += 1;
+            let observed = observe_graded_range(range).await;
+            if observed.in_one_window {
+                break observed;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected one attempt to observe the row inside the period window \
+                 it seeded against, got a window boundary crossed during each of {attempts}; the \
+                 last of them read the capacity {} (activities {:?})",
+                observed.capacity,
+                observed.activities,
+            );
+        };
 
-        let mut registration = target.clone();
-        registration["MinCapacity"] = json!(row.min);
-        registration["MaxCapacity"] = json!(row.max);
-        let (status, body) = emulator.call("RegisterScalableTarget", registration).await;
         assert_eq!(
-            status, 200,
-            "case {case:?}: expected RegisterScalableTarget to answer 200, got {status} {body:?}"
-        );
-        put_policy(&emulator, row, &target, "tracker").await;
-
-        seed_graded_range(&emulator, range, resource);
-        await_alarm(&emulator, Direction::Out.alarm_kind(), case).await;
-
-        let moved = await_capacity(&emulator, row, resource, row.capacity).await;
-        assert_eq!(
-            moved, row.capacity,
-            "case {case:?}: expected the peak of {:?} to move the capacity to {}, got {moved} \
+            observed.capacity, row.capacity,
+            "case {case:?}: expected the peak of {:?} to move the capacity to {}, got {} \
              (activities {:?})",
-            range.graded,
-            row.capacity,
-            activities(&emulator, &target, case).await,
+            range.graded, row.capacity, observed.capacity, observed.activities,
         );
-        let listed = activities(&emulator, &target, case).await;
         let expected_description = format!(
             "Setting {} to {}.",
             capacity_noun(row.tracked),
             row.capacity
         );
         assert_eq!(
-            listed.first().map(|activity| activity["Description"].clone()),
+            observed
+                .activities
+                .first()
+                .map(|activity| activity["Description"].clone()),
             Some(json!(expected_description)),
             "case {case:?}: expected the newest activity to read {expected_description:?}, got \
-             {listed:?}"
+             {:?}",
+            observed.activities,
         );
     }
 }
@@ -1628,12 +1743,13 @@ async fn watched_capacity(
 /// CLOSED one once the boundary is crossed, so it carries the reading too — exactly as the
 /// series of a client publishing continuously does.
 async fn publish_answered_load(emulator: &Emulator, row: &ExecutionRow, resource: &str) {
+    let anchor = current_window(WINDOW_SECS);
     let data: Vec<Value> = (0..=SEEDED_WINDOWS)
         .map(|index| {
             json!({
                 "MetricName": ANSWERED_METRIC,
                 "Dimensions": [{"Name": "Resource", "Value": resource}],
-                "Timestamp": graded_window_stamp(60.0, index),
+                "Timestamp": window_stamp(WINDOW_SECS, anchor, index),
                 "Value": row.measured,
             })
         })
@@ -1690,12 +1806,13 @@ async fn put_answered_policy(
 /// datapoint in one window would be a second reading.
 fn seed_predefined_load(emulator: &Emulator, row: &ExecutionRow, resource: &str) {
     let (namespace, metric, dimensions) = tracked_series_of(row, resource);
+    let anchor = current_window(WINDOW_SECS);
     for index in 0..=SEEDED_WINDOWS {
         emulator.seed_metric_data(
             namespace,
             metric,
             &dimensions,
-            graded_window_stamp(60.0, index),
+            window_stamp(WINDOW_SECS, anchor, index),
             &[row.measured],
         );
     }
