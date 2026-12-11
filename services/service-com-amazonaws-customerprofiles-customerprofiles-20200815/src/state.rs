@@ -86,6 +86,16 @@ pub use intent_definitions::{
     INTENT_TYPE_WEB_SESSION_SUMMARY,
 };
 
+/// The profile object type templates the service publishes: the catalog the template
+/// operations serve, the settings a definition built from one inherits, and the mapping an
+/// object ingested under it is read through.
+pub mod object_type_templates;
+
+pub use object_type_templates::{
+    invalid_object_type_template, object_type_template, object_type_template_not_found,
+    object_type_templates, ObjectTypeMapping, ObjectTypeTemplate,
+};
+
 /// The event streams a domain holds: the destination each one delivers profile events to,
 /// and the sentences the operations addressing one word their refusals with.
 pub mod event_streams;
@@ -2024,11 +2034,15 @@ pub fn read_profile_object(
 ) -> ProfileObjectIngest {
     let mut ingest = ProfileObjectIngest::default();
 
+    // The definition's own fields and keys, or the TEMPLATE's for a definition built from
+    // one: "when a user sends a ProfileObject ... with an ObjectTypeName that matches one
+    // of the TemplateIds, it uses the mappings from the template".
+    let mapping = object_type.mapping();
+
     // Every field the type defines maps one piece of the object onto one member of the
     // standard profile model, so the mapped profile is built from all of them, not only
     // from the ones a key names.
-    let mut fields: Vec<(&String, &ObjectTypeField)> =
-        object_type.fields.iter().flatten().collect();
+    let mut fields: Vec<(&String, &ObjectTypeField)> = mapping.fields.iter().flatten().collect();
     fields.sort_by(|left, right| left.0.cmp(right.0));
     for (field_name, field) in &fields {
         let Some(value) = field_value(field_name, Some(field), object) else {
@@ -2040,7 +2054,7 @@ pub fn read_profile_object(
         }
     }
 
-    let mut keys: Vec<(&String, &Vec<ObjectTypeKey>)> = object_type.keys.iter().flatten().collect();
+    let mut keys: Vec<(&String, &Vec<ObjectTypeKey>)> = mapping.keys.iter().flatten().collect();
     keys.sort_by(|left, right| left.0.cmp(right.0));
     let mut searched_last: Vec<(String, String)> = Vec::new();
     // The key ROLES the type declares, read off the definition rather than off the object,
@@ -2065,7 +2079,7 @@ pub fn read_profile_object(
             declares_profile_key |= ties_to_profile || secondary;
             let mut values: Vec<(Option<&str>, String)> = Vec::new();
             for field_name in definition.field_names.iter().flatten() {
-                let field = object_type
+                let field = mapping
                     .fields
                     .as_ref()
                     .and_then(|fields| fields.get(field_name));

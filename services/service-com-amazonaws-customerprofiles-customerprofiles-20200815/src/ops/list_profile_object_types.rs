@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListProfileObjectTypes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListProfileObjectTypes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Lists the profile object types one domain holds: one page of the definitions
+//! `PutProfileObjectType` persisted, in name order, with the cursor that resumes the next
+//! page.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListProfileObjectTypes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A domain is a REGIONAL resource, so a listing reports the object types of the domain in
+//! the Region the request was signed for, and a domain this emulator does not hold is
+//! refused rather than reported as an empty listing.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +147,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListProfileObjectTypes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListProfileObjectTypesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListProfileObjectTypes"))
+        // A domain is a regional resource, so a listing reports the object types of the
+        // domain in the Region the request was signed for and none of another's.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        // A read: it answers out of the stored definitions and writes nothing.
+        let store = state.lock();
+        let domain = store
+            .domain(&region, &input.domain_name)
+            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+
+        // The object types are stored in name order within their domain, so one page's
+        // cursor resumes the next.
+        let listed = domain.object_types.iter().map(|(name, stored)| {
+            let objects_held = domain.profile_object_count(name, now);
+            (
+                name.clone(),
+                ListProfileObjectTypeItem {
+                    object_type_name: stored.name.clone(),
+                    description: stored.description.clone(),
+                    max_profile_object_count: stored.max_profile_object_count,
+                    // The unused part of the count assigned to this type: what it was
+                    // assigned, less the objects the domain holds under it.
+                    max_available_profile_object_count: stored
+                        .max_available_profile_object_count(objects_held),
+                    source_priority: stored.source_priority,
+                    created_at: Some(crate::state::to_date_time(stored.created_at)),
+                    last_updated_at: Some(crate::state::to_date_time(stored.last_updated_at)),
+                    tags: stored.tags.clone(),
+                },
+            )
+        });
+        let (items, next_token) =
+            crate::state::paginate(listed, input.next_token.as_deref(), input.max_results);
+
+        Ok(ListProfileObjectTypesOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// A domain the request names is not stored.
+fn not_found(message: String) -> ListProfileObjectTypesError {
+    ListProfileObjectTypesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> ListProfileObjectTypesError {
+    ListProfileObjectTypesErrorModeled::InternalServerException(crate::state::store_unavailable())
+        .into()
 }

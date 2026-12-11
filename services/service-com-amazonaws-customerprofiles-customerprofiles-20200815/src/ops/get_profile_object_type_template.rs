@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetProfileObjectTypeTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetProfileObjectTypeTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Serves one of the object type TEMPLATES the service publishes: the mapping and the
+//! settings a definition built from that template inherits.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetProfileObjectTypeTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A template is reference data the service publishes the same way for every account and
+//! Region, so this read answers out of the published catalog
+//! (`crate::state::object_type_templates`) and no stored state; an identifier the catalog
+//! does not list is a template that does not exist.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +161,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetProfileObjectTypeTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetProfileObjectTypeTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetProfileObjectTypeTemplate"))
+        // The catalog is the SERVICE's, published the same for every caller and every
+        // Region, so this read consults no stored state and writes nothing.
+        let _ = (ctx, &self.engine);
+
+        let template = crate::state::object_type_template(&input.template_id).ok_or_else(|| {
+            not_found(crate::state::object_type_template_not_found(
+                &input.template_id,
+            ))
+        })?;
+
+        Ok(GetProfileObjectTypeTemplateOutput {
+            template_id: Some(template.template_id),
+            source_name: Some(template.source_name),
+            source_object: Some(template.source_object),
+            // The provisioned object count a template sets as the default for the
+            // definitions built from it is not part of the published catalog, so neither
+            // it nor the instant it takes effect at is reported.
+            default_max_profile_object_count: None,
+            default_max_profile_object_count_effective_after: None,
+            store_only: template.store_only,
+            allow_profile_creation: template.allow_profile_creation,
+            source_last_updated_timestamp_format: template.source_last_updated_timestamp_format,
+            fields: Some(template.fields),
+            keys: Some(template.keys),
+        })
     }
+}
+
+/// A template the service publishes none of under that identifier.
+fn not_found(message: String) -> GetProfileObjectTypeTemplateError {
+    GetProfileObjectTypeTemplateErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

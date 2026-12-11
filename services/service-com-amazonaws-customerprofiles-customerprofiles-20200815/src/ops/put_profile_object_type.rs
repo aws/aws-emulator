@@ -8,7 +8,10 @@
 //! `TemplateId` is mutually exclusive with the members the template itself supplies —
 //! its own documentation names `AllowProfileCreation`,
 //! `SourceLastUpdatedTimestampFormat`, `Fields` and `Keys` — so a request carrying both
-//! forms of configuration is refused before anything is written.
+//! forms of configuration is refused before anything is written. A template is published
+//! by the SERVICE, so a request naming one the service publishes no template for is
+//! refused too, and a definition built from a published one inherits that template's
+//! settings.
 //!
 //! ## Shape of an operation
 //!
@@ -228,6 +231,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(TEMPLATE_CONFLICT_MESSAGE.to_string()));
         }
 
+        // A template is a resource the SERVICE publishes, not one a caller defines, so a
+        // definition can only be built from one the service publishes: an identifier
+        // outside the catalog states an invalid input and the definition is not written.
+        let template = match input.template_id.as_deref() {
+            Some(template_id) => Some(
+                crate::state::object_type_template(template_id).ok_or_else(|| {
+                    bad_request(crate::state::invalid_object_type_template(template_id))
+                })?,
+            ),
+            None => None,
+        };
+
         // The definition either replaces one the domain already holds — keeping the
         // instant that one was created at — or is a new record, which is what the cap
         // below bounds.
@@ -253,8 +268,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             template_id: input.template_id,
             expiration_days: input.expiration_days,
             encryption_key: input.encryption_key,
-            allow_profile_creation: input.allow_profile_creation,
-            source_last_updated_timestamp_format: input.source_last_updated_timestamp_format,
+            // "For some attributes in the request, the service will use the default value
+            // from the object template when TemplateId is present ... These attributes
+            // include: AllowProfileCreation, SourceLastUpdatedTimestampFormat, Fields, and
+            // Keys": a definition built from a template therefore carries the template's
+            // settings, and its FIELDS and KEYS stay unset — they are the template's, which
+            // is where an ingest under this type reads them from
+            // (`StoredObjectType::mapping`) and `GetProfileObjectTypeTemplate` serves them.
+            allow_profile_creation: template
+                .as_ref()
+                .map_or(input.allow_profile_creation, |template| {
+                    template.allow_profile_creation
+                }),
+            source_last_updated_timestamp_format: match &template {
+                Some(template) => template.source_last_updated_timestamp_format.clone(),
+                None => input.source_last_updated_timestamp_format,
+            },
             max_profile_object_count: input.max_profile_object_count,
             source_priority: input.source_priority,
             fields: input.fields,
