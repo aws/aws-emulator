@@ -18,7 +18,7 @@
 //! query's own condition keep their own sentences, which is the boundary of the rule.
 //!
 //! RULE 2 — the documented nesting quota is stated as its fixed sentence wherever it is
-//! raised, with no detail clause after it. The rows span the surfaces that hold a value to it
+//! raised, lead-in and detail clause together. The rows span the surfaces that hold a value to it
 //! (an item write, an update's substitution value, a transactional write, and a statement's
 //! bound parameter) and drive the quota AT its documented depth, which is accepted, and one
 //! level past it.
@@ -54,8 +54,10 @@ const INDEX: &str = "ByGpk";
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
 
 /// AWS's fixed sentence for the documented nesting quota ("DynamoDB supports nested
-/// attributes up to 32 levels deep", "Service, Account, and Table Quotas"), whole.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
+/// attributes up to 32 levels deep", "Service, Account, and Table Quotas"), whole: the
+/// quota lead-in, a `: ` separator and the detail clause naming the item's attributes.
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
+                               the item have nested levels beyond supported limit";
 
 /// That documented depth, which is the last one every surface accepts.
 const MAX_ATTRIBUTE_DEPTH: usize = 32;

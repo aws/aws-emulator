@@ -157,15 +157,23 @@ pub const EXPRESSION_ATTRIBUTE_VALUES_TOO_LARGE_MESSAGE: &str =
 pub const ITEM_SIZE_EXCEEDED_MESSAGE: &str = "Item size has exceeded the maximum allowed size";
 
 /// How a write of an item whose attributes nest deeper than [`MAX_ATTRIBUTE_DEPTH`] is
-/// refused: AWS's FIXED sentence for that quota, the whole message, naming neither the
-/// attribute that reached it nor the limit itself and carrying no trailing detail clause.
-/// Stated here, beside the other quota sentences this store refuses
-/// with, rather than among the types rendered from the model: a wording is this emulator's
-/// own and a rendered file is rewritten by the next model update.
+/// refused: AWS's FIXED sentence for that quota, WHOLE — the quota lead-in, a `: `
+/// separator and the detail clause that says WHAT about the request nested too deeply,
+/// the attributes of the item it carried. Both halves are fixed text: the sentence names
+/// neither the attribute that reached the depth nor the limit itself, and nothing of the
+/// request or of this emulator's own measurements is interpolated into it.
+///
+/// The detail clause is part of the sentence rather than an addition to it, because the
+/// lead-in alone says only that SOME nesting limit was reached; the clause is what tells a
+/// caller which nested input to shrink, so it is stated wherever the quota is. Stated here,
+/// beside the other quota sentences this store refuses with, rather than among the types
+/// rendered from the model: a wording is this emulator's own and a rendered file is
+/// rewritten by the next model update.
 ///
 /// Every surface that holds a value to that depth states it: the item writers, the batched
 /// and transactional writes, and the statement surface binding a `Parameters` entry.
-pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str = "Nesting Levels have exceeded supported limits";
+pub const NESTING_LEVELS_EXCEEDED_MESSAGE: &str = "Nesting Levels have exceeded supported \
+     limits: Attributes in the item have nested levels beyond supported limit";
 
 /// How a write that GROWS a stored item past [`MAX_ITEM_SIZE_BYTES`] is refused.
 ///

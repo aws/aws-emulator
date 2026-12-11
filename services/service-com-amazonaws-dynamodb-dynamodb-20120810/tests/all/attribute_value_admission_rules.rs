@@ -338,8 +338,10 @@ const MAX_ATTRIBUTE_DEPTH: usize =
     service_com_amazonaws_dynamodb_dynamodb_20120810::state::MAX_ATTRIBUTE_DEPTH;
 
 /// The clause a value nesting past that depth earns: AWS's fixed sentence for that quota,
-/// whole, with no detail clause after it.
-const NESTING_CLAUSE: &str = "Nesting Levels have exceeded supported limits";
+/// whole — the quota lead-in, a `: ` separator and the detail clause naming the item's
+/// attributes.
+const NESTING_CLAUSE: &str = "Nesting Levels have exceeded supported limits: Attributes in the \
+                              item have nested levels beyond supported limit";
 
 /// A value nesting `levels` deep, counting the value itself: `levels - 1` containers of
 /// `container` (`L` or `M`) around one scalar.

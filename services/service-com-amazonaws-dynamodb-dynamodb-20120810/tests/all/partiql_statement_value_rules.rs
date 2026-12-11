@@ -40,7 +40,8 @@ const MAX_NESTING_LEVELS: usize = 32;
 /// quota's own sentence, whole, stated bare, the way this surface
 /// states every refusal about a statement, without the validation envelope the item API's
 /// clause carries.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
+                                the item have nested levels beyond supported limit";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf,
 /// which is the level the leaf itself stands at.

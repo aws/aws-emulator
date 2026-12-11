@@ -561,9 +561,11 @@ async fn a_request_inside_one_generation_is_served() {
 const MAX_ATTRIBUTE_DEPTH: usize = 32;
 
 /// The clause a value nesting past that maximum earns, inside the envelope an item-API
-/// member's clause is stated in.
-const DEEP_VALUE_MESSAGE: &str =
-    "1 validation error detected: Nesting Levels have exceeded supported limits";
+/// member's clause is stated in: the quota lead-in and the detail clause naming the item's
+/// attributes.
+const DEEP_VALUE_MESSAGE: &str = "1 validation error detected: Nesting Levels have exceeded \
+                                  supported limits: Attributes in the item have nested levels \
+                                  beyond supported limit";
 
 /// The clause an empty string set earns, whichever member carried it.
 const EMPTY_SET_MESSAGE: &str = "1 validation error detected: One or more parameter values were \

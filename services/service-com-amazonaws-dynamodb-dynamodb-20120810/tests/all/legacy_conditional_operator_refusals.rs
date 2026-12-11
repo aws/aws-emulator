@@ -612,7 +612,8 @@ async fn a_value_a_legacy_condition_compares_against_is_held_to_the_value_rules(
         value
     }
 
-    let nesting = "Nesting Levels have exceeded supported limits";
+    let nesting = "Nesting Levels have exceeded supported limits: Attributes in the item have \
+                   nested levels beyond supported limit";
     // The rules belong to the VALUE, not to the surface it arrived through: a value a
     // legacy condition compares against is held to them exactly as a value a write
     // stores is. The rows vary the surface (both readers' filter maps and a write's

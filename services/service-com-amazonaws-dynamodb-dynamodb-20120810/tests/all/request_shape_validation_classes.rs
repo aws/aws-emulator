@@ -1558,7 +1558,8 @@ async fn a_value_past_the_nesting_limit_is_reported_before_the_expression_tables
     let router = emulator();
     create_active_table(&router, PRECEDENCE, &[("pk", "HASH", "S")]).await;
 
-    let depth = "1 validation error detected: Nesting Levels have exceeded supported limits";
+    let depth = "1 validation error detected: Nesting Levels have exceeded supported limits: \
+                 Attributes in the item have nested levels beyond supported limit";
     let deep = nested(MAX_DEPTH + 8);
 
     // What the deep value is stated beside: an entry no expression uses (which the depth

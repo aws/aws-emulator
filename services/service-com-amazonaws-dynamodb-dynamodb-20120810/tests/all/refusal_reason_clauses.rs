@@ -36,8 +36,9 @@
 //!
 //! RULE E — the documented nesting quota is stated as its fixed sentence wherever it is
 //! raised, the per-statement `Error` of a PartiQL batch included: "Nesting Levels have
-//! exceeded supported limits". The rows span the surface (a batch slot, a single statement,
-//! an item write) and how the value reached it.
+//! exceeded supported limits: Attributes in the item have nested levels beyond supported
+//! limit", lead-in and detail clause together. The rows span the surface (a batch slot, a
+//! single statement, an item write) and how the value reached it.
 //!
 //! Every call goes over the wire (`POST /` with
 //! `X-Amz-Target: DynamoDB_20120810.<Operation>`) through the same `MultiServiceRouter` the
@@ -486,9 +487,11 @@ async fn a_mixed_operand_list_is_diagnosed_before_the_comparison_it_names() {
 /// levels deep" (the Developer Guide's limits page).
 const MAX_NESTING_LEVELS: usize = 32;
 
-/// AWS's sentence for a value past that quota: the quota named, whole, with nothing about
-/// which attribute reached it.
-const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits";
+/// AWS's sentence for a value past that quota: the quota named, whole — lead-in, `: ` and
+/// the detail clause naming the item's attributes — with nothing about which attribute
+/// reached it.
+const NESTING_EXCEEDED: &str = "Nesting Levels have exceeded supported limits: Attributes in \
+                               the item have nested levels beyond supported limit";
 
 /// A value nesting `levels` levels deep: `levels - 1` wrapping maps around one scalar leaf.
 fn nested(levels: usize) -> Value {

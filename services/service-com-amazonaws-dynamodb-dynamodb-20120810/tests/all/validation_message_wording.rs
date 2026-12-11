@@ -445,8 +445,8 @@ async fn a_fixed_text_refusal_carries_nothing_appended() {
         deep_60 = json!({"M": {"inner": deep_60}});
     }
     let item_size_text = "Item size has exceeded the maximum allowed size";
-    let nesting_text =
-        "1 validation error detected: Nesting Levels have exceeded supported limits";
+    let nesting_text = "1 validation error detected: Nesting Levels have exceeded supported \
+                        limits: Attributes in the item have nested levels beyond supported limit";
     let return_values_text = "1 validation error detected: ReturnValues can only be ALL_OLD or \
                               NONE";
     let key_text = "The provided key element does not match the schema";

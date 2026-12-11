@@ -36,8 +36,10 @@ const DUPLICATE_KEYS: &str = "Provided list of item keys contains duplicates";
 const ITEM_TOO_BIG: &str = "Item size has exceeded the maximum allowed size";
 
 /// AWS's fixed sentence for the documented nesting ceiling, stated on its own because the
-/// item of one `RequestItems` entry is a member of that entry.
-const NESTING: &str = "Nesting Levels have exceeded supported limits";
+/// item of one `RequestItems` entry is a member of that entry: the quota lead-in and the
+/// detail clause naming the item's attributes.
+const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes in the item \
+                      have nested levels beyond supported limit";
 
 fn key(pk: &str) -> Value {
     json!({"pk": {"S": pk}})

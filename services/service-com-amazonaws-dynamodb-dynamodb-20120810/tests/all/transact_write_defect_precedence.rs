@@ -97,8 +97,10 @@ const UPDATE_SYNTAX: &str =
     "Invalid UpdateExpression: Syntax error; token: \",\", near: \"= , :v\"";
 
 /// The fixed sentence AWS states for the item-nesting QUOTA, which an element of a
-/// transaction earns as the sentence it is — like the item-size sentence beside it.
-const NESTING: &str = "Nesting Levels have exceeded supported limits";
+/// transaction earns as the sentence it is — like the item-size sentence beside it — with the
+/// detail clause that names the item's attributes.
+const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes in the item \
+                      have nested levels beyond supported limit";
 
 #[tokio::test]
 async fn the_first_listed_action_that_carries_a_fatal_defect_is_the_one_reported() {

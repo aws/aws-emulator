@@ -46,8 +46,10 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 const ITEM_TOO_BIG: &str = "Item size has exceeded the maximum allowed size";
 
 /// AWS's fixed sentence for the documented nesting ceiling ("DynamoDB supports nested
-/// attributes up to 32 levels deep", same source).
-const NESTING: &str = "Nesting Levels have exceeded supported limits";
+/// attributes up to 32 levels deep", same source), whole: the quota lead-in and the detail
+/// clause naming the item's attributes.
+const NESTING: &str = "Nesting Levels have exceeded supported limits: Attributes in the item \
+                      have nested levels beyond supported limit";
 
 /// AWS's refusal of a resume token this service cannot place in the schema being paged: the
 /// invalid-token sentence, which is the whole message for a token that is no key of that
