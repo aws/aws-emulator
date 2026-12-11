@@ -79,17 +79,19 @@
 //! [`crate::state::criteria_carry_no_filter`] and
 //! [`crate::state::scaling_config_sets_no_limit`]).
 //!
-//! The operation answers 202 Accepted, so the change is NOT in effect when the call
-//! returns: the mapping moves into the transitional state of the change it accepted — one
-//! of the states `EventSourceMappingConfiguration$State` enumerates — and the move to the
-//! state its `Enabled` setting asks for is owed by the CLOCK (see
+//! The operation answers 202 Accepted, so a change to a mapping that has a POLLER is not in
+//! effect when the call returns: the mapping moves into the transitional state of the change
+//! it accepted — one of the states `EventSourceMappingConfiguration$State` enumerates — and
+//! the move to the state its `Enabled` setting asks for is owed by the CLOCK (see
 //! [`crate::state::EventSourceMappingRecord::begin_update`]). Nothing sleeps for it.
 //! WHICH of them it is follows from what the update changes, because this is the call that
 //! can "pause invocation and resume later": an update that turns polling off reports
 //! `Disabling` until the pause is in force, one that turns it back on reports `Enabling`,
-//! and one that leaves polling exactly as it found it changed the CONFIGURATION and reports
-//! `Updating` — so a client that paused a consumer and is waiting for the pause to take hold
-//! reads the pause's own window rather than a state that names an unrelated change.
+//! and one that leaves polling ON as it found it changed the CONFIGURATION of a running
+//! poller and reports `Updating` — so a client that paused a consumer and is waiting for the
+//! pause to take hold reads the pause's own window rather than a state that names an
+//! unrelated change. An update of a mapping that was already PAUSED and stays paused has no
+//! poller either way, so it reports the settled `Disabled` instead of any of them.
 //!
 //! A mapping this operation finds has to be AVAILABLE to take the change, and the phase that
 //! withholds it is the one `ResourceInUseException` (HTTP 400) pairs with this very call: "The
@@ -972,10 +974,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             record.provisioned_poller_config = input.provisioned_poller_config.clone();
         }
 
-        // The change is accepted rather than applied: the mapping is in the transitional
-        // state of the change it accepted — `Enabling` for a resume, `Disabling` for a
-        // pause, `Updating` for a change that leaves polling where it was — until the clock
-        // makes the move out of it due. See the module docs.
+        // The change is accepted rather than applied wherever the mapping has a poller: it
+        // is then in the transitional state of the change it accepted — `Enabling` for a
+        // resume, `Disabling` for a pause, `Updating` for a change that leaves polling on —
+        // until the clock makes the move out of it due, while a mapping that was paused and
+        // stays paused reports its settled `Disabled` at once. See the module docs.
         record.begin_update(now, polled_before);
 
         // Answered by reading the stored record back, so `GetEventSourceMapping` reports

@@ -986,10 +986,20 @@ impl EventSourceMappingRecord {
     /// invocation and resume later", so an update that turns polling off is the PAUSE and
     /// reports [`EVENT_SOURCE_MAPPING_STATE_DISABLING`] until it is in force, one that turns
     /// it back on is the RESUME and reports [`EVENT_SOURCE_MAPPING_STATE_ENABLING`], and one
-    /// that leaves polling exactly as it found it changed the mapping's CONFIGURATION and
-    /// reports [`EVENT_SOURCE_MAPPING_STATE_UPDATING`]. So a client that paused a consumer
-    /// and is waiting for the pause to take hold reads the pause's own window rather than a
-    /// state that names an unrelated change.
+    /// that leaves polling ON exactly as it found it changed the CONFIGURATION of a poller
+    /// that is running and reports [`EVENT_SOURCE_MAPPING_STATE_UPDATING`]. So a client that
+    /// paused a consumer and is waiting for the pause to take hold reads the pause's own
+    /// window rather than a state that names an unrelated change.
+    ///
+    /// An update of a mapping that was NOT polling and is still not polling is the one that
+    /// reports NO transitional state: "when false, Lambda pauses polling and invocation", so
+    /// there is no poller to reconfigure and nothing for the clock to owe — the change is in
+    /// force when the call returns and the mapping reports the terminal
+    /// [`EVENT_SOURCE_MAPPING_STATE_DISABLED`] its own setting asks for, exactly as a create
+    /// that asks for no polling reports it from its own answer
+    /// ([`created_event_source_mapping_state`]). RECORDED from AWS's own 202 to an
+    /// `UpdateEventSourceMapping` that changed a paused mapping's batch size, which carries
+    /// `Disabled`.
     ///
     /// An update that leaves the mapping with polling PAUSED also leaves it with no
     /// processing attempt to report: `LastProcessingResult` is "the result of the event
@@ -1000,7 +1010,12 @@ impl EventSourceMappingRecord {
     /// keeps a mapping nothing is polling from reporting the health of a poll it is no
     /// longer making ([`Self::last_processing_result`]).
     pub fn begin_update(&mut self, now: SystemTime, polled_before: bool) {
-        self.state = if self.enabled == polled_before {
+        // A mapping that was paused and stays paused has no poller either way, so its
+        // accepted change is already applied and the clock owes it no move.
+        let paused_throughout = !self.enabled && !polled_before;
+        self.state = if paused_throughout {
+            EVENT_SOURCE_MAPPING_STATE_DISABLED
+        } else if self.enabled == polled_before {
             EVENT_SOURCE_MAPPING_STATE_UPDATING
         } else if self.enabled {
             EVENT_SOURCE_MAPPING_STATE_ENABLING
@@ -1015,7 +1030,11 @@ impl EventSourceMappingRecord {
         // "The date that the event source mapping was last updated or that its state
         // changed": both happened now.
         self.last_modified = now;
-        self.settled_due = now + EVENT_SOURCE_MAPPING_SETTLE_DELAY;
+        self.settled_due = if paused_throughout {
+            now
+        } else {
+            now + EVENT_SOURCE_MAPPING_SETTLE_DELAY
+        };
     }
 
     /// Accept a `DeleteEventSourceMapping` of this mapping.

@@ -43,9 +43,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    await_mapping_state, call, create_function, create_mapping, create_request, created_state,
-    get_mapping, list_mappings, refusal_message, router_on, settled_state, Answer, DYNAMODB_SOURCE,
-    KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    accepted_update_state, await_mapping_state, call, create_function, create_mapping,
+    create_request, created_state, get_mapping, list_mappings, refusal_message, router_on,
+    settled_state, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE,
+    STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
 };
 
 /// The modelled error a mapping that is being stood up refuses an update with, at HTTP 400,
@@ -63,12 +64,12 @@ const CONCURRENCY_FLOOR: i64 = 2;
 /// See [`CONCURRENCY_FLOOR`].
 const CONCURRENCY_CEILING: i64 = 1000;
 
-/// The states an ACCEPTED update answers until the move the clock owes falls due, from
-/// `EventSourceMappingConfiguration$State`: "It can be one of the following: Creating, Enabling,
-/// Enabled, Disabling, Disabled, Updating, or Deleting." Which one it is follows from whether
-/// the update turned polling on, off, or left it where it was — and none of them withholds the
-/// NEXT update, which is what this suite pins.
-const ACCEPTED_STATES: [&str; 3] = ["Updating", "Enabling", "Disabling"];
+// The state an ACCEPTED update answers follows from the polling the mapping did before the
+// call and the polling the call asks for, out of the set
+// `EventSourceMappingConfiguration$State` enumerates ("It can be one of the following:
+// Creating, Enabling, Enabled, Disabling, Disabled, Updating, or Deleting"). The rule lives in
+// `accepted_update_state`; what this suite pins is that NONE of those states withholds the
+// next update.
 
 /// `UpdateEventSourceMapping` on the mapping `uuid` names
 /// (`PUT /2015-03-31/event-source-mappings/{UUID}`).
@@ -272,6 +273,9 @@ async fn consecutive_updates_are_each_taken_without_waiting_for_the_one_before()
             row.steps.len() > 1,
             "case {case:?}: a row states at least two consecutive updates"
         );
+        // The polling the mapping does as each step arrives: what its create asked for, and
+        // then whatever the last step that stated the setting asked for.
+        let mut polling = settled_state(&row.create_extras) == STATE_ENABLED;
         for (step, (body, wanted)) in row.steps.iter().enumerate() {
             // No wait of any kind between the steps: the change the step before it accepted is
             // still being applied, which withholds nothing.
@@ -284,9 +288,15 @@ async fn consecutive_updates_are_each_taken_without_waiting_for_the_one_before()
                 answer.text()
             );
             let answered_state = answer.string("State").unwrap_or_default();
-            assert!(
-                ACCEPTED_STATES.contains(&answered_state.as_str()),
-                "case {case:?}: step {step} must answer one of {ACCEPTED_STATES:?}, got \
+            let polls_after = body
+                .get("Enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(polling);
+            let expected_state = accepted_update_state(polling, polls_after);
+            polling = polls_after;
+            assert_eq!(
+                answered_state, expected_state,
+                "case {case:?}: step {step} must answer {expected_state}, got \
                  {answered_state:?} in {}",
                 answer.text()
             );

@@ -2958,16 +2958,20 @@ impl CodeSigningConfigRecord {
     }
 
     /// The `CodeSigningConfig` the CREATE answers: the same stored configuration, with
-    /// `Description` as the request DESCRIBED it — absent for a create that stated none.
+    /// `Description` as the request DESCRIBED it — absent for a create that stated none — and
+    /// `AllowedPublishers` as the request STATED them.
     ///
-    /// The create echoes the configuration it was asked for, and the member becomes part of
-    /// every later read of the record ([`Self::to_wire`]); the two renderings therefore
-    /// differ in exactly this member for a configuration nobody described, which is what
-    /// AWS's own answers carry, so do not unify them.
+    /// The create echoes the configuration it was asked for, and what is STORED becomes what
+    /// every later read of the record reports ([`Self::to_wire`]); the two renderings
+    /// therefore differ in exactly those two members — the description of a configuration
+    /// nobody described, and a publisher a request named more than once
+    /// ([`distinct_signing_profile_version_arns`]) — which is what AWS's own answers carry, so
+    /// do not unify them.
     #[must_use]
-    pub fn as_created(&self) -> CodeSigningConfig {
+    pub fn as_created(&self, stated: &AllowedPublishers) -> CodeSigningConfig {
         CodeSigningConfig {
             description: self.description.clone(),
+            allowed_publishers: stated.clone(),
             ..self.to_wire()
         }
     }
@@ -4725,3 +4729,16 @@ pub use function_configuration::*;
 /// a handler names them as `crate::state::…`.
 mod durable_execution_arn;
 pub use durable_execution_arn::*;
+
+/// The settings a function the CREATE configures for DURABLE EXECUTION starts at — the
+/// per-invocation timeout its execution timeout comes to, and the structured log format its
+/// records are written in; see the module's own header.
+mod durable_function_defaults;
+pub use durable_function_defaults::{
+    created_logging_config, created_timeout_seconds, MAX_DURABLE_EXECUTION_TIMEOUT_SECONDS,
+};
+
+/// What a code-signing configuration's `AllowedPublishers` holds once it is STORED: the
+/// distinct signing profile versions it was given; see the module's own header.
+mod allowed_publishers;
+pub use allowed_publishers::distinct_signing_profile_version_arns;

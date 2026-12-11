@@ -191,7 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id,
             arn: arn.clone(),
             description: input.description.clone(),
-            signing_profile_version_arns: input.allowed_publishers.signing_profile_version_arns,
+            // `AllowedPublishers` is a SET of trusted publishers, so the configuration
+            // holds the DISTINCT signing profile versions the request named (see
+            // [`crate::state::distinct_signing_profile_version_arns`]).
+            signing_profile_version_arns: crate::state::distinct_signing_profile_version_arns(
+                &input.allowed_publishers.signing_profile_version_arns,
+            ),
             // "Default value: `Warn`" (the model's own
             // `CodeSigningPolicies$UntrustedArtifactOnDeployment` documentation).
             untrusted_artifact_on_deployment: input
@@ -224,9 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Answered by reading the record back out of the store, so GetCodeSigningConfig
         // reports exactly what this call persisted. The create ECHOES the configuration it
-        // was asked for, which renders `Description` only for a request that stated one
+        // was asked for, which renders `Description` only for a request that stated one and
+        // `AllowedPublishers` as the request stated them
         // (`CodeSigningConfigRecord::as_created`); every later read of the same record
-        // renders the member.
+        // renders the member and serves the stored set of publishers.
         let Some(stored) = store.code_signing_configs.get(&arn) else {
             return Err(CreateCodeSigningConfigErrorModeled::ServiceException(
                 ServiceException {
@@ -240,7 +246,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         Ok(CreateCodeSigningConfigOutput {
-            code_signing_config: stored.as_created(),
+            code_signing_config: stored.as_created(&input.allowed_publishers),
         })
     }
 }

@@ -809,6 +809,9 @@ struct DurableCase {
     retention: i64,
     /// The `ExecutionTimeout` the created function must report, when it has one.
     execution_timeout: Option<i64>,
+    /// The function's own `Timeout` the created function must report: its execution timeout
+    /// held to [`MAX_TIMEOUT_SECONDS`].
+    created_timeout: i64,
     /// The `DurableConfig` an update then states.
     patch: Value,
     /// The `RetentionPeriodInDays` the updated function must report.
@@ -819,9 +822,10 @@ struct DurableCase {
 
 /// A durable-execution configuration member with a documented default is reported with
 /// that default when the caller never set it, and an update changes only the members it
-/// names. A function configured for durable execution also starts at the longest timeout
-/// Lambda allows rather than the 3-second default, because its invocations are the steps
-/// of an execution that outlives any one of them.
+/// names. A function configured for durable execution also starts at the per-invocation
+/// timeout its execution timeout comes to, held to the longest timeout Lambda allows, because
+/// its invocations are the steps of an execution that outlives any one of them
+/// (`tests/all/durable_function_start_settings.rs` owns that rule and its bounds).
 ///
 /// The rows differ along what the rule generalises over: which members the create states,
 /// which members the update states, and whether the update replaces a default or a stated
@@ -837,6 +841,7 @@ async fn a_durable_configuration_defaults_and_updates_per_member() {
             created: json!({}),
             retention: DEFAULT_RETENTION_PERIOD_DAYS,
             execution_timeout: None,
+            created_timeout: MAX_TIMEOUT_SECONDS,
             patch: json!({ "ExecutionTimeout": 600 }),
             updated_retention: DEFAULT_RETENTION_PERIOD_DAYS,
             updated_execution_timeout: Some(600),
@@ -846,6 +851,7 @@ async fn a_durable_configuration_defaults_and_updates_per_member() {
             created: json!({ "ExecutionTimeout": 120 }),
             retention: DEFAULT_RETENTION_PERIOD_DAYS,
             execution_timeout: Some(120),
+            created_timeout: 120,
             patch: json!({ "RetentionPeriodInDays": 90 }),
             updated_retention: 90,
             updated_execution_timeout: Some(120),
@@ -855,6 +861,7 @@ async fn a_durable_configuration_defaults_and_updates_per_member() {
             created: json!({ "RetentionPeriodInDays": 1, "ExecutionTimeout": 31_622_400 }),
             retention: 1,
             execution_timeout: Some(31_622_400),
+            created_timeout: MAX_TIMEOUT_SECONDS,
             patch: json!({ "RetentionPeriodInDays": 30 }),
             updated_retention: 30,
             updated_execution_timeout: Some(31_622_400),
@@ -899,14 +906,14 @@ async fn a_durable_configuration_defaults_and_updates_per_member() {
             case.execution_timeout,
             member(&body, "/DurableConfig/ExecutionTimeout")
         );
-        // The function's own timeout: the longest Lambda allows, for a durable function
-        // that states none.
+        // The function's own timeout: the span its whole execution may take, held to the
+        // longest Lambda allows.
         assert_eq!(
             body.get("Timeout"),
-            Some(&json!(MAX_TIMEOUT_SECONDS)),
-            "case {:?}: expected a durable function's own Timeout to default to \
-             {MAX_TIMEOUT_SECONDS}, got {:?}",
+            Some(&json!(case.created_timeout)),
+            "case {:?}: expected a durable function's own Timeout to be {}, got {:?}",
             case.name,
+            case.created_timeout,
             body.get("Timeout")
         );
         make_activation_due(&engine);

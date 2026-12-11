@@ -185,9 +185,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // members this operation models, so they stay as created.
         let mut changed = false;
         if let Some(publishers) = input.allowed_publishers {
-            changed |= record.signing_profile_version_arns
-                != publishers.signing_profile_version_arns;
-            record.signing_profile_version_arns = publishers.signing_profile_version_arns;
+            // The same SET the create stores: the distinct signing profile versions the
+            // request named ([`crate::state::distinct_signing_profile_version_arns`]), so a
+            // configuration an update leaves behind holds what a created one does.
+            let allowed = crate::state::distinct_signing_profile_version_arns(
+                &publishers.signing_profile_version_arns,
+            );
+            changed |= record.signing_profile_version_arns != allowed;
+            record.signing_profile_version_arns = allowed;
         }
         if let Some(policy) = input
             .code_signing_policies

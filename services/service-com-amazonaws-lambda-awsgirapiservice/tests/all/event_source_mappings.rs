@@ -104,6 +104,26 @@ pub(crate) fn settled_state(extras: &Value) -> &'static str {
     }
 }
 
+/// The `State` an ACCEPTED `UpdateEventSourceMapping` answers, from the polling the mapping did
+/// before the call (`polled_before`) and the polling the call asks for (`polls_after`).
+///
+/// `UpdateEventSourceMapping` is the call that can "pause invocation and resume later", so the
+/// state names the change being applied: the pause's own window, the resume's own window, and
+/// the configuration window of a poller that is already running. An update of a mapping that
+/// polls on NEITHER side has no poller to reconfigure, so it is in force when the call returns
+/// and answers the terminal [`STATE_DISABLED`] instead — the same reading
+/// [`created_state`] makes of a create that asks for no polling.
+/// `tests/all/event_source_mapping_polling_transition_state.rs` owns that rule as a table of
+/// its own; this is the one place every other suite reads it from.
+pub(crate) fn accepted_update_state(polled_before: bool, polls_after: bool) -> &'static str {
+    match (polled_before, polls_after) {
+        (false, false) => STATE_DISABLED,
+        (true, true) => "Updating",
+        (false, true) => "Enabling",
+        (true, false) => "Disabling",
+    }
+}
+
 /// `StateTransitionReason` for a change a caller asked for, as a mapping on a QUEUE (and on
 /// every source whose poller is not a shard reader) reports it.
 pub(crate) const USER_INITIATED: &str = "USER_INITIATED";

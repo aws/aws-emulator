@@ -39,9 +39,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::event_source_mappings::{
-    await_mapping_state, call, create_function, create_mapping, create_request, created_state,
-    get_mapping, list_mappings, refusal_message, router_on, settled_state, Answer, DYNAMODB_SOURCE,
-    KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE, STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
+    accepted_update_state, await_mapping_state, call, create_function, create_mapping,
+    create_request, created_state, get_mapping, list_mappings, refusal_message, router_on,
+    settled_state, Answer, DYNAMODB_SOURCE, KINESIS_SOURCE, MAPPINGS_URI, QUEUE_SOURCE,
+    STATE_CREATING, STATE_DISABLED, STATE_ENABLED,
 };
 
 /// The modelled error a write of a mapping that has not settled is refused with, at HTTP 400,
@@ -59,11 +60,11 @@ const CONCURRENCY_FLOOR: i64 = 2;
 /// See [`CONCURRENCY_FLOOR`].
 const CONCURRENCY_CEILING: i64 = 1000;
 
-/// The transitional states an ACCEPTED update reports until the move the clock owes falls
-/// due, from `EventSourceMappingConfiguration$State`: "It can be one of the following:
-/// Creating, Enabling, Enabled, Disabling, Disabled, Updating, or Deleting." Which one it is
-/// follows from whether the update turned polling on, off, or left it where it was.
-const ACCEPTED_STATES: [&str; 3] = ["Updating", "Enabling", "Disabling"];
+// The state an ACCEPTED update answers follows from the polling the mapping did before the
+// call and the polling the call asks for, out of the set
+// `EventSourceMappingConfiguration$State` enumerates ("It can be one of the following:
+// Creating, Enabling, Enabled, Disabling, Disabled, Updating, or Deleting"). The rule lives
+// in `accepted_update_state`, beside the rest of this operation's state readings.
 
 /// `UpdateEventSourceMapping` on the mapping `uuid` names.
 async fn update_mapping(router: &MultiServiceRouter, uuid: &str, body: &Value) -> Answer {
@@ -307,9 +308,15 @@ async fn a_mapping_takes_an_update_in_the_calls_straight_after_its_create() {
                 answer.text()
             );
             let answered_state = answer.string("State").unwrap_or_default();
-            assert!(
-                ACCEPTED_STATES.contains(&answered_state.as_str()),
-                "case {case:?}: step {step} must answer one of {ACCEPTED_STATES:?}, got \
+            let polled_before = settled_as == STATE_ENABLED;
+            let polls_after = body
+                .get("Enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(polled_before);
+            let expected_state = accepted_update_state(polled_before, polls_after);
+            assert_eq!(
+                answered_state, expected_state,
+                "case {case:?}: step {step} must answer {expected_state}, got \
                  {answered_state:?} in {}",
                 answer.text()
             );

@@ -526,20 +526,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // these members apply (`crate::state::configuration_quota_refusal`), before
         // anything is written.
         //
-        // A function the request configures for DURABLE execution defaults to that
-        // published maximum instead of the documented 3 seconds: a durable function's own
-        // invocations are the steps of an execution that runs far longer than one of
-        // them, so the per-invocation timeout a durable function starts at is the longest
-        // Lambda allows. RECORDED from AWS's own answer to a `CreateFunction` carrying a
-        // `DurableConfig` and no `Timeout`, which reports 900 where the member's
-        // documentation states 3 — so do not "correct" this back to the plain default. A
-        // caller that states a `Timeout` gets the one it stated, either way.
-        let default_timeout = if input.durable_config.is_some() {
-            crate::state::MAX_TIMEOUT_SECONDS
-        } else {
-            crate::state::DEFAULT_TIMEOUT_SECONDS
-        };
-        let timeout = input.timeout.unwrap_or(default_timeout);
+        // A function the request configures for DURABLE execution starts at the span its
+        // whole execution may take rather than the documented 3 seconds: a durable
+        // function's own invocations are the steps of that execution, so the
+        // per-invocation timeout it starts at is its execution timeout held to the
+        // published maximum (see [`crate::state::created_timeout_seconds`], which carries
+        // what is recorded for it). A caller that states a `Timeout` gets the one it
+        // stated, either way.
+        let timeout = crate::state::created_timeout_seconds(
+            input.timeout,
+            input.durable_config.as_ref(),
+        );
         // Both clauses state a bound on the VALUE of a member, so both are answered the
         // way the framework's own constraint walk answers one.
         if let Some(message) = crate::state::configuration_quota_refusal(
@@ -1072,7 +1069,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .snap_start
                 .as_ref()
                 .and_then(|snap_start| snap_start.apply_on.clone()),
-            logging_config: input.logging_config.clone(),
+            // The records a durable function writes are STRUCTURED, so one whose create
+            // states no logging configuration starts on the JSON log format and every
+            // other function starts on none at all — which reads back as the documented
+            // plain-text default (see [`crate::state::created_logging_config`]).
+            logging_config: crate::state::created_logging_config(
+                input.logging_config.as_ref(),
+                input.durable_config.as_ref(),
+            ),
             capacity_provider_config: input.capacity_provider_config.clone(),
             // A durable-execution configuration the request names carries the documented
             // default for every member it leaves out; a function that is not configured

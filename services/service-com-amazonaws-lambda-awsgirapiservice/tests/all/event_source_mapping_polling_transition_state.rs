@@ -7,16 +7,22 @@
 //! change it has accepted and is still applying. `UpdateEventSourceMapping` is the call that
 //! can "pause invocation and resume later", so an accepted update that turns polling OFF is
 //! the pause and reports `Disabling` until it is in force, one that turns polling back ON is
-//! the resume and reports `Enabling`, and one that leaves polling exactly as it found it
-//! changed the mapping's configuration and reports `Updating` — the three transitional states
-//! `EventSourceMappingConfiguration$State` enumerates for an update ("Creating, Enabling,
-//! Enabled, Disabling, Disabled, Updating, or Deleting"). Each of them then settles into the
-//! state the mapping's own `Enabled` setting asks for.**
+//! the resume and reports `Enabling`, and one that leaves polling ON exactly as it found it
+//! changed the configuration of a poller that is running and reports `Updating` — the three
+//! transitional states `EventSourceMappingConfiguration$State` enumerates for an update
+//! ("Creating, Enabling, Enabled, Disabling, Disabled, Updating, or Deleting"). Each of them
+//! then settles into the state the mapping's own `Enabled` setting asks for. An update of a
+//! mapping that was NOT polling and is still not polling reports NO transitional state at
+//! all: there is no poller to reconfigure, so the change is in force when the call returns
+//! and the mapping reports the settled `Disabled`, exactly as a create that asks for no
+//! polling does.**
 //!
 //! Why it matters to a client: pausing a consumer is a control used during maintenance, and
 //! the client that uses it waits for the pause to take hold. A pause that reported the
 //! configuration-update state would be indistinguishable from an unrelated re-batching, so a
-//! client watching the mapping converge could not tell which change it was watching.
+//! client watching the mapping converge could not tell which change it was watching — and a
+//! client that re-batches a mapping it has already paused waits for a transition out of
+//! `Updating` that never comes.
 //!
 //! The rows differ along what the rule generalises over: WHAT the update does to polling
 //! (turns it off, turns it on, states the setting the mapping is already at, states no
@@ -161,7 +167,7 @@ fn rows() -> Vec<Row> {
             create_extras: json!({ "Enabled": false, "BatchSize": 5 }),
             created_polling: false,
             update: json!({ "Enabled": false }),
-            accepted_as: STATE_UPDATING,
+            accepted_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
@@ -181,7 +187,31 @@ fn rows() -> Vec<Row> {
             create_extras: json!({ "Enabled": false, "BatchSize": 5 }),
             created_polling: false,
             update: json!({ "BatchSize": 9 }),
-            accepted_as: STATE_UPDATING,
+            accepted_as: STATE_DISABLED,
+            settles_into: STATE_DISABLED,
+        },
+        Row {
+            case: "a configuration member alone on a paused shard mapping",
+            function: "esm-transition-configuration-paused-stream",
+            event_source: KINESIS_SOURCE,
+            create_extras: json!({
+                "StartingPosition": "LATEST",
+                "Enabled": false,
+                "BatchSize": 50,
+            }),
+            created_polling: false,
+            update: json!({ "BatchSize": 60 }),
+            accepted_as: STATE_DISABLED,
+            settles_into: STATE_DISABLED,
+        },
+        Row {
+            case: "no member at all on a paused mapping",
+            function: "esm-transition-nothing-paused",
+            event_source: QUEUE_SOURCE,
+            create_extras: json!({ "Enabled": false, "BatchSize": 5 }),
+            created_polling: false,
+            update: json!({}),
+            accepted_as: STATE_DISABLED,
             settles_into: STATE_DISABLED,
         },
         Row {
