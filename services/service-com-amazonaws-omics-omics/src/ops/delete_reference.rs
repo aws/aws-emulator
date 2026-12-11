@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteReference
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteReference`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteReference::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Retires the reference genome `id` names INSIDE the reference store `referenceStoreId`
+//! from [`crate::state`]: the record, the file bytes it held and the tags the import's
+//! source carried leave the registry, so every later call that resolves the pair answers
+//! the modelled `ResourceNotFoundException` instead of reporting a reference a caller has
+//! already deleted. A read set still aligned against the genome is a resource of its own
+//! hanging off it, so the delete is refused with the modelled `ConflictException` until
+//! that read set is gone, which is what this operation documents ("The read set associated
+//! with the reference genome must first be deleted before deleting the reference genome").
+//! A store, or a pair, the registry does not hold is that same 404.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +154,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteReference` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteReferenceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteReference"))
+        // Every branch below records the call through `crate::state::audit`: a delete
+        // leaves no trace in the registry, so the log is the only place its effect is
+        // attributable afterwards.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            DeleteReferenceErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics reference store registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        // Settle first, so the record this call retires is the one every other reader would
+        // report at this instant — a reference the clock already owed an import job
+        // included.
+        registry.settle(now_ms);
+
+        // A reference is held BY a reference store, so there is no reference collection to
+        // reach when the store the path names is not one this emulator holds.
+        if registry.reference_store(&input.reference_store_id).is_none() {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.reference_store_id),
+            );
+            return Err(DeleteReferenceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // A read set aligned against this genome is a resource of its own — readable by its
+        // own id, and not reclaimed by deleting the genome it names — so the delete is
+        // refused while one still names it rather than leaving that read set aligned
+        // against a reference nothing holds. The reference itself is resolved by the same
+        // check, so a pair this emulator holds nothing for falls through to the refusal its
+        // absence calls for instead of being reported as a genome something depends on.
+        if registry.holds_read_sets_for_reference(&input.reference_store_id, &input.id) {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::Conflict,
+                Some(&input.id),
+            );
+            return Err(DeleteReferenceErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::RESOURCE_HAS_DEPENDENTS_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // The record and the bytes of the files it held go in one step, under the state
+        // module's own rule, so nothing is left holding an id no later call can reach. A
+        // reference this emulator does not hold under the store the path names is "not
+        // found" — which is what a second delete of the same reference answers too, the
+        // first having retired it.
+        let Some(reference) = registry.remove_reference(&input.reference_store_id, &input.id)
+        else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(DeleteReferenceErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::REFERENCE_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        };
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::ReferenceDeleted,
+            Some(&reference.id),
+        );
+
+        // The modelled response carries no members: the deletion itself is the answer.
+        Ok(DeleteReferenceOutput {})
     }
 }

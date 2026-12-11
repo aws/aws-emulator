@@ -2846,6 +2846,9 @@ pub enum AuditOutcome {
     SequenceStoreDeleted,
     /// A stored reference store was removed from the store, with the tags held on it.
     ReferenceStoreDeleted,
+    /// A stored reference genome was removed from the reference store that held it, with
+    /// the files and the tags held on it.
+    ReferenceDeleted,
     /// A multipart read set upload was initiated and stored against a sequence store.
     MultipartReadSetUploadCreated,
     /// A part was stored against a multipart read set upload, replacing whatever that
@@ -2916,6 +2919,7 @@ impl AuditOutcome {
             Self::ReferenceImportJobStarted => "reference-import-job-started",
             Self::SequenceStoreDeleted => "sequence-store-deleted",
             Self::ReferenceStoreDeleted => "reference-store-deleted",
+            Self::ReferenceDeleted => "reference-deleted",
             Self::MultipartReadSetUploadCreated => "multipart-read-set-upload-created",
             Self::ReadSetUploadPartStored => "read-set-upload-part-stored",
             Self::ReadSetCreated => "read-set-created",

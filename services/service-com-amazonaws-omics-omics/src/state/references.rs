@@ -649,6 +649,43 @@ impl ComAmazonawsOmicsOmicsState {
         self.references_for(reference_store_id).next().is_some()
     }
 
+    /// Whether a read set this emulator holds is still aligned against the reference
+    /// `(reference_store_id, id)` names — it carries that reference's ARN as its
+    /// `referenceArn` — which is what stands in the way of deleting the reference itself.
+    ///
+    /// A read set names its reference by ARN, so the pair is resolved to a record first and
+    /// the stored ARN is what the read sets are matched on: a pair this emulator holds no
+    /// reference for has no read set hanging off it, which leaves that call to be answered
+    /// as the missing resource it is.
+    pub fn holds_read_sets_for_reference(&self, reference_store_id: &str, id: &str) -> bool {
+        let Some(reference) = self.reference(reference_store_id, id) else {
+            return false;
+        };
+        self.read_sets
+            .values()
+            .any(|read_set| read_set.reference_arn.as_deref() == Some(reference.arn.as_str()))
+    }
+
+    /// Remove the reference `id` from the reference store `reference_store_id`, and answer
+    /// the record that was removed (`None` when that pair names no reference this emulator
+    /// holds).
+    ///
+    /// A deleted reference is GONE, not a record in a terminal status: nothing resolves its
+    /// id afterwards, so every per-id read answers the missing resource it is, the bytes of
+    /// the files it held stop counting against the store's ceiling
+    /// ([`ComAmazonawsOmicsOmicsState::reference_bytes_held`]) and the tags the import's
+    /// source carried go with the record, the way every other reclamation in this crate
+    /// takes what lived ON the record with it. The import job that produced it keeps naming
+    /// the reference it created: a job record is the history of what that import did, not a
+    /// claim that the reference is still there.
+    pub fn remove_reference(&mut self, reference_store_id: &str, id: &str) -> Option<Reference> {
+        let key = numeric_id(id)?;
+        // Resolved by the same rule every other reference lookup uses, so a reference id
+        // presented under another store is not removed from the store that holds it.
+        self.reference(reference_store_id, id)?;
+        self.references.remove(&key)
+    }
+
     /// The content bytes every reference of `reference_store_id` holds together: each
     /// reference's source file and the index derived from it.
     pub fn reference_bytes_held(&self, reference_store_id: &str) -> usize {
