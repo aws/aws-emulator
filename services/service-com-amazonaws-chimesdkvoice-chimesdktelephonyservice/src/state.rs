@@ -717,6 +717,19 @@ impl ComAmazonawsChimesdkvoiceChimesdktelephonyserviceState {
         ids
     }
 
+    /// Every stored GROUP id in the one stable order `ListVoiceConnectorGroups` pages over.
+    ///
+    /// The group counterpart of [`Self::voice_connector_ids_in_page_order`], ordered the same
+    /// way and for the same reason: sorting the keys themselves is a total order that needs no
+    /// second structure beside `voice_connector_groups` to stay in step with it, so a page
+    /// boundary cannot drift from the map it indexes and a group a delete removed simply
+    /// stops being listed.
+    pub fn voice_connector_group_ids_in_page_order(&self) -> Vec<String> {
+        let mut ids: Vec<String> = self.voice_connector_groups.keys().cloned().collect();
+        ids.sort();
+        ids
+    }
+
     /// Whether a tagging call may address `arn`.
     ///
     /// The family's one rule for that question lives in
@@ -783,24 +796,55 @@ pub fn timestamp(at: ::std::time::SystemTime) -> DateTime {
     DateTime::from_secs_f64(since_epoch.as_secs_f64())
 }
 
-/// Prefix carried inside a pagination token, so a token from somewhere else is rejected
-/// rather than read as an id.
+/// Prefix carried inside a CONNECTOR listing's pagination token, so a token from somewhere
+/// else is rejected rather than read as an id.
 const PAGE_TOKEN_PREFIX: &str = "voice-connector:";
 
-/// Encode the opaque `NextToken` that resumes a listing after `last_id`.
+/// Prefix carried inside a GROUP listing's pagination token.
+///
+/// Distinct from [`PAGE_TOKEN_PREFIX`] because the two listings page over different key
+/// spaces: a token one listing issued names an id the other's store may not hold, so each
+/// listing accepts only the tokens it issued itself.
+const GROUP_PAGE_TOKEN_PREFIX: &str = "voice-connector-group:";
+
+/// Encode the opaque `NextToken` that resumes a CONNECTOR listing after `last_id`.
 ///
 /// Opaque to the caller (hex of a tagged byte string) because the model gives `NextToken`
 /// no structure: a client must pass back what it was handed, not construct one.
 pub fn encode_page_token(last_id: &str) -> String {
-    hex::encode(format!("{PAGE_TOKEN_PREFIX}{last_id}"))
+    encode_token(PAGE_TOKEN_PREFIX, last_id)
 }
 
-/// The id a page token resumes after, or `None` when the token was not one this service
-/// issued.
+/// The id a CONNECTOR listing's page token resumes after, or `None` when the token was not
+/// one that listing issued.
 pub fn decode_page_token(token: &str) -> Option<String> {
+    decode_token(PAGE_TOKEN_PREFIX, token)
+}
+
+/// Encode the opaque `NextToken` that resumes a GROUP listing after `last_id`, the group
+/// counterpart of [`encode_page_token`].
+pub fn encode_group_page_token(last_id: &str) -> String {
+    encode_token(GROUP_PAGE_TOKEN_PREFIX, last_id)
+}
+
+/// The group id a GROUP listing's page token resumes after, or `None` when the token was not
+/// one that listing issued.
+pub fn decode_group_page_token(token: &str) -> Option<String> {
+    decode_token(GROUP_PAGE_TOKEN_PREFIX, token)
+}
+
+/// The ONE encoding every page token of this service carries, so two listings cannot hand
+/// back tokens of different forms.
+fn encode_token(prefix: &str, last_id: &str) -> String {
+    hex::encode(format!("{prefix}{last_id}"))
+}
+
+/// The id `token` resumes after when it carries `prefix`, and `None` otherwise — a token
+/// this service never issued, and one another listing issued, are both refused here.
+fn decode_token(prefix: &str, token: &str) -> Option<String> {
     let bytes = hex::decode(token).ok()?;
     let text = String::from_utf8(bytes).ok()?;
-    text.strip_prefix(PAGE_TOKEN_PREFIX).map(str::to_string)
+    text.strip_prefix(prefix).map(str::to_string)
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
