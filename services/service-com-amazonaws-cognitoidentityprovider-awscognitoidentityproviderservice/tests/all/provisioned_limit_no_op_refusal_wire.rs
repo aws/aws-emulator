@@ -162,23 +162,23 @@ async fn asking_for_the_rate_in_force_names_invalid_parameter_in_the_body_and_th
 
             // The write that brings the limit to the rate the refusal below is
             // measured against, so that standing is one this API itself
-            // produced. The floor of the range needs none: a fresh limit already
-            // stands there.
-            if requested != category.free_rate {
-                let answered = update(&router, category.name, requested).await;
-                assert_accepted(
-                    &format!("{case} (the write that provisions it)"),
-                    &answered,
-                    category,
-                    requested,
-                );
-            }
+            // produced. The floor of the range needs one too: a limit no
+            // adjustment has moved holds no rate of the account's, so the first
+            // request for the rate it includes provisions it.
+            let answered = update(&router, category.name, requested).await;
+            assert_accepted(
+                &format!("{case} (the write that provisions it)"),
+                &answered,
+                category,
+                requested,
+            );
 
-            // The rule: sending the rate in force adjusts nothing and is
-            // refused, with the class named in the body and in the header alike.
+            // The rule: sending the rate the account holds adjusts nothing and
+            // is refused, with the class named in the body and in the header
+            // alike.
             let answered = update(&router, category.name, requested).await;
             assert_refusal_envelope(
-                &format!("{case} (asked for the rate in force)"),
+                &format!("{case} (asked for the rate the account holds)"),
                 &answered,
                 "InvalidParameterException",
                 SAME_AS_PROVISIONED_MESSAGE,

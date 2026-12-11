@@ -88,9 +88,10 @@ async fn assert_refused(
 #[tokio::test]
 async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() {
     // Each cell brings the limit to one rate, then asks for it again: a rate
-    // that moves the limit is stored, and a request for the rate the limit
-    // already stands at is refused — the floor of the range being the rate a
-    // fresh limit stands at, which is refused from the very first write of it.
+    // that moves the limit is stored, and a request for the rate the account
+    // already holds for it is refused — so the floor of the range, which the
+    // account has provisioned nothing at, is stored by the first write of it
+    // and refused by the second.
     // The cells differ along where the rate sits
     // in the account's range and how wide that range is — the narrow one holds
     // the included rate alone, so the refusal is asserted on an account with no
@@ -130,26 +131,11 @@ async fn the_rate_in_force_is_refused_and_every_other_rate_in_range_is_stored() 
                      rate it includes, got {before}"
                 );
 
-                // The write that brings the limit to that rate. The floor of the
-                // range is the rate the limit already stands at, so a write of
-                // it moves nothing and is refused where every higher rate of the
-                // range is stored and answered as the limit.
-                let published = if requested == category.free_rate {
-                    let refused = assert_refused(
-                        &router,
-                        &format!("{case} (the rate already in force)"),
-                        category,
-                        requested,
-                        "InvalidParameterException",
-                        SAME_AS_PROVISIONED_MESSAGE,
-                    )
-                    .await;
-                    assert_eq!(
-                        refused, before,
-                        "case {case:?}: the refusal must store nothing, got {refused}"
-                    );
-                    refused
-                } else {
+                // The write that brings the limit to that rate: the account has
+                // provisioned nothing for this limit yet, so every rate of the
+                // range — the rate the limit includes among them — is stored
+                // and answered as the limit.
+                let published = {
                     let (status, answered) = provision(&router, category.name, requested).await;
                     assert_eq!(
                         (status, answered.get("Limit")),

@@ -9,8 +9,8 @@
 //! account-level maximum limit in Service Quotas" (this service's model), so
 //! every rate inside the account's range for the identified limit that MOVES the
 //! limit is stored and answered as the limit's `ProvisionedLimitValue` — a
-//! request for the rate the limit already stands at, the value a read of it
-//! publishes, adjusts nothing and is refused
+//! request for the rate the account already holds for the limit, the value a
+//! read of it publishes once it holds one, adjusts nothing and is refused
 //! `InvalidParameterException`, leaving the limit where it stands — and a rate
 //! above the account's Service Quotas ceiling is the quota refusal, which stores
 //! nothing.
@@ -74,6 +74,11 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
             }
 
             let mut in_force = category.free_rate;
+            // What the ACCOUNT holds for the limit, which is what an apply is
+            // measured against: nothing until an adjustment provisions a rate,
+            // so the first apply of any rate the range holds — the rate the
+            // limit includes among them — provisions it.
+            let mut held: Option<i32> = None;
             for (position, target) in targets {
                 let case = format!(
                     "{} converging on {position} (ceiling {ceiling})",
@@ -95,22 +100,15 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
 
                 // The apply itself, repeated: an apply that MOVES the limit
                 // stores the rate it asks for, and every apply of the rate the
-                // limit already stands at is refused, so a second apply of the
+                // account already holds is refused, so a second apply of the
                 // same configuration reports that there was nothing to do — as
-                // does the first one, when the configuration is already in
-                // force.
+                // does the first one, when the account already holds the
+                // configuration.
                 let requested = target.unwrap_or(reported);
                 for apply in 1..=APPLIES {
                     let case = format!("{case} (apply {apply} of {APPLIES}, rate {requested})");
                     let (status, answered) = provision(&router, category.name, requested).await;
-                    if apply == 1 && requested != in_force {
-                        assert_eq!(
-                            (status, answered.get("Limit")),
-                            (200, Some(&rendered(category, requested))),
-                            "case {case:?}: the first apply of a rate inside the account's range \
-                             must answer the limit at that rate, got {status} with {answered}"
-                        );
-                    } else {
+                    if held == Some(requested) {
                         assert_eq!(
                             (
                                 status,
@@ -122,9 +120,17 @@ async fn an_apply_of_the_rate_a_read_reported_lands_once_and_the_quota_refusal_i
                                 "InvalidParameterException",
                                 SAME_AS_PROVISIONED_MESSAGE.to_string()
                             ),
-                            "case {case:?}: an apply of the rate the limit stands at adjusts \
+                            "case {case:?}: an apply of the rate the account holds adjusts \
                              nothing, got {status} with {answered}"
                         );
+                    } else {
+                        assert_eq!(
+                            (status, answered.get("Limit")),
+                            (200, Some(&rendered(category, requested))),
+                            "case {case:?}: the first apply of a rate inside the account's range \
+                             must answer the limit at that rate, got {status} with {answered}"
+                        );
+                        held = Some(requested);
                     }
                     let after = read_back(&router, &case, category.name).await;
                     assert_eq!(

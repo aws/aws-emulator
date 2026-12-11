@@ -14,7 +14,10 @@
 //! shape), which is the rate the last accepted adjustment stored and otherwise
 //! the rate the limit includes at no additional cost, so the reported rate is
 //! never below the same answer's `FreeLimitValue` and a reader learns the rate in
-//! force from that member alone. A REFUSED adjustment stores nothing, so it moves
+//! force from that member alone. An adjustment is accepted unless it repeats a
+//! rate the ACCOUNT has provisioned for the limit, so the first adjustment of a
+//! limit no adjustment has moved stores the rate it asks for even where that is
+//! the rate the limit includes. A REFUSED adjustment stores nothing, so it moves
 //! no member of any limit, and a read moves none either.
 //!
 //! The sibling tables (`provisioned_limits.rs`, `provisioned_limit_enforced_rate.rs`)
@@ -78,9 +81,10 @@ type Step = (usize, usize);
 /// How this operation answers one drawn adjustment, by the rule.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Expected {
-    /// A rate inside the account's range the limit does not stand at: stored.
+    /// A rate inside the account's range the account does not hold for the
+    /// limit: stored.
     Stored,
-    /// The rate the limit is already enforced at: no adjustment at all.
+    /// The rate the account already holds for the limit: no adjustment at all.
     NoOp,
     /// A rate under the rate the limit includes, the floor of the range.
     BelowIncluded,
@@ -241,8 +245,11 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             ceilings.insert(category.name, ceiling);
         }
 
-        // The fold of the sequence so far: the rate this account has itself
-        // provisioned for a limit, or `None` while it has provisioned none.
+        // The fold of the sequence so far: the rate this account HOLDS for a
+        // limit, or `None` while it holds none. A limit no adjustment has moved
+        // holds none — it stands at the rate its category includes because that
+        // is what Amazon Cognito enforces until the account provisions more —
+        // which is what makes its first adjustment an adjustment at all.
         let mut provisioned: BTreeMap<&str, Option<i32>> =
             categories.iter().map(|c| (c.name, None)).collect();
 
@@ -265,13 +272,13 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             let held = provisioned[category.name];
 
             // What the rule says this adjustment is, decided before it is sent:
-            // a rate the limit already stands at — the value a read of it
-            // publishes, which is the rate the account provisioned or the rate
-            // the limit includes while it provisioned none — adjusts nothing,
-            // and otherwise the rate is placed against the bounds of the
-            // account's range.
+            // a rate the ACCOUNT already holds for the limit — a rate an earlier
+            // step of this sequence provisioned — adjusts nothing, and
+            // otherwise the rate is placed against the bounds of the account's
+            // range, the rate a limit the account holds none for merely
+            // includes among the rates it stores.
             let in_force = held.unwrap_or(category.free_rate);
-            let expectation = if requested == in_force {
+            let expectation = if held == Some(requested) {
                 Expected::NoOp
             } else if requested < category.free_rate {
                 Expected::BelowIncluded
@@ -282,7 +289,7 @@ async fn every_limit_answers_all_three_required_members_through_a_drawn_sequence
             };
             let case = format!(
                 "{setup} step {step_index}: {} asked for {requested} ({position}, ceiling \
-                 {ceiling}, in force {in_force}) — expected {expectation:?}",
+                 {ceiling}, in force {in_force}, held {held:?}) — expected {expectation:?}",
                 category.name
             );
 

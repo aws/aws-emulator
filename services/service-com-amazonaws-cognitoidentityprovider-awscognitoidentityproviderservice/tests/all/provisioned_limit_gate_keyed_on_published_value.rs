@@ -6,30 +6,32 @@
 //!
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category" (this service's model), so a request whose
-//! `RequestedLimitValue` equals the `ProvisionedLimitValue`
-//! `GetProvisionedLimit` publishes for the same `LimitDefinition` — "the rate
-//! that Amazon Cognito currently enforces for your account" (`LimitType` in the
-//! same model) — sets nothing and is refused `InvalidParameterException` with the
-//! one sentence that states that relation, leaving the published rate in force.
-//! The comparison is made against THAT published value and nothing else: no
-//! earlier call of the caller's is part of it, so the refusal is reachable on an
-//! account no write has touched, where the rate the limit publishes is the rate
-//! the category includes, exactly as it is on one an adjustment moved.
+//! `RequestedLimitValue` equals the rate the account has PROVISIONED for the
+//! same `LimitDefinition` — the rate `GetProvisionedLimit` then publishes as the
+//! limit's `ProvisionedLimitValue`, "the rate that Amazon Cognito currently
+//! enforces for your account" (`LimitType` in the same model) — sets nothing and
+//! is refused `InvalidParameterException` with the one sentence that states that
+//! relation, leaving the published rate in force. The comparison is made against
+//! the rate the ACCOUNT holds and nothing else: a limit no adjustment has moved
+//! publishes a rate the account has provisioned nothing at, so the request for
+//! that rate provisions it, and from then on the published rate is the rate
+//! every further request for it is refused on — whatever rate an adjustment
+//! moves the limit to next.
 //!
-//! What this suite adds to the ones beside it is the state no history produced:
-//! every row reads the limit and sends that value straight back, with NO write
-//! of its own before it, so a gate keyed on what a session happens to have
-//! written rather than on what the service publishes answers these rows
-//! differently from the rows the sibling suites drive.
+//! What this suite adds to the ones beside it is that the refusal FOLLOWS the
+//! published value: every row reads the limit over the wire and sends that very
+//! value back rather than naming an integer of its own, so a gate decided on a
+//! rate the service does not publish, or one that keeps refusing a rate an
+//! adjustment has since moved, answers these rows differently.
 //!
 //! The rows span what the rule generalises over: the limit (every API category
 //! this account holds, whose published rates differ), where the published rate
-//! came from (the rate the category includes, with nothing provisioned, and each
-//! of three rates an adjustment put in force), and how many times the published
-//! value is sent back. The control, which keeps the rule from being satisfied by
-//! refusing everything, is in every row: a rate inside the account's range that
-//! the limit does NOT stand at is accepted, and is then the value the next
-//! refusal is decided against.
+//! came from (the account's first adjustment, at the rate the category includes,
+//! and each of three rates a later adjustment put in force), and how many times
+//! the published value is sent back. The control, which keeps the rule from
+//! being satisfied by refusing everything, is in every row: a rate inside the
+//! account's range the account has not provisioned is accepted, and is then the
+//! value the next refusal is decided against.
 //!
 //! The harness — the router that holds the account's quota state, the two calls,
 //! the rendering of a limit and the granted Service Quotas increase — is the one
@@ -40,8 +42,8 @@
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, rate_in_force, read_back, rendered,
-    router_and_engine, unprovisioned, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provisioned_at_its_included_rate,
+    rate_in_force, read_back, rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 
 /// How many times the published value is sent back: more than once, so the
@@ -50,13 +52,14 @@ use super::provisioned_limit_reapply::{
 const ATTEMPTS: usize = 3;
 
 #[tokio::test]
-async fn the_published_rate_is_refused_on_an_account_no_write_has_touched() {
+async fn the_published_rate_is_refused_once_the_account_has_provisioned_it() {
     // The flow of a reconciler, a console apply or an IaC convergence loop that
     // has made no call of its own yet: read the limit, then ask for exactly the
-    // rate the read published. Nothing has been written, so a gate decided on
-    // this session's writes has nothing to compare against — and the answer is
-    // the refusal all the same, because the comparison is against the published
-    // rate. One account per row, each freshly mounted.
+    // rate the read published. The account has provisioned nothing, so that
+    // request PROVISIONS the published rate rather than repeating it — and from
+    // then on every request for that rate is refused, as often as it is sent,
+    // with the limit publishing exactly what it published before. One account
+    // per row, each freshly mounted.
     for category in cognito_idp::state::API_CATEGORIES {
         let (router, _engine) = router_and_engine();
         let case = format!("{} on an account no write has touched", category.name);
@@ -69,6 +72,16 @@ async fn the_published_rate_is_refused_on_an_account_no_write_has_touched() {
              includes, got {published}"
         );
         let in_force = rate_in_force(&case, &published);
+
+        // The first request for the published rate is the adjustment that
+        // provisions it, and it leaves the limit publishing that same rate.
+        provisioned_at_its_included_rate(&router, &case, category).await;
+        let after = read_back(&router, &format!("{case} (after the apply)"), category.name).await;
+        assert_eq!(
+            after, published,
+            "case {case:?}: provisioning the published rate must leave the limit publishing it, \
+             got {after}"
+        );
 
         for attempt in 1..=ATTEMPTS {
             assert_refused_as_no_op(
@@ -98,6 +111,15 @@ async fn the_gate_follows_the_published_rate_as_adjustments_move_it() {
         // above the rate the category includes, so it is what gives these rows
         // a rate to move the limit to.
         let ceiling = granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
+        // The rows below are all about a rate the account holds, so the limit is
+        // first provisioned at the rate it includes — which leaves it publishing
+        // exactly that rate.
+        provisioned_at_its_included_rate(
+            &router,
+            &format!("{} before the steps", category.name),
+            category,
+        )
+        .await;
 
         // Where each step moves the limit after being refused: one step above
         // the rate the category includes, the midpoint of the account's range,

@@ -7,22 +7,22 @@
 //!
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category" (this service's model), so a request that asks for
-//! the rate the identified limit is ALREADY ENFORCED at sets
+//! the rate the account has ALREADY PROVISIONED for the identified limit sets
 //! nothing and is refused `InvalidParameterException` with the one sentence that
-//! states that relation and carries no category, no rate and no bound; the
-//! comparison is against the value `GetProvisionedLimit` publishes — so a limit
-//! the account has provisioned nothing on, which is enforced at and reports the
-//! rate the category includes, refuses that
-//! rate too, from the first write of it. Every other rate of the
-//! account's range is an adjustment and is stored.
-//!
+//! states that relation and carries no category, no rate and no bound; the rate
+//! it is compared against is the one `GetProvisionedLimit` publishes — so a
+//! limit the account holds a rate for refuses that rate from the first write of
+//! it, however long ago the account came to hold it. Every other rate of the
+//! account's range is an adjustment and is stored, including the rate a limit
+//! the account has provisioned nothing on merely includes.//!
 //! The suite asserts that as a MATRIX, so the whole range of the predicate is
 //! pinned in one place: the rows are every state the limit can be in before the
 //! write (nothing provisioned, and each position of the range above its floor
 //! provisioned) crossed with every rate the write can ask for (each position of
 //! the range), over every API category this account holds — whose default rates
 //! differ.
-//! A cell whose requested rate is the one the limit stands at is refused and
+//! A cell whose requested rate is the rate the account holds for the limit is
+//! refused and
 //! moves nothing; every other cell is stored, answers the limit at the rate it
 //! asked for and is read back.
 //!
@@ -35,8 +35,8 @@ use serde_json::Value;
 use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderservice as cognito_idp;
 
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, read_back, rendered,
-    router_and_engine, unprovisioned, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provisioned_at_its_included_rate,
+    read_back, rendered, router_and_engine, unprovisioned, GRANTED_INCREASE,
 };
 
 /// What this account has put in force for a limit before the write runs.
@@ -61,22 +61,14 @@ impl Standing {
     }
 
     /// The rate this account itself set, if any — the write a row makes to bring
-    /// the limit into this state.
+    /// the limit into this state, and the rate the ACCOUNT then holds for the
+    /// limit: a limit no adjustment has moved holds none, standing at the rate
+    /// its category includes because that is what Amazon Cognito enforces until
+    /// the account provisions more.
     fn provisioned(self) -> Option<i32> {
         match self {
             Self::Unadjusted => None,
             Self::Provisioned(rate) => Some(rate),
-        }
-    }
-
-    /// The rate the limit is ENFORCED at in this state, which is the rate a read
-    /// of it publishes and the rate a request repeating it is refused on: the
-    /// rate the account provisioned where it set one, and the rate the category
-    /// includes where it set none.
-    fn in_force(self, category: &cognito_idp::state::ApiCategory) -> i32 {
-        match self {
-            Self::Unadjusted => category.free_rate,
-            Self::Provisioned(rate) => rate,
         }
     }
 }
@@ -147,14 +139,15 @@ async fn a_request_is_refused_exactly_when_it_repeats_the_rate_the_limit_stands_
                 );
 
                 // The predicate itself: the write is refused when and only when
-                // the rate asked for is the rate the limit STANDS at — the value
-                // the read above published — whether an adjustment put it there
-                // or the category merely includes it. Every other rate of the
-                // range moves the limit and is stored.
-                if standing.in_force(category) == *requested {
+                // the rate asked for is the rate the ACCOUNT holds for the limit
+                // — a rate an adjustment of this account stored. Every other
+                // rate of the range moves the limit and is stored, the rate a
+                // limit the account holds nothing for merely includes among
+                // them.
+                if standing.provisioned() == Some(*requested) {
                     assert_refused_as_no_op(
                         &router,
-                        &format!("{case} (repeats the rate the limit stands at)"),
+                        &format!("{case} (repeats the rate the account holds)"),
                         category,
                         *requested,
                         &standing_reports,
@@ -188,6 +181,11 @@ async fn reading_the_limit_never_moves_the_rate_it_reports() {
         // A granted increase opens the range, so there is a rate above the one
         // in force for the row below.
         granted_increase(&engine, category, category.free_rate + GRANTED_INCREASE);
+        // The rows below are about the rate the account holds, so the limit is
+        // provisioned at the rate it includes first — the one adjustment such a
+        // request makes, which leaves it publishing exactly that rate, as the
+        // reads below assert.
+        provisioned_at_its_included_rate(&router, &case, category).await;
 
         let unadjusted = unprovisioned(category);
         for read in 1..=READS {
@@ -199,7 +197,7 @@ async fn reading_the_limit_never_moves_the_rate_it_reports() {
         }
 
         // The reads moved nothing, so a write of the included rate asks for the
-        // rate already in force and is refused.
+        // rate the account already holds and is refused.
         assert_refused_as_no_op(
             &router,
             &format!("{case}, the rate in force"),

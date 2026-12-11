@@ -13,10 +13,11 @@
 //! `ProvisionedLimitValue` when it MOVES the limit.
 //! On a limit no adjustment has moved, the rate in force is the default rate,
 //! which the limit publishes as the rate in force — "the rate that Amazon Cognito
-//! currently enforces for your account" — so a write of THAT rate moves nothing
-//! and is refused `InvalidParameterException` from the first attempt, while the
-//! first write of any HIGHER rate in the range is stored and the write after it
-//! repeats the rate now in force and is refused the same way. Above the
+//! currently enforces for your account" — without the account having provisioned
+//! it, so the first write of THAT rate is the one that PROVISIONS it, just as
+//! the first write of any HIGHER rate in the range is stored; the write after
+//! either one repeats the rate the account now holds and is refused
+//! `InvalidParameterException`. Above the
 //! account's ceiling the refusal is the quota
 //! one, and it stores nothing.
 //!
@@ -38,8 +39,9 @@ use service_com_amazonaws_cognitoidentityprovider_awscognitoidentityproviderserv
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
-    rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision,
+    provisioned_at_its_included_rate, rate_in_force, read_back, rendered, router_and_engine,
+    unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::above_ceiling_message;
 
@@ -81,17 +83,13 @@ async fn the_first_write_of_a_rate_that_moves_the_limit_is_stored_and_the_repeat
                  includes, got {before}"
             );
 
-            // The floor of the range is the rate the limit is ALREADY enforced
-            // at, so a write of it moves nothing and is refused from the first
-            // attempt; every higher rate the range holds is an adjustment, so
-            // the first write of it is stored and read back.
-            if requested == category.free_rate {
-                assert_refused_as_no_op(&router, &case, category, requested, &before).await;
-                continue;
-            }
+            // Every rate the range holds, the floor among them, is a rate the
+            // account has provisioned NO limit at yet, so the first write of it
+            // PROVISIONS it and is stored and read back — and the repeat below,
+            // which asks for the rate the account now holds, is refused.
             assert_stored(&router, &case, category, requested).await;
 
-            // The repeat asks for the rate now in force, which adjusts
+            // The repeat asks for the rate the account now holds, which adjusts
             // nothing and is refused, leaving the limit where the write put it.
             assert_refused_as_no_op(
                 &router,
@@ -109,8 +107,8 @@ async fn the_first_write_of_a_rate_that_moves_the_limit_is_stored_and_the_repeat
 async fn an_account_with_no_increase_has_only_the_rate_already_in_force() {
     // The narrowest range there is: no increase has been granted, so the
     // account's ceiling is the limit's own default rate and that rate is the
-    // only one the range holds — and the limit already publishes it in force,
-    // so every write of it moves nothing and is refused as no adjustment,
+    // only one the range holds — and once the account holds that rate, every
+    // write of it moves nothing and is refused as no adjustment,
     // however often it is sent. Every
     // rate past the ceiling is the quota refusal, which stores nothing, so the
     // limit a later read reports is the one the account started with.
@@ -132,9 +130,13 @@ async fn an_account_with_no_increase_has_only_the_rate_already_in_force() {
              includes, got {observed}"
         );
 
-        // The rate the read reported is the one rate this account's range holds,
-        // and it is the rate already in force, so writing it back adjusts
-        // nothing and the limit stands where it stood.
+        // The rate the read reported is the one rate this account's range holds.
+        // The limit holds no rate of the account's yet, so the first request for
+        // it provisions it — the one adjustment such a request makes, which
+        // leaves the limit publishing exactly what the read reported — and from
+        // then on writing that rate back adjusts nothing and the limit stands
+        // where it stood.
+        provisioned_at_its_included_rate(&router, &case, category).await;
         assert_refused_as_no_op(
             &router,
             &format!("{case} (the reported rate written back)"),
@@ -173,7 +175,7 @@ async fn an_account_with_no_increase_has_only_the_rate_already_in_force() {
             );
         }
 
-        // And the rate in force is refused however often it is
+        // And the rate the account holds is refused however often it is
         // asked for again: nothing about the account moved in between.
         assert_refused_as_no_op(
             &router,

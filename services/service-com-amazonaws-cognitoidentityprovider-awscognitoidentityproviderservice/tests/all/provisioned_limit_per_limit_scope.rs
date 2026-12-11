@@ -43,8 +43,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::log_delivery_configuration::{error_code, error_message};
 use super::provisioned_limit_reapply::{
-    assert_refused_as_no_op, assert_stored, granted_increase, provision, rate_in_force, read_back,
-    rendered, router_and_engine, unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
+    assert_refused_as_no_op, assert_stored, granted_increase, provision,
+    provisioned_at_its_included_rate, rate_in_force, read_back, rendered, router_and_engine,
+    unprovisioned, FAR_PAST_ANY_CEILING, GRANTED_INCREASE,
 };
 use super::provisioned_limits::{above_ceiling_message, below_included_message};
 
@@ -115,10 +116,19 @@ async fn each_limit_answers_for_its_own_rate_on_an_account_holding_the_others() 
              got {observed}"
         );
 
-        // The write the read's own answer asks for. It asks THIS limit for the
-        // rate it already stands at, so it adjusts nothing and is refused for
-        // this limit alone, moving no other limit's rate, however many others
-        // already hold one.
+        // The write the read's own answer asks for. The limit holds no rate of
+        // the account's yet, so that rate is provisioned first — which leaves
+        // every limit of the account publishing what it published — and the
+        // write after it asks for the rate the account now holds, so it adjusts
+        // nothing and is refused for this limit alone, moving no other limit's
+        // rate, however many others already hold one.
+        provisioned_at_its_included_rate(&router, &case, category).await;
+        assert_account(
+            &router,
+            &format!("{case} (after the included rate was provisioned)"),
+            &provisioned,
+        )
+        .await;
         assert_refused_as_no_op(&router, &case, category, observed, &reported).await;
         assert_account(
             &router,
