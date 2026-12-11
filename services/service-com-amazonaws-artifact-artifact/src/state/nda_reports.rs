@@ -35,10 +35,15 @@
 //! whole. TRANSCRIBED here is each row's `ReportId` and the NUMBER of versions it publishes:
 //! the recorded catalog listing keys every entry by an ARN of the form
 //! `arn:aws:artifact:<region>::report/<reportId>:<version>`, and the ids and latest versions
-//! below are read off three of those keys (`report-ACMviMe3x6fbaA9b:3`,
+//! below are read off four of those keys (`report-6V7DLoWXc5DU5VeM:2`,
+//! `report-ACMviMe3x6fbaA9b:3`,
 //! `report-Cd8YrsCXl2dESBcz:2` and `report-Ci1od57vfDdFobb2:1`, quoted in
 //! `issues/things-that-now-work/20261130T193055Z-artifact-listreports-serves-a-subset-of-the-report.md`),
-//! so the whole listing those ids come from is the inventory this catalog grows towards.
+//! so the whole listing those ids come from is the inventory this catalog grows towards. For
+//! the first of them the recording discloses more than the key: the `acceptanceType`
+//! `EXPLICIT` and the `category` below, and the DOCUMENT the entry is published for — the
+//! AWS European Sovereign Cloud SOC 2 Type 1 report — so that row's class membership and
+//! title are read off the record rather than chosen here.
 //! INFERRED, and marked as such on every row, is what that recording does not disclose for
 //! those ids: the published title, series, category and description, and the instants the
 //! versions cover. They are stated as the class publishes them — the examination and
@@ -61,16 +66,66 @@ const NDA_CATEGORY: &str = "Certifications and Attestations";
 /// The reports this catalog publishes under a term that has to be accepted first.
 ///
 /// The rows differ along what the report surface generalises over: the programme a document
-/// is published for, the kind of document (two examination reports and an attestation), and
-/// how many versions it publishes (three, two and one) — so the class is a SET of reports
-/// governed by DISTINCT terms rather than one row standing for it, which is what makes a
-/// grant minted under one of them a cross-term token for the others.
+/// is published for, the kind of document (two examination reports, a point-in-time
+/// examination of one scope's controls and an attestation), and
+/// how many versions it publishes (three, two, two and one) — so the class is a SET of reports
+/// governed by DISTINCT terms rather than one row standing for it, which is what makes the
+/// receipt minted under one of them a receipt for ANOTHER term as far as the other rows are
+/// concerned, and so no receipt for them at all
+/// ([`super::ComAmazonawsArtifactArtifactState::grant_covers`]).
 ///
 /// Every row is published on the ANNUAL reporting cycle the catalog's other programme
 /// reports carry (1 November to 31 October of the following year), and an examination or
 /// attestation document is published once the period it reports on has elapsed, so a
 /// version's `published_at` closes the window it covers.
 pub(super) const NDA_SEED: &[SeedReport] = &[
+    SeedReport {
+        // Id, published version count, acceptance type and category TRANSCRIBED from the
+        // recorded catalog entry keyed `report-6V7DLoWXc5DU5VeM:2`, which discloses
+        // `acceptanceType` EXPLICIT, `category` "Certifications and Attestations", two
+        // published versions and that the entry is published for the AWS European Sovereign
+        // Cloud SOC 2 Type 1 report (quoted in
+        // `issues/things-that-do-not-work/20261210T004007Z-artifact-listreports-seed-state-holds-a-partial-report.md`).
+        id: "report-6V7DLoWXc5DU5VeM",
+        // The document the recorded entry names: the SOC 2 Type 1 examination of the AWS
+        // European Sovereign Cloud, titled the way this class titles a SOC document — the
+        // scope examined, the report family and the type.
+        name: "AWS European Sovereign Cloud SOC 2 Type 1 Report",
+        // INFERRED, not transcribed: the recording discloses that the entry carries a
+        // description but not its text, so this states what the document IS — a Type 1
+        // examination, which reports on the suitability of the design of the controls as of
+        // a point in time rather than on their operation over a period, as a Type 2 does.
+        description: "Independent service auditor's examination report on the suitability of \
+                      the design of the controls of the AWS European Sovereign Cloud against \
+                      the Trust Services criteria, as of the date of the examination.",
+        series: "SOC 2",
+        category: NDA_CATEGORY,
+        acceptance_type: ACCEPTANCE_TYPE_EXPLICIT,
+        document_object: "AWS-European-Sovereign-Cloud-SOC-2-Type-1-Report.pdf",
+        term_object: "AWS-European-Sovereign-Cloud-SOC-2-Type-1-Report-Term.txt",
+        // INFERRED, not transcribed: the recording discloses no period text for this id, so
+        // the width is the second resolution the catalog's other programme reports carry.
+        period_fraction: FractionalSeconds::Canonical,
+        // INFERRED: the annual November cycle this class carries, the last two of it for the
+        // two versions the recorded key reports, published once the examined period has
+        // elapsed.
+        versions: &[
+            SeedVersion {
+                version: 1,
+                period_start: T2023NOV,
+                period_end: T2024OCT31,
+                published_at: T2024OCT31,
+                sequence_number: 1,
+            },
+            SeedVersion {
+                version: 2,
+                period_start: T2024NOV,
+                period_end: T2025OCT31,
+                published_at: T2025OCT31,
+                sequence_number: 2,
+            },
+        ],
+    },
     SeedReport {
         // Id and published version count TRANSCRIBED from the recorded catalog key
         // `report-ACMviMe3x6fbaA9b:3`; every other member of this row is INFERRED, as this

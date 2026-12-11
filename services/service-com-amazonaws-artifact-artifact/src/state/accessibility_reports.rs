@@ -143,6 +143,10 @@ const fn published_in(version: i64, batch: Batch) -> SeedVersion {
 pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
     SeedReport {
         id: "report-0QjvdIs6Bsw4uPxb",
+        // INFERRED, not transcribed: the recording reports this id in this class but discloses
+        // no title for it, so the row is titled the way the class titles its reports over a
+        // PRODUCT this catalog inferred — the recorded entry's own title is a value no reading
+        // of the published record has shown, and a later one decides which product it names.
         name: "Accessibility Conformance Report (VPAT) - Amazon Connect",
         description: ACCESSIBILITY_DESCRIPTION,
         series: ACCESSIBILITY_SERIES,

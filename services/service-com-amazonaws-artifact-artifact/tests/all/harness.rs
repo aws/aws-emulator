@@ -213,9 +213,11 @@ pub fn a_gated_report() -> &'static Expected {
 /// `@pattern` (a bound on what a REQUEST may send) does not admit.
 ///
 /// The rows differ along everything the rules generalise over: report series, category and
-/// how many versions a report has (one, two, three, seven and nine), and the width its
-/// published
-/// reporting period is stated at (none and three digits). The catalog holds every class AWS
+/// how many versions a report has (one, two, three, seven and nine), the width its published
+/// reporting period is stated at (none and three digits), and how much of a row's published
+/// identity the corpus discloses (a whole entry, an entry without its period text, and a key
+/// whose acceptance class, category and document are named while its title and series are
+/// the class's). The catalog holds every class AWS
 /// publishes: one row per compliance programme, one row per product evaluated for
 /// accessibility conformance (the `ACR` series), and the rows whose document is served only
 /// once the term governing it has been accepted — so the table spans both of
@@ -263,6 +265,21 @@ pub const CATALOG: &[Expected] = &[
         period_fraction_digits: 0,
         period_width_is_recorded: true,
         versions: &[1, 2, 3, 4, 5, 6, 7],
+    },
+    // The recorded catalog entry keyed `report-6V7DLoWXc5DU5VeM:2` discloses this report's
+    // acceptance class (`EXPLICIT`), its category, two published versions and the document it
+    // is published for (the AWS European Sovereign Cloud SOC 2 Type 1 report); it discloses
+    // neither the period text nor the title, so the title beside it is how the class titles a
+    // SOC document and the width is the catalog's own.
+    Expected {
+        id: "report-6V7DLoWXc5DU5VeM",
+        name: "AWS European Sovereign Cloud SOC 2 Type 1 Report",
+        series: "SOC 2",
+        category: "Certifications and Attestations",
+        acceptance_type: "EXPLICIT",
+        period_fraction_digits: 0,
+        period_width_is_recorded: false,
+        versions: &[1, 2],
     },
     // The recorded catalog entry keyed `report-6tWXUYrEgWzLlxAR:9` discloses this report's
     // published identity: the title below, the `Healthcare` series, the `Alignment

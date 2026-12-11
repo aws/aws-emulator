@@ -80,6 +80,15 @@ const PUBLISHED: &[(&str, &str)] = &[
          Information Assurance Regulation (IAR).",
     ),
     (
+        // The recording discloses the document this id is published for (the AWS European
+        // Sovereign Cloud SOC 2 Type 1 report) but no description text, so this is the text
+        // the catalog states for that document.
+        "report-6V7DLoWXc5DU5VeM",
+        "Independent service auditor's examination report on the suitability of the design \
+         of the controls of the AWS European Sovereign Cloud against the Trust Services \
+         criteria, as of the date of the examination.",
+    ),
+    (
         // The recording discloses this id's title but no description, so this is the text
         // the catalog states for the document that id names.
         "report-6tWXUYrEgWzLlxAR",
