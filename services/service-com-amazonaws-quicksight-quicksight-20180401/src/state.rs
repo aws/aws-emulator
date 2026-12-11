@@ -27,6 +27,7 @@ mod group_members;
 mod identity_store;
 mod refusals;
 mod role_memberships;
+mod tagged_resource;
 mod user_deletions;
 mod users;
 
@@ -44,6 +45,7 @@ pub use folder_members::*;
 pub use group_members::*;
 pub use refusals::*;
 pub use role_memberships::*;
+pub use tagged_resource::*;
 pub use user_deletions::*;
 pub use users::*;
 

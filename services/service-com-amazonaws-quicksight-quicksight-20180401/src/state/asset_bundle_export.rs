@@ -112,9 +112,9 @@ pub const ASSET_BUNDLE_EXPORT_ERROR_RESOURCE_NOT_FOUND: &str = "ResourceNotFound
 pub const ASSET_BUNDLE_EXPORT_ERROR_LIMIT_EXCEEDED: &str = "LimitExceeded";
 
 /// The resource kind an error about an ARN this service cannot resolve at all names: the
-/// ARN is well-formed enough to travel in a definition but addresses no kind of QuickSight
-/// asset an export bundles.
-const RESOURCE: &str = "Resource";
+/// ARN is well-formed enough to travel in a definition or in a tag call's `ResourceArn`
+/// but addresses no kind of QuickSight resource this store holds.
+pub const RESOURCE: &str = "Resource";
 
 /// A stored asset bundle export job: what `StartAssetBundleExportJob` recorded, which is
 /// what every later read of that job reports.
@@ -436,21 +436,21 @@ impl AssetBundleAsset {
 }
 
 /// The ARN segment of an analysis.
-const ANALYSIS_ARN_SEGMENT: &str = "analysis";
+pub const ANALYSIS_ARN_SEGMENT: &str = "analysis";
 /// The ARN segment of a dashboard.
-const DASHBOARD_ARN_SEGMENT: &str = "dashboard";
+pub const DASHBOARD_ARN_SEGMENT: &str = "dashboard";
 /// The ARN segment of a data set, which a refresh schedule is addressed through too.
-const DATA_SET_ARN_SEGMENT: &str = "dataset";
+pub const DATA_SET_ARN_SEGMENT: &str = "dataset";
 /// The ARN segment of a data source.
-const DATA_SOURCE_ARN_SEGMENT: &str = "datasource";
+pub const DATA_SOURCE_ARN_SEGMENT: &str = "datasource";
 /// The ARN segment of a folder.
-const FOLDER_ARN_SEGMENT: &str = "folder";
+pub const FOLDER_ARN_SEGMENT: &str = "folder";
 /// The ARN segment of a theme.
-const THEME_ARN_SEGMENT: &str = "theme";
+pub const THEME_ARN_SEGMENT: &str = "theme";
 /// The ARN segment of a VPC connection.
-const VPC_CONNECTION_ARN_SEGMENT: &str = "vpcConnection";
+pub const VPC_CONNECTION_ARN_SEGMENT: &str = "vpcConnection";
 /// The ARN segment a refresh schedule is addressed under, inside its data set's.
-const REFRESH_SCHEDULE_ARN_SEGMENT: &str = "refresh-schedule";
+pub const REFRESH_SCHEDULE_ARN_SEGMENT: &str = "refresh-schedule";
 
 /// The member a data set carries its own id in, which an exported refresh schedule states
 /// as well: it is a child of the data set it refreshes, and nothing in the modelled

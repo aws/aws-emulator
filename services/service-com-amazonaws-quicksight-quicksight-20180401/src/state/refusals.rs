@@ -291,6 +291,19 @@ pub fn asset_bundle_resource_arn_message(aws_account_id: &str, arn: &str) -> Str
     )
 }
 
+/// The refusal a tag operation reports for a `ResourceArn` that is no ARN of this
+/// service at all — a value that is no ARN, or one whose vendor field names another
+/// service.
+///
+/// Such a value addresses nothing in this service's namespace whatever the store holds,
+/// so it is the PARAMETER that is wrong rather than a resource that is missing. The
+/// sentence names the member the ARN travelled in, the rule it broke and the value
+/// exactly as the request sent it — the wording every refusal of a member's own rule in
+/// this service uses ([`asset_bundle_resource_arn_message`]).
+pub fn invalid_resource_arn_message(arn: &str) -> String {
+    format!("Invalid ResourceArn. It must be the ARN of an Amazon Quick Sight resource: {arn}")
+}
+
 /// The conflict `StartAssetBundleExportJob` reports for an `AssetBundleExportJobId` the
 /// account already has a job running under.
 ///

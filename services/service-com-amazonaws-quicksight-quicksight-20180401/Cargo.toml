@@ -40,6 +40,8 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares every `tests/all/<name>.rs` as a suite of the one integration-test target.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Percent-encodes a group name into the URI path label a group read addresses.
