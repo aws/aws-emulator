@@ -14,7 +14,10 @@
 //! A request that names an account an organization enrollment configuration
 //! applies to is REFUSED and removes nothing: such a configuration supplies
 //! that account's organization rule mode ahead of anything this operation
-//! writes, so the removal could not take effect.
+//! writes, so the removal could not take effect. That refusal only governs
+//! PERFORMING the removal, so it is judged AFTER the client-token ledger: the
+//! retry of a removal this service already served removes nothing again and is
+//! answered from the store.
 //!
 //! An account the enrollment store has never seen carries no association to
 //! remove, so this operation writes only entries that are already there and can
@@ -252,38 +255,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(DisassociateAccountsErrorModeled::OptInRequiredException(refusal).into());
         }
 
-        // "Requests that include an account to which an organization enrollment
-        // configuration applies are rejected." Such a configuration — on the
-        // account itself or inherited from its OU or the organization root —
-        // supplies that account's organization rule mode ahead of the setting
-        // this operation writes (it "take[s] precedence over settings made by
-        // `AssociateAccounts` and `DisassociateAccounts`"), so the removal
-        // would change nothing any reader resolves. Refused as a whole, AHEAD
-        // of the token ledger and of the store, so nothing is removed for any
-        // account the request names and no client token is consumed.
-        if let Some(account_id) = guard.account_a_configuration_applies_to(&hierarchy, &requested) {
-            return Err(
-                DisassociateAccountsErrorModeled::InvalidParameterValueException(
-                    InvalidParameterValueException {
-                        message: Some(crate::state::configured_account_message(&account_id)),
-                    },
-                )
-                .into(),
-            );
-        }
-
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {
             crate::state::TokenOutcome::Fresh => {
+                // "Requests that include an account to which an organization
+                // enrollment configuration applies are rejected." Such a
+                // configuration — on the account itself or inherited from its
+                // OU or the organization root — supplies that account's
+                // organization rule mode ahead of the setting this operation
+                // writes (it "take[s] precedence over settings made by
+                // `AssociateAccounts` and `DisassociateAccounts`"), so the
+                // removal would change nothing any reader resolves. Refused as
+                // a whole, so nothing is removed for any account the request
+                // names.
+                //
+                // Judged only once the ledger above has said this request has
+                // not been served yet, which is where every other tokened write
+                // of this service judges a gate that only governs PERFORMING
+                // the call (`CreateAutomationRule`, `UpdateAutomationRule`,
+                // `StartAutomationEvent`, `RollbackAutomationEvent`): a retry
+                // the ledger recognises removes nothing again, so there is no
+                // setting left for a configuration to take precedence over, and
+                // it is answered from the store. Placing it here still leaves a
+                // refused removal consuming no client token (only a served one
+                // records it, and `classify_token` is a pure read) and storing
+                // nothing, because nothing below is written before it.
+                if let Some(account_id) =
+                    guard.account_a_configuration_applies_to(&hierarchy, &requested)
+                {
+                    return Err(
+                        DisassociateAccountsErrorModeled::InvalidParameterValueException(
+                            InvalidParameterValueException {
+                                message: Some(crate::state::configured_account_message(
+                                    &account_id,
+                                )),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+
                 let disassociated_at = crate::state::now();
                 for account_id in &requested {
                     guard.disassociate_account(account_id, disassociated_at);
                 }
                 guard.record_token(client_token, Self::NAME, &request_fingerprint, None);
             }
-            // A retry of the same removal: the accounts already carry no
-            // association, so the answer is recomputed from the store and
-            // nothing is stored again — in particular no timestamp is
-            // re-stamped.
+            // A retry of the same removal: nothing is stored again — in
+            // particular no timestamp is re-stamped — and the answer is
+            // recomputed from the store below, where the accounts the removal
+            // named carry no association either way.
             crate::state::TokenOutcome::Replay(_) => {}
             crate::state::TokenOutcome::ParameterMismatch => {
                 return Err(

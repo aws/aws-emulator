@@ -43,19 +43,22 @@ use super::automation_rule_lifecycle::{
 
 /// Member account ids in the modelled `AccountId` form (`^[0-9]{12}$`) that are
 /// not the calling account.
-const MEMBER_A: &str = "111111111111";
-const MEMBER_B: &str = "222222222222";
-const MEMBER_C: &str = "333333333333";
+///
+/// `pub(crate)` so the sibling suite about WHEN this refusal is judged names the
+/// same accounts instead of growing a second set of ids.
+pub(crate) const MEMBER_A: &str = "111111111111";
+pub(crate) const MEMBER_B: &str = "222222222222";
+pub(crate) const MEMBER_C: &str = "333333333333";
 
 /// The two operations the rejection is documented on
 /// (`smithy_query(query="digest")`), spelled out so a rule implemented in only
 /// one of them cannot make this suite pass.
-const MEMBERSHIP_OPERATIONS: [&str; 2] = ["AssociateAccounts", "DisassociateAccounts"];
+pub(crate) const MEMBERSHIP_OPERATIONS: [&str; 2] = ["AssociateAccounts", "DisassociateAccounts"];
 
 /// The `OrganizationRuleMode` values a configuration can carry, from
 /// `smithy_query(query="shape",shape="OrganizationRuleMode")` — a configuration
 /// APPLIES whichever of them it names.
-const RULE_MODES: [&str; 2] = ["AnyAllowed", "NoneAllowed"];
+pub(crate) const RULE_MODES: [&str; 2] = ["AnyAllowed", "NoneAllowed"];
 
 /// The one `OrganizationEnrollmentConfigurationType` the model declares
 /// (`smithy_query(query="shape",shape="OrganizationEnrollmentConfigurationType")`).
@@ -67,7 +70,12 @@ const CONFIGURATION_TYPE: &str = "OrganizationRuleMode";
 const SOURCE_APPLIED: &str = "Applied";
 
 /// Store a configuration naming `mode` on the account `account_id`.
-async fn put_configuration(router: &MultiServiceRouter, account_id: &str, mode: &str, case: &str) {
+pub(crate) async fn put_configuration(
+    router: &MultiServiceRouter,
+    account_id: &str,
+    mode: &str,
+    case: &str,
+) {
     call_ok(
         router,
         "PutOrganizationEnrollmentConfiguration",
@@ -93,7 +101,7 @@ async fn delete_configuration(router: &MultiServiceRouter, account_id: &str, cas
 
 /// Associate `account_ids` over the wire, which is how a row reaches the state a
 /// disassociation acts on.
-async fn associate(router: &MultiServiceRouter, account_ids: &[&str], case: &str) {
+pub(crate) async fn associate(router: &MultiServiceRouter, account_ids: &[&str], case: &str) {
     call_ok(
         router,
         "AssociateAccounts",
@@ -105,11 +113,14 @@ async fn associate(router: &MultiServiceRouter, account_ids: &[&str], case: &str
 
 /// Everything the store holds for `account_id`, as a value a case can compare
 /// before and after a call.
-type StoredState = (String, Option<String>, Option<String>, Option<f64>);
+pub(crate) type StoredState = (String, Option<String>, Option<String>, Option<f64>);
 
 /// The stored enrollment of every account in `account_ids`, read where the
 /// handlers write it.
-fn snapshot(engine: &Arc<engine::InMemoryEngine>, account_ids: &[&str]) -> Vec<StoredState> {
+pub(crate) fn snapshot(
+    engine: &Arc<engine::InMemoryEngine>,
+    account_ids: &[&str],
+) -> Vec<StoredState> {
     account_ids
         .iter()
         .map(|account_id| {
@@ -125,7 +136,7 @@ fn snapshot(engine: &Arc<engine::InMemoryEngine>, account_ids: &[&str]) -> Vec<S
 }
 
 /// The `message` an error body carries.
-fn message_of(body: &Value) -> String {
+pub(crate) fn message_of(body: &Value) -> String {
     body.get("message")
         .or_else(|| body.get("Message"))
         .and_then(Value::as_str)
@@ -134,7 +145,7 @@ fn message_of(body: &Value) -> String {
 }
 
 /// The accountIds a membership response reports.
-fn reported_account_ids(body: &Value) -> Vec<String> {
+pub(crate) fn reported_account_ids(body: &Value) -> Vec<String> {
     let mut ids: Vec<String> = member(body, "accountIds")
         .as_array()
         .map(|ids| {

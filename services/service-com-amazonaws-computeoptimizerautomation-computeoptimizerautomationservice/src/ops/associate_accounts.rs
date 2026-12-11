@@ -12,7 +12,10 @@
 //! A request that names an account an organization enrollment configuration
 //! applies to is REFUSED and stores nothing: such a configuration supplies that
 //! account's organization rule mode ahead of anything this operation writes, so
-//! the association could not take effect.
+//! the association could not take effect. That refusal only governs PERFORMING
+//! the association, so it is judged AFTER the client-token ledger: the retry of
+//! an association this service already served associates nothing again and is
+//! answered from the store.
 //!
 //! The store is keyed by the account ids the request supplies, so the number of
 //! accounts it holds is capped at [`crate::state::MAX_ENROLLED_ACCOUNTS`]: an
@@ -251,26 +254,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(AssociateAccountsErrorModeled::OptInRequiredException(refusal).into());
         }
 
-        // "Requests that include an account to which an organization enrollment
-        // configuration applies are rejected." Such a configuration — on the
-        // account itself or inherited from its OU or the organization root —
-        // supplies that account's organization rule mode ahead of the setting
-        // this operation writes (it "take[s] precedence over settings made by
-        // `AssociateAccounts` and `DisassociateAccounts`"), so the association
-        // would change nothing any reader resolves. Refused as a whole, AHEAD
-        // of the token ledger and of the store, so nothing is stored for any
-        // account the request names and no client token is consumed.
-        if let Some(account_id) = guard.account_a_configuration_applies_to(&hierarchy, &requested) {
-            return Err(AssociateAccountsErrorModeled::InvalidParameterValueException(
-                InvalidParameterValueException {
-                    message: Some(crate::state::configured_account_message(&account_id)),
-                },
-            )
-            .into());
-        }
-
         match guard.classify_token(client_token, Self::NAME, &request_fingerprint) {
             crate::state::TokenOutcome::Fresh => {
+                // "Requests that include an account to which an organization
+                // enrollment configuration applies are rejected." Such a
+                // configuration — on the account itself or inherited from its
+                // OU or the organization root — supplies that account's
+                // organization rule mode ahead of the setting this operation
+                // writes (it "take[s] precedence over settings made by
+                // `AssociateAccounts` and `DisassociateAccounts`"), so the
+                // association would change nothing any reader resolves.
+                // Refused as a whole, so nothing is stored for any account the
+                // request names.
+                //
+                // Judged only once the ledger above has said this request has
+                // not been served yet, which is where every other tokened write
+                // of this service judges a gate that only governs PERFORMING
+                // the call (`CreateAutomationRule`, `UpdateAutomationRule`,
+                // `StartAutomationEvent`, `RollbackAutomationEvent`): a retry
+                // the ledger recognises associates nothing again, so there is
+                // no setting left for a configuration to take precedence over,
+                // and it is answered from the store. Placing it here still
+                // leaves a refused association consuming no client token (only
+                // a served one records it, and `classify_token` is a pure read)
+                // and storing nothing, because nothing below is written before
+                // it.
+                if let Some(account_id) =
+                    guard.account_a_configuration_applies_to(&hierarchy, &requested)
+                {
+                    return Err(AssociateAccountsErrorModeled::InvalidParameterValueException(
+                        InvalidParameterValueException {
+                            message: Some(crate::state::configured_account_message(&account_id)),
+                        },
+                    )
+                    .into());
+                }
+
                 // The enrollment store is keyed by the account ids the REQUEST
                 // supplies, so the number of accounts it holds is capped: an
                 // association that would bring in more new accounts than there is
@@ -311,9 +330,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
                 guard.record_token(client_token, Self::NAME, &request_fingerprint, None);
             }
-            // A retry of the same association: the accounts are already
-            // associated, so the answer is recomputed from the store and nothing
-            // is stored again — in particular no timestamp is re-stamped.
+            // A retry of the same association: nothing is stored again — in
+            // particular no timestamp is re-stamped — and the answer is
+            // recomputed from the store below, so an account whose per-account
+            // setting an organization enrollment configuration has since
+            // displaced is no longer reported as associated.
             crate::state::TokenOutcome::Replay(_) => {}
             crate::state::TokenOutcome::ParameterMismatch => {
                 return Err(

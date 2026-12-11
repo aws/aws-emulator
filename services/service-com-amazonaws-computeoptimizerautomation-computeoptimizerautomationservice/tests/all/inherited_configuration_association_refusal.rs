@@ -73,10 +73,13 @@ const CONFIGURATION_TYPE: &str = "OrganizationRuleMode";
 /// them the calling account: one directly under the organization root, one under
 /// the OU below it, one under the OU nested in that, one under a sibling OU, and
 /// one the organization does not hold at all.
+///
+/// `pub(crate)` on the two the sibling suite about WHEN the refusal is judged
+/// reaches through the same hierarchy.
 const UNDER_ROOT: &str = "111111111111";
 const UNDER_OUTER: &str = "222222222222";
-const UNDER_INNER: &str = "333333333333";
-const UNDER_SIBLING: &str = "444444444444";
+pub(crate) const UNDER_INNER: &str = "333333333333";
+pub(crate) const UNDER_SIBLING: &str = "444444444444";
 const OUTSIDE_THE_ORGANIZATION: &str = "555555555555";
 
 /// The accounts one request names, in the order it names them — so the refusal
@@ -93,9 +96,9 @@ const REQUESTED: [&str; 5] = [
 /// The organization the cases are resolved through, as the Organizations control
 /// plane holds it: the root, an OU under it, an OU nested in that one, and a
 /// sibling OU beside it.
-struct Organization {
+pub(crate) struct Organization {
     root: String,
-    outer: String,
+    pub(crate) outer: String,
     inner: String,
     sibling: String,
 }
@@ -128,7 +131,10 @@ impl Organization {
 /// produced; the member accounts are recorded the way `CreateOrganization`
 /// records the management account — an `AccountRecord` plus the hierarchy edge
 /// that says which node holds it.
-fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organization {
+///
+/// `pub(crate)` so the sibling suite about WHEN the refusal is judged resolves
+/// its accounts through the same hierarchy rather than seeding a second one.
+pub(crate) fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organization {
     let organizations = organizations_state::service_state(&**engine)
         .expect("the engine bears the Organizations store");
     let mut guard = organizations.lock();
@@ -225,7 +231,12 @@ fn seed_organization(engine: &Arc<engine::InMemoryEngine>) -> Organization {
 }
 
 /// Store `mode` on the OU or organization root `target_id`.
-async fn put_on_node(router: &MultiServiceRouter, target_id: &str, mode: &str, case: &str) {
+pub(crate) async fn put_on_node(
+    router: &MultiServiceRouter,
+    target_id: &str,
+    mode: &str,
+    case: &str,
+) {
     call_ok(
         router,
         "PutOrganizationEnrollmentConfiguration",
