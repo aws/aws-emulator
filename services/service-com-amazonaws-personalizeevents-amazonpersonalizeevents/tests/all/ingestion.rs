@@ -4519,3 +4519,186 @@ async fn the_exempt_identifier_column_is_still_type_checked_against_a_value_the_
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// The retention rule both event streams are pushed under
+// ---------------------------------------------------------------------------
+
+/// How many records the `route` stream retains, as the crate publishes the cap.
+fn stream_retention(route: &str) -> usize {
+    match route {
+        "/events" => MAX_EVENTS_PER_TRACKER,
+        "/action-interactions" => MAX_ACTION_INTERACTIONS_PER_TRACKER,
+        other => panic!("no retention for {other}"),
+    }
+}
+
+/// How many ids the `route` stream of `tracking_id` still de-duplicates on.
+fn remembered_stream_event_ids(emulator: &Emulator, route: &str, tracking_id: &str) -> usize {
+    match route {
+        "/events" => emulator.remembered_event_ids(tracking_id),
+        "/action-interactions" => emulator.remembered_interaction_event_ids(tracking_id),
+        other => panic!("no stream for {other}"),
+    }
+}
+
+/// A request for `route` carrying one record per id of `ids`, in that order, written in
+/// the record shape of that route's stream.
+fn stream_body_with_ids(route: &str, tracking_id: &str, ids: &[String]) -> Value {
+    let records: Vec<Value> = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let extra = json!({ "eventId": id });
+            let at = 1_764_000_000.0 + index as f64;
+            match route {
+                "/events" => event("click", at, extra),
+                "/action-interactions" => interaction(&format!("action-{index}"), at, extra),
+                other => panic!("no record builder for {other}"),
+            }
+        })
+        .collect();
+    match route {
+        "/events" => put_events_body(tracking_id, "session-1", records),
+        "/action-interactions" => put_interactions_body(tracking_id, records),
+        other => panic!("no body builder for {other}"),
+    }
+}
+
+/// Ingest one record per id of `ids` into the `route` stream of `tracking_id`, in batches
+/// of the modelled maximum, requiring every call to be accepted.
+async fn ingest_stream_ids(emulator: &Emulator, route: &str, tracking_id: &str, ids: &[String]) {
+    for (batch, chunk) in ids.chunks(MAX_BATCH).enumerate() {
+        let case = format!("{route} batch {batch}");
+        assert_accepted(
+            &case,
+            &emulator
+                .post(route, &stream_body_with_ids(route, tracking_id, chunk))
+                .await,
+        );
+    }
+}
+
+/// How many records of the `route` stream carry `event_id`.
+fn times_held(emulator: &Emulator, route: &str, tracking_id: &str, event_id: &str) -> usize {
+    stream_event_ids(emulator, route, tracking_id)
+        .iter()
+        .filter(|held| *held == event_id)
+        .count()
+}
+
+/// RULE: a record is appended to an event stream of a tracker under ONE retention rule —
+/// a stream already at its cap drops its OLDEST record and forgets that record's event id
+/// before appending the new one — so a stream never outgrows its cap, the set it
+/// de-duplicates on never outgrows the records it guards, an event id that fell out of
+/// retention is ingested again as a new record, and an id still retained is still
+/// de-duplicated.
+///
+/// The rows are the two streams and the two operations that reach that rule
+/// (`PutEvents` into the item-interaction stream, `PutActionInteractions` into the
+/// action-interaction stream), each driven over the wire past its own cap: the rule is
+/// stated once, so both streams must answer the same way.
+#[tokio::test]
+async fn both_event_streams_push_under_one_retention_rule() {
+    for route in EVENT_STREAM_ROUTES {
+        let emulator = Emulator::new();
+        emulator.seed_tracker("tracker-1");
+        let retained = stream_retention(route);
+
+        // Filled exactly to the cap, a stream has dropped nothing.
+        let held: Vec<String> = (0..retained).map(|index| format!("held-{index}")).collect();
+        ingest_stream_ids(&emulator, route, "tracker-1", &held).await;
+        let at_cap = stream_event_ids(&emulator, route, "tracker-1");
+        assert_eq!(
+            (at_cap.len(), at_cap.first(), at_cap.last()),
+            (retained, held.first(), held.last()),
+            "case {route:?} at the cap: expected the stream to hold all {retained} records \
+             in ingestion order, got {} record(s) {:?}..{:?}",
+            at_cap.len(),
+            at_cap.first(),
+            at_cap.last()
+        );
+        assert_eq!(
+            remembered_stream_event_ids(&emulator, route, "tracker-1"),
+            retained,
+            "case {route:?} at the cap: the de-duplication set must match the stream, got {}",
+            remembered_stream_event_ids(&emulator, route, "tracker-1")
+        );
+
+        // One batch past the cap drops exactly that many of the OLDEST records.
+        let fresh: Vec<String> = (0..MAX_BATCH)
+            .map(|index| format!("fresh-{index}"))
+            .collect();
+        ingest_stream_ids(&emulator, route, "tracker-1", &fresh).await;
+        let past_cap = stream_event_ids(&emulator, route, "tracker-1");
+        assert_eq!(
+            (past_cap.len(), past_cap.first(), past_cap.last()),
+            (retained, held.get(MAX_BATCH), fresh.last()),
+            "case {route:?} one batch past the cap: expected the oldest {MAX_BATCH} records \
+             dropped and the stream still at {retained}, got {} record(s) {:?}..{:?}",
+            past_cap.len(),
+            past_cap.first(),
+            past_cap.last()
+        );
+        assert_eq!(
+            remembered_stream_event_ids(&emulator, route, "tracker-1"),
+            retained,
+            "case {route:?} one batch past the cap: the de-duplication set must not outgrow \
+             the stream, got {}",
+            remembered_stream_event_ids(&emulator, route, "tracker-1")
+        );
+
+        // An id the stream dropped is forgotten with its record, so sending it again is a
+        // new record rather than a repeat.
+        let dropped = held[0].clone();
+        ingest_stream_ids(
+            &emulator,
+            route,
+            "tracker-1",
+            std::slice::from_ref(&dropped),
+        )
+        .await;
+        let revived = stream_event_ids(&emulator, route, "tracker-1");
+        assert_eq!(
+            (revived.len(), revived.last()),
+            (retained, Some(&dropped)),
+            "case {route:?} re-sending a dropped id: expected it ingested as a new record \
+             with the stream still at {retained}, got {} record(s) ending {:?}",
+            revived.len(),
+            revived.last()
+        );
+        assert_eq!(
+            times_held(&emulator, route, "tracker-1", &dropped),
+            1,
+            "case {route:?} re-sending a dropped id: expected it held once, got {}",
+            times_held(&emulator, route, "tracker-1", &dropped)
+        );
+
+        // An id still in retention is still de-duplicated: the stream is unchanged.
+        let kept = fresh[0].clone();
+        ingest_stream_ids(&emulator, route, "tracker-1", std::slice::from_ref(&kept)).await;
+        let after = stream_event_ids(&emulator, route, "tracker-1");
+        assert_eq!(
+            after,
+            revived,
+            "case {route:?} re-sending a retained id: expected the stream unchanged, got {} \
+             record(s) {:?}..{:?}",
+            after.len(),
+            after.first(),
+            after.last()
+        );
+        assert_eq!(
+            times_held(&emulator, route, "tracker-1", &kept),
+            1,
+            "case {route:?} re-sending a retained id: expected it held once, got {}",
+            times_held(&emulator, route, "tracker-1", &kept)
+        );
+        assert_eq!(
+            remembered_stream_event_ids(&emulator, route, "tracker-1"),
+            retained,
+            "case {route:?} after both re-sends: the de-duplication set must stay the size \
+             of the stream, got {}",
+            remembered_stream_event_ids(&emulator, route, "tracker-1")
+        );
+    }
+}

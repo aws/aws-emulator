@@ -19,12 +19,47 @@
 //! member a refusal names, and which claim/push pair of [`EventTracker`] it is reached
 //! through — all three carried by [`EventStreamRecord`], so the pass itself exists once
 //! here rather than once per operation file.
+//!
+//! The RETENTION a push happens under is the same rule for either stream, so it lives
+//! here once too ([`push_retaining_most_recent`]): a stream states only its records, its
+//! de-duplication set and its cap.
+
+use std::collections::{BTreeSet, VecDeque};
 
 use serde_json::Value;
 
 use super::{
     generate_event_id, parse_properties, EventTracker, StoredActionInteraction, StoredEvent,
 };
+
+/// Append `record` to one stream of a tracker, keeping the most recent `retained`
+/// records: the retention rule BOTH event streams are pushed under, stated once.
+///
+/// A stream is its records in ingestion order (`stream`), the set of event ids it
+/// de-duplicates on (`event_ids`), how many records it retains (`retained`) and how a
+/// record of it names its own event id (`event_id_of`) — nothing else about a stream
+/// takes part in the rule, which is why one helper serves every stream there is.
+///
+/// A record that falls out of retention takes its event id with it: the set holds one
+/// record per id, so the id of the dropped record is held by nothing else and the
+/// de-duplication set stays the size of the stream it guards (an id that fell out of
+/// retention is therefore a new event if it is sent again).
+pub fn push_retaining_most_recent<Record>(
+    stream: &mut VecDeque<Record>,
+    event_ids: &mut BTreeSet<String>,
+    retained: usize,
+    event_id_of: impl Fn(&Record) -> &str,
+    record: Record,
+) {
+    // One push adds one record, and this is the only way a stream grows, so it is at
+    // most AT the cap here: one drop makes room.
+    if stream.len() >= retained {
+        if let Some(dropped) = stream.pop_front() {
+            event_ids.remove(event_id_of(&dropped));
+        }
+    }
+    stream.push_back(record);
+}
 
 /// The two members an event-stream record carries that the pass itself reads: the
 /// caller's `eventId` (absent when the caller wants one generated) and the raw

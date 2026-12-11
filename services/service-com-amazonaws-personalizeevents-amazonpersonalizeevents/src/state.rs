@@ -74,7 +74,7 @@ mod schema;
 
 /// The ingestion pass both event-stream puts share: validate the whole batch, stamp a
 /// generated `eventId` onto a record that omitted one, skip a record the stream already
-/// holds, push the rest.
+/// holds, push the rest under the retention rule either stream keeps.
 mod event_stream;
 
 pub use event_stream::*;
@@ -317,34 +317,30 @@ impl EventTracker {
     }
 
     /// Append an item-interaction event, retaining the most recent
-    /// [`MAX_EVENTS_PER_TRACKER`].
-    ///
-    /// A record that falls out of retention takes its event id with it: [`claim_event_id`]
-    /// holds one record per id, so the id of the dropped record is held by nothing else
-    /// and the de-duplication set stays the size of the stream it guards.
-    ///
-    /// [`claim_event_id`]: EventTracker::claim_event_id
+    /// [`MAX_EVENTS_PER_TRACKER`] under [`push_retaining_most_recent`] — the one
+    /// retention rule either stream is pushed under, which is why this method states
+    /// only what the item-interaction stream IS and not the rule itself.
     pub fn push_event(&mut self, event: StoredEvent) {
-        // One push adds one record, and this is the only way the stream grows, so it is
-        // at most AT the cap here: one drop makes room.
-        if self.events.len() >= MAX_EVENTS_PER_TRACKER {
-            if let Some(dropped) = self.events.pop_front() {
-                self.event_ids.remove(&dropped.event_id);
-            }
-        }
-        self.events.push_back(event);
+        push_retaining_most_recent(
+            &mut self.events,
+            &mut self.event_ids,
+            MAX_EVENTS_PER_TRACKER,
+            |record| record.event_id.as_str(),
+            event,
+        );
     }
 
     /// Append an action-interaction event, retaining the most recent
-    /// [`MAX_ACTION_INTERACTIONS_PER_TRACKER`]. Same retention rule as
-    /// [`EventTracker::push_event`].
+    /// [`MAX_ACTION_INTERACTIONS_PER_TRACKER`] under the same
+    /// [`push_retaining_most_recent`].
     pub fn push_action_interaction(&mut self, interaction: StoredActionInteraction) {
-        if self.action_interactions.len() >= MAX_ACTION_INTERACTIONS_PER_TRACKER {
-            if let Some(dropped) = self.action_interactions.pop_front() {
-                self.action_interaction_event_ids.remove(&dropped.event_id);
-            }
-        }
-        self.action_interactions.push_back(interaction);
+        push_retaining_most_recent(
+            &mut self.action_interactions,
+            &mut self.action_interaction_event_ids,
+            MAX_ACTION_INTERACTIONS_PER_TRACKER,
+            |record| record.event_id.as_str(),
+            interaction,
+        );
     }
 }
 
