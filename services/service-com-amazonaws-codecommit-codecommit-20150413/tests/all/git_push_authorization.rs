@@ -381,40 +381,39 @@ fn deny_push_to(repository: &str, references: &[&str], guarded: bool) -> Value {
 }
 
 #[tokio::test]
-async fn the_announced_clone_url_is_an_address_a_git_client_dials() {
+async fn the_git_transport_is_dialled_at_the_address_this_machine_serves() {
     let (router, engine) = emulator_with_sts();
     let repo = repository(&router, "dialable").await;
     let role = hold_role_with_policy(&engine, &allow_all_git(&repo.arn).to_string());
     let session = assume_push_role(&router, "dialable", &role).await;
 
-    // The announced URL is dialled AS IT STANDS: the host and port come from the value
-    // the API reported — which is the whole requirement on a clone URL. The address an
-    // emulator announces is its own, so the host it names must be a loopback one and
-    // the socket below dials that loopback address on the announced port. The announced
-    // origin names the scheme the transport authenticates a git client over; ONE address
-    // answers both halves in band, and the exchange below speaks the clear one, while
-    // the announced half is driven in `crate::git_transport`.
-    let authority = repo
-        .clone_url
-        .split_once("://")
-        .map(|(_scheme, rest)| rest.split('/').next().unwrap_or_default().to_string())
-        .unwrap_or_else(|| panic!("the announced clone URL names no origin: {}", repo.clone_url));
-    assert!(
-        repo.clone_url.starts_with("https://"),
-        "the announced clone URL must name the scheme this transport authenticates a git \
-         client over, got {:?}",
+    // What the API announces is the clone URL CodeCommit publishes for the repository
+    // (`crate::clone_url_members` asserts its form), and the PATH it names is the one
+    // the transport answers on. The socket below opens that path on the address THIS
+    // MACHINE serves the same transport at: ONE address answers both halves in band,
+    // and this exchange speaks the clear one, while the encrypted half is driven in
+    // `crate::git_transport`.
+    assert_eq!(
+        repo.clone_url,
+        crate::repository_lifecycle::published_clone_url(
+            "https",
+            crate::repository_lifecycle::REGION,
+            &repo.name
+        ),
+        "the announced clone URL must be the published one, got {:?}",
         repo.clone_url
     );
-    let (announced_host, announced_port) = authority
+    let authority = crate::repository_lifecycle::served_git_authority(&engine);
+    let (served_host, served_port) = authority
         .rsplit_once(':')
-        .unwrap_or_else(|| panic!("the announced authority names no port: {authority}"));
+        .unwrap_or_else(|| panic!("the served git authority names no port: {authority}"));
     assert_eq!(
-        announced_host, "127.0.0.1",
-        "the announced git address must be this machine's own, got {authority:?}"
+        served_host, "127.0.0.1",
+        "the address this machine serves git at must be this machine's own, got {authority:?}"
     );
-    let announced_port: u16 = announced_port
+    let served_port: u16 = served_port
         .parse()
-        .unwrap_or_else(|error| panic!("the announced port {announced_port:?}: {error}"));
+        .unwrap_or_else(|error| panic!("the served port {served_port:?}: {error}"));
 
     // The rows span the two git services a client asks for, and whether it has been
     // challenged for credentials yet.
@@ -444,10 +443,10 @@ async fn the_announced_clone_url_is_an_address_a_git_client_dials() {
         }
         request.push_str("\r\n");
 
-        let mut socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, announced_port))
+        let mut socket = tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, served_port))
             .await
             .unwrap_or_else(|error| {
-                panic!("case {case:?}: the announced address {authority} must accept a connection: {error}")
+                panic!("case {case:?}: the served git address {authority} must accept a connection: {error}")
             });
         socket
             .write_all(request.as_bytes())
@@ -461,7 +460,7 @@ async fn the_announced_clone_url_is_an_address_a_git_client_dials() {
         let answer = String::from_utf8_lossy(&answer).to_string();
         assert!(
             answer.starts_with(&format!("HTTP/1.1 {expected} ")),
-            "case {case:?}: expected HTTP {expected} from the announced address, got {answer:?}"
+            "case {case:?}: expected HTTP {expected} from the served git address, got {answer:?}"
         );
         if expected == 200 {
             assert!(

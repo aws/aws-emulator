@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ADDRESS a git client dials this repository's git transport at, and the
-//! listener that answers there.
+//! The ADDRESS on THIS MACHINE a git client may dial this repository's git transport
+//! at, and the listener that answers there.
 //!
-//! `RepositoryMetadata.cloneUrlHttp` is "the URL to use for cloning the repository
-//! over HTTPS", and it is not a label: it is an address a STOCK git client is handed
-//! and DIALS, with the configuration it already has and nothing in between to
-//! rewrite it. So the announced value has to be an origin that client reaches as it
-//! stands.
+//! What a repository's metadata ANNOUNCES is CodeCommit's own published clone URL
+//! ([`super::clone_urls`]), which names the git host of the repository's Region: a
+//! client reaches it the way it reaches every other AWS endpoint this emulator serves,
+//! by pointing that host here, and the request is then claimed by PATH
+//! ([`crate::service`], which claims a git request for exactly that route key) and
+//! served by [`crate::service::git_http`]. This module is the OTHER address of the same
+//! transport: one of this machine's own, held open so a client that dials this process
+//! directly reaches it too.
 //!
 //! The address is a listener the core hands the handler the connection's first byte
 //! on ([`::emulator_server::Listeners::tcp_plaintext`], the same socket, bind
@@ -18,24 +21,15 @@
 //! method is read as it stands. ONE address therefore serves both schemes, and this
 //! service never touches a key or a certificate.
 //!
-//! WHICH half of that address is announced follows from what a git client can
-//! AUTHENTICATE over: `cloneUrlHttp` is "the URL to use for cloning the repository
-//! over HTTPS", this transport challenges every request for credentials, and the
-//! credential helper documented for it answers a credential query only when that
-//! query's protocol is `https`. A client handed a clear-scheme origin is therefore
-//! handed no credential to answer the challenge with and cannot clone, fetch or push
-//! at all, whereas one handed the encrypted origin is — so the announced value is the
-//! TLS half of that one address, `https://host:port/v1/repos/<repositoryName>`,
-//! carrying the `/v1/repos/<name>` path form CodeCommit's own clone URL carries. The
-//! certificate behind it is the core's own, published for every listener of this
-//! process, which is the trust material a client of this emulator is given for all of
-//! them.
-//!
-//! The CLEAR half of the same address stays served, in band on the same port, for a
-//! client that holds none of that trust material: nothing about the git transport
-//! changes with the half it arrived on. An address this process could prepare no TLS
-//! for serves that half ALONE, and is announced under it, because an origin nothing
-//! answers is not an address.
+//! [`GitEndpoint::origin`] reports it as `<scheme>://host:port`, under the half a git
+//! client can AUTHENTICATE over: this transport challenges every request for
+//! credentials, and the credential helper documented for it answers a credential query
+//! only when that query's protocol is `https`, so the encrypted half
+//! ([`GIT_SCHEME_TLS`]) is the one reported wherever TLS could be prepared for the
+//! listener. The CLEAR half of the same address stays served, in band on the same port,
+//! for a client that holds none of this emulator's trust material; an address this
+//! process could prepare no TLS for serves that half ALONE and is reported under it,
+//! because an origin nothing answers is not an address.
 //!
 //! What a client sends to that port never leaves this machine: the interface is the
 //! CORE's (`EMULATOR_BIND_ADDRESS`, loopback unless the operator says otherwise, and
@@ -54,7 +48,8 @@
 //! store closes it and severs every connection in flight on it. One listener serves
 //! every repository, because the repository is named by the PATH; the address is
 //! opened by the call that creates a repository — there is nothing to clone before
-//! then — and read by every call that reports repository metadata.
+//! then — and that call is also where the channel a push publishes over is remembered
+//! ([`crate::state::push_publication`]).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -71,14 +66,14 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// The scheme the TLS half of the address is reached under, and the one it is
-/// ANNOUNCED under: the core's own TLS server terminates it on this listener in band,
+/// REPORTED under: the core's own TLS server terminates it on this listener in band,
 /// and it is the only scheme the credential helper documented for this transport
 /// answers a credential query for, so it is the half a git client can authenticate
 /// over at all.
 pub const GIT_SCHEME_TLS: &str = "https";
 
 /// The scheme the same address answers in the clear, for a client that holds none of
-/// this emulator's trust material. It is the announced half only where this process
+/// this emulator's trust material. It is the reported half only where this process
 /// could prepare no TLS for the listener, which leaves the clear half the only one
 /// anything answers.
 pub const GIT_SCHEME_CLEAR: &str = "http";
@@ -101,11 +96,10 @@ fn in_flight() -> Arc<Semaphore> {
 /// The address this service's git transport is served at, and the handle that keeps
 /// it open.
 pub struct GitEndpoint {
-    /// The `host:port` a git client dials, which is the authority of every announced
-    /// clone URL.
+    /// The `host:port` a git client on this machine dials.
     authority: String,
-    /// The half of that address the announcement names: [`GIT_SCHEME_TLS`], and
-    /// [`GIT_SCHEME_CLEAR`] on a listener this process could prepare no TLS for,
+    /// The half of that address [`GitEndpoint::origin`] reports: [`GIT_SCHEME_TLS`],
+    /// and [`GIT_SCHEME_CLEAR`] on a listener this process could prepare no TLS for,
     /// where nothing answers the encrypted half.
     scheme: &'static str,
     /// The listener itself. Never read: it is held because dropping it closes the
@@ -125,7 +119,7 @@ impl std::fmt::Debug for GitEndpoint {
 }
 
 impl GitEndpoint {
-    /// The `<scheme>://<host>:<port>` an announced clone URL is built on: the
+    /// The `<scheme>://<host>:<port>` this machine serves the git transport at: the
     /// `host:port` a git client dials, under the half of that address such a client
     /// can authenticate over ([`Self::scheme`]).
     pub fn origin(&self) -> String {
@@ -134,8 +128,7 @@ impl GitEndpoint {
 }
 
 /// The `<scheme>://<host>:<port>` this service's git transport is served at, opening
-/// the listener on first use, or `None` when this engine vends no listener at all — in
-/// which case the caller announces the endpoint the request arrived at instead.
+/// the listener on first use, or `None` when this engine vends no listener at all.
 ///
 /// Opening the address changes no repository and is idempotent: the first listener is
 /// kept, so the git transport answers at the same address for every repository and for

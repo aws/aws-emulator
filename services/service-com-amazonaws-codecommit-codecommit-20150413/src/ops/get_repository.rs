@@ -150,26 +150,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The clone URLs this reports name the address this emulator serves the git
-        // transport at — the one its own listener answers on, and the endpoint the
-        // ASKING request arrived at when it has none — so they are derived on every
-        // read rather than stored (see `crate::state::ServingEndpoint`). A READ: the
-        // address is the one the create that made the repository opened, so nothing
-        // is opened here.
+        // The clone URLs this reports are CodeCommit's own published form, rendered from
+        // the repository's Region and name (see `crate::state::clone_urls`), so they are
+        // rendered on every read rather than stored. A READ: the git address this
+        // machine holds open is the one the create that made the repository opened, so
+        // nothing is opened here.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // An unreachable store is an internal mounting fault, not a modelled
             // CodeCommit failure; every handler in this crate refuses it this way.
             crate::scaffolded::Scaffolded::validation("the repository store is unavailable")
         })?;
         let store = state.lock();
-        let endpoint = crate::state::ServingEndpoint::from_request(ctx.parts()).serving_git_at(
-            store
-                .git_endpoint
-                .as_ref()
-                .map(crate::state::git_endpoint::GitEndpoint::origin),
-        );
 
         let repository = store.repositories.get(&input.repository_name).ok_or_else(|| {
             GetRepositoryErrorModeled::RepositoryDoesNotExistException(
@@ -182,7 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         Ok(GetRepositoryOutput {
-            repository_metadata: Some(repository.metadata(&endpoint)),
+            repository_metadata: Some(repository.metadata()),
         })
     }
 }

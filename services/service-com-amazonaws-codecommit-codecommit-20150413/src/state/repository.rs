@@ -258,15 +258,15 @@ impl Repository {
     }
 
     /// This repository as the modeled `RepositoryMetadata` shape — the one place
-    /// that projection is written, so `CreateRepository` and `GetRepository`
-    /// cannot disagree about a stored repository.
+    /// that projection is written, so `CreateRepository`, `GetRepository` and
+    /// `BatchGetRepositories` cannot disagree about a stored repository.
     ///
-    /// The clone URLs are derived from `endpoint`, the address the ASKING request
-    /// arrived at, because that is the address this emulator's git transport
-    /// answers on; they are not stored, so they cannot go stale when the emulator
-    /// is reached on a different endpoint than the one that created the
-    /// repository.
-    pub fn metadata(&self, endpoint: &ServingEndpoint) -> RepositoryMetadata {
+    /// The clone URLs are rendered from this repository's OWN Region and current name
+    /// ([`clone_urls`]), which is what CodeCommit composes them from: a repository
+    /// lives in one Region, so the Region that addresses its git transport is the one
+    /// that addresses the repository — the same Region its ARN names. They are not
+    /// stored, so a rename follows for free and nothing can go stale.
+    pub fn metadata(&self) -> RepositoryMetadata {
         RepositoryMetadata {
             account_id: Some(self.account_id.clone()),
             repository_id: Some(self.repository_id.clone()),
@@ -275,8 +275,8 @@ impl Repository {
             default_branch: self.default_branch.clone(),
             last_modified_date: Some(to_date_time(self.last_modified_date)),
             creation_date: Some(to_date_time(self.creation_date)),
-            clone_url_http: Some(endpoint.clone_url_http(&self.name)),
-            clone_url_ssh: Some(endpoint.clone_url_ssh(&self.name)),
+            clone_url_http: Some(clone_urls::clone_url_http(&self.region, &self.name)),
+            clone_url_ssh: Some(clone_urls::clone_url_ssh(&self.region, &self.name)),
             arn: Some(self.arn.clone()),
             kms_key_id: Some(self.kms_key_id.clone()),
         }
@@ -285,8 +285,8 @@ impl Repository {
     /// Rename this repository, recomputing every field CodeCommit derives from the
     /// repository name — the ARN addresses a repository BY name — and moving the
     /// last-modified instant to the rename. Both clone URLs name the repository too,
-    /// and follow the rename for free: they are derived from the stored name and the
-    /// asking request's endpoint on every read (see [`Repository::metadata`]).
+    /// and follow the rename for free: they are rendered from the stored Region and
+    /// the stored name on every read (see [`Repository::metadata`]).
     ///
     /// Everything that belongs to the resource rather than to its name (the
     /// repository id, the creation date, the description, the KMS key, the tags, the

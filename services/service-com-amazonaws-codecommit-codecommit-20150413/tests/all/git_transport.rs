@@ -5,13 +5,14 @@
 //!
 //! The rules under test:
 //!
-//! 1. `RepositoryMetadata.cloneUrlHttp` is the origin THIS emulator serves the git
-//!    transport at, published under the scheme that transport AUTHENTICATES a git
-//!    client over — the one the member documents and the documented credential
-//!    tooling answers a credential query for — and that URL, not a rewritten one, is
-//!    the address the git transport answers on (`info/refs`, `git-upload-pack`,
-//!    `git-receive-pack`), dialled as it stands. The same address answers the clear
-//!    half in band for a client that holds none of this emulator's trust material.
+//! 1. `RepositoryMetadata.cloneUrlHttp` is the clone URL CodeCommit PUBLISHES for a
+//!    repository — the git host of its Region, with the repository under
+//!    `/v1/repos/`, under the scheme the member documents — and that URL, not a
+//!    rewritten one, is the path the git transport answers on (`info/refs`,
+//!    `git-upload-pack`, `git-receive-pack`), for a client that reaches this emulator
+//!    on the host it was handed. The address THIS MACHINE holds open for the same
+//!    transport (`crate::state::git_endpoint`) answers it dialled as a socket, over the
+//!    encrypted half and the clear half of that one address alike.
 //! 2. A push is stored as git objects and projected into the control plane: the
 //!    commits and tags a client pushes are readable through `GetBranch`/`GetFile`
 //!    at the ids the CLIENT computed.
@@ -174,10 +175,9 @@ pub(crate) async fn rpc(
     .await
 }
 
-/// Assert that the clone URL `created` announced for `repository` is the address this
-/// emulator serves git at, in the FORM the announcement has to take — the git
-/// listener's own loopback authority under the half of that address a git client
-/// authenticates over, with the repository on the path — and that `GetRepository`
+/// Assert that the clone URL `created` announced for `repository` is the one CodeCommit
+/// publishes for it — the git host of the repository's Region, with the repository under
+/// `/v1/repos/`, under the scheme the member documents — and that `GetRepository`
 /// reports the same value.
 async fn assert_announced_git_url(
     router: &MultiServiceRouter,
@@ -185,33 +185,15 @@ async fn assert_announced_git_url(
     repository: &str,
     clone_url: &str,
 ) {
-    let (scheme, rest) = clone_url
-        .split_once("://")
-        .unwrap_or_else(|| panic!("case {label:?}: the clone URL names no origin: {clone_url:?}"));
     assert_eq!(
-        scheme, "https",
-        "case {label:?}: cloneUrlHttp is the URL for cloning over HTTPS, and the credential \
-         tooling documented for this transport answers only a query under that scheme, so \
-         the announced origin is the encrypted half of the one address: {clone_url:?}"
-    );
-    let (authority, path) = rest
-        .split_once('/')
-        .unwrap_or_else(|| panic!("case {label:?}: the clone URL names no path: {clone_url:?}"));
-    assert_eq!(
-        path,
-        format!("v1/repos/{repository}"),
-        "case {label:?}: the clone URL's path: {clone_url:?}"
-    );
-    let (host, port) = authority
-        .rsplit_once(':')
-        .unwrap_or_else(|| panic!("case {label:?}: the clone URL names no port: {clone_url:?}"));
-    assert_eq!(
-        host, "127.0.0.1",
-        "case {label:?}: the git listener's address is this machine's own: {clone_url:?}"
-    );
-    assert!(
-        port.parse::<u16>().is_ok_and(|port| port > 0),
-        "case {label:?}: the clone URL names the port the listener bound: {clone_url:?}"
+        clone_url,
+        crate::repository_lifecycle::published_clone_url(
+            "https",
+            crate::repository_lifecycle::REGION,
+            repository
+        ),
+        "case {label:?}: cloneUrlHttp is the published URL for cloning this repository over \
+         HTTPS, got {clone_url:?}"
     );
     let read = ok(
         router,
@@ -222,7 +204,7 @@ async fn assert_announced_git_url(
     assert_eq!(
         string_at(&read, "/repositoryMetadata/cloneUrlHttp"),
         clone_url,
-        "case {label:?}: every read announces the one address this emulator serves git at"
+        "case {label:?}: every read announces the one published clone URL"
     );
 }
 
@@ -2355,71 +2337,51 @@ async fn the_transport_is_claimed_by_path_whatever_host_the_client_was_given() {
 }
 
 #[tokio::test]
-async fn the_announced_clone_url_names_whichever_endpoint_the_request_arrived_at() {
+async fn the_announced_clone_urls_name_the_repositorys_own_region_whatever_read_arrives() {
     let (router, engine) = emulator_with_engine();
-    // This store was never written through `CreateRepository`, so this emulator opened
-    // no git address of its own (see `crate::state::git_endpoint`): the announced URLs
-    // name the endpoint the ASKING request arrived at, which is the fallback — the
-    // address this emulator is reached on is still the only one it answers git at.
+    // This store was never written through `CreateRepository`, so this process opened
+    // no git address of its own (see `crate::state::git_endpoint`) — which changes
+    // nothing: both members are the form CodeCommit publishes for the repository's OWN
+    // Region and name, so neither the endpoint a read arrived at nor the Region its
+    // credential scope names moves them.
     //
-    // Rows: a host-style AWS endpoint, a loopback address with a port, an IPv6
-    // literal with a port, a container endpoint, and a request with no Host at
-    // all (only an in-process caller, which falls back to loopback — the address
-    // the emulator binds by default, never a host it does not serve). Both members
-    // name the WHOLE authority of that endpoint, so they differ only in their scheme.
-    let cases: Vec<(&str, Option<&str>, &str, &str)> = vec![
+    // Rows: an AWS endpoint of ANOTHER Region (with its credential scope), a loopback
+    // address with a port, an IPv6 literal with a port, a container endpoint, and a
+    // request with no Host at all (only an in-process caller sends none).
+    let repository = "endpoints";
+    let region = crate::repository_lifecycle::REGION;
+    let cases: Vec<(&str, Option<&str>, &str)> = vec![
         (
-            "an AWS-style endpoint",
+            "another Region's endpoint",
             Some("codecommit.eu-west-1.amazonaws.com"),
-            "https://codecommit.eu-west-1.amazonaws.com/v1/repos/endpoints",
-            "ssh://codecommit.eu-west-1.amazonaws.com/v1/repos/endpoints",
+            "eu-west-1",
         ),
-        (
-            "a loopback endpoint with a port",
-            Some("127.0.0.1:9297"),
-            "https://127.0.0.1:9297/v1/repos/endpoints",
-            "ssh://127.0.0.1:9297/v1/repos/endpoints",
-        ),
-        (
-            "an IPv6 endpoint with a port",
-            Some("[::1]:9297"),
-            "https://[::1]:9297/v1/repos/endpoints",
-            "ssh://[::1]:9297/v1/repos/endpoints",
-        ),
-        (
-            "a container endpoint",
-            Some("emulator.internal:8080"),
-            "https://emulator.internal:8080/v1/repos/endpoints",
-            "ssh://emulator.internal:8080/v1/repos/endpoints",
-        ),
-        (
-            "no endpoint at all",
-            None,
-            "https://127.0.0.1/v1/repos/endpoints",
-            "ssh://127.0.0.1/v1/repos/endpoints",
-        ),
+        ("a loopback endpoint with a port", Some("127.0.0.1:9297"), region),
+        ("an IPv6 endpoint with a port", Some("[::1]:9297"), region),
+        ("a container endpoint", Some("emulator.internal:8080"), region),
+        ("no endpoint at all", None, region),
     ];
 
-    // One repository, created once: the URLs are not stored, so every read
-    // reports the endpoint of the request that asked.
-    let seeded_key = crate::harness::seeded_encryption_key(&engine, "us-west-2");
+    // One repository, created once in `region`: the URLs are not stored, so every read
+    // renders them again from what the repository holds.
+    let seeded_key = crate::harness::seeded_encryption_key(&engine, region);
     engine
         .state::<service_com_amazonaws_codecommit_codecommit_20150413::ComAmazonawsCodecommitCodecommit20150413State>()
         .lock()
         .repositories
         .insert(
-            "endpoints".to_string(),
+            repository.to_string(),
             service_com_amazonaws_codecommit_codecommit_20150413::state::Repository::new(
-                "endpoints",
+                repository,
                 None,
                 seeded_key,
                 BTreeMap::new(),
-                "us-west-2",
+                region,
                 std::time::SystemTime::now(),
             ),
         );
 
-    for (label, host, expected_http, expected_ssh) in cases {
+    for (label, host, signed_region) in cases {
         let mut request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -2427,8 +2389,11 @@ async fn the_announced_clone_url_names_whichever_endpoint_the_request_arrived_at
             .header("x-amz-target", "CodeCommit_20150413.GetRepository")
             .header(
                 "authorization",
-                "AWS4-HMAC-SHA256 Credential=AKIDTESTKEY/20260101/us-west-2/codecommit/aws4_request, \
-                 SignedHeaders=host;x-amz-target, Signature=0000",
+                format!(
+                    "AWS4-HMAC-SHA256 \
+                     Credential=AKIDTESTKEY/20260101/{signed_region}/codecommit/aws4_request, \
+                     SignedHeaders=host;x-amz-target, Signature=0000"
+                ),
             );
         if let Some(host) = host {
             request = request.header("host", host);
@@ -2437,7 +2402,7 @@ async fn the_announced_clone_url_names_whichever_endpoint_the_request_arrived_at
             .dispatch(
                 request
                     .body(bytes::Bytes::from(
-                        serde_json::to_vec(&json!({ "repositoryName": "endpoints" }))
+                        serde_json::to_vec(&json!({ "repositoryName": repository }))
                             .expect("the request body serializes"),
                     ))
                     .expect("a well-formed request"),
@@ -2450,16 +2415,18 @@ async fn the_announced_clone_url_names_whichever_endpoint_the_request_arrived_at
             String::from_utf8_lossy(response.body())
         );
         let payload: Value = serde_json::from_slice(response.body()).expect("a JSON response");
-        assert_eq!(
-            string_at(&payload, "/repositoryMetadata/cloneUrlHttp"),
-            expected_http,
-            "case {label:?}: cloneUrlHttp"
-        );
-        assert_eq!(
-            string_at(&payload, "/repositoryMetadata/cloneUrlSsh"),
-            expected_ssh,
-            "case {label:?}: cloneUrlSsh"
-        );
+        for (scheme, pointer) in [
+            ("https", "/repositoryMetadata/cloneUrlHttp"),
+            ("ssh", "/repositoryMetadata/cloneUrlSsh"),
+        ] {
+            let announced = string_at(&payload, pointer);
+            assert_eq!(
+                announced,
+                crate::repository_lifecycle::published_clone_url(scheme, region, repository),
+                "case {label:?}: {pointer} names the published git host of the repository's \
+                 own Region, got {announced:?}"
+            );
+        }
     }
 }
 
@@ -3239,47 +3206,30 @@ async fn a_pushed_tag_is_no_branch_name_for_any_operation_that_needs_one() {
     }
 }
 
-// ------------------------------------------- the scheme the clone URL is announced on
+// -------------------------------------- the clone URL the transport answers on
 
-/// The announced clone URL, read for its parts: its origin, with the repository
-/// asserted on its path and the half of the one announced address a git client
-/// authenticates over asserted on its origin. The returned value is
-/// `<scheme>://<authority>`.
-fn assert_dialable_git_origin(label: &str, announced: &str, repository: &str) -> String {
-    let (origin, path) = announced.split_once("/v1/repos/").unwrap_or_else(|| {
-        panic!("case {label:?}: cloneUrlHttp carries the repository on a /v1/repos/ path, got {announced:?}")
-    });
+/// The announced clone URL, asserted to be the one CodeCommit publishes for
+/// `repository`, read for its `(host, path)`.
+fn assert_announced_clone_url(label: &str, announced: &str, repository: &str) -> (String, String) {
     assert_eq!(
-        path, repository,
-        "case {label:?}: cloneUrlHttp must carry this repository on its path, got \
-         {announced:?}"
+        announced,
+        crate::repository_lifecycle::published_clone_url(
+            "https",
+            crate::repository_lifecycle::REGION,
+            repository
+        ),
+        "case {label:?}: cloneUrlHttp is the published URL for cloning this repository over \
+         HTTPS, got {announced:?}"
     );
-    let authority = origin.strip_prefix("https://").unwrap_or_else(|| {
-        panic!(
-            "case {label:?}: cloneUrlHttp is the URL for cloning over HTTPS, and the \
-             credential tooling documented for this transport answers only a query under \
-             that scheme, so the announced origin is the encrypted half of the one \
-             address, got {announced:?}"
-        )
-    });
-    let (host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
-        panic!("case {label:?}: the announced origin names no port: {announced:?}")
-    });
-    assert_eq!(
-        host, "127.0.0.1",
-        "case {label:?}: the announced origin is this emulator's own address, got \
-         {announced:?}"
-    );
-    assert!(
-        port.parse::<u16>().is_ok_and(|port| port > 0),
-        "case {label:?}: the announced origin names the port the git listener bound, got \
-         {announced:?}"
-    );
-    origin.to_string()
+    let (host, path) = announced
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .unwrap_or_else(|| panic!("case {label:?}: {announced:?} names no host and path"));
+    (host.to_string(), format!("/{path}"))
 }
 
 #[tokio::test]
-async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves() {
+async fn every_announced_clone_url_is_the_path_the_transport_answers_on() {
     let router = emulator();
     // The rows span what the announced value varies with: the repository name's length
     // and the characters `RepositoryName` admits — `[\w\.-]{1,100}`, read from the
@@ -3295,7 +3245,7 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
         ("a name at the 100-character maximum", "n".repeat(100)),
     ];
 
-    let mut origins: Vec<(String, String)> = Vec::new();
+    let mut hosts: Vec<(String, String)> = Vec::new();
     for (label, name) in &cases {
         let created = ok(
             &router,
@@ -3304,16 +3254,15 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
         )
         .await;
         let announced = string_at(&created, "/repositoryMetadata/cloneUrlHttp");
-    let origin = assert_dialable_git_origin(label, &announced, name);
+        let (host, _path) = assert_announced_clone_url(label, &announced, name);
 
-        // The value comes from the announced git endpoint, not from a serializer, so
-        // every face that reports a RepositoryMetadata reports the same URL.
+        // The value is rendered from the repository's Region and name, so every face
+        // that reports a RepositoryMetadata reports the same URL.
         let read = ok(&router, "GetRepository", &json!({ "repositoryName": name })).await;
         assert_eq!(
             string_at(&read, "/repositoryMetadata/cloneUrlHttp"),
             announced,
-            "case {label:?}: GetRepository announces the one origin this emulator serves \
-             git at"
+            "case {label:?}: GetRepository announces the one published clone URL"
         );
         let batch = ok(
             &router,
@@ -3324,15 +3273,16 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
         assert_eq!(
             string_at(&batch, "/repositories/0/cloneUrlHttp"),
             announced,
-            "case {label:?}: BatchGetRepositories announces the same origin"
+            "case {label:?}: BatchGetRepositories announces the same URL"
         );
 
-        // The SSH clone URL is the ssh form of the SAME address: one repository has
-        // ONE git address, and the two members differ only in the scheme each of them
+        // The SSH clone URL is the ssh form of the SAME address: one repository has ONE
+        // git address, and the two members differ only in the scheme each of them
         // documents.
-        let announced_ssh = format!(
-            "ssh://{}/v1/repos/{name}",
-            origin.strip_prefix("https://").unwrap_or(&origin)
+        let announced_ssh = crate::repository_lifecycle::published_clone_url(
+            "ssh",
+            crate::repository_lifecycle::REGION,
+            name,
         );
         for (face, payload, pointer) in [
             ("CreateRepository", &created, "/repositoryMetadata/cloneUrlSsh"),
@@ -3345,25 +3295,41 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
                 "case {label:?}: {face} cloneUrlSsh"
             );
         }
-        origins.push((label.to_string(), origin));
+
+        // And the announced URL is one this emulator answers: the transport is claimed
+        // by the PATH the announcement named, under the host it named, so a client that
+        // points that host here is served the advertisement.
+        let reply = advertise(&router, &announced, "git-upload-pack").await;
+        assert_eq!(
+            reply.status, 200,
+            "case {label:?}: the announced URL must serve the fetch advertisement, got {} \
+             with {:?}",
+            reply.status,
+            String::from_utf8_lossy(&reply.body)
+        );
+        assert_eq!(
+            reply.content_type, "application/x-git-upload-pack-advertisement",
+            "case {label:?}: the advertisement's content-type"
+        );
+        hosts.push((label.to_string(), host));
     }
 
-    // ONE listener serves every repository, because the repository is named by the
-    // path: the origin every row announces is therefore the same one.
-    let (first_label, first) = origins
+    // ONE host serves every repository of a Region, because the repository is named by
+    // the path: the host every row announces is therefore the same one.
+    let (first_label, first) = hosts
         .first()
         .cloned()
         .expect("the table holds at least one row");
-    for (label, origin) in &origins {
+    for (label, host) in &hosts {
         assert_eq!(
-            origin, &first,
-            "case {label:?}: every repository is announced on the origin case \
-             {first_label:?} named, got {origin:?}"
+            host, &first,
+            "case {label:?}: every repository is announced on the host case {first_label:?} \
+             named, got {host:?}"
         );
     }
 
-    // A renamed repository is announced on the same origin, under its new name: the
-    // URL is derived on every read rather than stored.
+    // A renamed repository is announced on the same host, under its new name: the
+    // URL is rendered on every read rather than stored.
     let renamed = "announced-repo-renamed";
     ok(
         &router,
@@ -3378,11 +3344,11 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
     )
     .await;
     let announced = string_at(&read, "/repositoryMetadata/cloneUrlHttp");
-    let origin = assert_dialable_git_origin("a renamed repository", &announced, renamed);
+    let (host, _path) = assert_announced_clone_url("a renamed repository", &announced, renamed);
     assert_eq!(
-        origin, first,
-        "case \"a renamed repository\": the announced origin is unchanged by a rename, \
-         got {origin:?}"
+        host, first,
+        "case \"a renamed repository\": the announced host is unchanged by a rename, got \
+         {host:?}"
     );
 }
 
@@ -3390,12 +3356,12 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
 trait Dialled: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Dialled for T {}
 
-/// The client side of the TLS the announced origin names: the certificate is the one
-/// the core generated for its own listeners, so this models a client that WAS given
+/// The client side of the TLS the served git address answers: the certificate is the
+/// one the core generated for its own listeners, so this models a client that WAS given
 /// this emulator's certificate — and this client is the emulator's own test dialling a
 /// port this very process opened. A client given none of it verifies by default and is
 /// refused in the handshake, which is what
-/// [`the_clear_half_of_the_announced_address_serves_a_client_given_no_trust_material`]
+/// [`the_clear_half_of_the_served_git_address_serves_a_client_given_no_trust_material`]
 /// pins, together with the clear half that same address answers such a client on.
 #[derive(Debug)]
 struct AcceptTheEmulatorsCertificate(Arc<rustls::crypto::CryptoProvider>);
@@ -3448,8 +3414,8 @@ impl rustls::client::danger::ServerCertVerifier for AcceptTheEmulatorsCertificat
 /// Dial `authority` — opening with a TLS handshake when `encrypted`, and in the clear
 /// otherwise — send `request` as it stands and read everything the address answers.
 ///
-/// The address dialled is this emulator's OWN: the announced authority is asserted to be
-/// the loopback address the core binds on before the socket is opened on it.
+/// The address dialled is this emulator's OWN: it is asserted to be the loopback
+/// address the core binds on before the socket is opened on it.
 ///
 /// Bytes rather than text, because a git request and its answer carry a packfile: the
 /// text form below is the same exchange read as a string.
@@ -3466,7 +3432,7 @@ async fn exchange_bytes(
         .unwrap_or_else(|| panic!("case {label:?}: the origin names no port: {authority:?}"));
     assert_eq!(
         host, "127.0.0.1",
-        "case {label:?}: the announced origin is this machine's own address, got \
+        "case {label:?}: the address this machine serves git at is this machine's own, got \
          {authority:?}"
     );
     let port: u16 = port
@@ -3530,8 +3496,8 @@ async fn exchange(label: &str, authority: &str, encrypted: bool, request: &str) 
 }
 
 #[tokio::test]
-async fn the_announced_origin_serves_the_git_transport_it_names() {
-    let router = emulator();
+async fn the_served_git_address_serves_the_transport_the_announcement_names() {
+    let (router, engine) = emulator_with_engine();
     let created = ok(
         &router,
         "CreateRepository",
@@ -3539,19 +3505,22 @@ async fn the_announced_origin_serves_the_git_transport_it_names() {
     )
     .await;
     let announced = string_at(&created, "/repositoryMetadata/cloneUrlHttp");
-    let origin =
-        assert_dialable_git_origin("the announced origin", &announced, "dialled-as-announced");
-    let authority = origin
-        .strip_prefix("https://")
-        .expect("the announced origin is the half a git client authenticates over")
-        .to_string();
+    // The announcement is the published clone URL, and the PATH it names is the one
+    // this machine's own git address answers on: the two faces of one transport.
+    let (_host, path) =
+        assert_announced_clone_url("the announced URL", &announced, "dialled-as-announced");
+    assert_eq!(
+        path, "/v1/repos/dialled-as-announced",
+        "the announced path names the repository under /v1/repos/"
+    );
+    let authority = crate::repository_lifecycle::served_git_authority(&engine);
 
-    // The rows span which half of the ONE announced address the client dials (the
-    // encrypted origin the announcement names, which is the half a git client is given
-    // credentials for, and the clear half the same port answers for a client that holds
-    // none of this emulator's trust material), which git service it asks for, and
-    // whether it presents git credentials yet — the three things the answer to a
-    // dialled clone URL varies with.
+    // The rows span which half of the ONE address this machine serves the client dials
+    // (the encrypted half, which is the half a git client is given credentials for, and
+    // the clear half the same port answers for a client that holds none of this
+    // emulator's trust material), which git service it asks for, and whether it presents
+    // git credentials yet — the three things the answer to a dialled request varies
+    // with.
     let cases: [(&str, bool, &str, bool, u16); 5] = [
         (
             "a clone over the announced origin",
@@ -3601,7 +3570,7 @@ async fn the_announced_origin_serves_the_git_transport_it_names() {
         let answer = exchange(label, &authority, encrypted, &request).await;
         assert!(
             answer.starts_with(&format!("HTTP/1.1 {expected} ")),
-            "case {label:?}: expected HTTP {expected} from the announced origin, got \
+            "case {label:?}: expected HTTP {expected} from the served git address, got \
              {answer:?}"
         );
         if expected == 200 {
@@ -3623,10 +3592,11 @@ async fn the_announced_origin_serves_the_git_transport_it_names() {
 // ------------------- a whole git session over the address the announcement names
 
 #[tokio::test]
-async fn the_clear_half_of_the_announced_address_serves_a_client_given_no_trust_material() {
-    let router = emulator();
+async fn the_clear_half_of_the_served_git_address_serves_a_client_given_no_trust_material() {
+    let (router, engine) = emulator_with_engine();
     let repository = "no-trust-material";
-    let authority = announced_authority(&router, "the announced origin", repository).await;
+    let authority = served_git_authority_for(&router, &engine, "the served git address", repository)
+        .await;
 
     // ONE address answers BOTH halves, and this is the half the announcement does not
     // name. A client that verifies a certificate the way it does by default — against
@@ -3861,10 +3831,12 @@ pub(crate) async fn dialled(
     parse_answer(label, &answer)
 }
 
-/// The authority of the clone URL `repository` is announced under, with the form of
-/// that URL asserted: a client is handed this value and dials it as it stands.
-async fn announced_authority(
+/// Create `repository`, assert the clone URL it announces is the published one, and
+/// answer the `host:port` THIS MACHINE serves the same transport at — the address a
+/// suite that opens a socket dials.
+async fn served_git_authority_for(
     router: &MultiServiceRouter,
+    engine: &std::sync::Arc<engine::InMemoryEngine>,
     label: &str,
     repository: &str,
 ) -> String {
@@ -3875,11 +3847,8 @@ async fn announced_authority(
     )
     .await;
     let announced = string_at(&created, "/repositoryMetadata/cloneUrlHttp");
-    let origin = assert_dialable_git_origin(label, &announced, repository);
-    origin
-        .split_once("://")
-        .map(|(_scheme, authority)| authority.to_string())
-        .unwrap_or_else(|| panic!("case {label:?}: the announced origin {origin:?} names none"))
+    assert_announced_clone_url(label, &announced, repository);
+    crate::repository_lifecycle::served_git_authority(engine)
 }
 
 /// Write `content` at `path` on `branch` through the API, on `parent` when the branch
@@ -3932,16 +3901,16 @@ async fn dialled_refs(
 }
 
 #[tokio::test]
-async fn a_whole_git_session_on_the_dialled_announced_address_round_trips_through_the_api() {
-    let router = emulator();
-    // The rows span which half of the ONE announced address a client dials: the
-    // encrypted half the announcement names, which is the half a git client is given
-    // credentials for, and the clear half the same port answers for a client that holds
-    // none of this emulator's trust material. Everything else about the session is
-    // identical, because WHICH scheme a request arrived under decides nothing about
-    // what the transport serves.
+async fn a_whole_git_session_on_the_dialled_git_address_round_trips_through_the_api() {
+    let (router, engine) = emulator_with_engine();
+    // The rows span which half of the ONE address this machine serves a client dials:
+    // the encrypted half, which is the half a git client is given credentials for, and
+    // the clear half the same port answers for a client that holds none of this
+    // emulator's trust material. Everything else about the session is identical, because
+    // WHICH scheme a request arrived under decides nothing about what the transport
+    // serves.
     let halves: [(&str, bool, &str); 2] = [
-        ("dialled as the announcement names it", true, "session.as-announced"),
+        ("dialled over the encrypted half", true, "session.as-announced"),
         (
             "dialled over the clear half of the same address",
             false,
@@ -3949,7 +3918,7 @@ async fn a_whole_git_session_on_the_dialled_announced_address_round_trips_throug
         ),
     ];
     for (label, encrypted, repository) in halves {
-        let authority = announced_authority(&router, label, repository).await;
+        let authority = served_git_authority_for(&router, &engine, label, repository).await;
         let credentials = basic(&git_user());
 
         // The API seeds the repository, exactly as a caller does before cloning it.
@@ -4259,17 +4228,16 @@ const UNRECOGNIZED_CLIENT_DOCUMENT: &str = "<UnrecognizedClientException><Messag
                                             </UnrecognizedClientException>";
 
 #[tokio::test]
-async fn the_dialled_announced_address_challenges_a_credential_the_account_did_not_issue() {
+async fn the_dialled_git_address_challenges_a_credential_the_account_did_not_issue() {
     let (router, engine) = emulator_with_engine();
     let repository = "challenged-on-the-wire";
-    let label = "the announced address";
-    let authority = announced_authority(&router, label, repository).await;
+    let label = "the served git address";
+    let authority = served_git_authority_for(&router, &engine, label, repository).await;
     let tip = put_file(&router, repository, "main", "README.md", b"seed\n", None).await;
 
     // POSITIVE CONTROL FIRST: the pair the account issued is served on this very
-    // address, dialled exactly as the announcement names it, so every refusal below is
-    // attributable to the half its row changed rather than to the address serving
-    // nothing at all.
+    // address, so every refusal below is attributable to the half its row changed
+    // rather than to the address serving nothing at all.
     let answer = dialled(
         label,
         &authority,

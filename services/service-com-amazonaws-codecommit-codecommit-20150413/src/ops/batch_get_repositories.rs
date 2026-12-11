@@ -176,12 +176,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The clone URLs this reports name the address this emulator serves the git
-        // transport at — the one its own listener answers on, and the endpoint the
-        // ASKING request arrived at when it has none — so they are derived on every
-        // read rather than stored (see `crate::state::ServingEndpoint`).
+        // The clone URLs this reports are CodeCommit's own published form, rendered from
+        // each repository's Region and name (see `crate::state::clone_urls`), so they are
+        // rendered on every read rather than stored — and are the SAME projection
+        // `GetRepository` reports for a repository.
 
         // Each name's length and pattern are modeled on `RepositoryNameList`'s member,
         // so the boundary validator already refused anything outside them. The limit on
@@ -207,12 +207,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::scaffolded::Scaffolded::validation("the repository store is unavailable")
         })?;
         let store = state.lock();
-        let endpoint = crate::state::ServingEndpoint::from_request(ctx.parts()).serving_git_at(
-            store
-                .git_endpoint
-                .as_ref()
-                .map(crate::state::git_endpoint::GitEndpoint::origin),
-        );
 
         // One entry per name the request lists: a name the store holds contributes the
         // SAME metadata projection `GetRepository` reports, and a name it does not hold
@@ -257,7 +251,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         });
         let repositories: Vec<RepositoryMetadata> = found
             .into_iter()
-            .map(|repository| repository.metadata(&endpoint))
+            .map(crate::state::Repository::metadata)
             .collect();
 
         Ok(BatchGetRepositoriesOutput {

@@ -23,6 +23,9 @@
 pub mod approval_rule_content;
 /// The EventBridge envelope a change to an approval rule template is published as.
 pub mod approval_rule_template_events;
+/// The two clone URLs a repository's metadata announces, and the published form both
+/// of them take.
+pub mod clone_urls;
 /// How a read of a repository's comments is grouped into the entries it reports.
 mod comment_groups;
 /// What this service says about a commit a request names: the specifier it reads when
@@ -1558,13 +1561,13 @@ pub struct ComAmazonawsCodecommitCodecommit20150413State {
     /// (`GetPullRequest` takes a `pullRequestId` and nothing else), and ids are
     /// never reused, so this counter only ever goes up.
     pub pull_requests_created: u64,
-    /// The address this emulator serves the git transport of EVERY repository at:
-    /// the authority each announced clone URL names, and the listener that answers
-    /// there ([`git_endpoint`]). Opened by the call that creates a repository and
-    /// held for the life of the store, so the announced address stays dialable for
-    /// as long as a repository can be cloned; `None` on an engine that vends no
-    /// listener, where a clone URL names the endpoint the asking request arrived at
-    /// instead.
+    /// The address THIS MACHINE serves the git transport of every repository at, and
+    /// the listener that answers there ([`git_endpoint`]). Opened by the call that
+    /// creates a repository and held for the life of the store, so a client on this
+    /// machine can dial the transport for as long as a repository can be cloned;
+    /// `None` on an engine that vends no listener. What a repository's metadata
+    /// ANNOUNCES is CodeCommit's own published clone-URL form ([`clone_urls`]), whose
+    /// host this emulator serves the same transport under by path.
     pub git_endpoint: Option<git_endpoint::GitEndpoint>,
     /// The emulator a served call of this service left behind, for the one write path
     /// that arrives without a callback of its own: the git transport's push, served
@@ -1813,131 +1816,6 @@ pub struct FileEntry {
     pub blob_id: String,
     pub file_mode: String,
     pub size: i64,
-}
-
-/// The host a URL this emulator announces names when the asking request carries
-/// no address at all — only an in-process caller that builds a path-only URI with
-/// no `Host` does. Loopback is where the emulator binds by default
-/// (`EMULATOR_BIND_ADDRESS`), so the announced URL still names this emulator
-/// rather than a host it does not serve; it is the fallback
-/// `service-com-amazonaws-kinesisvideoarchivedmedia-awsacuityreader` uses for the
-/// same question about its own playback URL.
-const LOOPBACK_HOST: &str = "127.0.0.1";
-
-/// The endpoint a client reached this emulator at: the scheme and authority
-/// every URL the emulator announces for itself has to name.
-///
-/// CodeCommit's `cloneUrlHttp` is the address the repository's git transport
-/// answers on, so in an emulator it is the address THIS emulator answers on —
-/// the endpoint the request arrived at — and not the public AWS git host, which
-/// is a different server entirely and would send a client that follows the URL
-/// off the emulator.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ServingEndpoint {
-    pub scheme: String,
-    pub authority: String,
-    /// The `<scheme>://<host>:<port>` this emulator serves the GIT transport at,
-    /// when it has an address of its own for it ([`git_endpoint`]): the authority
-    /// BOTH clone-URL members name, under the scheme that address answers.
-    ///
-    /// A clone URL is dialled by a stock git client with the configuration it
-    /// already has, so the git transport is announced on the address opened for it —
-    /// under the half of that address such a client can authenticate over
-    /// ([`git_endpoint::GIT_SCHEME_TLS`]) — rather than on the one the asking
-    /// request arrived at. `None` on an engine that vends no listener, where the
-    /// announced URL falls back to the endpoint the request arrived at: the address
-    /// this emulator is reached on is still the only one it answers git at.
-    pub git_origin: Option<String>,
-}
-
-impl ServingEndpoint {
-    /// The endpoint this request arrived at: the `Host` header (or, on HTTP/2,
-    /// the URI authority), under the scheme the request names.
-    ///
-    /// A request that carries neither — only an in-process caller that builds a
-    /// path-only URI with no `Host` — falls back to [`LOOPBACK_HOST`], so every
-    /// URL this service announces names an address this emulator serves and never
-    /// one it does not. Each source is read on its own, in that order, and the
-    /// FIRST one that names an address wins: a `Host` header carrying nothing
-    /// leaves the URI's authority still to be read.
-    pub fn from_request(parts: &::http::request::Parts) -> Self {
-        let authority = [
-            parts
-                .headers
-                .get(::http::header::HOST)
-                .and_then(|host| host.to_str().ok()),
-            parts.uri.authority().map(::http::uri::Authority::as_str),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|authority| !authority.is_empty())
-        .unwrap_or(LOOPBACK_HOST)
-        .to_string();
-        let scheme = parts
-            .uri
-            .scheme_str()
-            .or_else(|| {
-                parts
-                    .headers
-                    .get("x-forwarded-proto")
-                    .and_then(|proto| proto.to_str().ok())
-            })
-            // The emulator's own listener serves HTTPS, which is also the only
-            // scheme CodeCommit publishes a clone URL for.
-            .unwrap_or("https")
-            .to_string();
-        Self {
-            scheme,
-            authority,
-            git_origin: None,
-        }
-    }
-
-    /// The same endpoint, announcing the git transport at the address this emulator
-    /// opened for it ([`git_endpoint::ensure_git_endpoint`]), as the
-    /// `<scheme>://<authority>` origin that address answers on. `None` leaves the
-    /// announced clone URL naming the endpoint the request arrived at.
-    #[must_use]
-    pub fn serving_git_at(mut self, git_origin: Option<String>) -> Self {
-        self.git_origin = git_origin;
-        self
-    }
-
-    /// The address BOTH clone-URL members are composed from, as
-    /// `(scheme, authority)`: the git transport's own, when this emulator opened a
-    /// listener for it ([`Self::git_origin`]), and the endpoint the asking request
-    /// arrived at otherwise.
-    ///
-    /// One repository has ONE git address, so the two members are composed from one
-    /// authority rather than each from a source of its own: a client hands either
-    /// value straight to git, which dials it as it stands, and an authority missing
-    /// its port names a different address — one this emulator answers nothing on.
-    fn git_address(&self) -> (&str, &str) {
-        self.git_origin
-            .as_deref()
-            .and_then(|origin| origin.split_once("://"))
-            .unwrap_or((self.scheme.as_str(), self.authority.as_str()))
-    }
-
-    /// The HTTPS clone URL for a repository: the git smart-HTTP endpoint this
-    /// emulator serves for it (see [`crate::service::git_http`]), under the scheme
-    /// that address answers.
-    pub fn clone_url_http(&self, name: &str) -> String {
-        let (scheme, authority) = self.git_address();
-        format!("{scheme}://{authority}/v1/repos/{name}")
-    }
-
-    /// The SSH clone URL for a repository: the SAME address [`Self::clone_url_http`]
-    /// names, under the scheme THIS member documents.
-    ///
-    /// The address is this emulator's own rather than the public AWS git host, which
-    /// is a different server entirely: a client that follows either member must reach
-    /// the emulator that announced it, or fail against it, instead of being sent off
-    /// to an endpoint where neither the repository nor its credentials exist.
-    pub fn clone_url_ssh(&self, name: &str) -> String {
-        let (_, authority) = self.git_address();
-        format!("ssh://{authority}/v1/repos/{name}")
-    }
 }
 
 impl Commit {

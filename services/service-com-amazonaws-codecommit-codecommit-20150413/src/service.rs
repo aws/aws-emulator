@@ -58,7 +58,11 @@ pub mod git_pack;
 /// pointed at this emulator. It names no emulated service — CodeCommit's own
 /// signing name is `codecommit` — so a git request carrying it is this service's
 /// to claim.
-const GIT_HOST_LABEL: &str = "git-codecommit";
+///
+/// The same label the clone URLs a repository's metadata announces are composed on
+/// ([`crate::state::clone_urls`]), read from there rather than written twice: the host
+/// this service claims a git request under and the host it hands out are one host.
+const GIT_HOST_LABEL: &str = crate::state::clone_urls::GIT_ENDPOINT_PREFIX;
 
 /// Run `work` without occupying an async worker.
 ///

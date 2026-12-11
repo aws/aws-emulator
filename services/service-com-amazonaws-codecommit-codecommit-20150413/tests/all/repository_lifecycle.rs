@@ -30,7 +30,7 @@ use smithy_server_runtime::MultiServiceRouter;
 pub(crate) const REGION: &str = "us-west-2";
 
 /// The authority the test's requests are addressed to — the endpoint the
-/// emulator is reached on, which is what every clone URL it announces must name.
+/// emulator is reached on.
 pub(crate) const ENDPOINT_AUTHORITY: &str = "codecommit.us-west-2.amazonaws.com";
 
 /// Build the emulator the way the router does: one shared engine, this service
@@ -114,6 +114,45 @@ pub(crate) fn string_at(payload: &Value, pointer: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("expected a string at {pointer} in {payload}"))
         .to_string()
+}
+
+/// The clone URL CodeCommit PUBLISHES for the repository `name` of `region`, under
+/// `scheme`: the fixed form
+/// `<scheme>://git-codecommit.<region>.amazonaws.com/v1/repos/<name>`, whose only
+/// variable parts are the Region and the repository's name.
+///
+/// Spelled here as the published form rather than read back off the service, so every
+/// suite checks the announcement against the form instead of against itself, and all of
+/// them check it against ONE spelling of it.
+pub(crate) fn published_clone_url(scheme: &str, region: &str, name: &str) -> String {
+    format!("{scheme}://git-codecommit.{region}.amazonaws.com/v1/repos/{name}")
+}
+
+/// The `<scheme>://host:port` THIS MACHINE serves the git transport at: the address
+/// the listener this emulator opened for it answers on, read from the service's own
+/// store.
+///
+/// It is NOT what a repository's metadata announces (that is the published clone URL
+/// above): it is the address a client dialling this process reaches the same transport
+/// at, which a suite that opens a socket has to be told. The listener is opened by the
+/// call that creates a repository, so a suite reads this after one.
+pub(crate) fn served_git_origin(engine: &engine::InMemoryEngine) -> String {
+    engine
+        .state::<service_com_amazonaws_codecommit_codecommit_20150413::ComAmazonawsCodecommitCodecommit20150413State>()
+        .lock()
+        .git_endpoint
+        .as_ref()
+        .expect("a created repository opens the address this machine serves git at")
+        .origin()
+}
+
+/// That address' `host:port` alone, which is what a dialled request is addressed by.
+pub(crate) fn served_git_authority(engine: &engine::InMemoryEngine) -> String {
+    let origin = served_git_origin(engine);
+    origin
+        .split_once("://")
+        .map(|(_scheme, authority)| authority.to_string())
+        .unwrap_or_else(|| panic!("the served git origin {origin:?} names no authority"))
 }
 
 /// The object name of a blob — git's own object name function over the object
@@ -273,43 +312,19 @@ async fn a_written_repository_and_file_are_read_back_from_state() {
             engine::emulator_account_id(),
             "case {label:?}: accountId"
         );
-        // The clone URL names an address of THIS emulator — the one its git transport
-        // answers on — not the public AWS git host, which is a different server. It is
-        // announced under the scheme the member documents and the transport
-        // authenticates under, which is the scheme the documented credential tooling
-        // answers a credential query for. This repository was created through
-        // `CreateRepository`, so that address is open: the URL is the git listener's own
-        // loopback authority with this repository on its path.
-        let clone_url_http = string_at(&metadata, "/cloneUrlHttp");
-        let (origin, path) = clone_url_http
-            .split_once("/v1/repos/")
-            .unwrap_or_else(|| panic!("case {label:?}: cloneUrlHttp {clone_url_http:?}"));
-        assert_eq!(
-            path, case.name,
-            "case {label:?}: cloneUrlHttp must carry the repository on its path, got \
-             {clone_url_http:?}"
-        );
-        let port = origin.strip_prefix("https://127.0.0.1:").unwrap_or_else(|| {
-            panic!(
-                "case {label:?}: cloneUrlHttp must be an origin on this emulator's own git \
-                 address, under the scheme that address authenticates a git client over, \
-                 got {clone_url_http:?}"
-            )
-        });
-        assert!(
-            port.parse::<u16>().is_ok_and(|port| port > 0),
-            "case {label:?}: cloneUrlHttp must name the port the git listener bound, got \
-             {clone_url_http:?}"
-        );
-        // The SSH member names that SAME address — one repository has ONE git address —
-        // under the scheme this member documents, so the two members differ only in
-        // their scheme: an authority without the port names an address this emulator
-        // answers nothing on.
-        assert_eq!(
-            string_at(&metadata, "/cloneUrlSsh"),
-            format!("ssh://127.0.0.1:{port}/v1/repos/{}", case.name),
-            "case {label:?}: cloneUrlSsh"
-        );
+        // The clone URLs are the form CodeCommit PUBLISHES them in: the git host of the
+        // repository's Region, with the repository under `/v1/repos/`, under the scheme
+        // each member documents. Only the Region and the name vary, so neither member
+        // carries this process's own address or a port.
+        for (member, scheme) in [("/cloneUrlHttp", "https"), ("/cloneUrlSsh", "ssh")] {
+            let announced = string_at(&metadata, member);
+            assert_eq!(
+                announced,
+                published_clone_url(scheme, REGION, &case.name),
+                "case {label:?}: {member} must be the published clone URL form, got \
+                 {announced:?}"
+            );
+        }
         assert_eq!(
             metadata.get("defaultBranch"),
             None,

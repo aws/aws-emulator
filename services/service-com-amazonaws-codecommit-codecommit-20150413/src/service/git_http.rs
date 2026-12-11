@@ -6,9 +6,11 @@
 //! CodeCommit is a git host, and `RepositoryMetadata.cloneUrlHttp` is the address
 //! the repository's git transport answers on. This module is that transport, bound
 //! to the same `/v1/repos/<repositoryName>` path the clone URL names (see
-//! [`crate::state::ServingEndpoint`], which derives that URL from the endpoint the
-//! emulator is reached on), so the URL the API hands out is an address this
-//! emulator actually serves:
+//! [`crate::state::clone_urls`], which composes that URL on CodeCommit's published git
+//! host for the repository's Region), so the URL the API hands out is an address this
+//! emulator serves — under that host's label as under every endpoint this process
+//! answers, and on the address its own git listener holds open
+//! ([`crate::state::git_endpoint`]):
 //!
 //! | request | meaning |
 //! |---|---|
