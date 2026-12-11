@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMulticastGroups
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMulticastGroups`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMulticastGroups::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: enumerates the persisted multicast groups in one stable id order,
+//! paginated. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -148,20 +141,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMulticastGroups` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMulticastGroupsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMulticastGroups"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListMulticastGroupsError::from(
+                ListMulticastGroupsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // An empty `nextToken` query parameter is "no token", the same as omitting it;
+        // a non-empty one must be a token this service minted.
+        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(ListMulticastGroupsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                "NextToken is not a token this service issued".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+        };
+
+        // `MaxResults` is modelled with a default of 0 and a range of 0..250; 0 is "no
+        // caller-supplied page size", so the whole remaining list is returned.
+        let store = state.lock();
+        // `multicast_groups` is a `BTreeMap`, so this walks the groups in one stable id
+        // order — which is what lets the shared paginator's resume key name an exact
+        // position. A group the store no longer holds is simply not walked, so a delete
+        // is observable here without this reader writing anything.
+        let (page, next_token) = crate::state::page_of(
+            store.multicast_groups.values(),
+            resume_after.as_deref(),
+            input.max_results,
+            |group| group.id.as_str(),
+            listed,
+        );
+
+        Ok(ListMulticastGroupsOutput {
+            next_token,
+            multicast_group_list: Some(page),
+        })
+    }
+}
+
+/// The `MulticastGroup` list view of a stored group: the three members that shape carries
+/// (`smithy_query(query="shape", shape="MulticastGroup")`), each read from the same
+/// persisted record `GetMulticastGroup` returns in full, so the list and the reader
+/// cannot disagree. `Name` stays unset for a group created without one rather than being
+/// invented here.
+fn listed(group: &crate::state::MulticastGroup) -> MulticastGroup {
+    MulticastGroup {
+        id: Some(group.id.clone()),
+        arn: Some(group.arn.clone()),
+        name: group.name.clone(),
     }
 }
