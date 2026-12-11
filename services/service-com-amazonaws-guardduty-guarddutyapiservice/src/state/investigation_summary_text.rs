@@ -15,7 +15,8 @@
 //! so every part of it is a sentence about the pass: no headings, no bullet list and no
 //! numbered list, nothing a reader has to parse as markup. The parts follow the
 //! structured summary's own members: what was investigated, the findings the pass
-//! analysed (`FindingsSummary`), the resources they affect (`AffectedResources`), the
+//! analysed (`FindingsSummary`), the organization's own accounts they came from
+//! (`OrganizationAnalysis`), the resources they affect (`AffectedResources`), the
 //! assessment it reached (`KeyObservations`) and the actions it recommends
 //! (`Recommendations` / `Countermeasures`). Every value in them is read off the stored
 //! pass and nothing is narrated beyond it.
@@ -34,6 +35,12 @@ const NAMED_FINDING_TYPES: usize = 20;
 /// How many of the affected resources the text names one by one. See
 /// [`NAMED_FINDING_TYPES`].
 const NAMED_RESOURCES: usize = 20;
+
+/// How many of the organization's accounts the text names one by one. The structured
+/// summary takes up to 20 account summaries
+/// (`smithy_query(shape="AccountSummaries")`), which this bound sits on. See
+/// [`NAMED_FINDING_TYPES`].
+const NAMED_ACCOUNTS: usize = 20;
 
 /// How many recommended actions the text states one by one. The structured summary
 /// takes up to 25 recommendations and up to 20 countermeasures
@@ -56,13 +63,18 @@ pub fn investigation_summary_text(
     region: &str,
 ) -> String {
     let data = investigation_summary_data(analysis, scope);
-    let parts = [
+    let mut parts = vec![
         investigated_text(&data, scope, prompt, account, region),
         analysed_text(&data, analysis),
+    ];
+    // The accounts an organization-wide pass found its findings in, which only an
+    // organization-wide summary carries.
+    parts.extend(organization_text(&data));
+    parts.extend([
         affected_text(&data),
         assessment_text(&data, analysis),
         recommended_text(&data),
-    ];
+    ]);
     clamped(parts.join("\n\n"), SUMMARY_TEXT_MAX)
 }
 
@@ -208,6 +220,55 @@ fn severity_breakdown_text(breakdown: &crate::ops::types::SeverityBreakdown) -> 
     listed(&counted_bands)
 }
 
+/// How the organization's own accounts come into an organization-wide summary: how many
+/// of them held the findings the pass analysed, and which ones — "the accounts in the
+/// organization that have findings, with the number of findings in each"
+/// (`smithy_query(query="doc",shape="OrganizationAnalysis",member="AccountBreakdown")`)
+/// and "the number of accounts that have findings"
+/// (`smithy_query(query="doc",shape="OrganizationFindingsSummary",member="AffectedAccountCount")`).
+///
+/// `None` for a summary that carries no organization analysis: the two members are only
+/// an organization-wide pass's, so nothing is stated about accounts for a pass that
+/// covered one account or one finding.
+fn organization_text(data: &crate::ops::types::InvestigationSummaryData) -> Option<String> {
+    let organization = data.organization_analysis.as_ref()?;
+    let accounts = counted(
+        organization_accounts(data),
+        "account of the organization",
+        "accounts of the organization",
+    );
+    let breakdown = organization.account_breakdown.as_deref().unwrap_or_default();
+    let named: Vec<String> = breakdown
+        .iter()
+        .take(NAMED_ACCOUNTS)
+        .map(|account| {
+            format!(
+                "{} ({})",
+                account.account_id.as_deref().unwrap_or_default(),
+                counted(
+                    usize::try_from(account.finding_count.unwrap_or_default()).unwrap_or_default(),
+                    "finding",
+                    "findings"
+                )
+            )
+        })
+        .collect();
+    if named.is_empty() {
+        return Some(format!("None of the {accounts} held analysed findings."));
+    }
+    let affected = organization
+        .findings_summary
+        .as_ref()
+        .and_then(|summary| summary.affected_account_count)
+        .and_then(|affected| usize::try_from(affected).ok())
+        .unwrap_or(named.len());
+    Some(format!(
+        "{affected} of the {accounts} held analysed findings: {}{}.",
+        listed(&named),
+        further(breakdown.len().saturating_sub(named.len()), "account")
+    ))
+}
+
 /// The resources the analysed findings implicate: the `AffectedResources` the account
 /// analysis reports, and the pass's own key observations for a summary that carries no
 /// account analysis.
@@ -300,9 +361,10 @@ fn recommended_text(data: &crate::ops::types::InvestigationSummaryData) -> Strin
             .iter()
             .take(STATED_ACTIONS)
             .map(|recommendation| {
-                action_text(
+                recommendation_text(
                     recommendation.title.as_deref(),
                     recommendation.rationale.as_deref(),
+                    recommendation.category.as_deref(),
                     recommendation.priority.as_deref(),
                 )
             })
@@ -340,6 +402,23 @@ fn recommended_text(data: &crate::ops::types::InvestigationSummaryData) -> Strin
                 action.priority.as_deref(),
             ));
         }
+    }
+    text
+}
+
+/// One RECOMMENDED action as text: [`action_text`], plus the category the
+/// recommendation falls under — "the category of the recommendation"
+/// (`smithy_query(query="doc",shape="Recommendation",member="Category")`), a member the
+/// structured summary carries for a recommendation and not for a countermeasure action.
+fn recommendation_text(
+    title: Option<&str>,
+    rationale: Option<&str>,
+    category: Option<&str>,
+    priority: Option<&str>,
+) -> String {
+    let mut text = action_text(title, rationale, priority);
+    if let Some(category) = category {
+        text.push_str(&format!(" Its category is {category}."));
     }
     text
 }
