@@ -45,9 +45,25 @@ const LINUX_STEP: &str = "aws:runShellScript";
 /// `service_common::posix_shell_session::Statuses::could_not_run`).
 const COULD_NOT_RUN: i64 = 127;
 
-/// How long a case looks for the invocation to finish, far longer than the span the clock
-/// owes that move after.
-const FINISH_DEADLINE: Duration = Duration::from_secs(60);
+/// How long a case looks for the invocation to finish: far longer than the span the clock owes
+/// that move after, and far longer than the WORK the invocation itself is held to.
+///
+/// What [`finished`] waits for is not only a clock-owed move. The script is performed in this
+/// process, and a command of it that invokes the guest's interpreter stands a contained engine
+/// up for every program it runs — so an invocation whose script runs several of them is work of
+/// THIS host, and a host running many test binaries at once takes several times longer over
+/// that work than an idle one does. A deadline sized for what an idle host takes would therefore
+/// decide such a case by how fast the host runs rather than by what the invocation reports.
+///
+/// It is sized instead off the bounds the EMULATOR holds that work to, which no host's load
+/// moves: the programs of one request may take `state::guest_python`'s
+/// `MAX_HOST_TIME_PER_REQUEST` (600 s) of this host's own time between them, past which the
+/// request runs no further program, and the LAST of them may still be waited for the span that
+/// module gives one run (its `HOST_WAIT`, the host ceiling and a grace — under 200 s). This is
+/// comfortably above that sum, so an invocation that does finish has reached a terminal status
+/// well inside it however loaded the host is, and the deadline only ever turns an invocation
+/// that never finishes into a failure.
+const FINISH_DEADLINE: Duration = Duration::from_secs(1_200);
 
 /// How often it looks again.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -208,8 +224,9 @@ pub(crate) fn start_due(emulator: &Emulator, command_id: &str) {
     }
 }
 
-/// Look at the invocation until it reaches a terminal status, up to a deadline far longer
-/// than the span that move is owed after.
+/// Look at the invocation until it reaches a terminal status, up to [`FINISH_DEADLINE`] — which
+/// is the CONDITION this waits on: the status the invocation reports, looked at again until it
+/// is terminal, rather than a span the host is given to get there in.
 ///
 /// `pub(crate)`: every suite that reads an invocation back waits for it the same way, and the
 /// catalog of terminal statuses it waits on belongs in one place.

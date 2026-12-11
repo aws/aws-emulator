@@ -311,10 +311,23 @@ impl ProgramAllowance {
         })
     }
 
+    /// Whether this allowance is SPENT: no run is left of [`MAX_PROGRAMS_PER_REQUEST`], or none
+    /// of the host time the programs of one request may take between them.
+    ///
+    /// Either factor alone leaves the request running no further program ([`Self::taken`]), so a
+    /// caller that reads this knows the program it was about to set up will not be run — which is
+    /// what lets a refusal cost nothing of this process ([`performed`]). It is a READ: a request
+    /// whose allowance is spent stays spent, and one that is not may still find the last run
+    /// taken by a program of its own running beside it, which [`Self::taken`] is what decides.
+    fn spent_out(&self) -> bool {
+        self.host_millis_left.load(Ordering::Relaxed) == 0
+            || self.runs_left.load(Ordering::Relaxed) == 0
+    }
+
     /// Take ONE run out of this allowance, answering whether there was one to take: `false` is
     /// a request that has already run the programs it may, which runs no further one.
     fn taken(&self) -> bool {
-        if self.host_millis_left.load(Ordering::Relaxed) == 0 {
+        if self.spent_out() {
             return false;
         }
         self.runs_left
@@ -862,13 +875,15 @@ const VERSION_PROGRAM: &str = "import sys\n\
 ///
 /// Three bounds are taken BEFORE a line of the program is read, and each of them is the host's:
 ///
+/// * the REQUEST's own allowance ([`ProgramAllowance`]), which every program of every script
+///   that request delivers spends from, so what one request can make this process run is
+///   bounded whatever its script and its node selection come to. It is READ first of all
+///   ([`ProgramAllowance::spent_out`]) and TAKEN once a place is held, so a program this
+///   emulator will not run is reported without anything being set up for it;
 /// * one of this process's run PLACES ([`RUN_PLACES`]), waited for only a bounded span and
 ///   charged to the request whether or not a program then runs, so a program never queues
 ///   behind another request's for as long as that one lasts and the interpreters standing at one
 ///   instant are bounded;
-/// * the REQUEST's own allowance ([`ProgramAllowance`]), which every program of every script
-///   that request delivers spends from, so what one request can make this process run is
-///   bounded whatever its script and its node selection come to;
 /// * the run's own budget and clock ([`run_budget`], [`HOST_CEILING`]).
 ///
 /// None of those waits happens on a worker of the asynchronous runtime: the caller serving a
@@ -895,8 +910,16 @@ fn performed(
     file_systems: &[::service_com_amazonaws_lambda_awsgirapiservice::state::FileSystemMount],
     machine: Option<Arc<dyn EnvironmentPrograms>>,
 ) -> Ran {
-    // ONE of this process's places first, so a request that waits for one is charged the wait
-    // whether or not it goes on to run a program.
+    // The REQUEST's own allowance is READ first of all: a request this emulator will run no
+    // further program for is answered here, because whether a place of this process is free
+    // changes nothing about such a program — so it is reported straight away rather than queued
+    // for an interpreter it would hand straight back unused, which would make a refusal cost as
+    // much of this host as a run, and cost MORE the busier this process is.
+    if allowance.spent_out() {
+        return no_allowance_left(name);
+    }
+    // Then ONE of this process's places, before anything of the program is set up — and the wait
+    // for it is charged to the request whether or not a program then runs.
     let began = ::std::time::Instant::now();
     let place = RUN_PLACES.taken();
     allowance.spent(began.elapsed());
@@ -912,13 +935,7 @@ fn performed(
     if !allowance.taken() {
         // The place goes straight back: nothing of this program runs.
         drop(place);
-        return not_run(
-            name,
-            &format!(
-                "this emulator has run the {MAX_PROGRAMS_PER_REQUEST} programs one request may \
-                 run, or the host time they may take between them"
-            ),
-        );
+        return no_allowance_left(name);
     }
     let event = event.to_string();
     let environment = environment.clone();
@@ -1111,6 +1128,23 @@ fn stopped(stop: Stop) -> String {
             format!("the program exited with status {status}")
         }
     }
+}
+
+/// What a program the REQUEST's own allowance has no room for reports, in the words of BOTH its
+/// factors: either one of them — the runs one request may make, and the host time they may take
+/// between them — leaves that request running no further program ([`ProgramAllowance`]), and
+/// which of them a program met is not a fact about that program.
+///
+/// One place, because the allowance is read twice for one program: before anything is set up for
+/// it, and again when the run itself is taken.
+fn no_allowance_left(name: &str) -> Ran {
+    not_run(
+        name,
+        &format!(
+            "this emulator has run the {MAX_PROGRAMS_PER_REQUEST} programs one request may run, \
+             or the host time they may take between them"
+        ),
+    )
 }
 
 /// What a run that did not happen reports: the reason on standard error and a non-zero status,
@@ -1363,3 +1397,148 @@ def main(event, context):
         "removed": removed,
     }
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One row of the allowance table: what a request's programs have spent of it, and whether
+    /// this emulator then runs a further program of that request.
+    #[derive(Debug)]
+    struct AllowanceCase {
+        case: &'static str,
+        /// How many runs its programs have taken out of it already.
+        taken: usize,
+        /// How much of this host's own time those programs have been charged.
+        spent: Duration,
+        /// Whether a further program of the request is then run at all.
+        runs: bool,
+    }
+
+    /// RULE: the allowance the programs of ONE REQUEST share is spent by EITHER of its factors —
+    /// the runs it has left and the host time its programs may take between them — so a request
+    /// that has spent either one runs no further program, whatever is left of the other.
+    ///
+    /// The rows span both factors and each side of both bounds: nothing spent, part of each, the
+    /// last unit of each, exactly the bound, and past it.
+    #[test]
+    fn a_request_whose_allowance_is_spent_by_either_factor_runs_no_further_program() {
+        let rows = [
+            AllowanceCase {
+                case: "a request that has run nothing yet",
+                taken: 0,
+                spent: Duration::ZERO,
+                runs: true,
+            },
+            AllowanceCase {
+                case: "one run short of the runs it may make",
+                taken: MAX_PROGRAMS_PER_REQUEST - 1,
+                spent: Duration::ZERO,
+                runs: true,
+            },
+            AllowanceCase {
+                case: "every run it may make",
+                taken: MAX_PROGRAMS_PER_REQUEST,
+                spent: Duration::ZERO,
+                runs: false,
+            },
+            AllowanceCase {
+                case: "more runs asked for than it may make",
+                taken: MAX_PROGRAMS_PER_REQUEST + 3,
+                spent: Duration::ZERO,
+                runs: false,
+            },
+            AllowanceCase {
+                case: "part of the host time its programs may take",
+                taken: 2,
+                spent: MAX_HOST_TIME_PER_REQUEST / 2,
+                runs: true,
+            },
+            AllowanceCase {
+                case: "a millisecond short of that host time",
+                taken: 0,
+                spent: MAX_HOST_TIME_PER_REQUEST - Duration::from_millis(1),
+                runs: true,
+            },
+            AllowanceCase {
+                case: "exactly that host time, with every run still left",
+                taken: 0,
+                spent: MAX_HOST_TIME_PER_REQUEST,
+                runs: false,
+            },
+            AllowanceCase {
+                case: "more of that host time than there was, with runs left",
+                taken: 1,
+                spent: MAX_HOST_TIME_PER_REQUEST * 2,
+                runs: false,
+            },
+            AllowanceCase {
+                case: "both factors spent",
+                taken: MAX_PROGRAMS_PER_REQUEST,
+                spent: MAX_HOST_TIME_PER_REQUEST,
+                runs: false,
+            },
+        ];
+
+        for row in &rows {
+            let allowance = ProgramAllowance::for_one_request();
+            for _ in 0..row.taken {
+                let _ = allowance.taken();
+            }
+            allowance.spent(row.spent);
+            // A program is only set up for a request whose allowance is not spent, so the read
+            // and the take have to agree about a request that has spent it.
+            assert_eq!(
+                allowance.spent_out(),
+                !row.runs,
+                "case {:?}: expected the allowance to read as spent={}, got {allowance:?}",
+                row.case,
+                !row.runs
+            );
+            assert_eq!(
+                allowance.taken(),
+                row.runs,
+                "case {:?}: expected a further program to be run={}, got {allowance:?}",
+                row.case,
+                row.runs
+            );
+        }
+    }
+
+    /// RULE: a program this emulator runs nothing of reports the bound it met on standard error
+    /// beside a non-zero status, and reports NOTHING of a program's own — no output, and nothing
+    /// left on the machine's storage.
+    #[test]
+    fn a_program_the_allowance_has_no_room_for_reports_the_bound_and_nothing_else() {
+        for name in INTERPRETERS {
+            let reported = no_allowance_left(name);
+            assert_eq!(
+                reported.streams.status, RAISED,
+                "case {name:?}: expected a non-zero status for a program that was not run, got \
+                 {reported:?}"
+            );
+            assert!(
+                reported.streams.output.is_empty(),
+                "case {name:?}: expected no output for a program that was not run, got {reported:?}"
+            );
+            let errors = reported.streams.errors.join("\n");
+            for carried in [
+                name,
+                "programs one request may run",
+                &MAX_PROGRAMS_PER_REQUEST.to_string(),
+                "the host time they may take between them",
+            ] {
+                assert!(
+                    errors.contains(carried),
+                    "case {name:?}: expected standard error to carry {carried:?}, got {errors:?}"
+                );
+            }
+            assert!(
+                reported.left.written.is_empty() && reported.left.removed.is_empty(),
+                "case {name:?}: expected nothing left on the machine by a program that was not \
+                 run, got {:?}",
+                reported.left
+            );
+        }
+    }
+}
