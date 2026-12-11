@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateNotifyConfiguration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateNotifyConfiguration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateNotifyConfiguration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: stores a new notify configuration in [`crate::state`] under the identifier
+//! this service mints for it and answers from the stored record. A fresh configuration is
+//! `PENDING` review and reaches `ACTIVE` on its own; a repeat of the same `ClientToken`
+//! returns the configuration that token already created, and a token replayed with a
+//! different request is a `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -135,6 +132,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ServiceQuotaExceededExceptionReason` the per-account bound on this store is refused
+/// with, from the model's own enum (re-exported as
+/// [`crate::ops::types::SERVICE_QUOTA_EXCEEDED_EXCEPTION_REASON_VALUES`]).
+const NOTIFY_CONFIGURATIONS_PER_ACCOUNT_REASON: &str = "NOTIFY_CONFIGURATIONS_PER_ACCOUNT";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -209,18 +211,175 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateNotifyConfiguration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateNotifyConfigurationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateNotifyConfiguration"))
+        let region = crate::state::request_region(ctx);
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateNotifyConfigurationErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the notify-configuration store is unavailable".to_string()),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = store.lock();
+        let now = ::std::time::SystemTime::now();
+        // A review that was DUE to finish before this instant finished whether or not
+        // anybody asked, so an idempotent replay below answers the same status the describe
+        // does for the configuration that token already created.
+        state.settle_notify_configuration_reviews(now);
+
+        // The pool this configuration sends from, when the request names one: the member is
+        // a `PoolIdOrArn`, so it may name the pool by ARN, and the record keeps the pool's
+        // own identifier — which is what every read of the configuration reports.
+        let pool_id = input
+            .pool_id
+            .as_deref()
+            .filter(|named| !named.is_empty())
+            .map(|named| crate::state::name_from_name_or_arn(named).to_string());
+        let enabled_countries = input.enabled_countries.clone().unwrap_or_default();
+        let deletion_protection_enabled = input.deletion_protection_enabled.unwrap_or(false);
+
+        // The request this `ClientToken` is scoped to: every member that shapes the
+        // configuration, so a token replayed with a different request is told apart from a
+        // retry of this one.
+        let mut fingerprinted: Vec<String> = vec![
+            input.display_name.clone(),
+            input.use_case.clone(),
+            input.default_template_id.clone().unwrap_or_default(),
+            pool_id.clone().unwrap_or_default(),
+            deletion_protection_enabled.to_string(),
+            input.enabled_channels.join(","),
+            enabled_countries.join(","),
+        ];
+        for tag in input.tags.iter().flatten() {
+            fingerprinted.push(format!("{}={}", tag.key, tag.value));
+        }
+        let fingerprint = crate::state::request_fingerprint(
+            &fingerprinted
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<&str>>(),
+        );
+
+        // Idempotency: the same `ClientToken` must not create a second configuration. A
+        // token replayed with a DIFFERENT request is a different request, which AWS does not
+        // answer idempotently, so it is refused.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(seen) = state.client_token_record(Self::NAME, token).cloned() {
+                if seen.fingerprint != fingerprint {
+                    return Err(CreateNotifyConfigurationErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::CLIENT_TOKEN_CONFLICT_MESSAGE.to_string(),
+                            ),
+                            reason: None,
+                            resource_type: None,
+                            resource_id: None,
+                        },
+                    )
+                    .into());
+                }
+                if let Some(existing) = state.notify_configurations.get(&seen.resource) {
+                    return Ok(notify_configuration_output(existing));
+                }
+            }
+        }
+
+        // The per-account quota bounds this store: past it the create is refused, so a loop
+        // of creates cannot grow the emulator's memory without limit.
+        if state.notify_configurations.len()
+            >= crate::state::MAX_NOTIFY_CONFIGURATIONS_PER_ACCOUNT
+        {
+            return Err(
+                CreateNotifyConfigurationErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(format!(
+                            "the account already holds {} notify configurations",
+                            crate::state::MAX_NOTIFY_CONFIGURATIONS_PER_ACCOUNT
+                        )),
+                        reason: Some(NOTIFY_CONFIGURATIONS_PER_ACCOUNT_REASON.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The resource carries no caller-supplied name, so the service mints its
+        // identifier: the type prefix and a body drawn from fresh entropy, so no two
+        // configurations collide and neither is predictable from the other.
+        let id = crate::state::unused_minted_id(
+            crate::state::NOTIFY_CONFIGURATION_ID_PREFIX,
+            |candidate| state.notify_configurations.contains_key(candidate),
+        );
+        let record = crate::state::NotifyConfiguration {
+            arn: ::emulator_server::emulator_arn(
+                crate::state::SIGNING_NAME,
+                &region,
+                &format!("{}/{id}", crate::state::NOTIFY_CONFIGURATION_RESOURCE),
+            ),
+            id: id.clone(),
+            display_name: input.display_name.clone(),
+            use_case: input.use_case.clone(),
+            default_template_id: input.default_template_id.clone(),
+            pool_id,
+            enabled_countries,
+            enabled_channels: input.enabled_channels.clone(),
+            // A created configuration is at the basic tier and has asked for no upgrade:
+            // only a tier upgrade the caller asks for reaches the advanced one.
+            tier: crate::state::NOTIFY_CONFIGURATION_BASIC_TIER.to_string(),
+            tier_upgrade_status: crate::state::NOTIFY_CONFIGURATION_TIER_UPGRADE_BASIC
+                .to_string(),
+            // The configuration is handed back pending review and reaches `ACTIVE` on its
+            // own, so the instant that transition falls due is stored rather than waited
+            // for.
+            status: crate::state::NOTIFY_CONFIGURATION_PENDING.to_string(),
+            active_at: now + crate::state::NOTIFY_CONFIGURATION_REVIEW_SPAN,
+            // Nothing rejects a configuration here, so none carries a rejection reason.
+            rejection_reason: None,
+            deletion_protection_enabled,
+            tags: input.tags.clone().unwrap_or_default(),
+            created_timestamp: now,
+        };
+        state.notify_configurations.insert(id.clone(), record);
+        if let Some(token) = input.client_token.as_deref() {
+            state.remember_client_token(Self::NAME, token, &id, fingerprint);
+        }
+
+        // Read the response back out of the store: what the caller sees is what was
+        // persisted, not what was passed in.
+        let stored = state
+            .notify_configurations
+            .get(&id)
+            .expect("the notify configuration just inserted is present");
+        Ok(notify_configuration_output(stored))
+    }
+}
+
+/// The response for one stored notify configuration, every member read from the record.
+fn notify_configuration_output(
+    record: &crate::state::NotifyConfiguration,
+) -> CreateNotifyConfigurationOutput {
+    CreateNotifyConfigurationOutput {
+        notify_configuration_arn: record.arn.clone(),
+        notify_configuration_id: record.id.clone(),
+        display_name: record.display_name.clone(),
+        use_case: record.use_case.clone(),
+        default_template_id: record.default_template_id.clone(),
+        pool_id: record.pool_id.clone(),
+        // `EnabledCountries` is optional and AWS omits it when the configuration enables
+        // none.
+        enabled_countries: (!record.enabled_countries.is_empty())
+            .then(|| record.enabled_countries.clone()),
+        enabled_channels: record.enabled_channels.clone(),
+        tier: record.tier.clone(),
+        tier_upgrade_status: record.tier_upgrade_status.clone(),
+        status: record.status.clone(),
+        rejection_reason: record.rejection_reason.clone(),
+        deletion_protection_enabled: record.deletion_protection_enabled,
+        // `Tags` is optional and AWS omits it when the resource carries none.
+        tags: (!record.tags.is_empty()).then(|| record.tags.clone()),
+        created_timestamp: crate::state::to_timestamp(record.created_timestamp),
     }
 }

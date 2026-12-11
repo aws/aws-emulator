@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeNotifyConfigurations
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeNotifyConfigurations`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeNotifyConfigurations::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the notify configurations stored in [`crate::state`], selected by
+//! the ids (or ARNs) the request lists, narrowed by its filters and paged through this
+//! service's shared cursor. An id this account does not hold is a
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -91,6 +87,10 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The prefix every `NextToken` this operation issues carries, and which one it accepts
+/// must carry, so a cursor another paginated read issued is not one of this one's.
+const NEXT_TOKEN_PREFIX: &str = "notifyconfigurations-";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -163,18 +163,142 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeNotifyConfigurations` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeNotifyConfigurationsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeNotifyConfigurations"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeNotifyConfigurationsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the notify-configuration store is unavailable".to_string()),
+                        request_id: None,
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = store.lock();
+        // A review that was DUE to finish before this instant finished whether or not
+        // anybody asked, so the one write this read makes is to materialise it; nothing else
+        // about a configuration changes because it was read.
+        state.settle_notify_configuration_reviews(::std::time::SystemTime::now());
+
+        // `NotifyConfigurationIds` SELECTS: each entry is a `NotifyConfigurationIdOrArn`, so
+        // it may name the configuration by ARN, and each one must name a stored
+        // configuration. Absent (or empty), the whole account is reported in the store's
+        // stable key order.
+        let selected: Vec<&crate::state::NotifyConfiguration> = match input
+            .notify_configuration_ids
+        {
+            Some(ref ids) if !ids.is_empty() => {
+                let mut records = Vec::with_capacity(ids.len());
+                for named in ids {
+                    let id = crate::state::name_from_name_or_arn(named);
+                    let Some(record) = state.notify_configurations.get(id) else {
+                        return Err(
+                            DescribeNotifyConfigurationsErrorModeled::ResourceNotFoundException(
+                                ResourceNotFoundException {
+                                    message: Some(crate::state::resource_not_found_message(
+                                        crate::state::NOTIFY_CONFIGURATION_RESOURCE,
+                                        id,
+                                    )),
+                                    resource_type: Some(
+                                        crate::state::NOTIFY_CONFIGURATION_RESOURCE.to_string(),
+                                    ),
+                                    resource_id: Some(id.to_string()),
+                                },
+                            )
+                            .into(),
+                        );
+                    };
+                    records.push(record);
+                }
+                records
+            }
+            _ => state.notify_configurations.values().collect(),
+        };
+
+        // Every filter must match (AND); within one filter any value matches (OR).
+        let filters = input.filters.unwrap_or_default();
+        let matching: Vec<&crate::state::NotifyConfiguration> = selected
+            .into_iter()
+            .filter(|record| {
+                filters.iter().all(|filter| {
+                    record.filterable(&filter.name).is_some_and(|actual| {
+                        actual.iter().any(|value| filter.values.contains(value))
+                    })
+                })
+            })
+            .collect();
+
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            matching.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(
+                    DescribeNotifyConfigurationsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(rejection.message.to_string()),
+                            reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
+                            fields: Some(vec![ValidationExceptionField {
+                                name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                                message: rejection.field_message.to_string(),
+                            }]),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        };
+
+        // `MaxResults` caps one page; absent, the whole remainder is returned. The page is
+        // taken through a CHECKED read of the range, so no caller-supplied cursor or maximum
+        // can index past the result set: `page_start` refuses an offset past the end and
+        // `page_end` clamps to it, which makes the range valid, and an empty page rather
+        // than a panic is what a range they could not make valid would answer.
+        let end = crate::state::page_end(start, input.max_results, matching.len());
+        let page: Vec<NotifyConfigurationInformation> = matching
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .copied()
+            .map(notify_configuration_information)
+            .collect();
+        let next_token =
+            (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(DescribeNotifyConfigurationsOutput {
+            // `NotifyConfigurationInformationList` is `len 1..100`, so a page holding
+            // nothing is reported as no member at all rather than as an empty list.
+            notify_configurations: (!page.is_empty()).then_some(page),
+            next_token,
+        })
+    }
+}
+
+/// One stored notify configuration as the modelled `NotifyConfigurationInformation`, every
+/// member read from the record.
+fn notify_configuration_information(
+    record: &crate::state::NotifyConfiguration,
+) -> NotifyConfigurationInformation {
+    NotifyConfigurationInformation {
+        notify_configuration_arn: record.arn.clone(),
+        notify_configuration_id: record.id.clone(),
+        display_name: record.display_name.clone(),
+        use_case: record.use_case.clone(),
+        default_template_id: record.default_template_id.clone(),
+        pool_id: record.pool_id.clone(),
+        // `EnabledCountries` is optional and AWS omits it when the configuration enables
+        // none.
+        enabled_countries: (!record.enabled_countries.is_empty())
+            .then(|| record.enabled_countries.clone()),
+        enabled_channels: record.enabled_channels.clone(),
+        tier: record.tier.clone(),
+        tier_upgrade_status: record.tier_upgrade_status.clone(),
+        status: record.status.clone(),
+        rejection_reason: record.rejection_reason.clone(),
+        deletion_protection_enabled: record.deletion_protection_enabled,
+        created_timestamp: crate::state::to_timestamp(record.created_timestamp),
     }
 }

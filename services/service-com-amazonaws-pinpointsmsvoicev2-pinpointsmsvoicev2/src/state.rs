@@ -134,6 +134,12 @@ pub const MAX_REGISTRATIONS_PER_ACCOUNT: usize = 1_000;
 /// Chosen for the same reason as [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
 pub const MAX_REGISTRATION_ATTACHMENTS_PER_ACCOUNT: usize = 1_000;
 
+/// The most notify configurations one account may hold, answered with
+/// `ServiceQuotaExceededException` / `reason = NOTIFY_CONFIGURATIONS_PER_ACCOUNT`, the
+/// quota the model names for this resource. Chosen for the same reason as
+/// [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`].
+pub const MAX_NOTIFY_CONFIGURATIONS_PER_ACCOUNT: usize = 1_000;
+
 /// The most resource-based policies one account may hold at once. One policy is attached
 /// per resource, so the store cannot outgrow the resources it points at by more than this;
 /// past it `PutResourcePolicy` is refused, so a loop of puts cannot grow the emulator's
@@ -494,6 +500,15 @@ pub const REGISTRATION_ATTACHMENT_ID_PREFIX: &str = "attachment";
 
 /// The type prefix of a minted `RcsAgentId`.
 pub const RCS_AGENT_ID_PREFIX: &str = "rcsagent";
+
+/// The type prefix of a minted `NotifyConfigurationId`: the short word, which the long
+/// `notify-configuration` ARN segment ([`NOTIFY_CONFIGURATION_RESOURCE`]) shortens the
+/// same way [`PROTECT_CONFIGURATION_ID_PREFIX`] does.
+pub const NOTIFY_CONFIGURATION_ID_PREFIX: &str = "notify";
+
+/// The ARN resource type of a notify configuration, one of the model's `ResourceType`
+/// values, which this service's exceptions also name it by.
+pub const NOTIFY_CONFIGURATION_RESOURCE: &str = "notify-configuration";
 
 /// The body of a minted identifier: [`MINTED_ID_BODY_LENGTH`] characters of
 /// [`MINTED_ID_DIGITS`], each drawn from fresh entropy.
@@ -958,6 +973,95 @@ impl RegistrationAttachment {
     }
 }
 
+/// How long after the create a notify configuration's review is reported as finished.
+///
+/// `CreateNotifyConfiguration` answers a configuration whose `Status` is
+/// [`NOTIFY_CONFIGURATION_PENDING`] — pending review — and it reaches
+/// [`NOTIFY_CONFIGURATION_ACTIVE`] without anybody asking for it, so the instant that
+/// transition falls due is stored on the record and a read materialises it
+/// ([`ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State::settle_notify_configuration_reviews`]).
+/// Nothing sleeps for it: the span is this emulator's own and is short enough that a caller
+/// polling the configuration sees both statuses.
+pub const NOTIFY_CONFIGURATION_REVIEW_SPAN: ::std::time::Duration =
+    ::std::time::Duration::from_secs(3);
+
+/// The `NotifyConfigurationStatus` a created configuration is in — "the notify
+/// configuration is pending review" — and the one its review finishes in, "active and can
+/// be used".
+pub const NOTIFY_CONFIGURATION_PENDING: &str = "PENDING";
+/// See [`NOTIFY_CONFIGURATION_PENDING`].
+pub const NOTIFY_CONFIGURATION_ACTIVE: &str = "ACTIVE";
+
+/// The `NotifyConfigurationTier` a created configuration holds: the basic tier, since the
+/// advanced one is reached only through a tier upgrade the caller asks for.
+pub const NOTIFY_CONFIGURATION_BASIC_TIER: &str = "BASIC";
+
+/// The `TierUpgradeStatus` of a configuration no caller has asked to upgrade: "currently at
+/// basic tier".
+pub const NOTIFY_CONFIGURATION_TIER_UPGRADE_BASIC: &str = "BASIC";
+
+/// A stored notify configuration: the managed-messaging settings a templated send goes out
+/// under.
+///
+/// The resource carries no caller-supplied name: `CreateNotifyConfiguration` takes the
+/// settings and answers the `NotifyConfigurationId` this service minted with the ARN built
+/// around it, which is what every later call addresses one by.
+#[derive(Debug, Clone)]
+pub struct NotifyConfiguration {
+    pub id: String,
+    pub arn: String,
+    pub display_name: String,
+    /// A `NotifyConfigurationUseCase`.
+    pub use_case: String,
+    pub default_template_id: Option<String>,
+    /// The pool the configuration sends from, when the create named one.
+    pub pool_id: Option<String>,
+    /// `IsoCountryCode`s, empty when the create enabled none.
+    pub enabled_countries: Vec<String>,
+    /// `NumberCapability`s, which the create requires at least one of.
+    pub enabled_channels: Vec<String>,
+    /// A `NotifyConfigurationTier`, which starts at [`NOTIFY_CONFIGURATION_BASIC_TIER`].
+    pub tier: String,
+    /// A `TierUpgradeStatus`, which starts at [`NOTIFY_CONFIGURATION_TIER_UPGRADE_BASIC`].
+    pub tier_upgrade_status: String,
+    /// A `NotifyConfigurationStatus`, which starts at [`NOTIFY_CONFIGURATION_PENDING`].
+    pub status: String,
+    /// Why the configuration was rejected, while it is rejected — nothing rejects one
+    /// here, so a stored configuration carries no reason.
+    pub rejection_reason: Option<String>,
+    pub deletion_protection_enabled: bool,
+    /// When [`NOTIFY_CONFIGURATION_PENDING`] becomes [`NOTIFY_CONFIGURATION_ACTIVE`]:
+    /// [`NOTIFY_CONFIGURATION_REVIEW_SPAN`] after the create.
+    pub active_at: SystemTime,
+    pub tags: Vec<Tag>,
+    pub created_timestamp: SystemTime,
+}
+
+impl NotifyConfiguration {
+    /// The record's value(s) for one `NotifyConfigurationFilterName`, or `None` when the
+    /// record carries no value for that attribute (so no filter value can match it).
+    ///
+    /// The names are exactly the model's `NotifyConfigurationFilterName` enum, re-exported
+    /// as [`crate::ops::types::NOTIFY_CONFIGURATION_FILTER_NAME_VALUES`]. An attribute that
+    /// holds a LIST answers every one of its entries, because a filter matches a record
+    /// whose attribute carries any of the values it names.
+    pub fn filterable(&self, name: &str) -> Option<Vec<String>> {
+        let single = |value: String| Some(vec![value]);
+        match name {
+            "display-name" => single(self.display_name.clone()),
+            "use-case" => single(self.use_case.clone()),
+            "status" => single(self.status.clone()),
+            "tier-upgrade-status" => single(self.tier_upgrade_status.clone()),
+            "deletion-protection-enabled" => single(self.deletion_protection_enabled.to_string()),
+            "default-template" => self.default_template_id.clone().map(|id| vec![id]),
+            "default-pool" => self.pool_id.clone().map(|id| vec![id]),
+            "enabled-channels" => Some(self.enabled_channels.clone()),
+            "enabled-countries" => Some(self.enabled_countries.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// The policy document `GetResourcePolicy` reports for a resource that carries NO
 /// resource-based policy: the empty JSON object, which is what AWS answers once a policy
 /// has been deleted.
@@ -1111,6 +1215,10 @@ pub struct ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
     /// [`MAX_REGISTRATION_ATTACHMENTS_PER_ACCOUNT`], enforced by
     /// `CreateRegistrationAttachment`.
     pub registration_attachments: BTreeMap<String, RegistrationAttachment>,
+    /// Keyed by `NotifyConfigurationId`. Bounded by
+    /// [`MAX_NOTIFY_CONFIGURATIONS_PER_ACCOUNT`], enforced by
+    /// `CreateNotifyConfiguration`.
+    pub notify_configurations: BTreeMap<String, NotifyConfiguration>,
     /// The resource-based policies this account holds, keyed by the ARN of the resource
     /// each is attached to. Bounded by [`MAX_RESOURCE_POLICIES_PER_ACCOUNT`], enforced by
     /// `PutResourcePolicy`.
@@ -1299,6 +1407,7 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             "rcs-agent" => self.rcs_agents.contains_key(id),
             "registration" => self.registrations.contains_key(id),
             "registration-attachment" => self.registration_attachments.contains_key(id),
+            "notify-configuration" => self.notify_configurations.contains_key(id),
             _ => false,
         };
         held.then_some(addressed)
@@ -1329,6 +1438,10 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             "registration" => self.registrations.get(id).map(|record| record.tags.clone()),
             "registration-attachment" => self
                 .registration_attachments
+                .get(id)
+                .map(|record| record.tags.clone()),
+            "notify-configuration" => self
+                .notify_configurations
                 .get(id)
                 .map(|record| record.tags.clone()),
             _ => None,
@@ -1364,6 +1477,10 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
                 .registration_attachments
                 .get_mut(id)
                 .map(|record| &mut record.tags),
+            "notify-configuration" => self
+                .notify_configurations
+                .get_mut(id)
+                .map(|record| &mut record.tags),
             _ => None,
         }
     }
@@ -1392,6 +1509,19 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
                 && now >= attachment.upload_complete_at
             {
                 attachment.status = ATTACHMENT_UPLOAD_COMPLETE.to_string();
+            }
+        }
+    }
+
+    /// Move every notify configuration whose review is already DUE to
+    /// [`NOTIFY_CONFIGURATION_ACTIVE`], and answer nothing: the transition is the clock's,
+    /// owed [`NOTIFY_CONFIGURATION_REVIEW_SPAN`] after the create whether or not anybody
+    /// asks, so a read materialises what is already owed rather than deciding anything.
+    pub fn settle_notify_configuration_reviews(&mut self, now: SystemTime) {
+        for configuration in self.notify_configurations.values_mut() {
+            if configuration.status == NOTIFY_CONFIGURATION_PENDING && now >= configuration.active_at
+            {
+                configuration.status = NOTIFY_CONFIGURATION_ACTIVE.to_string();
             }
         }
     }
