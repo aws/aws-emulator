@@ -8,8 +8,9 @@
 //! delete — agree on the status (404), the error class (`NotFoundException`, the shape each
 //! one's model declares with `@httpError 404`) and the `Code` (`NotFound`, a value of the
 //! model's `ErrorCode` enum), so the `Message` is the only part of the answer that tells a
-//! client WHICH call failed: the read labels the id `Id:` and quotes it, the update appends it
-//! bare, and the delete labels it `ID` in upper case and quotes it.
+//! client WHICH call failed: the read names the id by the input member's prose words
+//! ("voice connector group id") and quotes it, the update appends it bare, and the delete
+//! labels it `ID` in upper case and quotes it.
 //!
 //! The table spans the id forms the modelled `VoiceConnectorGroupId` admits (`NonEmptyString`,
 //! pattern `\S`, `smithy_query(query="operation", operation="GetVoiceConnectorGroup")`): the
@@ -38,10 +39,13 @@ const NOT_FOUND_CLASS: &str = "NotFoundException";
 /// enum (`smithy_query(query="shape", shape="ErrorCode")`).
 const NOT_FOUND_CODE: &str = "NotFound";
 
-/// The sentence the group READ states for an id that resolves to nothing: the id labelled
-/// `Id:` and quoted.
+/// The sentence the group READ states for an id that resolves to nothing: the id named by the
+/// input member's prose words, lower-cased and quoted.
 fn expected_read_message(voice_connector_group_id: &str) -> String {
-    format!("Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'")
+    format!(
+        "Could not find VoiceConnectorGroup for voice connector group id \
+         '{voice_connector_group_id}'"
+    )
 }
 
 /// The sentence the group UPDATE states for the same miss: its own wording, which carries the

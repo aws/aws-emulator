@@ -5,7 +5,9 @@
 //!
 //! The rule pinned here: a read of a group id that names no stored group is refused 404
 //! `NotFoundException` with `Code` `NotFound` and `Message`
-//! `Could not find VoiceConnectorGroup for Id: '<VoiceConnectorGroupId>'`, the requested id
+//! `Could not find VoiceConnectorGroup for voice connector group id '<VoiceConnectorGroupId>'`
+//! — the id named by the words the input member's own documentation uses for it, lower-cased,
+//! with no colon, single-quoted — the requested id
 //! its only variable part — whatever the id's form and however it came to be absent. A lookup
 //! that finds nothing finds nothing: an id nothing ever minted, an id a delete removed, and an
 //! id whose group had to be emptied before the delete was accepted are the same miss, so the
@@ -41,7 +43,7 @@ const NOT_FOUND_CODE: &str = "NotFound";
 
 /// The fixed halves of the read's sentence, kept apart so a case can check that what sits
 /// between them is exactly the id the request asked about.
-const MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for Id: '";
+const MESSAGE_PREFIX: &str = "Could not find VoiceConnectorGroup for voice connector group id '";
 const MESSAGE_SUFFIX: &str = "'";
 
 /// The sentence a read of `voice_connector_group_id` is refused with.
@@ -294,5 +296,92 @@ async fn two_absent_ids_are_reported_with_the_same_fixed_text() {
             "case {case:?}: expected the fixed text {template:?} with the id substituted, got \
              {message:?}"
         );
+    }
+}
+
+/// The read's fixed text is the one the wire answers this operation with: the id named by the
+/// words the input member's own documentation uses for it
+/// (`smithy_query(query="operation", operation="GetVoiceConnectorGroup")` documents
+/// `VoiceConnectorGroupId` as "The Voice Connector group ID"), lower-cased, with no colon, and
+/// single-quoted.
+///
+/// Written out here rather than built from [`MESSAGE_PREFIX`], so the sentence itself is
+/// pinned and not merely this suite's own constant; and checked against the SIBLING refusals
+/// of the same resource, whose update and delete word the same miss each in their own way, so
+/// the read's sentence is none of theirs.
+#[tokio::test]
+async fn the_read_names_the_id_by_the_input_members_prose_words() {
+    let router = emulator();
+
+    // The hand-written id forms, plus an id this emulator minted and a delete removed, so no
+    // row is the shape of one recorded request.
+    let minted = absent_after(&router, "an id minted with one member and deleted", 1, false).await;
+    let mut rows: Vec<(String, String)> = NEVER_MINTED_IDS
+        .iter()
+        .map(|(case, id)| ((*case).to_string(), (*id).to_string()))
+        .collect();
+    rows.push((
+        "an id minted with one member, emptied and deleted".to_string(),
+        minted,
+    ));
+
+    for (case, id) in rows {
+        let path = format!("/voice-connector-groups/{id}");
+        let read = call(&router, "GET", &path, None).await;
+        assert_eq!(
+            read.status,
+            404,
+            "case {case:?}: expected HTTP 404, got {} with body {:?}",
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let message = read.json(&case)["Message"]
+            .as_str()
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a Message member, got {}",
+                    read.json(&case)
+                )
+            })
+            .to_string();
+        let expected =
+            format!("Could not find VoiceConnectorGroup for voice connector group id '{id}'");
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+
+        for (sibling, method, body) in [
+            (
+                "the group update",
+                "PUT",
+                Some(json!({ "Name": "read-sentence-probe", "VoiceConnectorItems": [] })),
+            ),
+            ("the group delete", "DELETE", None),
+        ] {
+            let sibling_case = format!("{case}, compared with {sibling}");
+            let reply = call(&router, method, &path, body).await;
+            assert_eq!(
+                reply.status,
+                404,
+                "case {sibling_case:?}: expected HTTP 404, got {} with body {:?}",
+                reply.status,
+                String::from_utf8_lossy(&reply.body)
+            );
+            let other = reply.json(&sibling_case)["Message"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {sibling_case:?}: expected a Message member, got {}",
+                        reply.json(&sibling_case)
+                    )
+                })
+                .to_string();
+            assert_ne!(
+                other, message,
+                "case {sibling_case:?}: expected {sibling} to word the miss its own way, got the \
+                 read's sentence {other:?}"
+            );
+        }
     }
 }

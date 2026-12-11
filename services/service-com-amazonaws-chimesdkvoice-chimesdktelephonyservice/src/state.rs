@@ -246,33 +246,29 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
 // each the one place that operation's wording is written, all three built through
 // [`not_found`] so the code they carry still cannot drift apart.
 //
-// The fixed halves are the ones recorded for each of these three operations: the read's in
-// the `chime-sdk-voice.voice-connector-group-with-members-delete-rejected` unit of the
-// `simparity-behavioral-aws-v1` corpus, the update's and the delete's in the
-// `chime-sdk-voice-voice-connector-group-not-found-and-list` and
+// The fixed halves are the ones the wire answered each of these three operations with,
+// recorded in the `chime-sdk-voice-voice-connector-group-not-found-and-list` and
 // `chime-sdk-voice-voice-connector-group-validation-and-not-found` traces of the
 // `simparity-wire-aws-v1` corpus; the only variable part of each is the id the request's
 // URI label carried.
 
 /// `NotFoundException`'s payload for a READ of a group id that names no stored group:
-/// `GetVoiceConnectorGroup`'s own sentence, which labels the id `Id:` and quotes it.
+/// `GetVoiceConnectorGroup`'s own sentence, which names the id by the input member's prose
+/// words (`GetVoiceConnectorGroupRequest$VoiceConnectorGroupId`, "The Voice Connector group
+/// ID") lower-cased, with no colon, and quotes it.
 ///
 /// This is the ONE place the read's sentence is written, and it is stated for EVERY id that
 /// resolves to no stored group: an id nothing ever minted and an id a delete has removed are
 /// the same miss to a lookup, so neither the id's form nor the way it came to be absent
-/// changes the wording. Two recordings of this one operation's 404 word the fixed half
-/// differently — the `chime-sdk-voice.voice-connector-group-with-members-delete-rejected`
-/// unit of the `simparity-behavioral-aws-v1` corpus states the sentence below for the
-/// read-back of a group it had just emptied and deleted, while the
-/// `chime-sdk-voice-voice-connector-group-not-found-and-list` and
-/// `chime-sdk-voice-voice-connector-group-validation-and-not-found` traces of
-/// `simparity-wire-aws-v1` name the id by the input member's prose words for an id they
-/// never minted — and nothing in the request or in the store tells the two conditions apart,
-/// so the read answers one sentence rather than branching on which recording a caller
-/// resembles.
+/// changes the wording. A `simparity-behavioral-aws-v1` check of the same operation asserts
+/// the id labelled `Id:` instead; the sentence below is the one the recorded HTTP answer of
+/// this operation carries, and nothing in the request or in the store tells the two
+/// conditions apart, so the read states one sentence rather than branching on which
+/// recording a caller resembles.
 pub fn get_voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
     not_found(format!(
-        "Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'"
+        "Could not find VoiceConnectorGroup for voice connector group id \
+         '{voice_connector_group_id}'"
     ))
 }
 
