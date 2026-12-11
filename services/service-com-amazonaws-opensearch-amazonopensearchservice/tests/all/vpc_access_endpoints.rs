@@ -227,16 +227,16 @@ fn assert_rule(status: &Value, row: &Row, name: &str, case: &str) -> Vec<(String
     );
 
     if row.endpoints_keys.is_empty() {
-        // A domain reached on a public endpoint publishes that host and no map. The value is
-        // the NAME this emulator answers the domain at: the labels AWS gives that endpoint
-        // over the zone this emulator announces its own names in, with no port and no path,
-        // because `ServiceUrl` is a DNS host name.
+        // A domain reached on a public endpoint publishes that address and no map. The value
+        // is the ADDRESS this emulator answers the domain at: this process's own endpoint with
+        // the reserved path that names this service's data plane and the domain behind it,
+        // because a client opens a connection to what it was handed.
         let endpoint = status["Endpoint"].as_str().unwrap_or_else(|| {
             panic!("case {case:?}: expected a public Endpoint, got {:?}", status["Endpoint"])
         });
         assert!(
-            super::published_domain_address::names_the_domains_endpoint(endpoint, name),
-            "case {case:?}: expected the host name this emulator answers the domain's data \
+            super::published_domain_address::addresses_the_domains_plane(endpoint, name),
+            "case {case:?}: expected the address this emulator answers the domain's data \
              plane at, got {endpoint:?}"
         );
         // "If IPAddressType [is] set to dualstack, a version 2 domain endpoint is

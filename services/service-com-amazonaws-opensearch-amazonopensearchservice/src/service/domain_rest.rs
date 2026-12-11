@@ -765,17 +765,18 @@ fn publishes_authority(domain: &Domain, authority: &str) -> bool {
         .is_some_and(|published| published.eq_ignore_ascii_case(authority))
 }
 
-/// Whether `domain` publishes `host`: the NAME the control plane publishes for its public
-/// endpoint (`DomainStatus$Endpoint`), the host AWS names that endpoint by, the dual-stack
+/// Whether `domain` publishes `host`: the NAME this emulator ANNOUNCES for its public
+/// endpoint, beside the address the control plane publishes (`DomainStatus$Endpoint`), the
+/// host AWS names that endpoint by, the dual-stack
 /// public host beside it (`DomainStatus$EndpointV2`), or one of the VPC-access hosts
 /// `DomainStatus$Endpoints` reports for a domain provisioned inside a VPC.
 ///
-/// Every host the control plane publishes for the domain's data plane is here, because
-/// each of them is an address a client was told to send index and search requests to:
+/// Every host the control plane publishes or announces for the domain's data plane is here,
+/// because each of them is an address a client was told to send index and search requests to:
 /// a published address this plane did not resolve would be one the service announced and
 /// then did not serve.
 fn publishes_host(domain: &Domain, host: &str) -> bool {
-    if domain.published_endpoint().eq_ignore_ascii_case(host) {
+    if domain.announced_host().eq_ignore_ascii_case(host) {
         return true;
     }
     if domain.endpoint == host {

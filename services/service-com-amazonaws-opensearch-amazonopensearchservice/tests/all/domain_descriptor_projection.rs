@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 
 use super::change_progress::LEAF_PROPERTY_BLOCKS;
 use super::domain_lifecycle::{provisioning_in_flight, settled_domain, Emulator, PREFIX};
-use super::published_domain_address::names_the_domains_endpoint;
+use super::published_domain_address::addresses_the_domains_plane;
 
 /// The off-peak window start a domain that named none comes up with: the service assigns
 /// every new domain "a custom 10-hour, low-traffic window during which OpenSearch Service
@@ -467,11 +467,11 @@ async fn a_domain_publishes_its_endpoint_host_and_the_software_its_engine_runs()
         let endpoint = status["Endpoint"].as_str().unwrap_or_else(|| {
             panic!("case {case:?}: expected an Endpoint, got {:?}", status["Endpoint"])
         });
-        // The host name this emulator answers the domain at: the labels AWS gives that
-        // endpoint over the zone this emulator announces its own names in, with no port.
+        // The address this emulator answers the domain at: this process's own endpoint with
+        // the reserved path that names this service's data plane and the domain behind it.
         assert!(
-            names_the_domains_endpoint(endpoint, &name),
-            "case {case:?}: expected the host name this emulator serves the domain's data \
+            addresses_the_domains_plane(endpoint, &name),
+            "case {case:?}: expected the address this emulator serves the domain's data \
              plane at, got {endpoint:?}"
         );
         assert_eq!(

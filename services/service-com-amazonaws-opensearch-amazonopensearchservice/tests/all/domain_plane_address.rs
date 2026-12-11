@@ -3,19 +3,21 @@
 //! The ENDPOINT a domain publishes for its own data plane: what shape it has, and what
 //! answers there.
 //!
-//! The rule under test: **`DomainStatus$Endpoint` targets `ServiceUrl`, a DNS host name — a
-//! client resolves it, signs it, hands it to an OpenSearch client as one and points a `CNAME`
-//! at it — so what this emulator publishes for a domain is a port-less, path-less host name of
-//! that domain's own (no two domains publish one name), and the whole OpenSearch REST surface
-//! answers at the ROOT of it. A name whose domain is gone answers for no domain at all.**
+//! The rule under test: **`DomainStatus$Endpoint` is "the domain-specific endpoint used to
+//! submit index, search, and data upload requests to the domain", so a client opens a
+//! connection to the value it was handed — what this emulator publishes for a domain is
+//! therefore an address a client of this emulator can reach, this process's own endpoint with
+//! the reserved path that names this service's data plane and the domain behind it (no two
+//! domains publish one address), and the whole OpenSearch REST surface answers at the ROOT of
+//! it. An address whose domain is gone answers for no domain at all.**
 //!
-//! A value carrying a port is usable for none of those four, which is why the published value
-//! is a name this emulator announces in its own zone and the `host:port` of the listener it
-//! opened for the domain
-//! ([`service_com_amazonaws_opensearch_amazonopensearchservice::state::domain_plane`]) is where
-//! that name is SERVED. What a case here asserts is the FORM of the published value and that
-//! addressing it at the root reaches that domain: the per-domain suffix label is a per-run
-//! value, as is the port of the socket.
+//! A name AWS gives the endpoint resolves to nothing this process listens on, which is why the
+//! published value is the address this emulator answers at and the `host:port` of the listener
+//! it opened for the domain
+//! ([`service_com_amazonaws_opensearch_amazonopensearchservice::state::domain_plane`]) is a
+//! second address the same surface answers at. What a case here asserts is the FORM of the
+//! published value and that addressing it at the root reaches that domain: the port of the
+//! socket is a per-run value.
 //!
 //! The rows span what the rule generalises over: which domain publishes the address, what is
 //! asked at the root of it (the cluster's banner and health, an index create, a document
@@ -34,7 +36,7 @@ use service_com_amazonaws_opensearch_amazonopensearchservice::service::domain_re
 
 use super::domain_lifecycle::{settled_domain, Answer, Emulator, DEFAULT_ACCESS_KEY_ID, REGION};
 use super::published_domain_address::{
-    at_address, given_session, names_the_domains_endpoint, published_endpoint, role_arn,
+    addresses_the_domains_plane, at_address, given_session, published_endpoint, role_arn,
     served_authority,
 };
 
@@ -92,12 +94,15 @@ fn routes() -> Vec<(&'static str, &'static str, String, Option<Value>)> {
     ]
 }
 
-/// One OpenSearch REST request as it arrives ON THE LISTENER the domain is published on:
+/// One OpenSearch REST request as it arrives ON THE LISTENER the domain is served on:
 /// the core hands every request accepted there to this one function
 /// ([`service_com_amazonaws_opensearch_amazonopensearchservice::state::domain_plane`]), with
 /// no operation context, so WHO it speaks for is read from the credential it presents — and
 /// with the handle onto this emulator the listener was opened with, which is what a run served
 /// there reaches another service through.
+///
+/// `address` is that listener's own `host:port` ([`served_authority`]), because a request
+/// accepted there carries the whole path the client wrote.
 async fn through_the_listener(
     emulator: &Emulator,
     domain: &str,
@@ -160,8 +165,8 @@ fn cluster_name(answer: &Answer) -> String {
         .to_string()
 }
 
-/// RULE: every domain publishes a port-less host name of its own, and the whole REST surface
-/// answers at the root of it — for the domain that published it.
+/// RULE: every domain publishes an address of its own that this emulator answers, and the
+/// whole REST surface answers at the root of it — for the domain that published it.
 #[tokio::test]
 async fn each_domain_publishes_a_host_name_its_own_surface_answers_at() {
     let emulator = Emulator::new();
@@ -172,8 +177,8 @@ async fn each_domain_publishes_a_host_name_its_own_surface_answers_at() {
 
     for (domain, address) in &addresses {
         assert!(
-            names_the_domains_endpoint(address, domain),
-            "case {domain:?}: expected a port-less host name with no scheme and no path, got \
+            addresses_the_domains_plane(address, domain),
+            "case {domain:?}: expected the address this emulator answers the domain at, got \
              {address:?}"
         );
         for (case, method, path, body) in routes() {
@@ -207,16 +212,16 @@ async fn each_domain_publishes_a_host_name_its_own_surface_answers_at() {
         );
     }
 
-    // No two domains publish one name: the name is what identifies the domain, so the
+    // No two domains publish one address: the address is what identifies the domain, so the
     // whole point is that they differ.
     let published: Vec<&String> = addresses.iter().map(|(_, address)| address).collect();
     assert_ne!(
         published[0], published[1],
-        "case \"two domains\": expected each to publish its own name, got {published:?}"
+        "case \"two domains\": expected each to publish its own address, got {published:?}"
     );
 
-    // And each name is ANSWERED on an open socket: the `host:port` this emulator serves the
-    // domain at accepts a connection. The listener binds the interface the core chose
+    // And each domain is ALSO answered on an open socket of its own: the `host:port` this
+    // emulator serves the domain at accepts a connection. The listener binds the interface the core chose
     // (loopback unless the operator asked otherwise), so the connection is made to the
     // loopback address of the served port.
     for (domain, _published) in &addresses {
@@ -273,7 +278,9 @@ async fn the_listener_serves_the_surface_for_the_principal_its_credential_names(
         created.status, created.body
     );
     settled_domain(&emulator, domain).await;
-    let address = published_endpoint(&emulator, domain, domain).await;
+    // The listener's own `host:port`: a request accepted there arrives with the whole path the
+    // client wrote, which is what the core hands this surface.
+    let address = served_authority(&emulator, domain);
 
     // The master's session is served, and the answer carries the cluster-health document this
     // domain's own configuration decides — so neither the status nor the body is lost on the

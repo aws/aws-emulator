@@ -315,7 +315,10 @@ fn create_body(domain: &str) -> Value {
 }
 
 /// Create the domain and WAIT for the address it publishes, polling the condition a client
-/// polls for: `Processing` false with an `Endpoint` to dial. Answers that endpoint.
+/// polls for: `Processing` false with an `Endpoint` to dial. Answers the AUTHORITY of that
+/// address ([`super::published_domain_address::split_address`]), which is what a connection to
+/// the domain's data plane is opened to — a request accepted on that socket carries the whole
+/// path the client wrote.
 async fn published_domain(emulator: &Emulator, domain: &str) -> String {
     let (status, created) = control_plane(
         emulator,
@@ -344,7 +347,9 @@ async fn published_domain(emulator: &Emulator, domain: &str) -> String {
         let reported = read["DomainStatus"].clone();
         let endpoint = reported["Endpoint"].as_str().unwrap_or_default().to_string();
         if reported["Processing"].as_bool() == Some(false) && !endpoint.is_empty() {
-            return endpoint;
+            return super::published_domain_address::split_address(&endpoint)
+                .0
+                .to_string();
         }
         assert!(
             Instant::now() < deadline,

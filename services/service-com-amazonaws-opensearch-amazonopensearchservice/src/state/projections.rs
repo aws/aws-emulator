@@ -375,28 +375,26 @@ pub fn domain_endpoint(domain_name: &str, suffix: &str, region: &str) -> String 
     format!("{DOMAIN_ENDPOINT_LABEL}-{domain_name}-{suffix}.{region}.{ARN_NAMESPACE}.amazonaws.com")
 }
 
-/// The HOST `DomainStatus$Endpoint` publishes for a domain: AWS's own labels for that
+/// The HOST this emulator ALSO answers a domain at, host-style: AWS's own labels for that
 /// endpoint — `endpoint_label`, which is the first label of [`domain_endpoint`], and the
 /// Region — written over `zone`, the zone this emulator may announce a name of its own in.
 ///
-/// The member targets `ServiceUrl`, "the domain endpoint to which index and search requests
-/// are submitted. For example, `search-imdb-movies-oopcnjfn6ugo.eu-west-1.es.amazonaws.com`":
-/// a DNS HOST NAME, with no port and no path, because that is what a client does with the
-/// value — it resolves it, it signs it as the host of its requests, it hands it to an
-/// OpenSearch client as `hosts=[{'host': <endpoint>, …}]`, and it points a `CNAME` at it to
-/// front the domain with a custom endpoint. A value carrying a port or a path is none of
-/// those things.
+/// It is a NAME and nothing else — no port, no path — and it is NOT what the control plane
+/// publishes: a name resolves to nothing this process listens on for a client that was handed
+/// it, so what `DomainStatus$Endpoint` carries is the address this emulator serves the domain
+/// at ([`published_domain_address`]). This name is answered beside that address, for a client
+/// that does resolve it to the interface the core bound ([`crate::service::domain_rest`] takes
+/// the host-style claim), and it is the name recorded as answered by this service for an
+/// in-process caller handed it ([`crate::state::domain_plane`]).
 ///
 /// The ZONE is this emulator's own ([`service_common::data_plane_addressing::\
 /// announced_zone_of_authority`], the tree's one reading of which zone a service may announce
 /// a name in), so the name leads back to this process: the name of the host this emulator was
-/// reached at, or the zone RFC 6761 reserves for the loopback interface the core binds on.
-/// What this emulator SERVES that name at is the front door, which resolves a request to the
-/// domain whose published host it carries ([`crate::service::domain_rest`]), and the domain's
-/// own listener beside it ([`crate::state::domain_plane`]) — whose `host:port` stays the
-/// address this emulator serves the domain AT and is no part of the published name.
+/// reached at, or the zone RFC 6761 reserves for the loopback interface the core binds on —
+/// never a zone AWS serves, which would lead a client out of the emulated environment
+/// carrying the credentials it holds.
 ///
-/// Both parts are folded to DNS labels, so no stored value can make the published name carry
+/// Both parts are folded to DNS labels, so no stored value can make the announced name carry
 /// an authority or a path.
 pub fn published_domain_host(endpoint_label: &str, region: &str, zone: &str) -> String {
     use ::service_common::data_plane_addressing::dns_label;
@@ -405,6 +403,35 @@ pub fn published_domain_host(endpoint_label: &str, region: &str, zone: &str) -> 
         "{}.{}.{ARN_NAMESPACE}.{zone}",
         dns_label(endpoint_label),
         dns_label(region)
+    )
+}
+
+/// The ADDRESS `DomainStatus$Endpoint` publishes for a domain's data plane: the endpoint THIS
+/// emulator answers its whole surface at, with the reserved path that names this service's
+/// data plane and the domain behind it (`<host>:<port>/_aws/es/<domain-name>`).
+///
+/// The member is "the domain-specific endpoint used to submit index, search, and data upload
+/// requests to the domain", so a CLIENT builds its requests on the value it was handed and
+/// opens a connection to it. A name — AWS's own host for the endpoint
+/// ([`domain_endpoint`]), or the same labels over the zone this emulator announces its own
+/// names in ([`published_domain_host`]) — resolves to nothing this process listens on: no
+/// resolver on the machine a client runs on answers it with a port this emulator bound, so a
+/// client that does exactly what the API tells it to cannot reach the domain at all. What a
+/// client can reach is the endpoint this process serves, which is why the domain is named in
+/// the PATH — the addressing `service_common::data_plane_addressing` states for every data
+/// plane of this emulator and [`crate::service::domain_rest`] resolves, and the one the
+/// sibling front door for this same plane publishes
+/// (`service_com_amazonaws_elasticsearchservice_amazonelasticsearchservice2015::state::\
+/// published_domain_address`).
+///
+/// `emulator_endpoint` is that endpoint's `host[:port]`
+/// (`service_common::data_plane_addressing::emulator_endpoint_authority`). The names this
+/// emulator ALSO answers the domain at — AWS's own host and the announced one — stay served
+/// host-style beside it ([`crate::service::domain_rest`]), for a client that resolves them.
+pub fn published_domain_address(emulator_endpoint: &str, domain_name: &str) -> String {
+    format!(
+        "{emulator_endpoint}/{}/{ARN_NAMESPACE}/{domain_name}",
+        ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE
     )
 }
 
@@ -490,16 +517,17 @@ pub fn vpc_endpoint_host(domain_name: &str, suffix: &str, region: &str) -> Strin
 mod tests {
     use super::*;
 
-    /// RULE: the host published for a domain's endpoint is a DNS host name — dotted labels,
-    /// no port, no path, no address literal — carrying the labels AWS gives that endpoint
-    /// over the zone this emulator announces its own names in, and never a zone AWS serves.
+    /// RULE: the host this emulator ANNOUNCES for a domain's endpoint, beside the address its
+    /// control plane publishes, is a DNS host name — dotted labels, no port, no path, no
+    /// address literal — carrying the labels AWS gives that endpoint over the zone this
+    /// emulator announces its own names in, and never a zone AWS serves.
     ///
     /// The rows span what the composition generalises over: the zone this emulator announces
     /// in (the loopback zone RFC 6761 reserves for the interface the core binds on, and the
     /// name of an emulator reached at one of its own), the Region, and an endpoint label or a
     /// Region carrying characters no DNS label does.
     #[test]
-    fn a_published_endpoint_host_is_a_name_in_the_zone_this_emulator_announces_in() {
+    fn an_announced_endpoint_host_is_a_name_in_the_zone_this_emulator_announces_in() {
         let loopback = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
         // (case, the endpoint label, the Region, the zone, the host)
         let rows: &[(&str, &str, &str, &str, &str)] = &[
@@ -551,6 +579,59 @@ mod tests {
                 !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&host),
                 "case {case:?}: a zone Amazon Web Services serves is never published, got \
                  {host:?}"
+            );
+        }
+    }
+
+    /// RULE: the address published for a domain's data plane is the endpoint THIS emulator
+    /// answers at, with the reserved path that names this service's data plane and the domain
+    /// behind it — an address a client opens a connection to, never a name nothing on the
+    /// client's machine resolves to a port this process bound.
+    ///
+    /// The rows span what the composition generalises over: the authority this emulator was
+    /// reached at (a loopback address with a port, the loopback name with a port, a host an
+    /// operator serves this emulator at, and one carrying no port at all) and the domain name
+    /// across its modelled length (`DomainName`, 3..28).
+    #[test]
+    fn the_published_address_is_this_emulators_endpoint_with_the_domain_in_its_path() {
+        let namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE;
+        // (case, the emulator's own authority, the domain name)
+        let rows: &[(&str, &str, &str)] = &[
+            ("the loopback address with a port", "127.0.0.1:9297", "imdb-movies"),
+            ("the loopback name with a port", "localhost:41509", "ord"),
+            (
+                "a host an operator serves this emulator at",
+                "emulator.example.test:8443",
+                "orders-search-domain-abcde",
+            ),
+            ("an authority carrying no port", "emulator.example.test", "orders"),
+        ];
+        for (case, authority, domain) in rows {
+            let address = published_domain_address(authority, domain);
+            assert_eq!(
+                address,
+                format!("{authority}/{namespace}/{ARN_NAMESPACE}/{domain}"),
+                "case {case:?}: expected this emulator's endpoint with {domain:?} in its path, \
+                 got {address:?}"
+            );
+            // The AUTHORITY a client opens its connection to is this emulator's own, and the
+            // domain is named in the PATH behind it — so splitting the value the way a client
+            // splits a base address it appends a path to gives this emulator back.
+            let (dialled, path) = address
+                .split_once('/')
+                .unwrap_or_else(|| panic!("case {case:?}: expected a path, got {address:?}"));
+            assert_eq!(
+                dialled, *authority,
+                "case {case:?}: expected the authority {authority:?}, got {dialled:?}"
+            );
+            assert!(
+                path.ends_with(domain),
+                "case {case:?}: expected the domain at the end of the path, got {path:?}"
+            );
+            assert!(
+                !::service_common::data_plane_addressing::addresses_an_aws_endpoint(dialled),
+                "case {case:?}: a host Amazon Web Services serves is never published, got \
+                 {address:?}"
             );
         }
     }

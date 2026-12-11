@@ -4,20 +4,22 @@
 //! the emulator's front door.
 //!
 //! The rule, one level above the recorded case: **a domain's data plane does the same thing at
-//! every address the domain is reached at — so a monitor run accepted on the listener
-//! `DomainStatus$Endpoint` publishes performs its firing trigger's actions, handing each
+//! every address the domain is reached at — so a monitor run accepted on the listener this
+//! emulator opened for the domain performs its firing trigger's actions, handing each
 //! rendered notification to the channel its action names, exactly as the same run accepted at
 //! the front door does; a trigger whose condition does not hold publishes nothing at either
 //! address.**
 //!
 //! A client is CONFIGURED with the published endpoint — it is "the domain-specific endpoint
-//! used to submit index, search, and data upload requests to the domain" — so that address is
-//! where a client's alerting traffic really arrives: a run served there that evaluated its
+//! used to submit index, search, and data upload requests to the domain" — and the domain's own
+//! socket is a second address the same surface answers at, so either is where a client's
+//! alerting traffic really arrives: a run served there that evaluated its
 //! trigger, rendered its template and then handed its notification to nobody leaves a monitor
 //! that looks configured and a subscribed queue that stays empty, with no error anywhere.
 //!
 //! The rows span what the rule generalises over: the ADDRESS the execute arrives at (the
-//! listener the domain published, and the front door's prefixed path), the documents the index
+//! listener the domain is served at, and the front door's prefixed path), the documents the
+//! index
 //! holds at that run (several, none, one — the trajectory a bulk load, a `_delete_by_query` and
 //! a re-index leave behind), the query the monitor's input asks (a term on a keyword field, and
 //! `match_all`), and whether the trigger's condition holds over the total it produced.
@@ -38,7 +40,7 @@ use super::domain_lifecycle::{
 };
 use super::domain_rest_bulk_and_index_apis::{counted, created_index};
 use super::domain_rest_data_plane::{endpoint_of, rest, rest_payload, rest_prefixed};
-use super::published_domain_address::{names_the_domains_endpoint, published_endpoint};
+use super::published_domain_address::served_authority;
 
 /// The domain every row below is served by.
 const DOMAIN: &str = "published-plane-alerting";
@@ -54,9 +56,9 @@ const MARKER: &str = "alerting-probe";
 /// Which ADDRESS a run arrives at.
 #[derive(Clone, Copy, Debug)]
 enum Arrives {
-    /// On the listener the domain published, which is what a client configured with
-    /// `DomainStatus$Endpoint` dials: the core hands that request to this service with no
-    /// operation context at all.
+    /// On the listener this emulator opened for the domain, a second address its surface
+    /// answers at beside the one `DomainStatus$Endpoint` publishes: the core hands that request
+    /// to this service with no operation context at all.
     PublishedListener,
     /// At the emulator's front door, under the prefixed path addressing.
     FrontDoor,
@@ -139,17 +141,21 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The host the domain published for its own data plane, once it is the host NAME a client
-/// resolves and sends to.
+/// The `host:port` this emulator serves the domain's own data-plane listener at, once the
+/// listener the create opens for it is up.
 ///
-/// The wait is for the CONDITION — the domain publishing that host — and not for a span of
-/// time.
+/// The wait is for the CONDITION — the domain being served at an address of its own — and not
+/// for a span of time.
 async fn dialable_endpoint(emulator: &Emulator, domain: &str) -> String {
-    poll_until(&format!("the published host of {domain:?}"), || async {
-        names_the_domains_endpoint(&published_endpoint(emulator, domain, domain).await, domain)
+    poll_until(&format!("the served address of {domain:?}"), || async {
+        let store = emulator.store();
+        let held = store.lock();
+        held.domains
+            .get(domain)
+            .is_some_and(|held| held.plane_authority.is_some())
     })
     .await;
-    published_endpoint(emulator, domain, domain).await
+    served_authority(emulator, domain)
 }
 
 /// `POST /_plugins/_alerting/monitors/{id}/_execute` as it arrives at `arrives`.

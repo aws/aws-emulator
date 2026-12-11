@@ -185,15 +185,13 @@ impl Started {
     }
 
     /// One signed request to the ENDPOINT the domain published, sent the way a client
-    /// configured with that endpoint sends it: the published value is a DNS host name
-    /// (`ServiceUrl`), so it is the HOST the request carries and signs, and the whole of the
-    /// path is the client's.
+    /// configured with that endpoint sends it: it builds `https://{endpoint}{path}`, so the
+    /// AUTHORITY of the published value is the host the request carries and signs and whatever
+    /// the value carries after it is the prefix of the request path.
     ///
-    /// The name lies in the zone this emulator announces its own names in, which a resolver
-    /// answers with the interface the core binds on; what carries no port is the NAME, so the
-    /// connection is opened to this emulator's own front door — the address a client with a
-    /// resolver or a hosts entry for that name reaches — and the front door resolves the
-    /// request to the domain whose published host it carries.
+    /// That authority is this emulator's own front door, which is what makes the published
+    /// value an address a client can really open a connection to; the front door resolves the
+    /// request to the domain its path names.
     fn at_endpoint(
         &self,
         endpoint: &str,
@@ -201,6 +199,10 @@ impl Started {
         path: &str,
         body: Option<Value>,
     ) -> (u16, Value) {
+        let (host, prefix) = match endpoint.find('/') {
+            Some(end) => (&endpoint[..end], &endpoint[end..]),
+            None => (endpoint, ""),
+        };
         let payload = body.map(|document| document.to_string().into_bytes());
         let headers: &[(&str, &str)] = if payload.is_some() {
             &[("content-type", "application/json")]
@@ -209,10 +211,10 @@ impl Started {
         };
         let (status, text) = self.call(Sent {
             authority: &self.front_door(),
-            host: endpoint,
+            host,
             signing_name: "es",
             method,
-            path,
+            path: &format!("{prefix}{path}"),
             headers,
             body: payload.unwrap_or_default(),
         });
@@ -380,12 +382,21 @@ fn a_deployed_audited_domain_is_usable_on_a_started_emulator() {
          own endpoint output {endpoint:?}, got {domain_status}"
     );
 
-    // The published value is the domain's endpoint HOST NAME (`ServiceUrl`), which carries no
-    // port and no path, and the name serves the cluster's own banner for the domain the stack
-    // created.
+    // The published value is an ADDRESS a client of this emulator can open a connection to:
+    // this process's own front door with the reserved path that names the domain behind it,
+    // and it serves the cluster's own banner for the domain the stack created.
+    let (published_authority, published_path) = endpoint
+        .split_once('/')
+        .unwrap_or_else(|| panic!("the deployment must publish a reachable address, got \
+                                  {endpoint:?}"));
+    assert_eq!(
+        published_authority,
+        started.front_door(),
+        "the deployment must publish this emulator's own endpoint, got {endpoint:?}"
+    );
     assert!(
-        !endpoint.contains(':') && !endpoint.contains('/') && endpoint.contains('.'),
-        "the deployment must publish the domain's endpoint host name, got {endpoint:?}"
+        published_path.ends_with(domain.as_str()),
+        "the published address must name the domain in its path, got {endpoint:?}"
     );
     let (status, banner) = started.at_endpoint(&endpoint, "GET", "/", None);
     assert_eq!(

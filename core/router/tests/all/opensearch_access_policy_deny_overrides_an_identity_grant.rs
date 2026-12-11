@@ -511,9 +511,10 @@ async fn published_endpoint(router: &MultiServiceRouter, domain: &str) -> String
         {
             let endpoint = status["Endpoint"].as_str().unwrap_or_default().to_string();
             assert!(
-                !endpoint.is_empty() && !endpoint.contains('/'),
+                !endpoint.is_empty() && endpoint.ends_with(&format!("/{domain}")),
                 "setup DescribeDomain({domain:?}): expected the address the domain's data plane \
-                 answers on once it is up, got {}",
+                 answers on once it is up — this emulator's own endpoint with the domain named \
+                 in its path — got {}",
                 read.summary()
             );
             return endpoint;

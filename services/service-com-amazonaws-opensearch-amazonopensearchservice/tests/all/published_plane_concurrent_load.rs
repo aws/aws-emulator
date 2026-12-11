@@ -12,10 +12,11 @@
 //! bulk ingest pipeline does — so the only answer a request may get instead is the engine's own
 //! JSON envelope, never a body belonging to no protocol.**
 //!
-//! `DomainStatus$Endpoint` itself publishes the host NAME that socket is answered for, which
-//! carries no port ([`super::published_domain_address::names_the_domains_endpoint`]), so the
-//! port the core assigned is read off the domain's own record — the way a client inside this
-//! process reaches a plane whose published member is a name.
+//! `DomainStatus$Endpoint` itself publishes the address this emulator answers the domain at
+//! through its front door
+//! ([`super::published_domain_address::addresses_the_domains_plane`]), so the port of the
+//! domain's own socket is read off the domain's record — the way a client inside this
+//! process reaches the second address the same surface answers at.
 //!
 //! The burst is deliberately WIDER than the number of request bodies the address reads at once
 //! (`emulator_server::listener_caps::MAX_HTTP_INFLIGHT`), so the case drives the admission
@@ -36,7 +37,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::data_source_registry::created_domain;
 use super::domain_lifecycle::{settled_domain, Emulator, DEFAULT_ACCESS_KEY_ID, REGION};
 use super::published_domain_address::{
-    names_the_domains_endpoint, published_endpoint, served_authority,
+    addresses_the_domains_plane, published_endpoint, served_authority,
 };
 
 /// The domain and the index the case drives.
@@ -175,12 +176,12 @@ async fn concurrent_bulk_batches_on_the_published_address_are_all_served() {
     settled_domain(&emulator, DOMAIN).await;
     let published = published_endpoint(&emulator, DOMAIN, DOMAIN).await;
     assert!(
-        names_the_domains_endpoint(&published, DOMAIN),
-        "case \"the published endpoint\": expected the host name a client resolves, got \
-         {published:?}"
+        addresses_the_domains_plane(&published, DOMAIN),
+        "case \"the published endpoint\": expected the address this emulator answers the domain \
+         at, got {published:?}"
     );
-    // The `host:port` this emulator SERVES that name at, which is what a client in this
-    // process opens a connection to.
+    // The `host:port` of the domain's OWN listener, a second address the same surface answers
+    // at, which is what a client in this process opens a connection to.
     let address = served_authority(&emulator, DOMAIN);
 
     // ONE request first, on its own connection: the address answers HTTP on the wire at all,

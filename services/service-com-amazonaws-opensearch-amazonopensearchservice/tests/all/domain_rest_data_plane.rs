@@ -169,8 +169,13 @@ fn arn_of(emulator: &Emulator, domain: &str) -> String {
         .clone()
 }
 
-/// One REST request to the HOST a domain published — the addressing
-/// `DomainStatus$Endpoint` publishes.
+/// One REST request to an address a domain publishes or announces — the address
+/// `DomainStatus$Endpoint` publishes, or a host this emulator answers the domain at.
+///
+/// Dialled exactly as a client dials it: a client builds `https://{host}{path}`, so the
+/// AUTHORITY of the value is the host the request carries and signs and whatever the value
+/// carries after it is the prefix of the request path
+/// ([`super::published_domain_address::split_address`]).
 pub(crate) async fn rest(
     emulator: &Emulator,
     access_key_id: &str,
@@ -179,7 +184,16 @@ pub(crate) async fn rest(
     path: &str,
     body: Option<Value>,
 ) -> Answer {
-    dispatch_rest(emulator, access_key_id, host, method, path, body).await
+    let (authority, prefix) = super::published_domain_address::split_address(host);
+    dispatch_rest(
+        emulator,
+        access_key_id,
+        authority,
+        method,
+        &format!("{prefix}{path}"),
+        body,
+    )
+    .await
 }
 
 /// The same request under the PREFIXED path addressing, on the emulator's own endpoint —

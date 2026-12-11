@@ -4,17 +4,16 @@
 //!
 //! Three rules, each over a SET of inputs rather than one recorded call:
 //!
-//! * **every host a control-plane answer publishes for a domain's data plane is a DNS host
-//!   name a client can USE as one, and addressing it reaches THAT domain.**
-//!   `DomainStatus$Endpoint` is the "domain-specific endpoint used to submit index, search,
-//!   and data upload requests" and `Endpoints`/`EndpointV2` are the same thing for a domain
-//!   reached inside a VPC or over both address families — all three target `ServiceUrl`, whose
-//!   documented form is a host name — so a client resolves the value it was handed, signs it
-//!   and sends its requests to it, and a value carrying a port is one no client can use that
-//!   way. The public endpoint is therefore the labels AWS gives that endpoint over the zone
-//!   this emulator announces its own names in; the hosts beside it are AWS's own names for a
-//!   domain's other addresses, which the plane serves too. The rows span every access mode
-//!   a domain publishes an address for and every reader that publishes one;
+//! * **every address a control-plane answer publishes for a domain's data plane is one a
+//!   client of this emulator can OPEN A CONNECTION to, and addressing it reaches THAT
+//!   domain.** `DomainStatus$Endpoint` is the "domain-specific endpoint used to submit index,
+//!   search, and data upload requests" and `Endpoints`/`EndpointV2` are the same thing for a
+//!   domain reached inside a VPC or over both address families, so a client builds its
+//!   requests on the value it was handed and sends them there. The public endpoint is
+//!   therefore the endpoint THIS emulator answers at, with the reserved path that names this
+//!   service's data plane and the domain behind it; the hosts beside it are AWS's own names
+//!   for a domain's other addresses, which the plane serves too. The rows span every access
+//!   mode a domain publishes an address for and every reader that publishes one;
 //! * **a domain's access policy decides each principal its statements NAME, and a statement
 //!   naming an IAM role is about every session of that role** — because a resource policy is
 //!   written with the identity a client created, which for a role is the role's own ARN. A
@@ -170,9 +169,9 @@ fn published_addresses(status: &Value, case: &str) -> Vec<(String, String)> {
 /// request carries and signs — and whatever the published value carries after it, which is
 /// the prefix of the request path.
 ///
-/// Every host the control plane publishes is a NAME alone, so the second half is empty for
-/// one; the split is kept because a suite also addresses the `host:port` this emulator serves
-/// a domain at and the prefixed path-style address a caller inside this emulator uses.
+/// The address the control plane publishes for a domain's public endpoint carries the path
+/// that names the domain, so both halves are used for it; a host the control plane publishes
+/// beside it is a NAME alone, for which the second half is empty.
 /// `pub(crate)` because a request a sibling suite sends to the same published value under
 /// another credential scheme reads it HERE rather than growing a second copy of the split.
 pub(crate) fn split_address(address: &str) -> (&str, &str) {
@@ -243,30 +242,39 @@ pub(crate) fn names_a_host(value: &str) -> bool {
         })
 }
 
-/// Whether `address` is the host name the control plane publishes for `domain`'s public
-/// endpoint: a host name ([`names_a_host`]) carrying the labels AWS gives that endpoint — the
-/// `search-` prefix, the domain's own name, the opaque per-domain suffix and the Region —
-/// over the zone this emulator announces its own names in.
+/// The `host[:port]` of the endpoint THIS emulator answers its whole surface at, as the
+/// framework states it for a router that is not served on a port — which is what an in-process
+/// suite's router is, and so the authority a published data-plane address carries here.
 ///
-/// The SUFFIX label is a per-domain value and the zone is read from the shared reading of
-/// which zone this emulator may announce in
-/// (`service_common::data_plane_addressing::LOOPBACK_ZONE`, which is the zone for an emulator
-/// reached at an address, as every case here reaches it), so what a case asserts is the form
-/// and the labels and not one run's value; that the name reaches that very domain is asserted
-/// by using it.
-pub(crate) fn names_the_domains_endpoint(address: &str, domain: &str) -> bool {
-    let zone = ::service_common::data_plane_addressing::LOOPBACK_ZONE;
-    names_a_host(address)
-        && address.starts_with(&format!("search-{domain}-"))
-        && address.ends_with(&format!(".{REGION}.es.{zone}"))
+/// Read from the framework rather than spelled out, so what a case asserts is "this emulator's
+/// own endpoint" and not a literal.
+pub(crate) fn emulator_authority() -> &'static str {
+    ::smithy_server_runtime::UNSERVED_URL_BASE
+        .split_once("://")
+        .map_or(::smithy_server_runtime::UNSERVED_URL_BASE, |(_, authority)| {
+            authority
+        })
 }
 
-/// The `host:port` this emulator SERVES `domain`'s data plane at: the address of the listener
-/// it opened for the domain, read out of the shared engine's own store.
+/// Whether `address` is the address the control plane publishes for `domain`'s public
+/// endpoint: the endpoint THIS emulator answers at ([`emulator_authority`]), with the reserved
+/// path namespace every data plane of this emulator is addressed under, this service's own
+/// plane segment, and the domain behind it.
 ///
-/// The published member is a HOST NAME and carries no port, so a case that opens a real
-/// connection reads the port the core assigned here — the way a suite of another service that
-/// publishes a name reads the socket its name stands for.
+/// The authority and the reserved namespace are read from the framework and from the shared
+/// addressing module rather than spelled out, so what a case asserts is the derivation — the
+/// address a client of this emulator reaches — and not one run's value; that the address
+/// reaches that very domain is asserted by using it.
+pub(crate) fn addresses_the_domains_plane(address: &str, domain: &str) -> bool {
+    let namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE;
+    address == format!("{}/{namespace}/es/{domain}", emulator_authority())
+}
+
+/// The `host:port` this emulator ALSO serves `domain`'s data plane at: the address of the
+/// listener it opened for the domain, read out of the shared engine's own store.
+///
+/// The published member names the front door and the domain's own path, so a case that opens a
+/// real connection to the domain's OWN socket reads the port the core assigned here.
 pub(crate) fn served_authority(emulator: &Emulator, domain: &str) -> String {
     let store = emulator.store();
     let held = store.lock();
@@ -347,15 +355,15 @@ fn create_body(row: &AccessRow) -> Value {
     body
 }
 
-/// RULE: every host a control-plane answer publishes for a domain's data plane is a DNS host
-/// name — the same value whichever endpoint the reading request reached — and addressing it
-/// reaches THAT domain.
+/// RULE: every address a control-plane answer publishes for a domain's data plane is one a
+/// client of this emulator can open a connection to — the same value whichever endpoint the
+/// reading request reached — and addressing it reaches THAT domain.
 ///
-/// The PUBLIC endpoint a client is told is the labels AWS gives that endpoint over the zone
-/// this emulator announces its own names in, because `ServiceUrl` is a host name and a name in
-/// a zone AWS serves would lead a client out of this emulator; the VPC-access hosts beside it
-/// are the names AWS gives the addresses a domain is reached on from inside a VPC, which the
-/// plane serves too.
+/// The PUBLIC endpoint a client is told is the address THIS emulator answers at with the
+/// domain named in the reserved path, because a client sends its index and search requests to
+/// the value it was handed and a name resolves to nothing this process listens on; the
+/// VPC-access hosts beside it are the names AWS gives the addresses a domain is reached on
+/// from inside a VPC, which the plane serves too.
 ///
 /// Each row is checked on every reader that publishes such an address (the create's own
 /// answer, the single-domain read and the batch read), on every member it publishes one in,
@@ -397,10 +405,10 @@ async fn every_published_domain_address_is_dialled_as_published_and_reaches_that
             row.members
         );
 
-        // The PUBLIC endpoint publishes the NAME this emulator answers the domain at: the
-        // labels AWS gives that endpoint over the zone this emulator announces its own names
-        // in, with no port and no path, because `ServiceUrl` is a DNS host name a client
-        // resolves, signs and points a CNAME at. The hosts beside it publish the
+        // The PUBLIC endpoint publishes the ADDRESS this emulator answers the domain at: the
+        // endpoint this process serves its whole surface at, with the reserved path that names
+        // this service's data plane and the domain behind it, because a client opens a
+        // connection to the value it was handed. The hosts beside it publish the
         // names AWS gives a domain's other addresses — the `search-` label under the
         // service's dual-stack domain for a version 2 endpoint, and the `vpc-endpoint-`
         // shapes `DomainStatus`' own examples name for a domain reached inside a VPC, over
@@ -409,8 +417,8 @@ async fn every_published_domain_address_is_dialled_as_published_and_reaches_that
         for (member, address) in &addresses {
             if member == "Endpoint" {
                 assert!(
-                    names_the_domains_endpoint(address, row.domain),
-                    "case {case:?}: expected {member} to publish the host name this emulator \
+                    addresses_the_domains_plane(address, row.domain),
+                    "case {case:?}: expected {member} to publish the address this emulator \
                      answers the domain at, got {address:?}"
                 );
                 continue;

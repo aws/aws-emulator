@@ -163,12 +163,12 @@ pub async fn publish<Eng: Send + Sync + 'static>(
         return;
     };
     record.plane_authority = Some(authority);
-    // The HOST NAME the control plane publishes for this domain is recorded as answered by
-    // this service too ([`DomainPlane::announcing`]), because that is the value a client in
-    // this process is handed and sends to — and nothing about it says which service answers
-    // for it. Read off the record itself, so the name recorded is the name published.
-    let published_host = record.published_endpoint();
-    plane.announcing(&published_host);
+    // The HOST NAME this emulator ALSO answers this domain at ([`DomainPlane::announcing`]) is
+    // recorded as answered by this service, because a client in this process that resolves such
+    // a name sends to it — and nothing about the name says which service answers for it. Read
+    // off the record itself, so the name recorded is the name answered.
+    let announced_host = record.announced_host();
+    plane.announcing(&announced_host);
     store.domain_planes.insert(domain_name.to_string(), plane);
 }
 

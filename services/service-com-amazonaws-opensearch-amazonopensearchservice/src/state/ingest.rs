@@ -408,10 +408,12 @@ fn provisioned_domain<'s>(
         .find(|domain| {
             domain.arn == address
                 // The address a producer is CONFIGURED with is the one the control plane
-                // published for the domain ([`Domain::published_endpoint`]); the host AWS
-                // names that endpoint is accepted beside it, for a configuration written
-                // against AWS's own name.
+                // published for the domain ([`Domain::published_endpoint`]); the names this
+                // emulator also answers the domain at are accepted beside it — AWS's own host
+                // for a configuration written against that name, and the name this emulator
+                // announces in its own zone.
                 || domain.published_endpoint() == address
+                || domain.announced_host() == address
                 || domain.endpoint == address
         })
         .map(|domain| domain.domain_name.clone())

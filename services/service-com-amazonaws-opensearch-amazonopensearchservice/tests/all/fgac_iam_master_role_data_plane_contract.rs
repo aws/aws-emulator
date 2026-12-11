@@ -311,6 +311,16 @@ struct Published {
     arn: String,
 }
 
+impl Published {
+    /// The AUTHORITY a connection to the domain's data plane is opened to: the published
+    /// address's own `host[:port]`
+    /// ([`super::published_domain_address::split_address`]). A request accepted on that socket
+    /// carries the whole path the client wrote, which is what the core hands this surface.
+    fn dialled(&self) -> &str {
+        super::published_domain_address::split_address(&self.endpoint).0
+    }
+}
+
 /// Create `domain` and WAIT for the address it publishes, polling the condition a client polls
 /// for: `Processing` false with an `Endpoint` to dial.
 async fn published_domain(
@@ -651,7 +661,7 @@ async fn the_master_user_of_an_iam_fgac_domain_is_served_on_its_published_addres
             let answered = on_the_listener(
                 &emulator,
                 row.domain,
-                &published.endpoint,
+                published.dialled(),
                 &credential,
                 method,
                 &path,
@@ -670,7 +680,7 @@ async fn the_master_user_of_an_iam_fgac_domain_is_served_on_its_published_addres
         let health = on_the_listener(
             &emulator,
             row.domain,
-            &published.endpoint,
+            published.dialled(),
             &credential,
             "GET",
             "/_cluster/health",
@@ -800,7 +810,7 @@ async fn credential_material_is_never_answered_the_unauthenticated_401() {
                 on_the_listener(
                     &emulator,
                     domain,
-                    &published.endpoint,
+                    published.dialled(),
                     credential,
                     "GET",
                     "/_cluster/health",
@@ -808,7 +818,7 @@ async fn credential_material_is_never_answered_the_unauthenticated_401() {
                 )
                 .await
             }
-            None => unsigned_on_the_listener(&emulator, domain, &published.endpoint).await,
+            None => unsigned_on_the_listener(&emulator, domain, published.dialled()).await,
         };
         assert_eq!(
             answered.status, expected,
@@ -925,7 +935,7 @@ async fn an_unmapped_iam_role_is_forbidden_on_a_search_until_the_master_maps_it(
         let answered = on_the_listener(
             &emulator,
             domain,
-            &published.endpoint,
+            published.dialled(),
             &master,
             method,
             &path,
@@ -966,7 +976,7 @@ async fn an_unmapped_iam_role_is_forbidden_on_a_search_until_the_master_maps_it(
         let answered = on_the_listener(
             &emulator,
             domain,
-            &published.endpoint,
+            published.dialled(),
             &reader,
             method,
             &path,
@@ -1005,7 +1015,7 @@ async fn an_unmapped_iam_role_is_forbidden_on_a_search_until_the_master_maps_it(
         let answered = on_the_listener(
             &emulator,
             domain,
-            &published.endpoint,
+            published.dialled(),
             &master,
             "PUT",
             path,
@@ -1024,7 +1034,7 @@ async fn an_unmapped_iam_role_is_forbidden_on_a_search_until_the_master_maps_it(
     let answered = on_the_listener(
         &emulator,
         domain,
-        &published.endpoint,
+        published.dialled(),
         &reader,
         "POST",
         &format!("/{index}/_search"),

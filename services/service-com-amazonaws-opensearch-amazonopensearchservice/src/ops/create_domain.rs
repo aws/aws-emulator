@@ -789,9 +789,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             endpoint: domain_endpoint(&name, &suffix, &region),
             // The zone this emulator may announce this domain's own names in, read off the
             // address this request reached it at ([`crate::state::announced_zone`]) and stored,
-            // because `DomainStatus$Endpoint` is a name a client keeps: every later reader
-            // reports the one name rather than re-deriving a different one per request.
+            // because a name this emulator answers the domain at is one a client keeps: every
+            // later reader answers at the one name rather than re-deriving a different one.
             announced_zone: crate::state::announced_zone(ctx),
+            // The endpoint THIS emulator answers its whole surface at, which is the authority
+            // the domain's data-plane address is published under
+            // ([`crate::state::Domain::published_endpoint`]): the value a client opens its
+            // index and search connections on. Recorded here, once, so two readers hand a
+            // client the same address.
+            published_at: ::service_common::data_plane_addressing::emulator_endpoint_authority(
+                ctx,
+            ),
             // The listener this emulator opens for the domain's own data plane is opened
             // once this store is released, and records its address on the stored record
             // ([`crate::state::domain_plane`]): it is where the published name is served
