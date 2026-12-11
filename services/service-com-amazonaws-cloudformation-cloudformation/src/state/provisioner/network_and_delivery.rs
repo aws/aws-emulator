@@ -1916,6 +1916,32 @@ pub(super) async fn delete_schedule_group(
     }
 }
 
+/// The `ScheduleGroupState` EventBridge Scheduler reports a group whose deletion is under way
+/// in (`ScheduleGroupState` is modelled `ACTIVE | DELETING`).
+pub(super) const SCHEDULE_GROUP_DELETING: &str = "DELETING";
+
+/// Whether EventBridge Scheduler has finished removing the schedule group a stack deleted.
+///
+/// `DeleteScheduleGroup`: "When you delete a group, it remains in a DELETING state until all
+/// of its associated schedules are deleted. … This operation is eventually consistent", so a
+/// group that service still reports `DELETING` is one the removal has not reached yet, and the
+/// deletion is finished when it answers that it holds no such group. A group reported in any
+/// OTHER state is one no delete of this stack's is going to remove — a client of that service
+/// created it again under the same name — so there is nothing left to wait for either.
+pub(super) async fn schedule_group_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    let Some(group) = read_schedule_group(ctx, region, physical_resource_id).await? else {
+        return Ok(Removal::Gone);
+    };
+    match group.get("State").and_then(Value::as_str) {
+        Some(state) if state == SCHEDULE_GROUP_DELETING => Ok(Removal::Pending(state.to_string())),
+        _ => Ok(Removal::Gone),
+    }
+}
+
 /// How many characters the client token below carries, inside `ClientToken`'s `@length`
 /// 1..64 (`smithy_query(query="shape", shape="com.amazonaws.scheduler#ClientToken")`).
 const SCHEDULE_GROUP_CLIENT_TOKEN_CHARS: usize = 32;

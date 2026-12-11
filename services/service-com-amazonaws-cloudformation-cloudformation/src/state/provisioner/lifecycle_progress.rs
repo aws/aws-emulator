@@ -1226,6 +1226,17 @@ impl Provisioner {
             Self::Ec2ClientVpnEndpoint => {
                 Box::pin(client_vpn_endpoint_removal(ctx, region, physical_resource_id)).await
             }
+            // `DeleteScheduleGroup` leaves the group `DELETING` — "when you delete a group, it
+            // remains in a DELETING state until all of its associated schedules are deleted …
+            // This operation is eventually consistent" — so the group is still there when the
+            // delete answers and the deletion is finished once EventBridge Scheduler no longer
+            // holds it ([`network_and_delivery::schedule_group_removal`]). Which is what keeps a
+            // stack from reporting a group deleted while a client reading it still gets one. (A
+            // SCHEDULE needs no arm: `DeleteSchedule` takes it away as it answers, and its
+            // `ScheduleState` models no deleting value at all.)
+            Self::SchedulerScheduleGroup => {
+                Box::pin(schedule_group_removal(ctx, region, physical_resource_id)).await
+            }
             _ => Ok(Removal::Gone),
         }
     }

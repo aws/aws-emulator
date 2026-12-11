@@ -2075,3 +2075,282 @@ async fn a_stack_update_applies_a_changed_schedule_group_tag_set() {
         .await;
     }
 }
+
+/// The wire error code a `restJson1` answer carries in `__type`, without its namespace.
+fn error_code(body: &Value) -> String {
+    body.get("__type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .rsplit(['#', ':'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The `Message` such an answer carries, or an empty string for one that carries none.
+fn error_message(body: &Value) -> String {
+    body.get("Message")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Call one EventBridge Scheduler operation that carries a BODY, on the URI its `@http`
+/// binding declares — the create whose `ClientToken` is a body member rather than a query
+/// parameter.
+async fn scheduler_with_body(
+    router: &MultiServiceRouter,
+    region: &str,
+    method: &str,
+    uri: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("host", format!("scheduler.{region}.amazonaws.com"))
+        .header("content-type", "application/json")
+        .header("authorization", authorization("scheduler", region))
+        .body(Bytes::from(body.to_string()))
+        .expect("a well-formed request");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
+    (status, payload)
+}
+
+/// One row of the teardown table: the schedule group a stack declares and the schedules it
+/// holds when the stack is deleted.
+struct TeardownRow {
+    case: &'static str,
+    region: &'static str,
+    /// The `Name` the group's declaration states, or `None` for a group CloudFormation names.
+    declared_name: Option<&'static str>,
+    /// The names of the schedules the template declares inside that group.
+    schedules: &'static [&'static str],
+}
+
+/// The rows differ along what the rule generalises over: how the group is named (the
+/// declaration's own `Name`, in two of the forms `ScheduleGroupName` admits — `^[0-9a-zA-Z-_.]+$`
+/// — and a name CloudFormation computes), how many schedules the group holds when the stack is
+/// deleted (two, one, none), and the Region the stack is deployed in.
+const TEARDOWN_ROWS: &[TeardownRow] = &[
+    TeardownRow {
+        case: "a declared group holding one schedule",
+        region: "us-east-1",
+        declared_name: Some("teardown-group"),
+        schedules: &["nightly"],
+    },
+    TeardownRow {
+        case: "a group CloudFormation names, holding two schedules",
+        region: "eu-west-1",
+        declared_name: None,
+        schedules: &["first-sweep", "second-sweep"],
+    },
+    TeardownRow {
+        case: "a declared group holding no schedules at all",
+        region: "us-west-2",
+        declared_name: Some("teardown.group_2"),
+        schedules: &[],
+    },
+];
+
+/// The template a teardown row deploys: its schedule group, and — where it declares schedules
+/// — the queue those schedules target and the role EventBridge Scheduler invokes them with.
+fn teardown_template(row: &TeardownRow) -> String {
+    let mut resources = serde_json::Map::new();
+    let mut group = json!({ "Type": "AWS::Scheduler::ScheduleGroup" });
+    if let Some(name) = row.declared_name {
+        group["Properties"] = json!({ "Name": name });
+    }
+    resources.insert("Group".to_string(), group);
+    if !row.schedules.is_empty() {
+        resources.insert("Queue".to_string(), json!({ "Type": "AWS::SQS::Queue" }));
+        resources.insert(
+            "Role".to_string(),
+            json!({
+                "Type": "AWS::IAM::Role",
+                "Properties": { "AssumeRolePolicyDocument": scheduler_trust_policy() }
+            }),
+        );
+        for (index, name) in row.schedules.iter().enumerate() {
+            resources.insert(
+                format!("Schedule{index}"),
+                json!({
+                    "Type": "AWS::Scheduler::Schedule",
+                    "Properties": {
+                        "Name": name,
+                        "GroupName": { "Ref": "Group" },
+                        "ScheduleExpression": "rate(1 day)",
+                        "State": "DISABLED",
+                        "FlexibleTimeWindow": { "Mode": "OFF" },
+                        "Target": {
+                            "Arn": { "Fn::GetAtt": ["Queue", "Arn"] },
+                            "RoleArn": { "Fn::GetAtt": ["Role", "Arn"] }
+                        }
+                    }
+                }),
+            );
+        }
+    }
+    json!({
+        "Resources": Value::Object(resources),
+        "Outputs": { "GroupRef": { "Value": { "Ref": "Group" } } }
+    })
+    .to_string()
+}
+
+/// A stack whose deletion has reached its own terminal status has really taken its schedule
+/// group away: the service that owns the group no longer holds it.
+///
+/// The rule: CloudFormation reports a resource — and the operation that removed it — deleted
+/// only once the service that owns the resource no longer holds it, so for a type whose delete
+/// that service carries out asynchronously (`DeleteScheduleGroup` leaves the group in the
+/// transient `DELETING` state of `ScheduleGroupState` "until all of its associated schedules are
+/// deleted"), the stack stays in its `*_IN_PROGRESS` status until that service's own read
+/// answers that the resource is gone. So nothing here waits a span of its own: the group is
+/// read the instant the stack settles, which is exactly what a teardown assertion does.
+#[tokio::test]
+async fn a_settled_stack_deletion_leaves_no_schedule_group_behind() {
+    for (index, row) in TEARDOWN_ROWS.iter().enumerate() {
+        let case = row.case;
+        let region = row.region;
+        let router = build_router();
+        let stack_name = format!("scheduler-teardown-{index}");
+
+        let (status, created) = cloudformation(
+            &router,
+            region,
+            "CreateStack",
+            &[
+                ("StackName", &stack_name),
+                ("TemplateBody", &teardown_template(row)),
+                // The rows with schedules declare the role those schedules are invoked with,
+                // which is the acknowledgement CloudFormation asks for separately.
+                ("Capabilities.member.1", "CAPABILITY_NAMED_IAM"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {created}"
+        );
+        // A stack whose deletion has completed is addressable only by its stack id
+        // (`DescribeStacksInput$StackName`: "Deleted stacks: You must specify the unique stack
+        // ID"), so every read below asks for the id the create minted.
+        let stack_id = opt_element(&created, "StackId").unwrap_or_default();
+        assert!(
+            !stack_id.is_empty(),
+            "case {case:?}: expected CreateStack to report a StackId, got {created}"
+        );
+
+        let (status, described) = settled_stack(&router, region, &stack_id).await;
+        assert_eq!(
+            status, "CREATE_COMPLETE",
+            "case {case:?}: expected the stack to reach CREATE_COMPLETE, got {described}"
+        );
+        let group = outputs_of(&described)
+            .get("GroupRef")
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !group.is_empty(),
+            "case {case:?}: expected the stack to publish its group's name, got {described}"
+        );
+
+        // The group, and every schedule the row declared in it, are really there before the
+        // deletion: what follows is a removal rather than a resource nothing created.
+        let (status, held) =
+            scheduler(&router, region, "GET", &format!("/schedule-groups/{group}")).await;
+        assert_eq!(
+            (status, held.get("State").and_then(Value::as_str)),
+            (200, Some("ACTIVE")),
+            "case {case:?}: expected the deployed group {group:?} to read back ACTIVE, got \
+             {status} with body {held}"
+        );
+        for name in row.schedules {
+            let (status, schedule) = scheduler(
+                &router,
+                region,
+                "GET",
+                &format!("/schedules/{name}?groupName={group}"),
+            )
+            .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the deployed schedule {name:?} to read back, got \
+                 {status} with body {schedule}"
+            );
+        }
+
+        let (status, body) =
+            cloudformation(&router, region, "DeleteStack", &[("StackName", &stack_name)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DeleteStack, got {status} with body {body}"
+        );
+        let (status, described) = settled_stack(&router, region, &stack_id).await;
+        assert_eq!(
+            status, "DELETE_COMPLETE",
+            "case {case:?}: expected the stack to reach DELETE_COMPLETE, got {described}"
+        );
+
+        // The instant the deletion is reported finished, the group is gone: the read is
+        // refused as the modelled 404, naming the group the request addressed.
+        let expected = format!("Schedule group {group} does not exist.");
+        let (status, gone) =
+            scheduler(&router, region, "GET", &format!("/schedule-groups/{group}")).await;
+        assert_eq!(
+            (
+                status,
+                error_code(&gone).as_str(),
+                error_message(&gone).as_str()
+            ),
+            (404, "ResourceNotFoundException", expected.as_str()),
+            "case {case:?}: expected GetScheduleGroup({group:?}) to be refused once the stack \
+             settled, got {status} with body {gone}"
+        );
+        // ...and so is anything addressed INSIDE it: a schedule of a group that no longer
+        // exists is reported with the group's own sentence.
+        for name in row.schedules {
+            let (status, gone) = scheduler(
+                &router,
+                region,
+                "GET",
+                &format!("/schedules/{name}?groupName={group}"),
+            )
+            .await;
+            assert_eq!(
+                (
+                    status,
+                    error_code(&gone).as_str(),
+                    error_message(&gone).as_str()
+                ),
+                (404, "ResourceNotFoundException", expected.as_str()),
+                "case {case:?}: expected GetSchedule({name:?}) in the deleted group to be \
+                 refused, got {status} with body {gone}"
+            );
+        }
+
+        // The name is free again, which is what a group that is really gone leaves behind: a
+        // create of the same name is served rather than conflicting with a phantom group.
+        let (status, recreated) = scheduler_with_body(
+            &router,
+            region,
+            "POST",
+            &format!("/schedule-groups/{group}"),
+            &json!({ "ClientToken": format!("teardown-reuse-{index}") }),
+        )
+        .await;
+        assert_eq!(
+            (
+                status,
+                recreated.get("ScheduleGroupArn").and_then(Value::as_str)
+            ),
+            (200, Some(group_arn(region, &group).as_str())),
+            "case {case:?}: expected the group's name to be reusable once the stack deleted it, \
+             got {status} with body {recreated}"
+        );
+    }
+}
