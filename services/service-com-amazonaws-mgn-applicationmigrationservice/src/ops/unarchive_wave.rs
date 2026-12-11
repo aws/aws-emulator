@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UnarchiveWave
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UnarchiveWave`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UnarchiveWave::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Records the stored wave as no longer archived and returns the whole record. The wave it
+//! acts on is one of the account's ARCHIVED waves, so a `waveID` that names none — no wave
+//! of this account, or one that is not archived — is a `ResourceNotFoundException`: the
+//! mirror of the rule `ArchiveWave` resolves the wave it acts on by. The restored record
+//! keeps every other member it carried, so it is the same wave the active listing reports
+//! again.
 //!
 //! ## Shape of an operation
 //!
@@ -93,12 +90,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mgn-applicationmigratio
 // here — hence the `UnarchiveWaveError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mgn#UnarchiveWave")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.mgn#UnarchiveWave",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UnarchiveWaveErrorModeled {
     ResourceNotFoundException(ResourceNotFoundException),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     UninitializedAccountException(UninitializedAccountException),
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -152,18 +153,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UnarchiveWave` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UnarchiveWaveErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UnarchiveWave"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UnarchiveWaveErrorModeled::InternalServerException(crate::state::state_unavailable())
+        })?;
+        let account = crate::state::account_key(input.account_id.as_deref());
+        let mut store = state.lock();
+
+        // The account gate is evaluated ahead of every per-resource check, so an
+        // uninitialized account is told so rather than being told about a wave.
+        if !store.is_initialized(&account) {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.wave_id,
+                "refused: UninitializedAccountException",
+            );
+            return Err(UnarchiveWaveErrorModeled::UninitializedAccountException(
+                crate::state::uninitialized_account(),
+            )
+            .into());
+        }
+
+        // Unarchiving acts on a wave that IS archived: an id naming one that is not archived
+        // names no wave this operation can act on, exactly as an id naming no record of the
+        // account does, so both are the same missing-resource refusal — the mirror of the
+        // rule `ArchiveWave` acts on a wave by. Decided before anything is written.
+        if store
+            .wave_of(&account, &input.wave_id)
+            .is_none_or(|wave| !wave.is_archived)
+        {
+            crate::state::audit(
+                ctx.parts(),
+                Self::NAME,
+                &account,
+                &input.wave_id,
+                "refused: ResourceNotFoundException",
+            );
+            return Err(UnarchiveWaveErrorModeled::ResourceNotFoundException(
+                crate::state::wave_not_found(&input.wave_id),
+            )
+            .into());
+        }
+
+        // The archival status moves through the ONE accessor that holds it, so the record
+        // this answers is the record the store now holds — mutated in place, so the wave
+        // stays addressable by its id and the active listing reports it again.
+        let now = crate::state::now_iso8601();
+        let Some(restored) = store.set_wave_archived(&account, &input.wave_id, false, &now) else {
+            // The lookup above resolved this id in this account under the SAME borrow of
+            // the store, so nothing can have removed the record in between; a missing
+            // record here is refused as missing rather than panicking.
+            return Err(UnarchiveWaveErrorModeled::ResourceNotFoundException(
+                crate::state::wave_not_found(&input.wave_id),
+            )
+            .into());
+        };
+        crate::state::audit(
+            ctx.parts(),
+            Self::NAME,
+            &account,
+            &input.wave_id,
+            "unarchived",
+        );
+
+        Ok(UnarchiveWaveOutput {
+            wave_id: restored.wave_id,
+            arn: restored.arn,
+            name: restored.name,
+            description: restored.description,
+            is_archived: restored.is_archived,
+            wave_aggregated_status: restored.wave_aggregated_status,
+            creation_date_time: restored.creation_date_time,
+            last_modified_date_time: restored.last_modified_date_time,
+            tags: restored.tags,
+        })
     }
 }
