@@ -5,12 +5,13 @@
 //!
 //! RULE: **a put VALIDATES the destination it configures — the service that owns the stream is
 //! asked about it, and a stream that service reports it does not hold is a `destinationArn`
-//! that could never deliver anything, so the put is refused `InvalidParameterException` with the
-//! sentence this service states for a destination its test message cannot reach, and NO filter
-//! is stored.** A stream that service does hold is configured: 200, and the group reports the
-//! filter. The verdict is read from CURRENT state at every put, so a destination whose stream is
-//! deleted after the filter was configured refuses the next identical put, and one created again
-//! under the same name is configured again.
+//! that could never deliver anything, so the put is refused `InvalidParameterException` with this
+//! service's undeliverable sentence for that KIND of destination followed by the sentence the
+//! owning service answered the look-up with — which is what names the stream the ARN addressed and
+//! the account it was looked for under — and NO filter is stored.** A stream that service does hold
+//! is configured: 200, and the group reports the filter. The verdict is read from CURRENT state at
+//! every put, so a destination whose stream is deleted after the filter was configured refuses the
+//! next identical put, and one created again under the same name is configured again.
 //!
 //! This suite needs CloudWatch Logs, Kinesis and Firehose on one engine — CloudWatch Logs reaches
 //! a destination through the in-process callback, so a single-service router has nothing to ask —
@@ -37,11 +38,24 @@ const ACCOUNT: &str = "000000000000";
 /// The class a put refuses a destination it cannot deliver to with.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The whole sentence that refusal states. Fixed text for the class: it names neither the
-/// destination, nor its vendor, nor anything else from the request. Stated here independently of
-/// the crate under test.
-const UNDELIVERABLE: &str =
-    "Could not deliver test message to specified destination. Check if the destination is valid.";
+/// The whole sentence that refusal states: CloudWatch Logs' undeliverable sentence for the KIND of
+/// destination, then the sentence the service that OWNS the stream answers a resource it does not
+/// hold with — which is where the stream and the account are named. Stated here independently of
+/// the crates under test.
+fn undeliverable(kind: &str, reported: &str) -> String {
+    format!("Could not deliver test message to specified {kind} stream. {reported}")
+}
+
+/// Kinesis's own sentence for a data stream this account holds nothing under.
+fn kinesis_absent(stream: &str) -> String {
+    format!("Stream {stream} under account {ACCOUNT} not found.")
+}
+
+/// Firehose's own sentence for a delivery stream this account holds nothing under, as its
+/// control-plane reads state it.
+fn firehose_absent() -> String {
+    format!("Firehose under account {ACCOUNT} not found.")
+}
 
 /// The code Kinesis reports a stream it no longer holds with.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
@@ -262,11 +276,13 @@ fn firehose_arn(stream: &str) -> String {
     format!("arn:aws:firehose:{REGION}:{ACCOUNT}:deliverystream/{stream}")
 }
 
-/// One row of the refusal table: how the destination is named, and the ARN the put carries.
+/// One row of the refusal table: how the destination is named, the ARN the put carries, and the
+/// sentence the refusal must state.
 struct Row {
     case: &'static str,
     group: &'static str,
     destination_arn: String,
+    refusal: String,
 }
 
 /// A put against a destination whose stream its own service does not hold is refused, and the
@@ -289,16 +305,19 @@ async fn a_put_against_an_absent_destination_stream_is_refused_and_stores_nothin
             case: "a Kinesis stream never created",
             group: "/subscription/absent-kinesis",
             destination_arn: kinesis_arn("never-created"),
+            refusal: undeliverable("Kinesis", &kinesis_absent("never-created")),
         },
         Row {
             case: "a Kinesis stream created and then deleted",
             group: "/subscription/deleted-kinesis",
             destination_arn: kinesis_arn("gone-stream"),
+            refusal: undeliverable("Kinesis", &kinesis_absent("gone-stream")),
         },
         Row {
             case: "a Firehose delivery stream never created",
             group: "/subscription/absent-firehose",
             destination_arn: firehose_arn("never-created"),
+            refusal: undeliverable("Firehose", &firehose_absent()),
         },
     ];
 
@@ -328,11 +347,12 @@ async fn a_put_against_an_absent_destination_stream_is_refused_and_stores_nothin
                 error_code(&answered).as_str(),
                 message_of(&answered).as_str()
             ),
-            (400, INVALID_PARAMETER, UNDELIVERABLE),
-            "case {:?} ({}): expected 400 {INVALID_PARAMETER} {UNDELIVERABLE:?}, got {status} \
+            (400, INVALID_PARAMETER, row.refusal.as_str()),
+            "case {:?} ({}): expected 400 {INVALID_PARAMETER} {:?}, got {status} \
              {answered}",
             row.case,
-            row.destination_arn
+            row.destination_arn,
+            row.refusal
         );
         let held = emulator.filters(row.case, row.group).await;
         assert!(
@@ -425,15 +445,16 @@ async fn a_logical_destination_is_validated_through_the_stream_it_names() {
             }),
         )
         .await;
+    let expected = undeliverable("Kinesis", &kinesis_absent("logical-target"));
     assert_eq!(
         (
             status,
             error_code(&answered).as_str(),
             message_of(&answered).as_str()
         ),
-        (400, INVALID_PARAMETER, UNDELIVERABLE),
+        (400, INVALID_PARAMETER, expected.as_str()),
         "case {case:?} after the target was deleted: expected 400 {INVALID_PARAMETER} \
-         {UNDELIVERABLE:?}, got {status} {answered}"
+         {expected:?}, got {status} {answered}"
     );
     let after = emulator.filters(case, group).await;
     assert_eq!(

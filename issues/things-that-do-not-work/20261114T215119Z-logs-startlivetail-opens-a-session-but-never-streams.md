@@ -1,13 +1,14 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: logs.start-live-tail-streams-new-events logs.start-live-tail-streams-matching-events logs.live-tail-excludes-pre-subscription-events-and-honours-the-filter logs.log-cwl-plumbing-live-tail-stream-names-scope-delivers-only-the-named-stream logs.log-cwl-plumbing-live-tail-stream-scope-rejected-across-two-log-groups
+Issue-Trace-Ids: logs.start-live-tail-streams-new-events logs.start-live-tail-streams-matching-events logs.live-tail-excludes-pre-subscription-events-and-honours-the-filter logs.log-cwl-plumbing-live-tail-stream-names-scope-delivers-only-the-named-stream logs.log-cwl-plumbing-live-tail-stream-scope-rejected-across-two-log-groups logs.live-tail-stream-prefix-list-caps-at-one-hundred
 Issue-Shape-Id: com.amazonaws.cloudwatchlogs#Logs_20140328
 Issue-Key: logs.start-live-tail-streams-new-events|_drain_until#27|Timeout|event = events_queue.get(timeout=max(0.1, remaining))
 Issue-Key: logs.start-live-tail-streams-matching-events|run#25|Timeout|time.sleep(0.5)
 Issue-Key: logs.live-tail-excludes-pre-subscription-events-and-honours-the-filter|run#23|Timeout|time.sleep(0.5)
 Issue-Key: logs.log-cwl-plumbing-live-tail-stream-names-scope-delivers-only-the-named-stream|run#16|Timeout|time.sleep(4.0)
 Issue-Key: logs.log-cwl-plumbing-live-tail-stream-scope-rejected-across-two-log-groups|_tail_until#8|Timeout|time.sleep(4.0)
+Issue-Key: logs.live-tail-stream-prefix-list-caps-at-one-hundred|run#20|AssertionError|assert seen, (
 Issue-Commit: fa5a827558c7852c4bea0e628f9a7809957676ef
 
 # logs: StartLiveTail opens a session but never streams a LiveTailSessionUpdate frame, so every live-tail consumer blocks forever
@@ -49,3 +50,28 @@ Actual (emulator): sessionStart arrives, then nothing. logs.start-live-tail-stre
 5. Repeat with logStreamNames=[S] and confirm sessionStart echoes logStreamNames and that only S's post-session lines (never a second stream B's) are pushed.
 6. Repeat with logEventFilterPattern='"<marker>"' and confirm non-matching lines written after the session opened are not pushed, while an event stored BEFORE the session opened that matches the filter is also never pushed — and that all of them remain readable via logs.filter_log_events(logGroupName=G).
 7. Leave the session idle and confirm it is eventually terminated with the modelled SessionTimeoutException frame instead of staying silent.
+
+## Carried here from another report (2026-12-07)
+
+Cause 1 of `20261207T162706Z-logs-3-net-new-causes-a-live-tail.md` — "a Live Tail session opened with
+the full 100 stream-name prefixes delivers no LiveTailSessionUpdate at all", check
+`logs.live-tail-stream-prefix-list-caps-at-one-hundred` — is this same no-delivery defect reached
+through a different check, so its trace id and replay key are carried on this report (that report
+says it "may share its fix" with this one); the other two causes of that report were fixed and it is
+resolved. That check's own prefix scoping is already served: the session's selector filter matches
+any of the listed prefixes, including the 100th, and excludes a stream matching none
+(`services/service-com-amazonaws-cloudwatchlogs-logs-20140328/src/state/live_tail.rs`,
+`SessionRecord::covers_stream`, with unit rows for it), and the ingestion already publishes each
+stored batch to the sessions tailing its group (`put_log_events` -> `live_tail::publish`).
+
+What remains missing for all six checks is the ability to send a frame BEFORE the request completes.
+A service handler's response in this project is fully buffered — `EmulatorService::handle_request`
+answers `http::Response<bytes::Bytes>` (`vendor/server/src/lib.rs:183-187`), the production serve
+path hands that whole body to the HTTP stack at once (`vendor/server/src/lib.rs:986-987`), and the
+resource-listener path is the same (`HttpHandler` -> `http::Response<Vec<u8>>`,
+`vendor/server/src/listeners.rs:145-150`). So a client cannot observe `sessionStart` until the
+session is already over, and a client that writes its events only after observing `sessionStart`
+cannot write them inside the session's window, whatever span the handler chooses. Closing these
+checks needs a core streaming-response seam for an event-stream operation — a response body the
+handler can push frames into while the request is open — after which the existing session pump need
+only emit each update as it is taken.

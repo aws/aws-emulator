@@ -835,9 +835,10 @@ async fn destination_policy_decision(
 /// states, because they are different conditions for the client:
 ///
 /// * the service reports it holds NO such resource — a destination that is not there at all, so
-///   the sentence is the one this service states for a destination its test message could not be
-///   delivered to ([`TEST_MESSAGE_UNDELIVERABLE`]), the same wording the other put that configures
-///   a delivery to a stream answers for the identical condition (`PutDestination`);
+///   the sentence is this service's undeliverable sentence for that kind of stream closed by what
+///   the owning service answered about the resource it does not hold
+///   ([`refused_destination`]), which is what names the stream and the account the refusal is
+///   about;
 /// * the service reports the resource in a LIFECYCLE STATE other than the one a stream takes
 ///   records in — a stream still being created, being re-tiled or being removed — so the sentence
 ///   is the stream-state one ([`not_active_sentence`]), which is exactly what it says: the stream
@@ -883,8 +884,12 @@ pub async fn unusable_destination_message(
                 let reported_absent = error.as_service_error().is_some_and(
                     ::aws_sdk_kinesis::operation::describe_stream_summary::DescribeStreamSummaryError::is_resource_not_found_exception,
                 );
-                refused_destination(reported_absent, &error, destination_arn)
-                    .map(::std::string::ToString::to_string)
+                refused_destination(
+                    destination_type,
+                    reported_absent,
+                    &error,
+                    destination_arn,
+                )
             }
         }
     } else if destination_type == FIREHOSE_DESTINATION_TYPE {
@@ -913,8 +918,12 @@ pub async fn unusable_destination_message(
                 let reported_absent = error.as_service_error().is_some_and(
                     ::aws_sdk_firehose::operation::describe_delivery_stream::DescribeDeliveryStreamError::is_resource_not_found_exception,
                 );
-                refused_destination(reported_absent, &error, destination_arn)
-                    .map(::std::string::ToString::to_string)
+                refused_destination(
+                    destination_type,
+                    reported_absent,
+                    &error,
+                    destination_arn,
+                )
             }
         }
     } else {
@@ -954,22 +963,48 @@ fn undeliverable_test_message_sentence(label: &str) -> String {
     format!("Could not deliver test message to specified {label} stream.")
 }
 
-/// [`TEST_MESSAGE_UNDELIVERABLE`] when the destination's own service reported the resource
-/// MISSING, and `None` for every other failed answer — this emulator failing to make the call,
-/// or a fault that says nothing about whether the resource is there — which is worth a warning
-/// instead. The caller's own value is rendered in its escaped `Debug` form, so an ARN carrying a
-/// newline cannot forge a log line.
+/// The refusal for a destination whose own service reported the resource MISSING: this service's
+/// undeliverable sentence for that kind of stream ([`undeliverable_test_message_sentence`]),
+/// closed by the sentence that service answered the look-up with. `None` for every other failed
+/// answer — this emulator failing to make the call, or a fault that says nothing about whether the
+/// resource is there — which is worth a warning instead.
+///
+/// The validating call is made to the service that OWNS the destination, so the second sentence is
+/// that service's own statement about what is not there: it names the stream the `destinationArn`
+/// addressed and the account it was looked for under, in the words the owning service states a
+/// resource it holds nothing under in. That is what tells one destination fault from another — a
+/// stream that is not there, a stream not in a state to take the record
+/// ([`not_active_sentence`]), a write the grant withheld ([`undeliverable_under_role_message`]) —
+/// so the sentence is the ANSWER rather than a fixed statement of this service's. An owning
+/// service that reports the resource missing without a sentence of its own leaves this service's
+/// own fixed text for the class ([`TEST_MESSAGE_UNDELIVERABLE`]).
+///
+/// The caller's own value is rendered in its escaped `Debug` form, so an ARN carrying a newline
+/// cannot forge a log line.
 fn refused_destination<E, R>(
+    label: &str,
     reported_absent: bool,
     error: &::aws_sdk_kinesis::error::SdkError<E, R>,
     destination_arn: &str,
-) -> Option<&'static str>
+) -> Option<String>
 where
-    E: ::std::error::Error + 'static,
+    E: ::std::error::Error + ::aws_smithy_types::error::metadata::ProvideErrorMetadata + 'static,
     R: ::std::fmt::Debug,
 {
     if reported_absent {
-        return Some(TEST_MESSAGE_UNDELIVERABLE);
+        let reported = error
+            .as_service_error()
+            .and_then(::aws_smithy_types::error::metadata::ProvideErrorMetadata::message)
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if reported.is_empty() {
+            return Some(TEST_MESSAGE_UNDELIVERABLE.to_string());
+        }
+        return Some(format!(
+            "{} {reported}",
+            undeliverable_test_message_sentence(label)
+        ));
     }
     ::tracing::warn!(
         destination_arn = ?destination_arn,
@@ -1690,6 +1725,7 @@ mod tests {
             ingestion_time: 1_700_000_000_123,
             ingestion_seq,
             ingest_kms_key_id: None,
+            entity: None,
         }
     }
 

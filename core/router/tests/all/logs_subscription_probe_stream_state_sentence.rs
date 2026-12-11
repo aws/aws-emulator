@@ -13,8 +13,10 @@
 //!   (`StreamStatus` — "ACTIVE: the stream exists and is ready for read and write operations"), so
 //!   the refusal is this service's stream-state sentence, the answer a look again once the stream
 //!   is ready resolves;
-//! * that service reports it holds NO such resource, so the refusal is the sentence for a
-//!   destination the test message could not be delivered to at all;
+//! * that service reports it holds NO such resource, so the refusal is this service's
+//!   undeliverable sentence for that kind of stream closed by the sentence that service answers a
+//!   resource it does not hold with — which names the stream and the account, the one thing a
+//!   client cannot read off the other two answers;
 //! * the stream is one a record CAN be put on and the service that owns it would not AUTHORIZE the
 //!   write under the configured role, so the refusal passes that service's own authorization answer
 //!   on — the session the write is made as, the action it is authorized under, the destination
@@ -58,11 +60,17 @@ const KINESIS: &str = "Kinesis";
 const FILTER: &str = "to-stream";
 const PATTERN: &str = "";
 
-/// AWS's fixed sentence for a destination the test message could not be delivered to at all, which
-/// is what a `destinationArn` naming no resource of the owning service earns. Stated here
-/// independently of the crate under test.
-const UNDELIVERABLE_DESTINATION: &str =
-    "Could not deliver test message to specified destination. Check if the destination is valid.";
+/// AWS's sentence for a destination whose owning service reports it holds no such stream: this
+/// service's undeliverable sentence for that kind of stream, then the sentence Kinesis answers a
+/// data stream this account holds nothing under with. Stated here independently of the crates under
+/// test.
+fn undeliverable_absent_stream(stream: &str) -> String {
+    format!(
+        "Could not deliver test message to specified {KINESIS} stream. Stream {stream} under \
+         account {} not found.",
+        engine::emulator_account_id()
+    )
+}
 
 /// How long a wait for something the emulator's clock owes is given, and how often it looks again.
 /// Generous on purpose: what a row needs is the CONDITION — the stream's own service reporting it
@@ -116,7 +124,8 @@ enum Answer {
     Configured,
     /// Refused with this service's own sentence about the state of the named kind of stream.
     StreamState,
-    /// Refused with its sentence for a destination the test message could not be delivered to.
+    /// Refused with its undeliverable sentence for the kind of stream, closed by the owning
+    /// service's own sentence for a resource it does not hold — which names the stream.
     UndeliverableDestination,
     /// Refused with the authorization answer of the service that owns the stream, closed by the
     /// default deny that names the action nothing granted.
@@ -299,12 +308,12 @@ async fn described_status(aws: &Emulator, stream: &str) -> Option<String> {
         .map(::std::string::ToString::to_string)
 }
 
-/// The whole message a row's refusal must carry.
-fn expected_message(row: &Row, destination: &str) -> String {
+/// The whole message a row's refusal must carry, for the put against `stream` at `destination`.
+fn expected_message(row: &Row, stream: &str, destination: &str) -> String {
     match row.answer {
         Answer::Configured => unreachable!("a served row is asserted against the stored filter"),
         Answer::StreamState => not_deliverable_stream_state(KINESIS),
-        Answer::UndeliverableDestination => UNDELIVERABLE_DESTINATION.to_string(),
+        Answer::UndeliverableDestination => undeliverable_absent_stream(stream),
         Answer::AuthorizationNothingAllows => undeliverable(
             KINESIS,
             row.name,
@@ -366,7 +375,7 @@ async fn the_refusal_states_the_stream_s_state_only_where_the_stream_could_not_t
             continue;
         }
 
-        let expected = expected_message(&row, &destination);
+        let expected = expected_message(&row, &stream, &destination);
         assert_eq!(
             (
                 status,

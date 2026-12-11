@@ -440,6 +440,8 @@ fn forward<Eng: Send + Sync + 'static>(engine: &Eng, event: &ForwardedEvent) {
         ingestion_time: ingested_at,
         ingestion_seq: store.take_ingestion_seq(),
         ingest_kms_key_id,
+        // A record this service delivers carries no caller's `PutLogEvents` entity.
+        entity: None,
     };
     let Some(group) = store.log_groups.get_mut(&event.log_group_name) else {
         return;

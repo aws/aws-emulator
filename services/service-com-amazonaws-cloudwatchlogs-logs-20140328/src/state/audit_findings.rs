@@ -209,6 +209,9 @@ pub fn deliver(
                     ingestion_time: audit_time_ms,
                     ingestion_seq: store.take_ingestion_seq(),
                     ingest_kms_key_id: destination_kms_key_id.clone(),
+                    // A finding is a record this service delivers, not a batch a caller
+                    // ingested, so no caller's entity is associated with it.
+                    entity: None,
                 }
             })
             .collect();

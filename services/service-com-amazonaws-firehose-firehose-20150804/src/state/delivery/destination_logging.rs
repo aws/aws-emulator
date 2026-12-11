@@ -267,6 +267,8 @@ pub fn report_events<Eng: Send + Sync + 'static>(
             ingestion_time: now_ms,
             ingestion_seq: store.take_ingestion_seq(),
             ingest_kms_key_id,
+            // A record this service delivers carries no caller's `PutLogEvents` entity.
+            entity: None,
         };
         let group = store
             .log_groups

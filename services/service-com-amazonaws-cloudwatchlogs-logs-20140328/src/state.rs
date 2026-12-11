@@ -232,6 +232,10 @@ pub mod query_results_key_access;
 /// thing of such a request that is answered without costing the batch anything.
 pub mod entity_rejection;
 
+/// The entity an ACCEPTED `PutLogEvents` attaches to the events it stored, and the record
+/// fields a read of one of those events reports it under.
+pub mod event_entity;
+
 /// Whether the KMS key a request names is a key at all: the form of the identifier, and
 /// whether KMS holds a key under it that log data can be encrypted with.
 pub mod kms_key_reference;
@@ -3339,6 +3343,17 @@ pub struct StoredEvent {
     /// arrived as is all a reader sees. `false` for every event of a group with no transformer
     /// and for every event a transformer applied to.
     pub transform_refused: bool,
+    /// The ENTITY the `PutLogEvents` call that stored this event carried and this service could
+    /// READ — "the entity associated with the log events" — which every read of the event reports
+    /// as the fields it surfaces as ([`event_entity`]).
+    ///
+    /// `None` for an event ingested with no entity, for one whose entity was REJECTED (the
+    /// response said why it could not be read, so it joins the event to nothing), and for a
+    /// record this service itself delivers rather than a caller ingesting.
+    ///
+    /// Per EVENT, like the key and the transformer version beside it: a later call carrying
+    /// another entity attaches it to its OWN events and rewrites nothing already stored.
+    pub entity: Option<event_entity::AttachedEntity>,
 }
 
 impl StoredEvent {

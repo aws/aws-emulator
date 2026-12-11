@@ -693,6 +693,8 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, records: &[PublishedRec
             ingestion_time: ingested_at,
             ingestion_seq: store.take_ingestion_seq(),
             ingest_kms_key_id,
+            // A record this service delivers carries no caller's `PutLogEvents` entity.
+            entity: None,
         };
         let Some(group) = store
             .log_groups

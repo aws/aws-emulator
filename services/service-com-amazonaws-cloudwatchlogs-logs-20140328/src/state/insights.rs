@@ -796,6 +796,16 @@ fn record_of(
     // "@log — a log group identifier … in the form of account-id:log-group-name."
     record.set(FIELD_LOG, format!("{account}:{group}"));
     record.set(FIELD_INGESTION_TIME, format_timestamp(event.ingestion_time));
+    // The ENTITY the ingestion that stored this event attached to it, as the fields it surfaces
+    // as ([`super::event_entity`]): an entity is the join between the event and the service or
+    // resource it came from, so it is reported with the event rather than only answered to the
+    // call that carried it. An event ingested with no entity, and one whose entity was rejected,
+    // carries none — and then nothing is added here.
+    if let Some(entity) = &event.entity {
+        for (field, value) in entity.fields() {
+            record.set(&field, value);
+        }
+    }
     // The FIELDS come from the version a query reads — the transformed one for an event the
     // log group's transformer structured as it was ingested, and the ingested message
     // otherwise ([`crate::state::StoredEvent::queried_message`]): "you must use a CloudWatch

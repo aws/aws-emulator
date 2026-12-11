@@ -100,6 +100,7 @@ mod tests {
             ingestion_time: 1_767_225_600_000,
             ingestion_seq: 1,
             ingest_kms_key_id: key.map(str::to_string),
+            entity: None,
         }
     }
 

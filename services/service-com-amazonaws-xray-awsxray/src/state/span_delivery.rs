@@ -194,6 +194,8 @@ pub fn deliver<Eng: Send + Sync + 'static>(engine: &Eng, region: &str, spans: &[
                 ingestion_time: now_ms,
                 ingestion_seq: store.take_ingestion_seq(),
                 ingest_kms_key_id: ingest_kms_key_id.clone(),
+                // A record this service delivers carries no caller's `PutLogEvents` entity.
+                entity: None,
             }
         })
         .collect();

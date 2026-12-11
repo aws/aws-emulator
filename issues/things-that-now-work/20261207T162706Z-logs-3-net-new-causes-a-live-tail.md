@@ -61,3 +61,23 @@ Cause 1: create a log group and two streams, one named with the 100th of 100 pre
 Cause 2: create a log group and stream; PutLogEvents(entity={'keyAttributes': {'Type': 'Service', 'Name': <name>, 'Environment': 'checkout'}}) and observe no rejectedEntityInfo; find the event's @ptr via StartQuery/GetQueryResults and call GetLogRecord — expect @entity.KeyAttributes.Type / .Name / .Environment on the record. Repeat with a key outside {Type, ResourceType, Identifier, Name, Environment}: expect rejectedEntityInfo errorType InvalidKeyAttributes and no @entity.* field.
 
 Cause 3: create a log group, an IAM role trusted by logs.amazonaws.com with kinesis:PutRecord on arn:aws:kinesis:<region>:<account>:stream/*, and one ACTIVE Kinesis stream; PutSubscriptionFilter to the real stream (succeeds), then PutSubscriptionFilter with a destinationArn naming a stream that was never created — expect 400 InvalidParameterException whose message names that stream and the account.
+
+## Fixer note (2026-12-07)
+
+Cause 2 and cause 3 are fixed and their replay keys pass.
+
+Cause 1 is NOT fixed here. The prefix scoping and the ingestion-to-session pump it needs are already
+served (`src/state/live_tail.rs`: the selector matches any listed prefix, including the 100th, and
+excludes a stream matching none; `put_log_events` publishes each stored batch to the sessions tailing
+its group). What is missing is the ability to send a frame BEFORE the request completes: a service
+handler's response in this project is fully buffered (`EmulatorService::handle_request` ->
+`http::Response<bytes::Bytes>`, `vendor/server/src/lib.rs:183-187`; the serve path hands that whole
+body over at once, `vendor/server/src/lib.rs:986-987`; the resource-listener path likewise,
+`vendor/server/src/listeners.rs:145-150`), so a client cannot observe `sessionStart` until the
+session is already over, and one that writes its events only after observing it cannot write them
+inside the session's window. Nothing of `StartLiveTail` was changed rather than answer the check with
+a frame no session received. That cause is the same no-delivery defect as the open report
+`20261114T215119Z-logs-startlivetail-opens-a-session-but-never-streams.md`, which this report says it
+"may share its fix" with: its trace id `logs.live-tail-stream-prefix-list-caps-at-one-hundred` and its
+replay key are carried there, together with the core change the fix needs, and that report stays
+open.

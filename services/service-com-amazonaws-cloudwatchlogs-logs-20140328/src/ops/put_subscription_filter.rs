@@ -34,9 +34,9 @@
 //! authorization answer ([`crate::state::subscription_delivery::undeliverable_under_role_message`]).
 //! A destination whose STREAM could not take that record at all — one its own service reports it
 //! does not hold, or reports in any status other than the one it takes records in — is refused
-//! with this service's own sentence about the stream instead
-//! ([`crate::state::subscription_delivery::unusable_destination_message`]), which is the refusal a
-//! look again once the stream is ready resolves.
+//! with this service's sentence about the stream, closed by what that service answered about the
+//! stream ([`crate::state::subscription_delivery::unusable_destination_message`]): the resource it
+//! holds nothing under, or the state a look again once the stream is ready resolves.
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation

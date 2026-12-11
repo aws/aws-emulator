@@ -1963,6 +1963,7 @@ pub(crate) fn publish_log_line(
         ingest_kms_key_id: None,
         transformed_message: None,
         transform_refused: false,
+        entity: None,
     });
     stream.refresh_event_times();
 }
@@ -2044,6 +2045,7 @@ pub(crate) fn publish_function_runs(
                 ingest_kms_key_id: None,
                 transformed_message: None,
                 transform_refused: false,
+                entity: None,
             });
         }
         stream.refresh_event_times();

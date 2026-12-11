@@ -421,13 +421,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
                 ));
             }
         }
-        // The request's `entity` is telemetry metadata about what produced the events rather
-        // than part of them, so it is READ here and never stored: an entity this service
-        // cannot read costs the batch nothing and is reported back as the rejection it is
-        // ([`crate::state::entity_rejection`]), and one it can read adds no member to the
-        // response. Storing it belongs with the operation that reads it back, and none of
-        // this service's does.
+        // The request's `entity` is telemetry metadata about what produced the events: an entity
+        // this service cannot read costs the batch nothing and is reported back as the rejection
+        // it is ([`crate::state::entity_rejection`]), while one it CAN read is "the entity
+        // associated with the log events" of this call — the join between them and the service or
+        // resource they came from — so it is attached to each event stored below
+        // ([`crate::state::event_entity`]) and every later read of one reports it. One reading
+        // decides both: the entity reported as rejected is the one attached to nothing.
         let rejected_entity_info = crate::state::entity_rejection::rejection(input.entity.as_ref());
+        let attached_entity = crate::state::event_entity::attached(input.entity.as_ref());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             PutLogEventsError::from(PutLogEventsErrorModeled::ServiceUnavailableException(
@@ -698,6 +700,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
                 ingestion_time,
                 ingestion_seq,
                 ingest_kms_key_id: ingest_kms_key_id.clone(),
+                // The entity of THIS call, where it could be read: every event the call stores
+                // is associated with it.
+                entity: attached_entity.clone(),
             });
         }
         let accepted_any = !batch.is_empty();
