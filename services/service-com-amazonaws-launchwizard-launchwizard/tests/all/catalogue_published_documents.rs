@@ -10,9 +10,9 @@
 //! at, and never an address at all for an entry the catalogue publishes no document for.
 //! The publishers' addresses follow no one template (one application entry of the
 //! Launch Wizard user guide is documented at `launch-wizard-sap.html`, another at
-//! `launch-wizard-active-directory-landing.html`, a solution at the `solution-overview`
-//! page of its own implementation guide), so a document derived from an entry's name
-//! addresses a page the publisher does not serve.
+//! `launch-wizard-active-directory-landing.html`, one solution at the `solution-overview`
+//! page of its own implementation guide and another at that guide's own address), so a
+//! document derived from an entry's name addresses a page the publisher does not serve.
 //!
 //! The SHAPE of these members — present, absolute, one per entry, stable across reads, and
 //! absent on a deployment pattern version, which publishes no document of its own — is
@@ -94,13 +94,13 @@ async fn every_entry_publishes_the_address_its_publisher_publishes_rather_than_a
         let published = entry.documentation_url;
 
         // The address a publisher serves: absolute, on the documentation host, naming a
-        // page of a guide. An entry the catalogue publishes no document for has no
-        // address to judge, and reports the member by leaving it out.
+        // page of a guide or the guide itself. An entry the catalogue publishes no
+        // document for has no address to judge, and reports the member by leaving it out.
         if let Some(published) = published {
             documented += 1;
             assert!(
                 published.starts_with(DOCUMENTATION_HOST)
-                    && published.ends_with(".html")
+                    && (published.ends_with(".html") || published.ends_with('/'))
                     && !published.contains(char::is_whitespace),
                 "case {case:?}: a published document must be an absolute page of \
                  {DOCUMENTATION_HOST:?}, got {published:?}"

@@ -19,7 +19,7 @@
 //! be unusable for every one of those steps.
 //!
 //! The rows span the WHOLE catalogue rather than one cited entry: the application entries
-//! and the solution entries, whose pattern sets differ in size (two, three, four, six and
+//! and the solution entries, whose pattern sets differ in size (one, two, three, six and
 //! eight patterns), in the form their names take (hyphenated or capitalised for a
 //! solution's own pattern names, CamelCase or camelCase for an application's) and in the
 //! dimensions those names state (application crossed with deployment model, directory type

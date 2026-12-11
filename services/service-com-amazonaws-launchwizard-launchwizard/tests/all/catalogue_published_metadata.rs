@@ -18,7 +18,7 @@
 //! applications Launch Wizard deploys itself and the AWS Solutions Library solutions it
 //! deploys for their owners, which differ in who publishes them (one entry publishes no
 //! owner at all), where they are documented, how many patterns they offer (one, two,
-//! three, four, six and eight), the form
+//! three, six and eight), the form
 //! their pattern names take (`SapHanaHA`, `adAwsManagedNewVpc`, `SQLHAFCIONTAP`,
 //! `ecs-deployment`, `ALB-ECS`, `RDGWNewVpc`) and the version line they are published at
 //! (`1.0.0`, `1.0.27`, `1.0.30`, `1.1.0`, `1.3.1`, `8.1.1`, `4.3.0`).
@@ -219,8 +219,12 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
             (
                 "SapNWOnHanaSingle",
                 "SAP NetWeaver on SAP HANA system single instance deployment",
-                "Deploy an SAP application on the same Amazon EC2 instance as your SAP \
-                 HANA Database.",
+                // The sentence published for this row names what it deploys an "SAP
+                // NetWeaver system", like its HANA siblings above, and names the database
+                // in lower case — so it is not the ASE single-instance row's sentence with
+                // the engine swapped.
+                "Deploy an SAP NetWeaver system on the same Amazon EC2 instance as your \
+                 SAP HANA database.",
             ),
         ],
     },
@@ -312,18 +316,58 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
                  Availability Groups (AG) and Pacemaker across multiple Availability \
                  Zones on RHEL instances.",
             ),
+            // The failover-cluster-instance row for the other shared file system this
+            // entry publishes that deployment model on.
+            (
+                "SQLHAWindowsFCI",
+                "SQL Server - FCI - FSx Windows",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server using Windows Server \
+                 Failover Clustering (WSFC) with FSx Windows storage options.",
+            ),
+            // The single-instance rows: the deployment on ONE instance this entry
+            // publishes beside its multi-zone ones, per operating system and — for the
+            // non-production row — per edition.
+            (
+                "SQLLinuxSingleNode",
+                "SQL Server - Single Node - Linux",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server Always On \
+                 Availability Groups (AG) on a single Linux instance.",
+            ),
+            (
+                "SQLWindowsDeveloperEditionSingleNode",
+                "SQL Server Developer Edition - Single Node - Windows",
+                "Builds a new AWS non-production environment including VPC and other \
+                 infrastructure components (optional), and then deploys SQL Server \
+                 Developer Edition on a single Windows instance.",
+            ),
+            (
+                "SQLWindowsSingleNode",
+                "SQL Server - Single Node - Windows",
+                "Builds a new AWS environment including VPC and other infrastructure \
+                 components (optional), and then deploys SQL Server Always On \
+                 Availability Groups (AG) on a single Windows instance.",
+            ),
         ],
     },
     PublishedEntry {
         workload: "RDGW",
         display_name: "Remote Desktop Gateway",
-        description: "AWS Launch Wizard for Remote Desktop Gateway guides you through \
-                      sizing, configuration, and deployment of Remote Desktop Gateway \
-                      workloads on EC2.",
-        // The catalogue publishes no document for this entry (see the row's comment in
-        // `state::CATALOGUE`): the member is reported by being left out rather than with
-        // a page address composed out of the entry's name.
-        documentation_url: None,
+        // The sentence published for this entry says what the component does and what it
+        // spares the instances behind it, rather than the guided-deployment formula the
+        // entries whose published description IS that formula carry.
+        description: "AWS Launch Wizard Remote Desktop Gateway (RDGW) uses the Remote \
+                      Desktop Protocol (RDP) over HTTPS to establish a secure, encrypted \
+                      connection between remote users and EC2 instances running Microsoft \
+                      Windows, without a virtual private network (VPN). RDP connections \
+                      that use an RDGW help reduce the attack surface on your \
+                      Windows-based instances while providing a remote administration \
+                      solution for administrators.",
+        documentation_url: Some(
+            "https://docs.aws.amazon.com/launchwizard/latest/userguide/\
+             launch-wizard-remote-desktop-gateway.html",
+        ),
         owner_display_name: Some("AWS Launch Wizard"),
         version: "1.1.0",
         patterns: &[
@@ -343,22 +387,31 @@ pub(crate) const PUBLISHED_CATALOGUE: &[PublishedEntry] = &[
     PublishedEntry {
         workload: "SO0310",
         display_name: "DeepRacer on AWS",
-        // The entry and the single architecture it publishes carry the same published
-        // sentence, the publisher's own trailing space included: a catalogue's prose is
-        // data of the row that states it, so its whitespace is too.
-        description: DEEP_RACER_DESCRIPTION,
-        // Another entry the catalogue publishes no document for, like the row above.
-        documentation_url: None,
+        // The entry and the single architecture it publishes carry the same sentence, but
+        // as TWO published rows: the pattern row's ends in the publisher's own trailing
+        // space and the entry row's does not — a catalogue's prose is data of the row that
+        // states it, so its whitespace is too.
+        description: DEEP_RACER_WORKLOAD_DESCRIPTION,
+        // The solution's own implementation guide, addressed at the guide itself rather
+        // than at a page inside it: the published address of an entry follows no template.
+        documentation_url: Some("https://docs.aws.amazon.com/solutions/latest/deepracer-on-aws/"),
         owner_display_name: Some("AWS Specialist Engineering"),
         version: "1.3.1",
         // The one entry of the catalogue that publishes a SINGLE deployment pattern, which
         // is why the suites that compare two patterns of one entry skip it.
-        patterns: &[("Default", "DeepRacer on AWS", DEEP_RACER_DESCRIPTION)],
+        patterns: &[("Default", "DeepRacer on AWS", DEEP_RACER_PATTERN_DESCRIPTION)],
     },
 ];
 
-/// The description the DeepRacer entry and its one deployment pattern are published with.
-pub(crate) const DEEP_RACER_DESCRIPTION: &str =
+/// The description the DeepRacer ENTRY is published with.
+pub(crate) const DEEP_RACER_WORKLOAD_DESCRIPTION: &str =
+    "DeepRacer on AWS is the latest evolution of AWS DeepRacer, delivering a self-hosted \
+     reinforcement learning solution you can deploy to your AWS account to train and \
+     evaluate autonomous-driving models in a 3D simulated environment.";
+
+/// The description the DeepRacer entry's one deployment pattern is published with: the
+/// entry's sentence with the publisher's own trailing space.
+pub(crate) const DEEP_RACER_PATTERN_DESCRIPTION: &str =
     "DeepRacer on AWS is the latest evolution of AWS DeepRacer, delivering a self-hosted \
      reinforcement learning solution you can deploy to your AWS account to train and \
      evaluate autonomous-driving models in a 3D simulated environment. ";
