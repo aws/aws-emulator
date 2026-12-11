@@ -245,7 +245,8 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     //
     // The announced host is read through the one projection that announces it
     // ([`super::announced_ingest_endpoint`]), so the value the control plane hands a client
-    // and the addresses recorded here cannot drift apart.
+    // and the addresses recorded here cannot drift apart — and an address that projection
+    // announces no host for records none, because no client is handed one.
     let announced = super::announced_ingest_endpoint(&authority);
     let mut served_at = vec![authority.clone()];
     for address in [published.clone()]
@@ -256,6 +257,7 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
                 super::announced_ingest_endpoint(&published),
             ]
             .into_iter()
+            .flatten()
             .flat_map(|host| {
                 PUBLISH_PORTS.into_iter().map(move |port| {
                     ::service_common::data_plane_addressing::host_port_authority(&host, port)
@@ -292,7 +294,7 @@ pub async fn ensure_ingest_plane<Eng: Send + Sync + 'static>(
     drop(store);
     ::tracing::info!(
         %authority,
-        %announced,
+        ?announced,
         "opened the IVS contribute plane: channels announce the host of the address it is \
          published at as their ingest server"
     );

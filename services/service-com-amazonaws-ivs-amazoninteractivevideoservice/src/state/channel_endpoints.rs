@@ -12,10 +12,14 @@
 //! ([`::service_common::data_plane_addressing::published_listener_authority`]): the single
 //! address the core bound the socket on, and — where that bind took EVERY address of the
 //! machine, so each of them answers and none of them names the bind — the address the caller
-//! reached this emulator at. The HOST of it is announced as that addressing names it
-//! ([`announced_host`]), and is spelled as the one name the LOOPBACK interface has only when
-//! it names that interface itself or a host AWS publishes its own endpoints at, which this
-//! emulator does not serve. Whether the value also carries a PORT follows from WHO supplies
+//! reached this emulator at. The HOST of it is announced EXACTLY as that addressing spells it
+//! ([`announced_host`]): a name stays the name and an address literal stays the literal,
+//! because the spelling the caller being answered has already routed to this emulator by is
+//! the one spelling known to reach it, while any other name put in its place — the name
+//! reserved for the LOOPBACK interface among them — names the CLIENT's own machine, which
+//! serves no channel of this emulator. A member this emulator can state no address of its own
+//! for is left ABSENT rather than filled with such a name. Whether the value also carries a
+//! PORT follows from WHO supplies
 //! the port: a value the client completes itself with its protocol's own port carries none,
 //! and a URL the client fetches exactly as it stands carries the port this emulator is
 //! reached on. Both are read off something this process really bound:
@@ -126,7 +130,7 @@ pub fn announced_channel(
     contribute: Option<&str>,
     channel: Channel,
 ) -> Channel {
-    let ingest_endpoint = contribute.map(announced_ingest_endpoint);
+    let ingest_endpoint = contribute.and_then(announced_ingest_endpoint);
     let playback_url = channel
         .arn
         .as_deref()
@@ -144,7 +148,9 @@ pub fn announced_channel(
 }
 
 /// The INGEST SERVER a channel announces, for a contribute plane published at the address
-/// `contribute`: the HOST of that address ([`announced_host`]), carrying no port.
+/// `contribute`: the HOST of that address ([`announced_host`]), carrying no port — or `None`
+/// when that address names no host this emulator may announce, in which case the member is
+/// reported as absent rather than as a host that reaches no plane of this deployment.
 ///
 /// The port is the one half of the address the CLIENT supplies — RTMPS' 443, RTMP's 1935,
 /// SRT's own — which is why the announced value carries none.
@@ -153,7 +159,7 @@ pub fn announced_channel(
 /// ([`super::ensure_ingest_plane`]), so the host the control plane announces and the host
 /// that plane answers on cannot drift apart.
 #[must_use]
-pub fn announced_ingest_endpoint(contribute: &str) -> String {
+pub fn announced_ingest_endpoint(contribute: &str) -> Option<String> {
     announced_host(contribute)
 }
 
@@ -176,8 +182,10 @@ pub fn announced_stream(
 }
 
 /// The absolute URL a player fetches the channel `channel_arn` names at, or `None` when
-/// that ARN names no channel — in which case there is no channel to compose a URL for and
-/// the member is reported as absent rather than as a URL to nowhere.
+/// that ARN names no channel, and when this emulator can state no address of its own for the
+/// caller being answered ([`announced_authority`]) — in both cases there is nothing to
+/// compose a fetchable URL from and the member is reported as absent rather than as a URL to
+/// nowhere.
 ///
 /// AWS's own scheme and path layout, on the authority this emulator is reached at
 /// ([`announced_authority`]): the whole identity of the channel is in the path
@@ -191,7 +199,7 @@ pub fn announced_playback_url(
     let (region, account, channel_id) = channel_of_arn(channel_arn)?;
     Some(format!(
         "{PLAYBACK_URL_PREFIX}{}{}",
-        announced_authority(ctx),
+        announced_authority(ctx)?,
         playback_path(region, account, channel_id)
     ))
 }
@@ -199,14 +207,15 @@ pub fn announced_playback_url(
 /// The `host[:port]` this emulator ANSWERS a fetched URL at, for the request in `ctx`, with
 /// its host read for this caller ([`announced_host`]) — because a player resolves that host
 /// and fetches the URL from it — and the port it was reached
-/// on kept, because the player fetches the URL exactly as it stands.
+/// on kept, because the player fetches the URL exactly as it stands. `None` where that
+/// reading states no address of this emulator at all.
 ///
 /// The address itself is the workspace's one composition of that reading
 /// ([`::service_common::data_plane_addressing::announced_emulator_authority`]): the
 /// emulator's own endpoint this request addressed, else the address this process is served
 /// at, else the base an emulator served on no port at all reports — the order every data
 /// plane served at this emulator's front door announces an address in.
-fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> String {
+fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> Option<String> {
     named_authority(
         &::service_common::data_plane_addressing::announced_emulator_authority(
             ctx.parts(),
@@ -216,51 +225,53 @@ fn announced_authority(ctx: &::smithy_server_runtime::OperationContext<'_>) -> S
 }
 
 /// `authority` with its host read for this caller ([`announced_host`]) and the port it
-/// carries kept as it is — an authority naming no port is answered as the name alone,
+/// carries kept as it is — an authority naming no port is answered as the host alone,
 /// because this emulator is then reached at that scheme's own default, and so is one whose
 /// port is outside the range a socket can carry, which names no port anything is reached at.
-fn named_authority(authority: &str) -> String {
-    let host = announced_host(authority);
-    match ::service_common::data_plane_addressing::addressed_port(Some(authority))
-        .and_then(|port| u16::try_from(port).ok())
-    {
-        Some(port) => ::service_common::data_plane_addressing::host_port_authority(&host, port),
-        None => host,
-    }
+/// `None` for an authority that states no address of this emulator ([`announced_host`]).
+fn named_authority(authority: &str) -> Option<String> {
+    let host = announced_host(authority)?;
+    Some(
+        match ::service_common::data_plane_addressing::addressed_port(Some(authority))
+            .and_then(|port| u16::try_from(port).ok())
+        {
+            Some(port) => {
+                ::service_common::data_plane_addressing::host_port_authority(&host, port)
+            }
+            None => host,
+        },
+    )
 }
 
 /// The HOST this emulator announces for the `host[:port]` `authority` one of its planes is
-/// reached at: that host as the addressing it came from names it — a name stays the name, and
-/// a routable address literal stays the address, because that is the one spelling of this
-/// machine the client holding it has already routed to.
+/// reached at: that host EXACTLY as the addressing it came from spells it, lower-cased because
+/// a host is read case-insensitively — a name stays the name and an address literal stays the
+/// literal, because that spelling is either where the core bound this deployment's socket or
+/// the address this caller demonstrably reached this emulator at, and so the one spelling of
+/// this machine the client holding the value is known to route to.
 ///
-/// Spelled as the name RFC 6761 reserves for the LOOPBACK interface
-/// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]) in exactly two cases:
+/// No OTHER name is put in its place, the one RFC 6761 reserves for the LOOPBACK interface
+/// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]) included: that name resolves,
+/// for every client that holds it, to the CLIENT's own machine, which serves no channel of
+/// this emulator — while the address the caller reached this emulator at reaches the plane
+/// that answers it. A caller that addressed that name itself is answered the name it used,
+/// because that is then the address it reached.
 ///
-/// * an authority that names the loopback interface
-///   ([`::service_common::data_plane_addressing::names_the_loopback_interface`], any of its
-///   spellings), whose one NAME that is — so a client validating a certificate by hostname
-///   has a name to check, and nothing is lost, since that interface is reachable from this
-///   machine alone whichever way it is written;
-/// * an authority naming no host, or one AWS publishes its OWN endpoints at
-///   ([`::service_common::data_plane_addressing::addresses_an_aws_endpoint`]) — not an
-///   address of this emulator's at all, so announcing it would send the client out of the
-///   emulated environment carrying the credentials it holds and reach no channel of this
-///   emulator.
+/// `None` — so the member is reported ABSENT rather than filled with an address that reaches
+/// nothing — for the two authorities that state no address of this emulator at all:
 ///
-/// An address literal of any OTHER interface is announced as it stands: it is where the core
-/// bound this deployment, or the address this caller demonstrably reached this emulator at,
-/// and the reserved loopback name in its place would name the CLIENT's own machine instead —
-/// an address only a client inside this host could use.
-fn announced_host(authority: &str) -> String {
+/// * one naming no host;
+/// * one naming a host AWS publishes its OWN endpoints at
+///   ([`::service_common::data_plane_addressing::addresses_an_aws_endpoint`]), which would
+///   send the client out of the emulated environment carrying the credentials it holds and
+///   reach no channel of this emulator.
+fn announced_host(authority: &str) -> Option<String> {
     let host = ::service_common::data_plane_addressing::host_only(authority);
-    if host.is_empty()
-        || ::service_common::data_plane_addressing::addresses_an_aws_endpoint(host)
-        || ::service_common::data_plane_addressing::names_the_loopback_interface(host)
+    if host.is_empty() || ::service_common::data_plane_addressing::addresses_an_aws_endpoint(host)
     {
-        return ::service_common::data_plane_addressing::LOOPBACK_ZONE.to_string();
+        return None;
     }
-    host.to_ascii_lowercase()
+    Some(host.to_ascii_lowercase())
 }
 
 /// The path a channel's master playlist is served at:
