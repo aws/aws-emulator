@@ -156,10 +156,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // An id outside `CampaignId`'s modelled `@length` or `@pattern`, and a list
-        // outside `campaignIds`' own `@length`, are refused as HTTP 400
-        // `ValidationException` by the centralized constraint walk BEFORE this handler
-        // runs — that walk reaches a list's scalar elements — so every id reaching here
-        // is one the shape admits, and the batch is bounded by the list's maximum.
+        // outside the `@length` this operation's own `campaignIds` member declares, are
+        // refused as HTTP 400 `ValidationException` by the centralized constraint walk
+        // BEFORE this handler runs — that walk reaches a list's scalar elements and the
+        // size of the list itself — so every id reaching here is one the shape admits and
+        // the batch is bounded. That `@length` sits on the MEMBER
+        // (`GetCampaignStateBatch$campaignIds`, 1..25, from
+        // `smithy_query(query="operation", operation="GetCampaignStateBatch")`) and not on
+        // the `CampaignIdList` shape, which carries constraints on its element alone; its
+        // maximum is the maximum of the two lists answered below
+        // (`SuccessfulCampaignStateResponseList` and `FailedCampaignStateResponseList`,
+        // each `@length` 0..25), and ONE entry is reported per requested id, so neither
+        // answered list can come to carry more entries than its own modelled maximum.
+        // `tests/all/batch_request_list_bounds.rs` pins that end to end, here and for the
+        // other batch operations whose request list is bounded the same way.
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetCampaignStateBatchErrorModeled::InternalServerException(
                 InternalServerException {

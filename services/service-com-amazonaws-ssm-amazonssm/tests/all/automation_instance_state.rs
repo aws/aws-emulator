@@ -425,6 +425,144 @@ async fn a_change_instance_state_step_moves_the_instances_in_amazon_ec2() {
     }
 }
 
+/// A runbook of TWO `aws:changeInstanceState` steps, the shape the AWS-owned restart runbook
+/// has: the instances it names are brought to `stopped` and then back to `running`, so the
+/// second step's call is made against instances the first one moved.
+fn restart_runbook() -> Value {
+    json!({
+        "schemaVersion": "0.3",
+        "description": "Stop the named instances and start them again",
+        "parameters": {
+            "Instances": {"type": "StringList", "description": "the instances to restart"}
+        },
+        "mainSteps": [
+            {"name": "stopInstances", "action": "aws:changeInstanceState",
+             "inputs": {"InstanceIds": ["{{ Instances }}"], "DesiredState": "stopped"}},
+            {"name": "startInstances", "action": "aws:changeInstanceState",
+             "inputs": {"InstanceIds": ["{{ Instances }}"], "DesiredState": "running"}}
+        ]
+    })
+}
+
+/// Every `FailureMessage` the reported execution carries, the execution's own and each step's
+/// — so an assertion names WHICH failure a step answered rather than only that one did.
+fn failures(reported: &Value) -> Vec<String> {
+    let mut stated = Vec::new();
+    let execution_failure = reported["FailureMessage"].as_str().unwrap_or_default();
+    if !execution_failure.is_empty() {
+        stated.push(execution_failure.to_string());
+    }
+    for step in reported["StepExecutions"].as_array().cloned().unwrap_or_default() {
+        let failure = step["FailureMessage"].as_str().unwrap_or_default();
+        if !failure.is_empty() {
+            stated.push(format!(
+                "{}: {failure}",
+                step["StepName"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    stated
+}
+
+/// RULE: a step's state change is asked of Amazon EC2 ONCE, however many callers report the
+/// execution while it waits — the step is driven by every operation that reports it and by the
+/// clock that carries it, and a second call for a change already asked for would land on
+/// instances that service already has in transition, which it refuses. So the outcome of a
+/// runbook is the same whether one caller polls it or several do at once.
+///
+/// The rows differ along what the rule generalises over: how many steps the runbook asks state
+/// changes of (one, and the two of a restart, where the second step's call follows the first
+/// step's move), how many instances those steps name, and the state they end at. Every row is
+/// reported by four callers at once ([`report_concurrently`]); the single-caller case is what
+/// [`a_change_instance_state_step_moves_the_instances_in_amazon_ec2`] above covers.
+#[tokio::test]
+async fn a_steps_state_change_is_asked_once_however_many_callers_report_it() {
+    // (case, the runbook, the instances it moves, the state they end at)
+    let rows: Vec<(&str, Value, usize, &str)> = vec![
+        (
+            "a restart runbook, whose second step follows the first step's move",
+            restart_runbook(),
+            1,
+            "running",
+        ),
+        (
+            "that same restart over two instances",
+            restart_runbook(),
+            2,
+            "running",
+        ),
+        (
+            "a one-step stop runbook",
+            runbook("stopped", &[]),
+            1,
+            "stopped",
+        ),
+    ];
+
+    for (case, content, instances, ends_at) in rows {
+        let router = emulator();
+        let launched = launch(&router, case, instances).await;
+        for instance_id in &launched {
+            wait_for_instance_state(&router, case, instance_id, "running").await;
+        }
+        let document = "concurrently-reported-runbook";
+        create_runbook(&router, case, document, &content).await;
+        let execution_id = start(&router, case, document, &launched).await;
+
+        // The callers report the ONE execution at the same time: each report drives the step
+        // the walk is parked at, so this is where two drivers reach one waiting step.
+        let reported = report_concurrently(&router, case, &execution_id).await;
+        for (index, reported) in reported.iter().enumerate() {
+            let status = reported["AutomationExecutionStatus"]
+                .as_str()
+                .unwrap_or_default();
+            assert_eq!(
+                status, "Success",
+                "case {case:?}: reader {index} expected the runbook to succeed, got {status:?} \
+                 with the failures {:?}",
+                failures(reported)
+            );
+            assert!(
+                failures(reported).is_empty(),
+                "case {case:?}: reader {index} expected no step to fail, got {:?}",
+                failures(reported)
+            );
+        }
+        // The instances really moved: that service reports them at the state the last step
+        // asked for.
+        for instance_id in &launched {
+            let state = instance_state(&router, case, instance_id).await;
+            assert_eq!(
+                state, ends_at,
+                "case {case:?}: expected Amazon EC2 to report {instance_id} {ends_at:?} after \
+                 the runbook, it reports {state:?}"
+            );
+        }
+    }
+}
+
+/// [`wait_for_the_outcome`] from FOUR callers at once, as what each of them reported.
+///
+/// Concurrently rather than one after another: a report is what drives the step the walk is
+/// parked at, and the call that step makes is made with no store guard held, so only readers
+/// in flight together reach one waiting step at the same time. Which of them reaches it first
+/// is the runtime's to decide, so this case is what a runbook reported by several callers must
+/// come to whichever order they arrive in — and the assertions hold for every order, rather
+/// than depending on one.
+async fn report_concurrently(
+    router: &MultiServiceRouter,
+    case: &str,
+    execution_id: &str,
+) -> Vec<Value> {
+    let (first, second, third, fourth) = ::tokio::join!(
+        wait_for_the_outcome(router, case, execution_id),
+        wait_for_the_outcome(router, case, execution_id),
+        wait_for_the_outcome(router, case, execution_id),
+        wait_for_the_outcome(router, case, execution_id),
+    );
+    vec![first, second, third, fourth]
+}
+
 /// RULE (the other half): a step naming an instance Amazon EC2 holds none of cannot bring it
 /// to any state, so the step fails with what that service said rather than waiting its window
 /// out or reporting a move nothing made.
