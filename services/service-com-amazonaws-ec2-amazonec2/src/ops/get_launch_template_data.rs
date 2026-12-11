@@ -160,7 +160,11 @@ impl From<GetLaunchTemplateDataErrorModeled> for GetLaunchTemplateDataError {
 /// The `MarketType` enum's `spot` member — the market an instance launched to fulfill a Spot
 /// Instance request was purchased on, and the only member of that catalog
 /// ([`MARKET_TYPE_VALUES`]) any launch path of this crate reaches.
-const MARKET_TYPE_SPOT: &str = "spot";
+///
+/// Named once for the whole crate, where the purchase option a launch names is read
+/// ([`crate::state::spot_launch_purchase`]), so this report and the launches that honour that
+/// member cannot spell one market two ways.
+use crate::state::MARKET_TYPE_SPOT;
 
 /// The device index of an instance's PRIMARY network interface, the one a launch's
 /// auto-assigned public IPv4 address is attached to: "the position of the network interface in

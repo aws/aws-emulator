@@ -79,6 +79,16 @@ pub const IAM_SECURITY_CREDENTIALS_PATH: &str = "/latest/meta-data/iam/security-
 /// resolved: the word AWS's own document carries.
 const IAM_INFO_SUCCESS: &str = "Success";
 
+/// The path the instance's own PURCHASE OPTION is published at: "the purchasing option of this
+/// instance" (Amazon EC2 User Guide, "Instance metadata categories"), which is how a program
+/// inside the guest learns whether the machine it runs on is a Spot Instance — and so whether
+/// it can be interrupted at all.
+///
+/// Published on EVERY instance, because every instance was purchased somehow: the `spot` member
+/// of `InstanceLifecycleType` for a Spot Instance, and the on-demand market for the rest
+/// ([`GuestMachine::instance_lifecycle`]).
+pub const INSTANCE_LIFECYCLE_PATH: &str = "/latest/meta-data/instance-life-cycle";
+
 /// The path the instance's own USER DATA is published at: "the user data to make available to
 /// the instance" (`RunInstancesRequest$UserData`) is served to the guest at `/latest/user-data`,
 /// which is where the init system fetches the program it runs from and where any other agent
@@ -206,6 +216,12 @@ impl PublishedInstanceMetadata for GuestPrograms {
             USER_DATA_PATH => machine.user_data.as_deref().map(lines_of),
             "/latest/meta-data/instance-id" => one(machine.instance_id.clone()),
             "/latest/meta-data/instance-type" => one(machine.instance_type.clone()),
+            // HOW this machine was purchased, read off the stored instance like every other
+            // category here: a Spot Instance publishes the `spot` lifecycle, every other
+            // instance the on-demand market. The interruption-notice categories under
+            // `/latest/meta-data/spot/` are a different fact — whether an interruption has been
+            // SCHEDULED — and a healthy machine publishes none of them.
+            INSTANCE_LIFECYCLE_PATH => one(machine.instance_lifecycle.clone()),
             "/latest/meta-data/local-ipv4" => one(machine.private_ip.clone()),
             "/latest/meta-data/local-hostname" | "/latest/meta-data/hostname" => {
                 one(machine.private_dns_name.clone())
@@ -355,6 +371,7 @@ const METADATA_CATEGORIES: &[&str] = &[
     "iam/info",
     "iam/security-credentials",
     "instance-id",
+    "instance-life-cycle",
     "instance-type",
     "local-hostname",
     "local-ipv4",

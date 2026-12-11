@@ -406,6 +406,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MAX_IAM_INSTANCE_PROFILE_ASSOCIATIONS,
             MAX_INSTANCES_PER_RUN,
             MAX_SECURITY_GROUPS_PER_INSTANCE, MAX_STORED_INSTANCES,
+            MAX_STORED_SPOT_INSTANCE_REQUESTS,
             MAX_NETWORK_INTERFACES, MAX_USER_DATA_BYTES, RUN_INSTANCES_TAGGABLE_RESOURCES,
             PRIMARY_NETWORK_INTERFACE_DEVICE_INDEX,
             STORED_RECORD_OVERHEAD_BYTES,
@@ -1370,6 +1371,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(refusal);
             }
         }
+        // "Describes the market (purchasing) option for the instances"
+        // (`RunInstancesRequest$InstanceMarketOptions`): a launch that names the `spot` market
+        // is placed as a Spot Instance rather than on demand, so the terms it asks for are read
+        // ONCE here ([`crate::state::spot_launch_purchase`]) and spent once per instance the
+        // launch mints below — the request each of them was launched to fulfill. A launch that
+        // names no market options, or any other member of the `MarketType` catalog, is an
+        // ordinary on-demand launch and reads as none.
+        let spot_purchase = crate::state::spot_launch_purchase(
+            input.instance_market_options.as_ref(),
+            input
+                .hibernation_options
+                .as_ref()
+                .and_then(|options| options.configured)
+                .unwrap_or(false),
+        );
         let monitoring_state = if input
             .monitoring
             .as_ref()
@@ -1649,7 +1665,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as a count, and the size asked for here is the one
         // `crate::state::instance_payload_bytes` charges per instance below.
         let requested = usize::try_from(input.max_count).unwrap_or(usize::MAX);
+        // A `spot` launch stores one Spot Instance request per instance it mints
+        // ([`crate::state::ComAmazonawsEc2Amazonec2State::insert_fulfilled_spot_instance_request`]),
+        // and that record retains a SECOND copy of the launch specification's own
+        // caller-chosen strings — so the ceiling below is told about them here rather than
+        // finding out after the write.
+        let per_spot_request_bytes = spot_purchase.as_ref().map_or(0, |purchase| {
+            input
+                .user_data
+                .as_ref()
+                .map_or(0, String::len)
+                .saturating_add(image_id.len())
+                .saturating_add(instance_type.len())
+                .saturating_add(input.subnet_id.as_ref().map_or(0, String::len))
+                .saturating_add(input.key_name.as_ref().map_or(0, String::len))
+                .saturating_add(purchase.max_price.as_ref().map_or(0, String::len))
+                .saturating_add(availability_zone.len())
+                .saturating_add(STORED_RECORD_OVERHEAD_BYTES)
+        });
         let per_instance_bytes = input.user_data.as_ref().map_or(0, String::len)
+            + per_spot_request_bytes
             + input.client_token.as_ref().map_or(0, String::len)
             // The RESOLVED image id, which is the value the instance record keeps: the charge
             // is for what this launch STORES, not for the parameter the request carried.
@@ -1764,6 +1799,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(Scaffolded::instance_limit_exceeded(
                     crate::state::stored_bytes_exhausted_message(store.stored_bytes(), batch_bytes),
                 ));
+            }
+            // One Spot Instance request per instance a `spot` launch mints, so the Spot
+            // request store's own ceiling bounds such a launch the way the instance store's
+            // ceiling bounds every launch — asked here, before the first write, so a launch
+            // that cannot be given them all leaves nothing behind.
+            if spot_purchase.is_some() && !store.has_spot_instance_request_capacity(requested) {
+                return Err(crate::state::resource_count_exceeded(format!(
+                    "This emulator holds {} of at most \
+                     {MAX_STORED_SPOT_INSTANCE_REQUESTS} Spot Instance requests, so it cannot \
+                     store {requested} more",
+                    store.spot_instance_requests.len()
+                )));
             }
             // An explicit primary private address must be free: EC2 refuses a second
             // launch onto an address another instance already holds.
@@ -1950,8 +1997,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The kernel and RAM disk the AMI carries, which an instance runs when the launch
         // names neither, read once for the whole batch.
         let (image_kernel_id, image_ramdisk_id) = store.image_kernel_and_ramdisk(Some(&image_id));
+        // "Additional information for launching instances"
+        // (`SpotInstanceRequest$LaunchSpecification`): what the Spot Instance request a `spot`
+        // launch is placed by reports about the launch it placed, read off the SAME resolved
+        // values the instance records keep — so the request and the instance it launched cannot
+        // disagree about the image, the type, the zone or the groups. Built once for the batch,
+        // because every instance of one launch is placed on the same terms, and only for a
+        // launch that is a Spot launch at all — carried WITH the purchase it was read from, so
+        // the two are one value and a launch that is not a Spot launch has neither.
+        let spot_launch = spot_purchase.as_ref().map(|purchase| {
+            (
+                purchase,
+                LaunchSpecification {
+                    image_id: Some(image_id.clone()),
+                    instance_type: Some(instance_type.clone()),
+                    key_name: input.key_name.clone(),
+                    subnet_id: input.subnet_id.clone(),
+                    user_data: input.user_data.clone(),
+                    kernel_id: input.kernel_id.clone().or_else(|| image_kernel_id.clone()),
+                    ramdisk_id: input.ramdisk_id.clone().or_else(|| image_ramdisk_id.clone()),
+                    ebs_optimized: Some(input.ebs_optimized.unwrap_or(false)),
+                    monitoring: Some(RunInstancesMonitoringEnabled {
+                        enabled: monitoring_state == MONITORING_STATE_ENABLED,
+                        metric_category_ids: None,
+                    }),
+                    placement: Some(SpotPlacement {
+                        availability_zone: Some(availability_zone.clone()),
+                        group_name: placement_group_name.clone(),
+                        tenancy: Some(detail.tenancy.to_string()),
+                        // "Either `AvailabilityZone` or `AvailabilityZoneId` can be specified,
+                        // but not both" — the launch is reported by the zone the instances were
+                        // placed in.
+                        availability_zone_id: None,
+                    }),
+                    // The groups the launch named, as the modelled specification reports them.
+                    security_groups: Some(
+                        security_groups
+                            .iter()
+                            .map(|(group_id, group_name)| GroupIdentifier {
+                                group_id: group_id.clone(),
+                                group_name: group_name.clone(),
+                            })
+                            .collect(),
+                    ),
+                    iam_instance_profile: input.iam_instance_profile.clone(),
+                    // The addressing type is EC2-Classic's, and the block device mappings and
+                    // the interfaces of this launch are recorded over the instance itself — the
+                    // request reports the launch rather than a second copy of the resources it
+                    // created.
+                    addressing_type: None,
+                    block_device_mappings: None,
+                    network_interfaces: None,
+                },
+            )
+        });
         for (launch_index, private_ip) in addresses.into_iter().enumerate() {
             let instance_id = store.mint_instance_id();
+            // A `spot` launch is placed BY a Spot Instance request of the account: the request
+            // is minted here, already fulfilled by this launch, and the instance below names it
+            // — which is what makes the instance report the `spot` lifecycle and gives a client
+            // the request id to describe, tag or cancel.
+            let spot_instance_request_id = match spot_launch.as_ref() {
+                Some((purchase, launch)) => {
+                    let product_description =
+                        store.spot_product_description(Some(image_id.as_str()));
+                    Some(store.insert_fulfilled_spot_instance_request(
+                        crate::state::FulfilledSpotRequest {
+                            instance_id: &instance_id,
+                            availability_zone: &availability_zone,
+                            region: &region,
+                            at: launch_time,
+                            purchase,
+                            launch: launch.clone(),
+                            product_description,
+                        },
+                    ))
+                }
+                None => None,
+            };
             // The interfaces THIS instance is given: the ones its launch named, with the
             // addresses already taken for it, or none for a launch that named none — which
             // gets the single primary interface the store creates for such a launch.
@@ -2051,9 +2174,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 launched_volume_tags: launched_volume_tags.clone(),
                 launched_interface_tags: launched_interface_tags.clone(),
                 client_token: input.client_token.clone(),
-                // An on-demand launch fulfills no Spot Instance request, so the instance
-                // carries neither a request id nor the `spot` lifecycle.
-                spot_instance_request_id: None,
+                // The Spot Instance request this launch was placed by, for a launch that named
+                // the `spot` market: the instance names it
+                // (`Instance$SpotInstanceRequestId`) and reports the `spot` lifecycle off it.
+                // `None` for an on-demand launch, which fulfills no Spot Instance request and
+                // so reports neither.
+                spot_instance_request_id,
                 // The credit option this launch resolved for its burstable instances, which
                 // every instance of the batch runs under; `None` for a type that has no
                 // credit option, reported `standard`.

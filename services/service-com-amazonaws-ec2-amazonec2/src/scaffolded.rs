@@ -806,8 +806,9 @@ impl<E> Scaffolded<E> {
         Self::service_error(
             "UnsupportedHibernationConfiguration",
             400,
-            "For hibernation, the root device volume must be large enough to store the \
-             instance memory (RAM) and accommodate your expected usage.",
+            "The root device does not have the disk space required for hibernation. Increase \
+             the root device volume size so that it has enough free space to accommodate the \
+             total RAM for your instance type and your expected volume usage, and try again.",
         )
     }
 

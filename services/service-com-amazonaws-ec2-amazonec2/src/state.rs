@@ -3384,6 +3384,13 @@ mod spot_fleet_pools;
 /// `crate::state::SpotFleetRequestModification` like any primitive of this module.
 mod spot_fleet_modification;
 mod spot_instance_requests;
+/// The PURCHASE OPTION a launch names (`RunInstancesRequest$InstanceMarketOptions`) and the
+/// implicit Spot Instance request a `spot` launch is fulfilled by — in a file of its own
+/// rather than as more lines beside the request record. Everything it declares is
+/// re-exported below, so a handler reaches it as `crate::state::spot_launch_purchase` like
+/// any helper of this module.
+mod spot_market_launches;
+pub use spot_market_launches::*;
 mod store_image_tasks_and_route_servers;
 /// Which route tables each route server may install its learned routes into: the
 /// propagation store's record, the states the clock derives for it, and the association

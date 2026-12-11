@@ -812,8 +812,9 @@ impl ComAmazonawsEc2Amazonec2State {
     /// (`RequestSpotInstancesRequest$SpotPrice`), so such a request is never priced out — and
     /// for one whose instance type this emulator publishes no facts for, which has no price to
     /// be judged against. The zone the price is read for is the one the launch would be placed
-    /// in, read exactly as [`Self::launch_specified_instance`] reads it, so the request is
-    /// judged against the price of the zone its instance would run in.
+    /// in, read through the ONE resolution of that zone
+    /// ([`Self::specified_launch_zone`], which [`Self::launch_specified_instance`] places by),
+    /// so the request is judged against the price of the zone its instance would run in.
     fn spot_bid_below_market(
         &self,
         request_id: &str,
@@ -832,17 +833,7 @@ impl ComAmazonawsEc2Amazonec2State {
             .as_deref()
             .filter(|instance_type| !instance_type.is_empty())
             .unwrap_or(DEFAULT_INSTANCE_TYPE);
-        let zone = launch
-            .placement
-            .as_ref()
-            .and_then(|placement| placement.availability_zone.clone())
-            .filter(|zone| !zone.is_empty())
-            .or_else(|| {
-                availability_zones_in_region(&record.region)
-                    .first()
-                    .map(|zone| zone.zone_name.clone())
-            })
-            .unwrap_or_else(|| record.region.clone());
+        let zone = self.specified_launch_zone(launch, &record.region);
         let product_description = record
             .view
             .product_description

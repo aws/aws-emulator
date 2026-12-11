@@ -347,6 +347,7 @@ mod tests {
             user_data: None,
             placement_group_name: None,
             placement_partition_number: None,
+            instance_lifecycle: crate::state::INSTANCE_LIFECYCLE_ON_DEMAND.to_string(),
         }
     }
 

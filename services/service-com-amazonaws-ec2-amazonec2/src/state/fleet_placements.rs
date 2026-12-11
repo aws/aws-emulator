@@ -504,6 +504,43 @@ pub struct LaunchedInstance {
 }
 
 impl ComAmazonawsEc2Amazonec2State {
+    /// The Availability Zone the launch specification `launch` places its instance in, inside
+    /// `region`.
+    ///
+    /// Read in the order the specification decides it: "the Availability Zone in which to
+    /// launch the instances" where it names one, otherwise the zone of the SUBNET it names —
+    /// "a subnet is in one Availability Zone" (`Subnet$AvailabilityZone`), so a specification
+    /// that names a subnet has named the zone its instance runs in — and the Region's first
+    /// zone for one that names neither, which is where a launch with nothing to place it by
+    /// lands.
+    ///
+    /// The ONE resolution of that zone, so the placement
+    /// ([`Self::launch_specified_instance`]) and the Spot price a request's maximum is judged
+    /// against (the price `DescribeSpotPriceHistory` publishes for that zone) cannot disagree:
+    /// a client that read the price of its subnet's zone to choose a maximum is judged against
+    /// the price of the zone its instance would really run in.
+    pub fn specified_launch_zone(&self, launch: &LaunchSpecification, region: &str) -> String {
+        launch
+            .placement
+            .as_ref()
+            .and_then(|placement| placement.availability_zone.clone())
+            .filter(|zone| !zone.is_empty())
+            .or_else(|| {
+                launch
+                    .subnet_id
+                    .as_deref()
+                    .filter(|subnet_id| !subnet_id.is_empty())
+                    .and_then(|subnet_id| self.subnets.get(subnet_id))
+                    .and_then(|subnet| subnet.availability_zone.clone())
+            })
+            .or_else(|| {
+                availability_zones_in_region(region)
+                    .first()
+                    .map(|zone| zone.zone_name.clone())
+            })
+            .unwrap_or_else(|| region.to_string())
+    }
+
     /// Launch the one instance `spec` describes, and answer what was launched — or `None`
     /// when this store has no room for it: no instance slot
     /// ([`MAX_STORED_INSTANCES`]) or no private address left, and NOTHING was written.
@@ -522,19 +559,8 @@ impl ComAmazonawsEc2Amazonec2State {
     ) -> Option<LaunchedInstance> {
         let launch = spec.launch;
         let at = spec.at;
-        // "The Availability Zone in which to launch the instances" when the launch named
-        // one; otherwise the first zone the Region has, which is where a launch that names
-        // no zone and no subnet lands.
-        let availability_zone = launch
-            .placement
-            .as_ref()
-            .and_then(|placement| placement.availability_zone.clone())
-            .or_else(|| {
-                availability_zones_in_region(spec.region)
-                    .first()
-                    .map(|zone| zone.zone_name.clone())
-            })
-            .unwrap_or_else(|| spec.region.to_string());
+        // WHERE the specification places it, through the one resolution of that zone.
+        let availability_zone = self.specified_launch_zone(launch, spec.region);
 
         if self.instances.len() >= MAX_STORED_INSTANCES {
             return None;

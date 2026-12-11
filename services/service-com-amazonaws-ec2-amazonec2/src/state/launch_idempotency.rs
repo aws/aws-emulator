@@ -27,17 +27,27 @@ use crate::scaffolded::Scaffolded;
 /// The code is the error class's and is named once for the whole service; the SENTENCE is this
 /// operation's, because EC2 does not word the class the same way on every operation that takes
 /// a token — a reused `CreateVolume` token is refused the clause
-/// [`super::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`] states, while a launch is refused the
-/// condition itself. Both state the condition and name nothing of the request: not the token,
-/// not the member that differs.
+/// [`super::IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`] states, while a launch is refused in terms
+/// of the ARGUMENTS it was replayed with ([`LAUNCH_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE`]).
+/// Both state the condition and name nothing of the request: not the token, not the member
+/// that differs.
 #[must_use]
 pub fn launch_idempotent_parameter_mismatch<E>() -> Scaffolded<E> {
     Scaffolded::service_error(
         super::IDEMPOTENT_PARAMETER_MISMATCH,
         400,
-        "The request uses the same client token as a previous, but non-identical request.",
+        LAUNCH_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE,
     )
 }
+
+/// The message EC2 answers a LAUNCH that reused a `ClientToken` for another launch with.
+///
+/// FIXED text end to end: it states the condition and interpolates nothing from the request, so
+/// it is the whole rule rather than one run's sample. Named here so the refusal and the suites
+/// that assert it cannot drift apart.
+pub const LAUNCH_IDEMPOTENT_PARAMETER_MISMATCH_MESSAGE: &str =
+    "Arguments on this idempotent request are inconsistent with arguments used in previous \
+     request(s).";
 
 /// The launch one `ClientToken` was spent on: the reservation it minted and the digest of the
 /// parameters it was spent with.

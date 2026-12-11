@@ -26,11 +26,13 @@
 //! The roles are resolved against the SAME IAM store `CreateRole` writes
 //! ([`super::iam_state`]), by ARN. Evidence of absence is only ever read for a role the
 //! request itself named in THIS account: an ARN naming another account is one this emulator
-//! holds no records for, and the default role is a convention this service fills in rather
-//! than something the caller asserted exists, so neither is reported missing. What a role the
-//! store DOES hold grants is a different question, and the one
-//! [`super::role_trust_refusal`] answers: a trust policy that withholds the grant refuses the
-//! call outright, and a policy this emulator cannot read is no evidence either way.
+//! holds no records for, and the DEFAULT role is a convention this service fills in rather
+//! than something the caller asserted exists — so neither is reported missing, and neither is
+//! a request that spelled the default role's own ARN, which asserts no more than one that
+//! left the member out. What a role the store DOES hold grants is a different question, and
+//! the one [`super::role_trust_refusal`] answers: a trust policy that withholds the grant
+//! refuses the call outright, and a policy this emulator cannot read is no evidence either
+//! way.
 
 /// The administration role a self-managed stack set uses when the request names none.
 ///
@@ -85,11 +87,20 @@ fn account_of(arn: &str) -> Option<&str> {
 /// `Some` only for a role the request NAMED, in this emulator's own account, that the IAM
 /// store holds no record of: that account should hold it and does not, so no stack instance
 /// of the stack set can be deployed and the reason is the one CloudFormation gives.
+///
+/// The DEFAULT administration role is never reported missing, however the stack set came to
+/// run as it: it is this service's own convention ("if you don't specify an administration
+/// role, CloudFormation uses the `AWSCloudFormationStackSetAdministrationRole`"), so a caller
+/// that spelled that very ARN asserted no more about the account's records than one that left
+/// the member out — and neither is evidence of absence.
 pub fn missing_role_reason<Eng: Send + Sync + 'static>(
     engine: &Eng,
     administration_role_arn: Option<&str>,
 ) -> Option<String> {
     let role_arn = administration_role_arn?;
+    if role_arn == default_administration_role_arn() {
+        return None;
+    }
     let account = account_of(role_arn)?;
     if account != ::emulator_server::emulator_account_id() {
         return None;

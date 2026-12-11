@@ -3060,11 +3060,9 @@ impl ComAmazonawsEc2Amazonec2State {
             tags: Some(tag_list(&instance.tags)),
             // "spot - the instance is a Spot Instance" (`Instance$InstanceLifecycle`) is
             // reported only for an instance a Spot Instance request launched; an
-            // on-demand instance has no lifecycle word and no request id.
-            instance_lifecycle: instance
-                .spot_instance_request_id
-                .as_ref()
-                .map(|_| INSTANCE_LIFECYCLE_SPOT.to_string()),
+            // on-demand instance has no lifecycle word and no request id. Read through the
+            // one reading of an instance's lifecycle ([`instance_lifecycle_of`]).
+            instance_lifecycle: instance_lifecycle_of(instance).map(str::to_string),
             spot_instance_request_id: instance.spot_instance_request_id.clone(),
             // The IAM instance profile the instance runs as, "if applicable"
             // (`Instance$IamInstanceProfile`): read off the association store rather than
@@ -3188,10 +3186,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // (`DescribeInstancesRequest$Filters`): an on-demand instance holds no value
             // for either, so a filter naming one selects only Spot Instances.
             "instance-lifecycle" => single(
-                instance
-                    .spot_instance_request_id
-                    .as_ref()
-                    .map(|_| INSTANCE_LIFECYCLE_SPOT.to_string()),
+                instance_lifecycle_of(instance).map(str::to_string),
             ),
             "spot-instance-request-id" => single(instance.spot_instance_request_id.clone()),
             // "iam-instance-profile.arn - The instance profile associated with the

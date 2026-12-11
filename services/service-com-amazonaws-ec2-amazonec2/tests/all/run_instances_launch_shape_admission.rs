@@ -289,9 +289,9 @@ async fn a_hibernation_launch_is_admitted_on_the_published_prerequisites() {
             );
         } else {
             assert!(
-                message.contains("memory"),
-                "case {case:?}: the refusal must name the memory the volume has to store, \
-                 got {message:?}"
+                message.contains("disk space required for hibernation"),
+                "case {case:?}: the refusal must name the disk space the root device has to \
+                 have, got {message:?}"
             );
         }
         assert_eq!(

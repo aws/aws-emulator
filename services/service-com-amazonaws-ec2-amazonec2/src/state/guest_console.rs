@@ -264,6 +264,14 @@ pub struct GuestMachine {
     /// which is "valid only if the placement group strategy is set to `partition`", or `None`
     /// for an instance in no partition — published beside the group's name.
     pub placement_partition_number: Option<i32>,
+    /// The PURCHASE OPTION the instance runs under, as its metadata service publishes it to the
+    /// guest: the `spot` member of `InstanceLifecycleType` for a Spot Instance and the
+    /// on-demand market otherwise ([`super::instance_lifecycle_of`]).
+    ///
+    /// Published on every instance, because every instance was purchased somehow — which is how
+    /// a program inside the guest learns it may be interrupted, and so whether to watch for an
+    /// interruption notice at all.
+    pub instance_lifecycle: String,
 }
 
 /// The IAM instance profile one machine runs as, as its guest's metadata service publishes
@@ -386,6 +394,14 @@ impl ComAmazonawsEc2Amazonec2State {
             // guest and the control plane cannot disagree about one instance's placement.
             placement_group_name: instance.detail.placement_group_name.clone(),
             placement_partition_number: instance.detail.partition_number,
+            // HOW the instance was purchased, read through the one reading of an instance's
+            // lifecycle — so what `DescribeInstances` reports and what the guest's own
+            // metadata service publishes cannot disagree about one instance. The value is an
+            // `InstanceLifecycle` member either way, which is why an instance no Spot request
+            // launched publishes that enum's own `on-demand`.
+            instance_lifecycle: super::instance_lifecycle_of(instance)
+                .unwrap_or(super::INSTANCE_LIFECYCLE_ON_DEMAND)
+                .to_string(),
             // The profile the instance runs as is this store's own record of it; the role it
             // carries is IAM's, and the credentials of that role are the token service's —
             // both filled in by the caller that has those stores in reach.
@@ -1372,6 +1388,8 @@ mod tests {
             // A machine the launch put in no placement group, and so in no partition.
             placement_group_name: None,
             placement_partition_number: None,
+            // An on-demand machine: nothing placed a Spot Instance request for it.
+            instance_lifecycle: crate::state::INSTANCE_LIFECYCLE_ON_DEMAND.to_string(),
         }
     }
 
