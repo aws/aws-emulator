@@ -20,6 +20,11 @@ pub mod data_plane_serving;
 /// The opaque `NextToken` codec every paginated listing of this service mints and reads
 /// its page tokens through — see the module's own header.
 pub mod page_token;
+/// Coverage for the ONE statement of the record re-mint rule
+/// ([`ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_stream_version`] and its
+/// channel twin), driven through a writer of each index — see the module's own header.
+#[cfg(test)]
+mod remint_rule;
 
 pub use announced_channel_endpoint::announced_channel_endpoint_authority;
 pub use page_token::PageTokenCodec;

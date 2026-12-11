@@ -302,12 +302,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // primary index; it cannot have gone while this call holds the store, and a
         // miss is reported as the missing resource rather than as a success that
         // wrote nothing.
-        let version = store.mint_version();
         let Some(stream) = store.region_mut(&region).streams.get_mut(&stream_name) else {
             return Err(lookup_error(crate::state::LookupError::NotFound));
         };
         stream.data_retention_in_hours = i32::try_from(updated).unwrap_or(i32::MAX);
-        stream.version = version;
+        // The re-mint is the store's own, stated once for every writer of a stream's stored
+        // configuration ([`crate::state::ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_stream_version`]).
+        store.remint_stream_version(&region, &stream_name);
 
         Ok(UpdateDataRetentionOutput {})
     }

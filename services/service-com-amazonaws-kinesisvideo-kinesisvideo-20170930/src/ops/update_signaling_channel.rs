@@ -266,7 +266,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The update is the whole `SingleMasterConfiguration`, whose one member the request
         // is already known to carry.
-        let version = store.mint_version();
         let Some(channel) = store
             .region_mut(&region)
             .signaling_channels
@@ -282,11 +281,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         channel.message_ttl_seconds = message_ttl_seconds;
-        channel.version = version;
         channel.status = crate::state::STATUS_UPDATING.to_string();
         channel.activates_at =
             Some(::std::time::Instant::now() + crate::state::CHANNEL_ACTIVATION_SPAN);
         let retention = channel.message_ttl_seconds;
+        // The re-mint is the store's own, stated once for every writer of a stored channel
+        // record ([`crate::state::ComAmazonawsKinesisvideoKinesisvideo20170930State::remint_channel_version`]).
+        store.remint_channel_version(&region, &channel_name);
 
         // The retention window is what the channel's DATA plane redelivers an undelivered
         // signaling message over, so an update to it is restated there: one registry, so
