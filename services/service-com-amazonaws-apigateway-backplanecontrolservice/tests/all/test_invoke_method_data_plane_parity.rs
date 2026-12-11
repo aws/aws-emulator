@@ -402,7 +402,7 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
             )],
             headers: vec![("Content-Type", "text/csv")],
             status: 415,
-            body: "{\"message\":\"Unsupported Media Type\"}".to_string(),
+            body: "{\"message\":\"Unsupported Media Type\"}\n".to_string(),
             reported_headers: vec![("Content-Type", "application/json")],
         },
         // The DERIVED rows: the result is not written in the template but computed from the

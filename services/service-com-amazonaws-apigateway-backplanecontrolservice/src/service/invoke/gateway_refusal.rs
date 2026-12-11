@@ -776,6 +776,16 @@ pub(super) fn rendered_gateway_template(
     Some(rendered)
 }
 
+/// The gateway responses a developer CUSTOMIZED, as a rendering resolves one: the map
+/// `PutGatewayResponse` writes, keyed by the `responseType` each customizes.
+///
+/// Named here, beside the rendering that reads it, because the two holders of such a map —
+/// the api as it now stands ([`crate::state::RestApiEntry::gateway_responses`]) and the
+/// snapshot a deployment captured ([`crate::state::DeploymentEntry::gateway_responses`]) —
+/// are read by one renderer, which is what keeps a customization's status, template and
+/// parameters resolved the one way whichever of them the answer is served from.
+pub type GatewayResponses = BTreeMap<String, crate::ops::types::GetGatewayResponseOutput>;
+
 /// What one gateway-response refusal renders to, as the API answers it.
 #[derive(Debug)]
 pub struct RenderedRefusal {
@@ -811,11 +821,17 @@ pub struct RenderedRefusal {
 /// `call` is what every template of this call is rendered against ([`TemplateInputs`]), or
 /// `None` for a refusal taken before the request resolved to an api and a stage at all.
 ///
+/// `customizations` are the gateway responses IN FORCE for the answer being rendered, and
+/// WHICH map that is belongs to the caller: a deployed stage serves the ones the deployment
+/// it points at captured ([`crate::state::DeploymentEntry::gateway_responses`]), while
+/// `TestInvokeMethod` simulates the api as it NOW stands and so reads the api's own. `None`
+/// where the answer resolved no such map at all, which is the uncustomized rendering.
+///
 /// Separate from [`refusal_response`] because the data plane SENDS this rendering while
 /// `TestInvokeMethod` REPORTS it as the simulated response, and a developer's
 /// customization must reach both.
 pub fn refusal_rendering(
-    api: Option<&RestApiEntry>,
+    customizations: Option<&GatewayResponses>,
     refusal: GatewayRefusal,
     call: Option<&TemplateInputs>,
 ) -> RenderedRefusal {
@@ -823,10 +839,10 @@ pub fn refusal_rendering(
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(UNPLACEABLE_REFUSAL_STATUS);
     let class_default = if documented < 500 { DEFAULT_4XX } else { DEFAULT_5XX };
-    let customized = api.and_then(|api| {
-        api.gateway_responses
+    let customized = customizations.and_then(|responses| {
+        responses
             .get(refusal.response_type)
-            .or_else(|| api.gateway_responses.get(class_default))
+            .or_else(|| responses.get(class_default))
     });
     let status = customized
         .and_then(|response| response.status_code.as_deref())
@@ -932,10 +948,12 @@ fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Optio
 /// sets no message for carries the JSON `null` the template's quoted-value reference
 /// produces rather than a sentence ([`GatewayRefusal::message`]).
 ///
-/// Serialized by hand rather than through a JSON writer because the SEPARATOR is part of
-/// what API Gateway sends: the bodies the service serializes itself carry a space after it
-/// ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]) and the ones
-/// its gateway-response template renders carry none, so a client comparing or hashing the
+/// Serialized by hand rather than through a JSON writer because the SEPARATOR and the
+/// TRAILING NEWLINE are part of what API Gateway sends: the bodies the service serializes
+/// itself carry a space after the separator and no newline
+/// ([`SERVICE_SERIALIZED_RESPONSE_TYPES`], written by [`serialized_envelope`]), while the
+/// ones its GATEWAY-RESPONSE template renders carry no space and are terminated by a single
+/// newline ([`TEMPLATE_RENDERED_BODY_TERMINATOR`]), so a client comparing or hashing the
 /// payload sees the bytes the service sends.
 /// The member name is written as a JSON string and the sentence is quoted the way that
 /// serializer quotes one ([`serialized_sentence`]).
@@ -954,8 +972,20 @@ pub(super) fn default_refusal_body(refusal: &GatewayRefusal) -> Vec<u8> {
     // The message as the response type's own default template renders it, so a class the
     // gateway sets none for answers the JSON `null` that template produces.
     let message = refusal.quoted_message();
-    format!("{{{member}:{message}}}").into_bytes()
+    format!("{{{member}:{message}}}{TEMPLATE_RENDERED_BODY_TERMINATOR}").into_bytes()
 }
+
+/// What API Gateway terminates a body it rendered from a gateway response's OWN DEFAULT
+/// TEMPLATE with: one newline after the object.
+///
+/// Part of the bytes the endpoint sends rather than of the template
+/// ([`crate::state::DEFAULT_GATEWAY_RESPONSE_TEMPLATE`], which a read of the gateway response
+/// reports unterminated), as the recorded wire body of an uncustomized refusal shows — a
+/// client comparing the payload byte for byte reads it, so a rendering that drops it answers
+/// bytes the endpoint never sends. A body the service serializes ITSELF carries none
+/// ([`serialized_envelope`]), and neither does one a DEVELOPER's own template rendered, which
+/// is served exactly as that template wrote it.
+pub(super) const TEMPLATE_RENDERED_BODY_TERMINATOR: &str = "\n";
 
 /// One sentence under one member, serialized the way API Gateway serializes a body it
 /// renders ITSELF rather than through a gateway response's own default template: a SPACE

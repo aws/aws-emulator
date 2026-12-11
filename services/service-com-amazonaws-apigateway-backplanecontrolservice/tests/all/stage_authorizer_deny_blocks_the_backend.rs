@@ -856,7 +856,7 @@ async fn awaited_backend_line(
 /// error message for that class, so the gateway response's own default template renders the
 /// `message` member as the JSON literal `null` ([`crate::stage_authorizer_failure_body`] pins
 /// the whole class).
-const AUTHORIZER_FAILED: (u16, &str) = (500, r#"{"message":null}"#);
+const AUTHORIZER_FAILED: (u16, &str) = (500, concat!(r#"{"message":null}"#, "\n"));
 
 /// What a `MOCK`-backed method answers an admitted call with, so the ROLE rows below observe
 /// the decision and nothing else.

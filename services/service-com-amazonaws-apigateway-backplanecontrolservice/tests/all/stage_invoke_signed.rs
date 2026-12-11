@@ -611,6 +611,14 @@ async fn a_signed_invoke_reads_the_api_record_the_control_plane_wrote() {
         "case PutGatewayResponse(API_CONFIGURATION_ERROR): expected 201, got {} with {:?}",
         customized.status, customized.body
     );
+    // DEPLOYED, because an api-level record a deployed stage serves by is the one the
+    // DEPLOYMENT captured: "a Deployment resource is a snapshot of your REST API
+    // configuration", so a customization written after the stage was deployed reaches it at
+    // the next deployment and not before (`crate::stage_serves_the_deployed_snapshot` pins
+    // that rule in both directions). What this case reads is still the RECORD rather than a
+    // memorised answer: the same request, byte for byte, is answered the customization once
+    // it is deployed.
+    deploy(&gateway, &api, STAGE).await;
     gateway.router.set_request_authentication(true);
     assert_authenticating(&gateway).await;
 

@@ -95,9 +95,10 @@ const REGION: &str = "us-east-1";
 
 /// The body a refusal the gateway sets NO error message for is answered with: the response
 /// type's own default template rendered with the message unset, so the `message` member is the
-/// JSON literal `null`. The whole class is pinned by
+/// JSON literal `null` — terminated by the newline the endpoint writes after a body it
+/// rendered from such a template. The whole class is pinned by
 /// [`crate::stage_authorizer_failure_body`]; here it is the answer one row owes.
-const NO_AUTHORIZER_DECISION: &str = r#"{"message":null}"#;
+const NO_AUTHORIZER_DECISION: &str = concat!(r#"{"message":null}"#, "\n");
 
 /// One answered invoke: the status line, the headers asserted on, and the body verbatim.
 ///
@@ -1575,7 +1576,7 @@ async fn a_customized_gateway_response_is_what_the_refused_caller_sees() {
             customization: None,
             path: "/prod/nope",
             expected_status: 403,
-            expected_body: r#"{"message":"Missing Authentication Token"}"#,
+            expected_body: concat!(r#"{"message":"Missing Authentication Token"}"#, "\n"),
         },
         Case {
             name: "the refused type's own customization",

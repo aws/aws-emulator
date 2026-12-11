@@ -478,7 +478,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(refusal) => {
                 let response_type = refusal.response_type();
                 let status = crate::service::invoke::refusal_rendering(
-                    Some(&api),
+                    Some(&api.gateway_responses),
                     refusal,
                     Some(call.inputs()),
                 )

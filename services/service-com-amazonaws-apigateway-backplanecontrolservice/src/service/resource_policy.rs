@@ -43,7 +43,10 @@
 //!   caller is named by EVERY spelling a statement may name it by — the session ARN STS
 //!   reports and the ARN of the IAM role behind an assumed-role session, because a
 //!   resource-based statement naming a ROLE is about every session of that role — while the
-//!   principal a refusal names is the session's own.
+//!   principal a refusal names is the session's own. A statement naming the caller's whole
+//!   ACCOUNT, by that account's root ARN or by its bare id, is about every principal of it
+//!   where it DENIES and delegates to the caller's own identity-based policies where it
+//!   allows ([`Call::account_principals`]).
 //!
 //! ## What an UNSTATED document does, and why that depends on the method
 //!
@@ -302,6 +305,29 @@ impl Call<'_> {
         }
     }
 
+    /// The spellings a statement names the caller's whole ACCOUNT by — that account's root
+    /// ARN and its bare account id ([`iam::account_principals`]) — and nothing at all for a
+    /// method that authorizes nobody, which speaks for no principal and so for no account.
+    ///
+    /// Naming an ACCOUNT is not naming a principal, which is why these are kept apart from
+    /// [`Self::principals`]: a statement that DENIES an account refuses each of its
+    /// principals, while one that ALLOWS an account delegates the decision to that account's
+    /// own identity-based policies rather than granting the call itself. So a DENY is decided
+    /// with these beside the principal's own spellings and a GRANT with the principal's alone
+    /// ([`decision`]), which is the reading every other plane of this tree takes of the same
+    /// element.
+    fn account_principals(&self) -> Vec<String> {
+        let mut spellings: Vec<String> = Vec::new();
+        for named in self.principals() {
+            for spelling in iam::account_principals(&named) {
+                if !spellings.contains(&spelling) {
+                    spellings.push(spelling);
+                }
+            }
+        }
+        spellings
+    }
+
     /// What the PRINCIPAL this request speaks for answers for the condition keys naming it
     /// ([`Caller::Signed`]), and nothing at all for a method that authenticates nobody: such a
     /// request resolves no principal, so there is no identity for a clause over the calling
@@ -456,9 +482,18 @@ fn refuses(stated: Decision, call: &Call<'_>) -> bool {
 /// whichever way the statement wrote the resource — and an `Allow` under either grants,
 /// because the two spellings name ONE method and a document is not read as stating less
 /// than it wrote.
+///
+/// Asked TWICE over the PRINCIPAL, because naming an ACCOUNT in a `Principal` element is not
+/// naming a principal: a statement that DENIES the caller's account refuses each of that
+/// account's principals, while one that ALLOWS it delegates the decision to that account's
+/// own identity-based policies rather than granting the call itself. So the deny is decided
+/// with the account's spellings beside the caller's own ([`Call::account_principals`]) and
+/// the grant with the caller's alone.
 fn decision(policy: &str, call: &Call<'_>, action: &str) -> Decision {
     let document = PreparedDocument::read(policy);
-    let principals = call.principals();
+    let granting = call.principals();
+    let mut denying = granting.clone();
+    denying.extend(call.account_principals());
     // What this call answers for: the two properties read off the connection, and what the
     // principal the method authenticated answers for the keys naming it ([`Caller::Signed`]).
     let mut context: Vec<(String, String)> = [
@@ -480,17 +515,21 @@ fn decision(policy: &str, call: &Call<'_>, action: &str) -> Decision {
             super::invoke::execute_api_authorization::published_keys(call.caller_conditions()),
         )
         .collect();
-    let mut allowed = false;
-    for resource in [call.method_arn(), call.scoped_resource()] {
-        let request = iam::Request::new(action, &resource, &principals)
+    let stated = |principals: &[String], resource: &str| {
+        let request = iam::Request::new(action, resource, principals)
             .with_context(&context)
             .with_published_keys(&published);
-        match iam::resource_outcome_prepared(&document, &request).decision {
-            Decision::Denied => return Decision::Denied,
-            Decision::Allowed => allowed = true,
-            Decision::NotStated => {}
+        iam::resource_outcome_prepared(&document, &request).decision
+    };
+    let spellings = [call.method_arn(), call.scoped_resource()];
+    for resource in &spellings {
+        if stated(&denying, resource) == Decision::Denied {
+            return Decision::Denied;
         }
     }
+    let allowed = spellings
+        .iter()
+        .any(|resource| stated(&granting, resource) == Decision::Allowed);
     if allowed {
         Decision::Allowed
     } else {

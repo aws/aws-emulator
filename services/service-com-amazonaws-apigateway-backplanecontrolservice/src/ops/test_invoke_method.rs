@@ -901,7 +901,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         refusal
                     }
                 };
-                let rendered = refusal_rendering(Some(&api), refusal, Some(call.inputs()));
+                // `TestInvokeMethod` simulates the api as it NOW stands rather than a
+                // deployed stage, so the customization in force for the report is the api's
+                // own rather than one a deployment captured.
+                let rendered =
+                    refusal_rendering(Some(&api.gateway_responses), refusal, Some(call.inputs()));
                 // The gateway response's own mapped headers reach the REPORT as well as
                 // the wire: a developer's customization of the type is what the caller is
                 // answered with, whether the call reached a socket or not.

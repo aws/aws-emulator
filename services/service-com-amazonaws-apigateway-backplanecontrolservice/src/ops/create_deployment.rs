@@ -469,6 +469,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this deployment serves on the execute-api data plane. See
             // `DeploymentEntry::resources`.
             resources: api.resources.clone(),
+            // ... and the API-level configuration a deployed stage serves BY: the resource
+            // policy every request is decided against, whether the default `execute-api`
+            // endpoint is turned off, the gateway responses the refusals are shaped by, and
+            // the media types it treats as binary. "A Deployment resource is a snapshot of
+            // your REST API configuration", so an edit to any of them reaches live traffic
+            // only once the api is deployed again — see `DeploymentEntry::policy`.
+            policy: api.policy.clone(),
+            disable_execute_api_endpoint: api.disable_execute_api_endpoint,
+            gateway_responses: api.gateway_responses.clone(),
+            binary_media_types: api.binary_media_types.clone(),
             sequence,
             // The address this emulator answers itself on, which an invoke of a stage
             // pointing at this deployment performs its integration over — see

@@ -74,8 +74,9 @@ const DENIED_STATUS: u16 = 403;
 
 /// The status and the fixed body API Gateway answers when the authorizer cannot be invoked at
 /// all: no error message is set for that class, so the gateway response's own default template
-/// renders the `message` member as the JSON literal `null`.
-const CONFIGURATION_ERROR: (u16, &str) = (500, r#"{"message":null}"#);
+/// renders the `message` member as the JSON literal `null`, terminated by the newline the
+/// endpoint writes after such a rendering.
+const CONFIGURATION_ERROR: (u16, &str) = (500, concat!(r#"{"message":null}"#, "\n"));
 
 /// The authorizer function every row deploys: it reads the bearer token out of the `TOKEN`
 /// event it is handed and returns a policy that allows the invoked method for one token and

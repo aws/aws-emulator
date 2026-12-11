@@ -75,14 +75,15 @@ const IDENTITY_HEADER: &str = "authorization";
 const HELD_TTL: u32 = 300;
 
 /// The status and body an uncustomized `UNAUTHORIZED` gateway response carries, which is
-/// what a call the authorizer was not even invoked for is answered with.
-const UNAUTHORIZED: (u16, &str) = (401, r#"{"message":"Unauthorized"}"#);
+/// what a call the authorizer was not even invoked for is answered with — the newline the
+/// endpoint writes after a default-template rendering included.
+const UNAUTHORIZED: (u16, &str) = (401, concat!(r#"{"message":"Unauthorized"}"#, "\n"));
 
 /// The status and body an authorizer that produced no policy earns: AWS sets no error
 /// message for that class, so the gateway response's own default template renders the
 /// `message` member as the JSON literal `null` ([`crate::stage_authorizer_failure_body`]
 /// pins the whole class).
-const AUTHORIZER_FAILED: (u16, &str) = (500, r#"{"message":null}"#);
+const AUTHORIZER_FAILED: (u16, &str) = (500, concat!(r#"{"message":null}"#, "\n"));
 
 /// The sentence a call the returned policy explicitly DENIES is refused with.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \

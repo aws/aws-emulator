@@ -99,12 +99,15 @@
 //! Deployment resource is a snapshot of your REST API configuration" and a stage serves the
 //! deployment its `deploymentId` names, so an edit to a method, its integration, that
 //! integration's templates, responses or cache configuration is served only once the api is
-//! deployed again. What a deployment does NOT hold is the records a method names BY ID — its
-//! `Authorizer`, its `RequestValidator`, the `Model` a validator checks a payload against —
-//! and the api's own `policy` and `binaryMediaTypes`: `DeploymentEntry` snapshots the
-//! resource tree alone, so those are read from the api as it stands. That is a narrowing of
-//! the snapshot rule, stated here rather than hidden: editing one of them takes effect at
-//! the stage without a redeploy, where AWS would want one.
+//! deployed again. The api's OWN configuration is part of that snapshot too — its `policy`,
+//! its `disableExecuteApiEndpoint`, its customized gateway responses and its
+//! `binaryMediaTypes` are each captured at `CreateDeployment`
+//! ([`crate::state::DeploymentEntry::policy`]) — so changing one of them leaves live traffic
+//! answering exactly as it did until the api is deployed again. What a deployment does NOT
+//! hold is the records a method names BY ID — its `Authorizer`, its `RequestValidator`, the
+//! `Model` a validator checks a payload against: those are read from the api as it stands.
+//! That is a narrowing of the snapshot rule, stated here rather than hidden: editing one of
+//! them takes effect at the stage without a redeploy, where AWS would want one.
 //!
 //! A step that resolves nothing is answered the way API Gateway answers it: through the
 //! API's GATEWAY RESPONSE for the matching response type ([`GatewayRefusal`]), so a
@@ -1403,16 +1406,6 @@ async fn serving<Eng: Send + Sync + 'static>(
                 break 'planned Planned::Answered(Box::new(refusal_response(None, FORBIDDEN)));
             };
             let api = resolved.api;
-            if api.disable_execute_api_endpoint && resolved.custom_domain.is_none() {
-                // `disableExecuteApiEndpoint`: "Specifies whether clients can invoke your API
-                // by using the default execute-api endpoint… To require that clients use a
-                // custom domain name to invoke your API, disable the default endpoint."
-                // Turned off, that DEFAULT endpoint serves nothing — and a request that
-                // arrived on one of the api's custom domain names arrived at another endpoint
-                // entirely ([`Resolved::custom_domain`]), which is the endpoint turning the
-                // default one off requires clients to use.
-                break 'planned Planned::answered(refusal_response(Some(api), FORBIDDEN));
-            }
             // A PRIVATE api is reachable ONLY through an interface VPC endpoint: its
             // `endpointConfiguration.types` say it has no public endpoint at all, so a
             // request that arrived through no endpoint this service can name — a call on
@@ -1421,13 +1414,13 @@ async fn serving<Eng: Send + Sync + 'static>(
             // arrive through one carries it ([`Resolved::source_vpce`]) and is decided by
             // the api's own resource policy like any other.
             if crate::state::is_private_api(api) && resolved.source_vpce.is_none() {
-                break 'planned Planned::answered(refusal_response(Some(api), FORBIDDEN));
+                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
             }
             let Some((stage_name, resource_path)) = split_stage(resolved.invoke_path) else {
-                break 'planned Planned::answered(refusal_response(Some(api), FORBIDDEN));
+                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
             };
             let Some(stage) = api.stages.get(stage_name) else {
-                break 'planned Planned::answered(refusal_response(Some(api), FORBIDDEN));
+                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
             };
             // WHICH release of the api this request is served from: the stage's own
             // deployment, or the canary's where the draw for this request fell in the share
@@ -1436,8 +1429,37 @@ async fn serving<Eng: Send + Sync + 'static>(
             // against, and it carries the `$stageVariables` map in force for the request.
             let release = canary_release::released(stage, canary_release::traffic_draw());
             let Some(deployment) = api.deployments.get(&release.deployment_id) else {
-                break 'planned Planned::answered(refusal_response(Some(api), FORBIDDEN));
+                break 'planned Planned::answered(refusal_response(None, FORBIDDEN));
             };
+            // Every refusal this stage answers from here on is shaped by the gateway
+            // responses the DEPLOYMENT captured, not by the api's own as they now stand: a
+            // deployment is "a snapshot of your REST API configuration" and the
+            // customizations are part of it, so a `PutGatewayResponse` reaches this caller
+            // only once the api is deployed again
+            // ([`crate::state::DeploymentEntry::gateway_responses`]).
+            let deployed_responses = &deployment.gateway_responses;
+            if deployment.disable_execute_api_endpoint && resolved.custom_domain.is_none() {
+                // `disableExecuteApiEndpoint`: "Specifies whether clients can invoke your API
+                // by using the default execute-api endpoint… To require that clients use a
+                // custom domain name to invoke your API, disable the default endpoint."
+                // Turned off, that DEFAULT endpoint serves nothing — and a request that
+                // arrived on one of the api's custom domain names arrived at another endpoint
+                // entirely ([`Resolved::custom_domain`]), which is the endpoint turning the
+                // default one off requires clients to use.
+                //
+                // Read off the DEPLOYMENT, like every other api-level member this plane
+                // serves by: a stage keeps answering on the endpoint the deployment it points
+                // at was captured with, so turning the default endpoint off takes the stage
+                // down only once the api is deployed again.
+                break 'planned Planned::answered(refusal_response(
+                    Some(deployed_responses),
+                    FORBIDDEN,
+                ));
+            }
+            // The api's own RESOURCE POLICY as the DEPLOYMENT captured it: the document every
+            // decision about this request is taken from, for the same reason — replacing or
+            // removing one reaches live traffic only at the next deployment.
+            let attached_policy = deployment.attached_policy();
 
             // The DEPLOYMENT decides what is served: a method put on the API after the
             // stage's deployment was created is not in it, and one deleted afterwards still
@@ -1447,7 +1469,7 @@ async fn serving<Eng: Send + Sync + 'static>(
             let routed = routed_method(deployment, &resource_path, req.method());
             let Some((matched_path, (verb, snapshot))) = routed else {
                 break 'planned Planned::answered(refusal_response(
-                    Some(api),
+                    Some(deployed_responses),
                     unrouted_call::refusal(
                         engine,
                         req,
@@ -1455,10 +1477,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                         &unrouted_call::Unrouted {
                             region: api.arn_region(),
                             api_id: &api.id,
-                            policy: api
-                                .policy
-                                .as_deref()
-                                .filter(|policy| !policy.trim().is_empty()),
+                            policy: attached_policy,
                             stage: &stage.stage_name,
                             resource_path: &resource_path,
                             addressed: unrouted_call::addressed_resource_path(
@@ -1514,7 +1533,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                         "the credential this invoke presented does not authenticate"
                     );
                     break 'planned Planned::answered(refusal_response(
-                        Some(api),
+                        Some(deployed_responses),
                         invalid_signature(unauthenticated),
                     ));
                 }
@@ -1546,7 +1565,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                 .and_then(execute_api_authorization::expired_refusal)
             {
                 break 'planned Planned::answered(refusal_response(
-                    Some(api),
+                    Some(deployed_responses),
                     access_denied(message),
                 ));
             }
@@ -1683,8 +1702,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                     source_arn: Some(call_of.deployed_method_arn()),
                     // What the api declares BINARY, which decides whether a base64 body the
                     // function returns reaches the client as the bytes it names or as the
-                    // base64 text it is ([`lambda_proxy`]).
-                    binary_media_types: api.binary_media_types.clone(),
+                    // base64 text it is ([`lambda_proxy`]) — as the DEPLOYMENT captured it,
+                    // like every other api-level member this plane serves by.
+                    binary_media_types: deployment.binary_media_types.clone(),
                     // Whether this STAGE is tracing, which is the sampling decision the
                     // call this stage makes onward carries when the caller took none
                     // ([`trace_context`]).
@@ -1712,7 +1732,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                 Authorized::Published(published) => published,
                 Authorized::Refused(refusal) => {
                     break 'planned Planned::answered(refusal_response_of_call(
-                        Some(api),
+                        Some(deployed_responses),
                         Some(&call.inputs),
                         refusal,
                     ))
@@ -1722,7 +1742,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     // authorizer this call cannot obtain a decision from at all.
                     if decided.is_some() {
                         break 'planned Planned::answered(refusal_response_of_call(
-                            Some(api),
+                            Some(deployed_responses),
                             Some(&call.inputs),
                             AUTHORIZER_FAILURE,
                         ));
@@ -1749,10 +1769,9 @@ async fn serving<Eng: Send + Sync + 'static>(
             // none of which a request it refuses ever reaches. An api carrying no document is
             // asked nothing and is served as it was before resource policies were read at
             // all.
-            let attached_policy = api
-                .policy
-                .as_deref()
-                .filter(|policy| !policy.trim().is_empty());
+            //
+            // The document is the DEPLOYMENT's (`attached_policy`, resolved above), not the
+            // api's as it now stands: see the module docs on what a snapshot holds.
             // For a method API Gateway authenticates a principal for, the document is one HALF
             // of a single decision taken with the caller's own policies, and the gate that
             // takes both is the one that refuses ([`execute_api_authorization`]) — because the
@@ -1771,7 +1790,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                             "the api's resource policy does not allow this invoke"
                         );
                         break 'planned Planned::answered(refusal_response_of_call(
-                            Some(api),
+                            Some(deployed_responses),
                             Some(&call.inputs),
                             access_denied(message),
                         ));
@@ -1795,7 +1814,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                         "the caller is not authorized to invoke this method"
                     );
                     break 'planned Planned::answered(refusal_response_of_call(
-                        Some(api),
+                        Some(deployed_responses),
                         Some(&call.inputs),
                         access_denied(message),
                     ));
@@ -1816,7 +1835,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     Some(admission) => Some(admission),
                     None => {
                         break 'planned Planned::answered(refusal_response_of_call(
-                            Some(api),
+                            Some(deployed_responses),
                             Some(&call.inputs),
                             INVALID_API_KEY,
                         ))
@@ -1847,7 +1866,7 @@ async fn serving<Eng: Send + Sync + 'static>(
             // half is prepared here and decided below, off the lock.
             if let Some(refusal) = parameters_refusal(api, deployed_method, &call) {
                 break 'planned Planned::answered(refusal_response_of_call(
-                    Some(api),
+                    Some(deployed_responses),
                     Some(&call.inputs),
                     refusal,
                 ));
@@ -1886,7 +1905,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                         "the caller is not authorized to invalidate this stage's cached response"
                     );
                     break 'planned Planned::answered(refusal_response_of_call(
-                        Some(api),
+                        Some(deployed_responses),
                         Some(&call.inputs),
                         refusal,
                     ));
@@ -1923,7 +1942,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                         // reading the trace has to be told about ([`stage_logs`]).
                         recorded.stopped_by(&unserved);
                         break 'planned Planned::answered(refusal_response_of_call(
-                            Some(api),
+                            Some(deployed_responses),
                             Some(&call.inputs),
                             unserved.refusal,
                         ));
@@ -1958,6 +1977,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                         private_delivery::connection_load_balancers(&store, integration)
                     }),
                 method: performed_method,
+                // The refusals this call may still earn are shaped by the deployed
+                // snapshot's customizations, and they are rendered off the lock.
+                gateway_responses: deployed_responses.clone(),
                 call,
             };
             // What this STAGE records about the request, where it is tracing: the chain the
@@ -1993,12 +2015,12 @@ async fn serving<Eng: Send + Sync + 'static>(
                 .filter(|admission| !admission.plans.is_empty())
                 .map(|admission| Metering {
                     quota_exceeded: refusal_response_of_call(
-                        Some(api),
+                        Some(deployed_responses),
                         Some(&integration.call.inputs),
                         QUOTA_EXCEEDED,
                     ),
                     throttled: refusal_response_of_call(
-                        Some(api),
+                        Some(deployed_responses),
                         Some(&integration.call.inputs),
                         THROTTLED,
                     ),
@@ -2020,7 +2042,7 @@ async fn serving<Eng: Send + Sync + 'static>(
                     ),
                     limits,
                     throttled: refusal_response_of_call(
-                        Some(api),
+                        Some(deployed_responses),
                         Some(&integration.call.inputs),
                         THROTTLED,
                     ),
@@ -2096,19 +2118,22 @@ async fn serving<Eng: Send + Sync + 'static>(
     };
 
     // OFF the lock: the payload against the model's JSON Schema. A refused payload is
-    // answered through the api's own gateway response for `BAD_REQUEST_BODY`, so the
-    // records are read again — briefly, and only to render that refusal.
+    // answered through the DEPLOYED snapshot's gateway response for `BAD_REQUEST_BODY`,
+    // which the plan carries ([`ResolvedIntegration::gateway_responses`]), so no record is
+    // read again to render it.
     if let Some(pending) = pending_body {
         if let Some(refusal) = pending.refusal(req.body().bytes()) {
-            let store = state.lock();
-            let api = resolve(&store, &addressed).map(|resolved| resolved.api);
-            return refusal_response_of_call(api, Some(&integration.call.inputs), refusal);
+            return refusal_response_of_call(
+                Some(&integration.gateway_responses),
+                Some(&integration.call.inputs),
+                refusal,
+            );
         }
     }
 
     // Every outcome an integration this call cannot be performed through earns is rendered
-    // the same way: through the api's own gateway response for the refusal, so the records
-    // are read again — briefly, and only to render it. The refusal is RECORDED as it is
+    // the same way: through the DEPLOYED snapshot's gateway response for the refusal, which
+    // the plan carries. The refusal is RECORDED as it is
     // rendered, because the stage's execution log names the step that stopped the request
     // and no reader of the response could recover it ([`stage_logs`]).
     let refuse = |unserved: UnservedIntegration,
@@ -2123,9 +2148,11 @@ async fn serving<Eng: Send + Sync + 'static>(
             "the stage cannot serve this call through the method's integration"
         );
         recorded.stopped_by(&unserved);
-        let store = state.lock();
-        let api = resolve(&store, &addressed).map(|resolved| resolved.api);
-        refusal_response_of_call(api, Some(&integration.call.inputs), unserved.refusal)
+        refusal_response_of_call(
+            Some(&integration.gateway_responses),
+            Some(&integration.call.inputs),
+            unserved.refusal,
+        )
     };
 
     // The request has got past everything the method declares about it, so now — and only
@@ -2617,11 +2644,12 @@ fn web_acl_decision<Eng: Send + Sync + 'static>(
     }
     let refused = match decision.action {
         waf_edge::EdgeAction::Block => {
-            // Answered through the api's own `WAF_FILTERED` gateway response, so a
-            // developer's customization of that type reaches the blocked caller.
+            // Answered through the DEPLOYED snapshot's `WAF_FILTERED` gateway response, so a
+            // developer's customization of that type reaches the blocked caller once the api
+            // carrying it has been deployed.
             let store = state.lock();
-            let api = resolve(&store, &addressed).map(|resolved| resolved.api);
-            EdgeOutcome::Refused(Box::new(refusal_response(api, WAF_FILTERED)))
+            let deployed = deployed_gateway_responses(&store, &addressed);
+            EdgeOutcome::Refused(Box::new(refusal_response(deployed.as_ref(), WAF_FILTERED)))
         }
         // A `Captcha` or `Challenge` action with no custom response is answered out of
         // WAF's own envelope: the status WAF serves its interstitial under, and the
@@ -2782,6 +2810,12 @@ struct ResolvedIntegration {
     /// account holds: what decides which VPC ENDPOINT the request it passes on arrives
     /// through ([`private_delivery`]).
     connection_load_balancers: Option<Vec<String>>,
+    /// The gateway responses the DEPLOYMENT serving this call captured, carried here
+    /// because the refusals an integration earns are rendered once the store lock has been
+    /// released: the shape of a refusal is the deployed snapshot's
+    /// ([`crate::state::DeploymentEntry::gateway_responses`]), and reading it again off the
+    /// api as it then stands would serve a customization this deployment never captured.
+    gateway_responses: GatewayResponses,
     /// What the integration reads off this method request.
     call: MethodRequest,
 }
@@ -4690,18 +4724,50 @@ fn sigv4_credential_elements(req: &RtRequest) -> Option<Vec<String>> {
     (!elements.is_empty()).then_some(elements)
 }
 
-/// One gateway-response refusal of a call this plane has not resolved to an api and a stage,
+/// The gateway responses the DEPLOYMENT this request resolves to captured, or `None` where
+/// it resolves no deployment at all.
+///
+/// A refusal taken at the EDGE — before the serving above has resolved the stage and its
+/// release — is still shaped by what the stage SERVES, so the api, the stage its path names
+/// and the deployment that stage points at are resolved here, by the same readings the
+/// serving uses ([`resolve`], [`split_stage`]). A request whose path names no stage of the
+/// api, or a stage with no deployment, carries no snapshot and so earns the uncustomized
+/// refusal.
+///
+/// The map is CLONED because the caller renders the refusal with the store lock released;
+/// it holds a developer's customizations alone, so it is empty for almost every api.
+fn deployed_gateway_responses(
+    store: &crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState,
+    addressed: &Addressed<'_>,
+) -> Option<GatewayResponses> {
+    let resolved = resolve(store, addressed)?;
+    let (stage_name, _) = split_stage(resolved.invoke_path)?;
+    let stage = resolved.api.stages.get(stage_name)?;
+    let release = canary_release::released(stage, canary_release::traffic_draw());
+    resolved
+        .api
+        .deployments
+        .get(&release.deployment_id)
+        .map(|deployment| deployment.gateway_responses.clone())
+}
+
+/// One gateway-response refusal of a call this plane has not resolved to a deployed method,
 /// rendered as the API serves it on the wire.
 ///
 /// Such a refusal is taken before the request names a method at all — the edge's own size
 /// refusal, an endpoint serving no api of this account, a web ACL's block — so there is no
-/// `$context` for the api's customization of the response to be rendered against
+/// `$context` for the customization of the response to be rendered against
 /// ([`refusal_response_of_call`] is what a refusal of a RESOLVED call takes).
+///
+/// `deployed` are the gateway responses the DEPLOYMENT this request resolved to captured,
+/// and `None` where it resolved none — a stage this api has no deployment for, a path that
+/// names no stage: there is then no snapshot for a customization to be read out of, so the
+/// refusal is the uncustomized one ([`refusal_rendering`]).
 pub(super) fn refusal_response(
-    api: Option<&RestApiEntry>,
+    deployed: Option<&GatewayResponses>,
     refusal: GatewayRefusal,
 ) -> RtResponse {
-    refusal_response_of_call(api, None, refusal)
+    refusal_response_of_call(deployed, None, refusal)
 }
 
 /// One gateway-response refusal, rendered as the API serves it on the wire.
@@ -4711,15 +4777,15 @@ pub(super) fn refusal_response(
 /// ([`GatewayRefusal::error_type`]) — the endpoint's own classes, not only the ones this
 /// service's control-plane model declares.
 ///
-/// `call` is what every template of the call is rendered against, for the api's own
-/// customization of the response type ([`refusal_rendering`]).
+/// `call` is what every template of the call is rendered against, for the customization of
+/// the response type the deployment captured ([`refusal_rendering`]).
 fn refusal_response_of_call(
-    api: Option<&RestApiEntry>,
+    deployed: Option<&GatewayResponses>,
     call: Option<&TemplateInputs>,
     refusal: GatewayRefusal,
 ) -> RtResponse {
     let content_type = refusal.content_type();
-    let rendered = refusal_rendering(api, refusal, call);
+    let rendered = refusal_rendering(deployed, refusal, call);
     let mut response = response_with(rendered.status, content_type, rendered.body);
     for (name, value) in rendered.headers {
         if let Err(refused) = response
