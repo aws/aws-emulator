@@ -213,10 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // checked against THIS operation's ceiling (`range 1..20`), which is lower
         // than its siblings'.
         for invalid in [
-            crate::state::check_max_results_up_to(
-                input.max_results,
-                crate::state::AUTOCOMPLETE_MAX_RESULTS_CEILING,
-            ),
+            crate::state::AUTOCOMPLETE_MAX_RESULTS.check(input.max_results),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
             crate::state::check_query_text(Some(input.query_text.as_str()), "QueryText"),
@@ -304,10 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation's own modeled range. Autocomplete models no `NextToken`, so the
         // results past the limit are not resumable: they are simply not completions
         // this call reports.
-        let limit = input
-            .max_results
-            .unwrap_or(crate::state::AUTOCOMPLETE_DEFAULT_MAX_RESULTS)
-            .clamp(1, crate::state::AUTOCOMPLETE_MAX_RESULTS_CEILING) as usize;
+        let limit = crate::state::AUTOCOMPLETE_MAX_RESULTS.page_size(input.max_results);
         candidates.truncate(limit);
 
         let political_view = match crate::state::resolve_political_view(

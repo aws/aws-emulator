@@ -210,7 +210,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Modeled input constraints, enforced here too so an in-process caller is
         // held to the same contract as a client on the wire.
         for invalid in [
-            crate::state::check_max_results(input.max_results),
+            crate::state::REVERSE_GEOCODE_MAX_RESULTS.check(input.max_results),
             crate::state::check_query_radius(input.query_radius),
             crate::state::check_language(input.language.as_deref()),
             crate::state::check_political_view(input.political_view.as_deref()),
@@ -247,10 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let limit = input
-            .max_results
-            .unwrap_or(crate::state::DEFAULT_REVERSE_MAX_RESULTS)
-            .clamp(1, crate::state::MAX_RESULTS_CEILING) as usize;
+        let limit = crate::state::REVERSE_GEOCODE_MAX_RESULTS.page_size(input.max_results);
         candidates.truncate(limit);
 
         let features = crate::state::RequestedFeatures::new(input.additional_features.as_deref());

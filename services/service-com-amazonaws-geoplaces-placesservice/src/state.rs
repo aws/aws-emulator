@@ -341,6 +341,95 @@ pub const AUTOCOMPLETE_DEFAULT_MAX_RESULTS: i32 = 5;
 /// `AutocompleteResultItemList` output (`len 0..20`).
 pub const AUTOCOMPLETE_MAX_RESULTS_CEILING: i32 = 20;
 
+/// One operation's `MaxResults` contract: the default its request shape documents
+/// and the inclusive maximum its modeled `range` declares.
+///
+/// Both halves of that contract are served from the same pair — [`check`] refuses
+/// a value outside `1..=ceiling`, and [`page_size`] sizes the page a request is
+/// answered at — so an operation states its default and its ceiling once and
+/// cannot validate against one bound while sizing a page by another.
+///
+/// [`check`]: MaxResultsRule::check
+/// [`page_size`]: MaxResultsRule::page_size
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxResultsRule {
+    /// What a request that names no `MaxResults` is served, from the member's
+    /// documented "Default value".
+    default: i32,
+    /// The inclusive maximum of the member's modeled `range`.
+    ceiling: i32,
+}
+
+impl MaxResultsRule {
+    /// The rule of an operation documenting `default` and modeling `1..=ceiling`.
+    const fn new(default: i32, ceiling: i32) -> Self {
+        Self { default, ceiling }
+    }
+
+    /// Refuse a `MaxResults` outside `1..=ceiling`, the modeled `range` of the
+    /// operation being served: an operation's own ceiling is part of its contract
+    /// (Autocomplete's is 20 where its siblings' is 100), so each one is held to
+    /// the range its own model declares — whether or not the boundary validator
+    /// caught it first, so an in-process caller gets the same answer as a client.
+    pub fn check(self, max_results: Option<i32>) -> Result<(), ValidationException> {
+        let Some(requested) = max_results else {
+            return Ok(());
+        };
+        let broken = if requested < 1 {
+            Some(must_not_be_less_than("MaxResults", "1"))
+        } else if requested > self.ceiling {
+            Some(must_not_be_greater_than(
+                "MaxResults",
+                &self.ceiling.to_string(),
+            ))
+        } else {
+            None
+        };
+        match broken {
+            Some(message) => Err(validation_exception(
+                REASON_FIELD_VALIDATION_FAILED,
+                "MaxResults",
+                message,
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// How many results one request is served: the `MaxResults` the caller named,
+    /// this operation's documented default when the caller named none, held inside
+    /// the modeled `1..=ceiling`. The clamp is what keeps a page inside the bound
+    /// [`check`](MaxResultsRule::check) refuses outside of, for a caller that
+    /// reached a handler without passing it.
+    pub fn page_size(self, max_results: Option<i32>) -> usize {
+        max_results.unwrap_or(self.default).clamp(1, self.ceiling) as usize
+    }
+}
+
+/// Autocomplete's `MaxResults` rule ("Default value: 5", `range 1..20`).
+pub const AUTOCOMPLETE_MAX_RESULTS: MaxResultsRule =
+    MaxResultsRule::new(AUTOCOMPLETE_DEFAULT_MAX_RESULTS, AUTOCOMPLETE_MAX_RESULTS_CEILING);
+
+/// Geocode's `MaxResults` rule ("Default value: 20", `range 1..100`).
+pub const GEOCODE_MAX_RESULTS: MaxResultsRule =
+    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+
+/// ReverseGeocode's `MaxResults` rule ("Default value: 1", `range 1..100`): the
+/// one operation of the group whose default is not its siblings'.
+pub const REVERSE_GEOCODE_MAX_RESULTS: MaxResultsRule =
+    MaxResultsRule::new(DEFAULT_REVERSE_MAX_RESULTS, MAX_RESULTS_CEILING);
+
+/// SearchNearby's `MaxResults` rule ("Default value: 20", `range 1..100`).
+pub const SEARCH_NEARBY_MAX_RESULTS: MaxResultsRule =
+    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+
+/// SearchText's `MaxResults` rule ("Default value: 20", `range 1..100`).
+pub const SEARCH_TEXT_MAX_RESULTS: MaxResultsRule =
+    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+
+/// Suggest's `MaxResults` rule ("Default value: 20", `range 1..100`).
+pub const SUGGEST_MAX_RESULTS: MaxResultsRule =
+    MaxResultsRule::new(DEFAULT_MAX_RESULTS, MAX_RESULTS_CEILING);
+
 /// The inclusive bounds of the modeled `QueryRadius` (`DistanceMeters`,
 /// `range 1..21000000`) on ReverseGeocode and SearchNearby.
 pub const QUERY_RADIUS_MIN: i64 = 1;
@@ -2997,45 +3086,6 @@ pub fn violation_reason(violation: &::smithy_server_runtime::Violation) -> &'sta
 /// every operation that declares a filter.
 pub fn non_empty(values: Option<&[String]>) -> Option<&[String]> {
     values.filter(|values| !values.is_empty())
-}
-
-/// Refuse a `MaxResults` outside the modeled `range 1..100`.
-///
-/// Geocode, SearchText, SearchNearby and ReverseGeocode declare that range, so a
-/// value outside it is outside the contract whether or not the boundary validator
-/// caught it first: refusing here means an in-process caller gets the same answer
-/// as a client, rather than a page quietly sized differently from the one it asked
-/// for.
-pub fn check_max_results(max_results: Option<i32>) -> Result<(), ValidationException> {
-    check_max_results_up_to(max_results, MAX_RESULTS_CEILING)
-}
-
-/// Refuse a `MaxResults` outside `1..=ceiling`, the modeled `range` of the
-/// operation being served: an operation's own ceiling is part of its contract
-/// (Autocomplete's is 20 where its siblings' is 100), so each one is held to the
-/// range its own model declares.
-pub fn check_max_results_up_to(
-    max_results: Option<i32>,
-    ceiling: i32,
-) -> Result<(), ValidationException> {
-    let Some(requested) = max_results else {
-        return Ok(());
-    };
-    let broken = if requested < 1 {
-        Some(must_not_be_less_than("MaxResults", "1"))
-    } else if requested > ceiling {
-        Some(must_not_be_greater_than("MaxResults", &ceiling.to_string()))
-    } else {
-        None
-    };
-    match broken {
-        Some(message) => Err(validation_exception(
-            REASON_FIELD_VALIDATION_FAILED,
-            "MaxResults",
-            message,
-        )),
-        None => Ok(()),
-    }
 }
 
 /// Refuse a `MaxQueryRefinements` outside Suggest's modeled `range 1..10`
