@@ -83,6 +83,18 @@ const MIN_SESSION_TIMEOUT_MS: i64 = 6_000;
 /// See [`MIN_SESSION_TIMEOUT_MS`].
 const MAX_SESSION_TIMEOUT_MS: i64 = 1_800_000;
 
+/// The window an IN-PROCESS consumer of this cluster holds its membership for, from the
+/// last pass it made ([`ConsumerGroup::admit_consumer`]).
+///
+/// Such a consumer renews its membership once per POLL rather than from a heartbeat it
+/// sends between polls, so what bounds it is the longest a group member may go between
+/// polls — Apache Kafka's `max.poll.interval.ms`, whose default is five minutes, after
+/// which "the consumer is considered failed and the group will rebalance" ("Consumer
+/// Configs", Apache Kafka documentation). Reading it as the minimum SESSION timeout
+/// instead would drop a consumer whose one pass took longer to hand its records over
+/// than a client's heartbeat interval, which is no reading of either setting.
+const IN_PROCESS_POLL_WINDOW_MS: i32 = 300_000;
+
 /// The longest the coordinator holds one member's `JoinGroup` while it waits for the
 /// group's other members to rejoin the rebalance.
 ///
@@ -1098,7 +1110,12 @@ impl ConsumerGroup {
     ///
     /// Repeating the call for a consumer the group already holds renews its session and
     /// restates its assignment, which is what its next pass does; nothing else moves, so
-    /// the group stays at the generation its join formed.
+    /// the group stays at the generation its join formed. The window one such pass renews
+    /// the membership for is the longest a member may go between polls
+    /// ([`IN_PROCESS_POLL_WINDOW_MS`]), since this consumer's poll IS its contact with the
+    /// coordinator: so a pass that took longer to hand its records over than a client's
+    /// heartbeat interval still commits the position it handled, and only a consumer that
+    /// has stopped polling altogether is dropped.
     pub fn admit_consumer(
         &mut self,
         client_id: &str,
@@ -1107,7 +1124,7 @@ impl ConsumerGroup {
         now: SystemTime,
     ) -> Option<String> {
         self.expire_members(now);
-        let session_window = session_window(0);
+        let session_window = session_window(IN_PROCESS_POLL_WINDOW_MS);
         if let Some(member) = self
             .members
             .iter_mut()
@@ -1208,7 +1225,10 @@ fn rebalance_barrier(rebalance_timeout_ms: i32) -> Duration {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{ConsumerGroup, GroupState, MAX_COMMITTED_PARTITIONS_PER_GROUP};
+    use super::{
+        ConsumerGroup, GroupState, IN_PROCESS_POLL_WINDOW_MS, MAX_COMMITTED_PARTITIONS_PER_GROUP,
+        MIN_SESSION_TIMEOUT_MS,
+    };
 
     /// The topic the consumer below subscribes to, and the client it goes by.
     const TOPIC: &str = "orders";
@@ -1397,5 +1417,71 @@ mod tests {
             group.commit_offset("", TOPIC, 0, 9, now),
             "case \"a partition already held\": expected its position to be moved"
         );
+    }
+
+    /// RULE: an in-process consumer renews its membership once per POLL, so it holds the group
+    /// for the longest a member may go between polls ([`IN_PROCESS_POLL_WINDOW_MS`]) and not
+    /// for the minimum session timeout a client heartbeating between polls is held to: a pass
+    /// that takes longer than that heartbeat interval to hand its records over is still a
+    /// member of the group, so the position it handled reaches the group, and only a consumer
+    /// that went a whole poll window without polling is dropped from it.
+    ///
+    /// The rows differ along the span between the consumer's pass and the position it commits:
+    /// the same instant, past the minimum session timeout, just inside the poll window, the
+    /// window itself and past it.
+    #[test]
+    fn an_in_process_consumer_holds_its_group_for_a_poll_window() {
+        let window = Duration::from_millis(u64::from(IN_PROCESS_POLL_WINDOW_MS.unsigned_abs()));
+        let heartbeat_window =
+            Duration::from_millis(u64::try_from(MIN_SESSION_TIMEOUT_MS).unwrap_or(0));
+        // (case, the span between the pass and the commit, whether the group still holds it)
+        let rows: Vec<(&str, Duration, bool)> = vec![
+            ("the pass's own instant", Duration::ZERO, true),
+            (
+                "past the minimum session timeout",
+                heartbeat_window + Duration::from_secs(1),
+                true,
+            ),
+            (
+                "just inside the poll window",
+                window - Duration::from_secs(1),
+                true,
+            ),
+            ("the poll window itself", window, false),
+            ("past the poll window", window + Duration::from_secs(1), false),
+        ];
+        for (case, elapsed, held) in rows {
+            let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+            let mut group = ConsumerGroup::default();
+            let member = group
+                .admit_consumer(CLIENT, &[TOPIC.to_string()], &assigned(), now)
+                .expect("an empty group admits a consumer");
+            let committed = group.commit_offset(&member, TOPIC, 0, 5, now + elapsed);
+            assert_eq!(
+                committed, held,
+                "case {case:?}: expected the group to take the position the pass handled: \
+                 {held}, got {committed}"
+            );
+            let reported: Vec<String> = group
+                .described_members()
+                .iter()
+                .map(|member| member.client_id.clone())
+                .collect();
+            assert_eq!(
+                reported.contains(&CLIENT.to_string()),
+                held,
+                "case {case:?}: expected the group to still hold the consumer: {held}, got \
+                 {reported:?}"
+            );
+            let positions = group.committed_positions(None);
+            let wanted: Vec<(String, Vec<(i32, i64)>)> = match held {
+                true => vec![(TOPIC.to_string(), vec![(0, 5)])],
+                false => Vec::new(),
+            };
+            assert_eq!(
+                positions, wanted,
+                "case {case:?}: expected the group to report {wanted:?}, got {positions:?}"
+            );
+        }
     }
 }
