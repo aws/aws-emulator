@@ -188,7 +188,10 @@ fn default_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtim
 
 /// The IPv4 CIDR block the subnet `subnet_id` was created with, as Amazon EC2
 /// reports it.
-fn subnet_block(
+///
+/// Shared with the suites that judge an address a cluster chose against the block of
+/// the subnet it came out of, rather than each writing its own read of it.
+pub(crate) fn subnet_block(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     subnet_id: &str,
