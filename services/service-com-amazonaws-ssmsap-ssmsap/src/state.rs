@@ -1211,6 +1211,12 @@ impl StoredApplication {
     /// of ([`RegionState::associated_application_arns`]) and handed in here — which is why
     /// handlers project an application through [`RegionState::application_view`] rather
     /// than calling this directly.
+    ///
+    /// A collection member this record holds nothing for is reported ABSENT rather than as
+    /// an empty collection, so a caller can tell "nothing is recorded" from "recorded as
+    /// empty": an application whose discovery has not produced components
+    /// ([`Self::components`]) carries no `Components`, exactly as one associated with no
+    /// other application carries no `AssociatedApplicationArns`.
     pub fn view(&self, associated_application_arns: Vec<String>) -> Application {
         Application {
             id: Some(self.id.clone()),
@@ -1219,7 +1225,15 @@ impl StoredApplication {
             app_registry_arn: Some(self.app_registry_arn.clone()),
             status: Some(self.status.clone()),
             discovery_status: Some(self.discovery_status.clone()),
-            components: Some(self.components().iter().map(|c| c.id.clone()).collect()),
+            components: {
+                let components: Vec<String> =
+                    self.components().iter().map(|c| c.id.clone()).collect();
+                if components.is_empty() {
+                    None
+                } else {
+                    Some(components)
+                }
+            },
             last_updated: Some(::aws_smithy_types::DateTime::from(self.last_updated)),
             status_message: self.status_message.clone(),
             associated_application_arns: if associated_application_arns.is_empty() {
