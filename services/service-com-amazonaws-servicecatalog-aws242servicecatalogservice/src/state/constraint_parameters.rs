@@ -26,7 +26,7 @@ pub const CONSTRAINT_TYPE_STACKSET: &str = "STACKSET";
 
 /// The member a versioned parameter document carries its own values under, and the member of
 /// a stack-set constraint's that names the accounts.
-const PROPERTIES_MEMBER: &str = "Properties";
+pub(super) const PROPERTIES_MEMBER: &str = "Properties";
 const ACCOUNT_LIST_MEMBER: &str = "AccountList";
 
 /// The keyword that names the account the catalogue itself lives in, which an account list

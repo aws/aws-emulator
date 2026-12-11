@@ -174,6 +174,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
         let now = std::time::SystemTime::now();
+        // "One or more Amazon Web Services accounts where the provisioned product will be
+        // available" and "one or more Amazon Web Services Regions" select one stack instance
+        // per PAIR, and neither list is length-constrained by the model: a rollout bigger
+        // than a stack set can hold is refused HERE, off the request alone, so no request
+        // can make this call resolve, deduplicate or submit a selection nothing could deploy
+        // — and nothing is read or locked for one that asked. This operation models no limit
+        // error, so the refusal is the parameter error it does model, naming the two members
+        // and the bound they broke.
+        if let Some(oversized) = crate::state::oversized_rollout(input.provisioning_preferences.as_ref())
+        {
+            return Err(invalid_parameters(oversized));
+        }
         // The Region this request was signed for: where the provisioned product's ARN
         // is minted, and where the stack its launch stands up lives.
         let region = crate::state::request_region(ctx);
@@ -325,13 +337,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The two resources the resolved launch path NAMES, as the deployed stack records
         // them: the product launched and the portfolio whose path granted the launch.
         let product_arn = product.arn.clone();
-        let provisioned_product_type =
-            crate::state::provisioned_product_type(&product.product_type).to_string();
+        let product_type = product.product_type.clone();
         let portfolio_arn = state
             .portfolios
             .get(&path_portfolio_id)
             .map(|portfolio| portfolio.arn.clone())
             .unwrap_or_default();
+        // WHAT the constraints stored on this launch path make of the launch. A `STACKSET`
+        // constraint is the one that changes what is deployed: "products with a STACKSET
+        // constraint" are rolled out to the accounts and Regions it names, as a
+        // CloudFormation stack set rather than as one stack, so a launch through a path
+        // carrying one provisions a `CFN_STACKSET` provisioned product. Read through the
+        // ONE reading of a launch's constraints, the same `DescribeProvisioningParameters`
+        // reports the accounts and Regions of (`crate::state::stack_set_constraint`).
+        let stack_set_constraint = crate::state::stack_set_constraint(
+            crate::state::launch_constraints(&state, &path_portfolio_id, &product_id),
+        );
+        // The `ProvisionedProductType` this launch provisions: the one the product's own
+        // type provisions as, deployed as a stack SET where a STACKSET constraint governs
+        // the path. A product type that is not CloudFormation-backed launches no
+        // CloudFormation deployment at all, so no constraint makes it a stack set.
+        let provisioned_product_type = crate::state::provisioned_product_type(&product_type);
+        let stack_set_launch = stack_set_constraint
+            .filter(|_| provisioned_product_type == crate::state::PROVISIONED_PRODUCT_TYPE_CFN_STACK);
+        let provisioned_product_type = match &stack_set_launch {
+            Some(_) => crate::state::PROVISIONED_PRODUCT_TYPE_CFN_STACKSET.to_string(),
+            None => provisioned_product_type.to_string(),
+        };
+        // WHERE such a launch deploys a stack instance: the accounts and Regions the
+        // constraint names, narrowed by the ones the request named. Resolved HERE, before
+        // anything is minted or stored, so a selection no stack set could hold is refused
+        // with nothing done — the request's own lists are already bounded above, and this is
+        // the administrator's document answering for the members the request left out.
+        let stack_set_targets = match &stack_set_launch {
+            Some(constraint) => {
+                let accounts = constraint.target_accounts(
+                    input
+                        .provisioning_preferences
+                        .as_ref()
+                        .and_then(|preferences| preferences.stack_set_accounts.as_deref()),
+                );
+                let regions = constraint.target_regions(
+                    input
+                        .provisioning_preferences
+                        .as_ref()
+                        .and_then(|preferences| preferences.stack_set_regions.as_deref()),
+                    &region,
+                );
+                if let Some(oversized) = crate::state::oversized_targets(&accounts, &regions) {
+                    return Err(invalid_parameters(oversized));
+                }
+                Some((accounts, regions))
+            }
+            None => None,
+        };
         // The TagOptions this launch path forces onto everything launched through it, read
         // through the same function `DescribeProvisioningParameters` offers them with, so
         // what a caller was offered is what the launch applies.
@@ -423,35 +482,73 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             provisioning_principal_arn,
             provisioned_product_arn: arn.clone(),
         };
-        // What the launch stands up. A product type that is not CloudFormation-backed
-        // launches no stack, so there is nothing for CloudFormation to stand up for it.
-        let launch = (provisioned_product_type == crate::state::PROVISIONED_PRODUCT_TYPE_CFN_STACK)
-            .then(|| crate::state::Launch {
-                stack_name: crate::state::provisioned_product_stack_name(&provisioned_product_id),
-                template,
-                // A stack holds each parameter key once, so a repeated key collapses to
-                // its last value, exactly as the launch's tags do. A parameter the
-                // request named with no value carries none, which leaves whatever the
-                // template declares for it in force.
-                parameters: input
-                    .provisioning_parameters
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|parameter| parameter.key.map(|key| (key, parameter.value)))
-                    .collect(),
-                // The stack Service Catalog deploys for a provisioned product carries
-                // more than the request's own `Tags`: the TagOptions the launch path
-                // inherits onto it and the tags recording the launch graph, which are the
-                // only machine-readable link from the deployed stack back to what produced
-                // it (`crate::state::launch_stack_tags`).
-                tags: crate::state::launch_stack_tags(&tags, &offered_tag_options, &launch_graph),
-                // "Passed to CloudFormation. The SNS topic ARNs to which to publish
-                // stack-related events", which the stack is created with.
-                notification_arns: input.notification_arns.unwrap_or_default(),
-                // The resource this launch is for, which the call Service Catalog makes as
-                // its own service principal to deploy the stack names.
-                provisioned_product_arn: launch_graph.provisioned_product_arn.clone(),
-            });
+        // What the launch stands up: the stack set a `STACKSET` constraint rolls the
+        // product out through, or the single stack of a plain CloudFormation-backed
+        // launch. A product type that is not CloudFormation-backed launches neither, so
+        // there is nothing for CloudFormation to stand up for it.
+        //
+        // Both kinds carry the same submission: the product version's template, the
+        // request's provisioning parameters — a deployment holds each parameter key once,
+        // so a repeated key collapses to its last value, exactly as the launch's tags do,
+        // and a parameter the request named with no value carries none, which leaves
+        // whatever the template declares for it in force — and more tags than the
+        // request's own `Tags`: the TagOptions the launch path inherits onto it and the
+        // tags recording the launch graph, which are the only machine-readable link from
+        // the deployment back to what produced it (`crate::state::launch_stack_tags`).
+        let deployment_name =
+            crate::state::provisioned_product_stack_name(&provisioned_product_id);
+        let parameters: std::collections::BTreeMap<String, Option<String>> = input
+            .provisioning_parameters
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|parameter| parameter.key.map(|key| (key, parameter.value)))
+            .collect();
+        let deployment_tags =
+            crate::state::launch_stack_tags(&tags, &offered_tag_options, &launch_graph);
+        let launch = match (&stack_set_launch, stack_set_targets) {
+            // "Products with a STACKSET constraint" are deployed to every account and
+            // Region that constraint names — the request's own narrowing of those two
+            // lists where it states one — as one CloudFormation stack set whose instances
+            // are those stacks, performed with the administration and execution roles the
+            // constraint declares.
+            (Some(constraint), Some((accounts, regions))) => Some(
+                crate::state::LaunchDeployment::StackSet(crate::state::StackSetLaunch {
+                    stack_set_name: deployment_name,
+                    template,
+                    parameters,
+                    tags: deployment_tags,
+                    accounts,
+                    regions,
+                    admin_role: constraint.admin_role.clone(),
+                    execution_role: constraint.execution_role.clone(),
+                    // "The user-defined preferences that will be applied when updating a
+                    // provisioned product", which for a stack set are the failure
+                    // tolerance and the concurrency its rollout is performed with.
+                    rollout: crate::state::rollout_preferences(
+                        input.provisioning_preferences.as_ref(),
+                    ),
+                    // The resource this launch is for, which the call Service Catalog
+                    // makes as its own service principal to deploy it names.
+                    provisioned_product_arn: launch_graph.provisioned_product_arn.clone(),
+                }),
+            ),
+            _ => (provisioned_product_type
+                == crate::state::PROVISIONED_PRODUCT_TYPE_CFN_STACK)
+                .then(|| {
+                    crate::state::LaunchDeployment::Stack(crate::state::Launch {
+                        stack_name: deployment_name,
+                        template,
+                        parameters,
+                        tags: deployment_tags,
+                        // "Passed to CloudFormation. The SNS topic ARNs to which to
+                        // publish stack-related events", which the stack is created with.
+                        notification_arns: input.notification_arns.unwrap_or_default(),
+                        // The resource this launch is for, which the call Service Catalog
+                        // makes as its own service principal to deploy the stack names.
+                        provisioned_product_arn: launch_graph.provisioned_product_arn.clone(),
+                    })
+                }),
+        };
 
         let record = crate::state::Record {
             id: record_id.clone(),
@@ -495,6 +592,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The stack this launch stands up is created below, once the store's lock
             // is released, and the id CloudFormation mints for it is kept then.
             stack_id: None,
+            // ...and the same for the stack set a launch through a `STACKSET` constraint
+            // stands up instead: which of the two this launch deployed is what the id it
+            // was answered with is kept as.
+            stack_set_id: None,
             // Nothing has terminated this provisioned product: it is provisioned here
             // and stops existing only once a termination's completion falls due.
             terminated_at: None,
@@ -513,10 +614,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Provisioning a product that's based on a CloudFormation template launches a
-        // CloudFormation stack and its underlying resources": the launch IS that stack,
-        // so it is stood up by CloudFormation rather than recorded as having happened
-        // here, and the id CloudFormation minted for it is kept on the provisioned
-        // product as the handle every later read of that stack uses.
+        // CloudFormation stack and its underlying resources": the launch IS that
+        // deployment — one stack, or the stack set a `STACKSET` constraint rolls the
+        // product out through — so it is stood up by CloudFormation rather than recorded
+        // as having happened here, and the id CloudFormation minted for it is kept on the
+        // provisioned product as the handle every later read of it uses.
         //
         // The call is dispatched IN PROCESS, by the framework's callback connector, to
         // the CloudFormation mounted beside this service on the same engine: no socket
@@ -537,28 +639,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A call NOTHING answered decided nothing about this launch, so it settles neither
         // way: the launch is left as it was accepted.
         if let Some(launch) = launch {
-            match crate::state::create_launch_stack(&*self.engine, ctx, &region, &launch).await {
-                crate::state::LaunchOutcome::Deployed(stack_id) => {
+            let stood_up_a_stack_set =
+                matches!(launch, crate::state::LaunchDeployment::StackSet(_));
+            match crate::state::create_launch(&*self.engine, ctx, &region, &launch).await {
+                crate::state::LaunchOutcome::Deployed(deployed) => {
                     if let Some(provisioned) = state
                         .lock()
                         .provisioned_products
                         .get_mut(&provisioned_product_id)
                     {
-                        provisioned.stack_id = Some(stack_id);
+                        // WHICH of the two this launch deployed is what the id addresses:
+                        // a provisioned product is one stack or one stack set, never both.
+                        if stood_up_a_stack_set {
+                            provisioned.stack_set_id = Some(deployed);
+                        } else {
+                            provisioned.stack_id = Some(deployed);
+                        }
                     }
                 }
                 crate::state::LaunchOutcome::Refused(failure) => {
                     ::tracing::debug!(
                         provisioned_product = %provisioned_product_id,
                         reason = %failure.description,
-                        "CloudFormation refused to stand this launch's stack up"
+                        "CloudFormation refused to stand this launch up"
                     );
                     state.lock().fail_record(&record_id, failure);
                 }
                 crate::state::LaunchOutcome::Unanswered(reason) => ::tracing::debug!(
                     provisioned_product = %provisioned_product_id,
                     %reason,
-                    "nothing answered for this launch's stack"
+                    "nothing answered for this launch"
                 ),
             }
         }

@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStackInstancesForProvisionedProduct
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStackInstancesForProvisionedProduct`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStackInstancesForProvisionedProduct::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -150,18 +140,125 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStackInstancesForProvisionedProduct` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStackInstancesForProvisionedProductErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let now = std::time::SystemTime::now();
+
+        // A pure read: this operation reports where a stack-set product was deployed and
+        // writes nothing, so a later caller sees exactly what this one saw. The store's
+        // lock is released before the stack set is read, so no lock is held across an
+        // await.
+        let (deployment, region) = {
+            let state = state.lock();
+            // "The identifier of the provisioned product": the provisioned product is
+            // addressed by that id alone, and an id this account holds no provisioned
+            // product under addresses none — including one whose termination the clock has
+            // already settled, which stopped existing at that instant.
+            let provisioned = state
+                .provisioned_product(&input.provisioned_product_id, now)
+                .ok_or_else(|| {
+                    not_found(crate::state::not_found_message(
+                        crate::state::KIND_PROVISIONED_PRODUCT,
+                        &input.provisioned_product_id,
+                    ))
+                })?;
+            (provisioned.deployment(), provisioned.region.clone())
+        };
+
+        // "Returns summary information about stack instances that are associated with the
+        // specified CFN_STACKSET type provisioned product": the stack instances are the
+        // ones of the stack set that provisioned product's launch stood up, so they are
+        // READ from CloudFormation — the account, the Region and the synchronization status
+        // of each, as it holds them — rather than derived here. The read is dispatched IN
+        // PROCESS, by the framework's callback connector, to the CloudFormation mounted
+        // beside this service on the same engine
+        // (`crate::state::in_process_cloudformation`).
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStackInstancesForProvisionedProduct"))
+        // A provisioned product that is NOT stack-set-backed has no stack set, so no stack
+        // instances are associated with it and the empty list is the answer. A stack set
+        // CloudFormation will not ANSWER for is a different thing: the instances exist and
+        // cannot be read, so the question is refused as the resource that could not be
+        // reached rather than answered with a list a caller cannot tell from "this stack set
+        // holds none" — the same exit the outputs read of the same provisioned product takes.
+        let instances = match deployment {
+            Some(crate::state::Deployment::StackSet(stack_set)) => {
+                match crate::state::stack_set_instances(ctx, &region, &stack_set).await {
+                    Ok(instances) => instances,
+                    Err(reason) => {
+                        ::tracing::debug!(
+                            %stack_set,
+                            %reason,
+                            "nothing answered for the stack instances of this provisioned product"
+                        );
+                        return Err(not_found(crate::state::no_stack_named_message(&stack_set)));
+                    }
+                }
+            }
+            Some(crate::state::Deployment::Stack(_)) | None => Vec::new(),
+        };
+
+        // `PageToken` pages over those instances: this service's own opaque cursor, the
+        // POSITION in that list the next page resumes at. Anything else is no page token of
+        // this service's at all, and is refused rather than answered with the first page —
+        // a client paging on a token the read ignored would walk page one forever.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token)
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+            {
+                Some(position) => position,
+                None => {
+                    return Err(invalid_parameters(
+                        "PageToken is not a valid page token.".to_string(),
+                    ))
+                }
+            },
+            None => 0,
+        };
+        // `PageSize` is modelled `0..20` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining list is reported.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            instances.len()
+        };
+        let total = instances.len();
+        let page: Vec<StackInstance> = instances
+            .into_iter()
+            .skip(resume_at)
+            .take(page_size)
+            .collect();
+        let reported_through = resume_at.saturating_add(page.len());
+        // "The page token to use to retrieve the next set of results. If there are no
+        // additional results, this value is null."
+        let next_page_token = (reported_through < total)
+            .then(|| crate::state::encode_page_cursor(&reported_through.to_string()));
+
+        Ok(ListStackInstancesForProvisionedProductOutput {
+            stack_instances: Some(page),
+            next_page_token,
+        })
     }
+}
+
+/// This operation's parameter error, carrying `message`: the page token the request paged
+/// on is none of this service's.
+fn invalid_parameters(message: String) -> ListStackInstancesForProvisionedProductError {
+    ListStackInstancesForProvisionedProductErrorModeled::InvalidParametersException(
+        InvalidParametersException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// This operation's not-found error, carrying `message`: the identifier addressed no
+/// provisioned product of this account. The sentence is the shape every not-found in this
+/// service reports ([`crate::state::not_found_message`]).
+fn not_found(message: String) -> ListStackInstancesForProvisionedProductError {
+    ListStackInstancesForProvisionedProductErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

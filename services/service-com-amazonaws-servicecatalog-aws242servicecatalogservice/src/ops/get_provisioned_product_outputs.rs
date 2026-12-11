@@ -157,8 +157,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A pure read: this operation reports what the launch produced and writes
         // nothing, so a later caller sees exactly what this one saw. The store's lock is
-        // released before the stack is read, so no lock is held across an await.
-        let (stack, region) = {
+        // released before the deployment is read, so no lock is held across an await.
+        let (deployment, region) = {
             let state = state.lock();
 
             // "This API takes either a ProvisonedProductId or a
@@ -204,14 +204,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ));
             }
 
-            // The stack that provisioning stood up, in the Region it was performed in:
-            // that is where this provisioned product's outputs live. A provisioned
-            // product no launch stood a stack up for — one of a product type that
-            // launches none — has nothing behind it to read outputs from.
-            (
-                provisioned.stack().map(str::to_string),
-                provisioned.region.clone(),
-            )
+            // The deployment that provisioning stood up, in the Region it was performed
+            // in: that is where this provisioned product's outputs live — the stack of a
+            // plain launch, or the stack set a launch through a `STACKSET` constraint
+            // rolled the product out through. A provisioned product no launch deployed
+            // anything for — one of a product type that launches none — has nothing behind
+            // it to read outputs from.
+            (provisioned.deployment(), provisioned.region.clone())
         };
 
         // "The output for the product created as the result of a request. For example,
@@ -224,20 +223,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // opened and no host name is resolved
         // (`crate::state::in_process_cloudformation`).
         //
-        // A provisioned product with NO stack produced no outputs, and reports none. A
-        // provisioned product whose stack CloudFormation will not answer for is a
+        // A provisioned product with NO deployment produced no outputs, and reports none.
+        // A provisioned product whose deployment CloudFormation will not answer for is a
         // different thing: the outputs exist and cannot be read, so the question is
         // refused as the resource that could not be reached rather than answered with an
         // empty list.
-        let outputs = match &stack {
+        let outputs = match &deployment {
             None => Vec::new(),
-            Some(stack) => match crate::state::launch_outputs(ctx, &region, stack).await {
-                Ok(outputs) => outputs,
-                Err(reason) => {
-                    ::tracing::debug!(%stack, %reason, "this launch's stack could not be read");
-                    return Err(not_found(crate::state::no_stack_named_message(stack)));
+            Some(deployment) => {
+                match crate::state::deployment_outputs(ctx, &region, deployment).await {
+                    Ok(outputs) => outputs,
+                    Err(reason) => {
+                        let deployed = deployment.handle();
+                        ::tracing::debug!(
+                            %deployed,
+                            %reason,
+                            "this launch's deployment could not be read"
+                        );
+                        return Err(not_found(crate::state::no_stack_named_message(deployed)));
+                    }
                 }
-            },
+            }
         };
 
         // "The list of keys that the API should return with their values. If none are

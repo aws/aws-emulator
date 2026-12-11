@@ -58,6 +58,12 @@ mod constraint_parameters;
 
 pub use constraint_parameters::*;
 
+/// The STACK SET a launch governed by a `STACKSET` constraint deploys through: its own
+/// concern, in its own file.
+mod stack_set_launch;
+
+pub use stack_set_launch::*;
+
 use crate::ops::types::{
     BudgetDetail, ConstraintDetail, ConstraintSummary, PortfolioDetail, ProductViewDetail,
     ProductViewSummary, ProvisionedProductAttribute, ProvisionedProductDetail,
@@ -968,6 +974,16 @@ pub struct ProvisionedProduct {
     /// resources, its outputs — is read from CloudFormation every time rather than
     /// copied here.
     pub stack_id: Option<String>,
+    /// The id CloudFormation minted for the STACK SET this provisioned product's launch
+    /// stood up, for a product launched through a `STACKSET` constraint
+    /// ([`PROVISIONED_PRODUCT_TYPE_CFN_STACKSET`]); `None` for every other provisioned
+    /// product, which is backed by a single stack or by nothing at all.
+    ///
+    /// A CloudFormation-backed provisioned product is one stack or one stack set, never
+    /// both: the stack set is CloudFormation's resource, and what it holds — its ARN, its
+    /// stack instances and their statuses — is read from CloudFormation every time rather
+    /// than copied here ([`Deployment`]).
+    pub stack_set_id: Option<String>,
     /// Whether a PLAN brought this provisioned product into existence, rather than a
     /// provisioning request.
     ///
@@ -1001,6 +1017,30 @@ impl ProvisionedProduct {
     /// resources behind it.
     pub fn stack(&self) -> Option<&str> {
         self.stack_id.as_deref()
+    }
+
+    /// The stack SET this provisioned product's launch stood up, as CloudFormation
+    /// addresses it: the id that launch was answered with. `None` for a provisioned
+    /// product no stack-set launch stood one up for.
+    pub fn stack_set(&self) -> Option<&str> {
+        self.stack_set_id.as_deref()
+    }
+
+    /// What stands BEHIND this provisioned product ([`Deployment`]): the stack set a
+    /// launch through a `STACKSET` constraint stood up, or the single stack a plain
+    /// CloudFormation-backed launch did.
+    ///
+    /// `None` for a provisioned product nothing was deployed for — one a PLAN created, one
+    /// of a product type that launches neither, and one whose deployment CloudFormation
+    /// refused — which therefore has no outputs to read and nothing to tear down. The ONE
+    /// reading of what a provisioned product is backed by, so no two operations disagree
+    /// about which deployment to read.
+    pub fn deployment(&self) -> Option<Deployment> {
+        match (self.stack_set(), self.stack()) {
+            (Some(stack_set), _) => Some(Deployment::StackSet(stack_set.to_string())),
+            (None, Some(stack)) => Some(Deployment::Stack(stack.to_string())),
+            (None, None) => None,
+        }
     }
 }
 

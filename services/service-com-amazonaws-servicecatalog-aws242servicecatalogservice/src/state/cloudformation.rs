@@ -233,7 +233,7 @@ impl LaunchFailure {
     /// version addresses no template at all, or the template it addresses could not be
     /// resolved to something to submit. There is no answered status, code or request id to
     /// state a clause from, so the reason stands on its own.
-    fn unsubmitted(reason: String) -> Self {
+    pub(super) fn unsubmitted(reason: String) -> Self {
         Self {
             code: None,
             description: recorded(reason),
@@ -271,7 +271,7 @@ pub const MAX_FAILURE_DESCRIPTION: usize = 4_096;
 /// The reading itself is the one every seam of this crate makes
 /// (`super::relayed_failure::relayed_failure`); what is CloudFormation's about it is the
 /// three constants below.
-fn answered_launch<E>(
+pub(super) fn answered_launch<E>(
     error: &::aws_sdk_cloudformation::error::SdkError<
         E,
         ::aws_smithy_runtime_api::client::orchestrator::HttpResponse,
@@ -610,7 +610,7 @@ pub async fn plan_change_set<Eng: Send + Sync + 'static>(
 
 /// The template of a product version as CloudFormation takes it on a create: a URL it
 /// resolves itself, or a body.
-enum TemplateReference {
+pub(super) enum TemplateReference {
     /// The URL the version names, passed on for CloudFormation to read.
     Url(String),
     /// A template body: the one carried by the stack a version names the physical id of.
@@ -652,7 +652,7 @@ async fn template_reference(
 /// ([`answered_launch`]) — only an answer decides that the launch does not happen. A version
 /// that addresses no template at all needs no call: there is nothing to submit, which is
 /// Service Catalog's own reading of its own record and so its own sentence.
-async fn launch_template(
+pub(super) async fn launch_template(
     cloudformation: &::aws_sdk_cloudformation::Client,
     template: &TemplateSource,
 ) -> Result<TemplateReference, LaunchOutcome> {
@@ -926,7 +926,7 @@ fn resource_change_detail(
 /// What a failed CloudFormation call said, as the plan that could not be computed
 /// reports it: the reason belongs to the service that refused, so it is passed on rather
 /// than reworded.
-fn error_message<E: std::error::Error>(error: E) -> String {
+pub(super) fn error_message<E: std::error::Error>(error: E) -> String {
     ::aws_smithy_types::error::display::DisplayErrorContext(&error).to_string()
 }
 

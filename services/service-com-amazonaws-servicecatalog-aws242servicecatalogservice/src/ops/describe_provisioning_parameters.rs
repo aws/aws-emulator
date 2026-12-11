@@ -350,16 +350,13 @@ fn resolve(
 
     // "Information about the constraints used to provision the product": the
     // constraints stored ON this launch — the portfolio-product pair the path IS — in
-    // constraint-id order, which is the one order every list over that map walks.
-    // `ConstraintSummary` carries a type and a description and no status, so every
-    // stored constraint of the pair is reported.
-    let constraints: Vec<&crate::state::Constraint> = state
-        .constraints
-        .values()
-        .filter(|constraint| {
-            constraint.portfolio_id == path_portfolio_id && constraint.product_id == product.id
-        })
-        .collect();
+    // constraint-id order, which is the one order every list over that map walks, read
+    // through the ONE reading of a launch's constraints
+    // (`crate::state::launch_constraints`), the same a launch resolves its deployment
+    // mode through. `ConstraintSummary` carries a type and a description and no status,
+    // so every stored constraint of the pair is reported.
+    let constraints: Vec<&crate::state::Constraint> =
+        crate::state::launch_constraints(state, &path_portfolio_id, &product.id);
 
     Ok(Launch {
         template: crate::state::template_source(&artifact.info),
@@ -419,46 +416,23 @@ fn resolve_path(
 /// values: AccountList, RegionList, AdminRole, ExecutionRole" — the accounts and Regions
 /// a stack-set-provisioned product may be deployed to — so a launch governed by one
 /// reports those two lists and a launch governed by none reports no preferences at all
-/// rather than empty ones. The document is read with the JSON reader this crate already
-/// uses; a document that is no JSON object, or whose lists are not lists of strings,
-/// states no preference this service can report.
+/// rather than empty ones.
+///
+/// The document is read through the ONE reading of a stack-set constraint
+/// (`crate::state::stack_set_constraint`), which is also what `ProvisionProduct` deploys
+/// such a launch through: what a caller is offered here and where the launch really goes
+/// cannot disagree.
 fn stack_set_preferences(
     constraints: &[&crate::state::Constraint],
 ) -> Option<ProvisioningArtifactPreferences> {
-    let parameters: ::serde_json::Value = constraints
-        .iter()
-        .find(|constraint| constraint.constraint_type == CONSTRAINT_TYPE_STACKSET)
-        .and_then(|constraint| ::serde_json::from_str(&constraint.parameters).ok())?;
-    let accounts = string_list(&parameters, STACK_SET_ACCOUNT_LIST);
-    let regions = string_list(&parameters, STACK_SET_REGION_LIST);
+    let declared = crate::state::stack_set_constraint(constraints.iter().copied())?;
+    let accounts = declared.accounts;
+    let regions = declared.regions;
     (accounts.is_some() || regions.is_some()).then_some(ProvisioningArtifactPreferences {
         stack_set_accounts: accounts,
         stack_set_regions: regions,
     })
 }
-
-/// One list of strings a constraint's `Parameters` document states under `member`, or
-/// `None` where it states none.
-fn string_list(parameters: &::serde_json::Value, member: &str) -> Option<Vec<String>> {
-    let values = parameters.get(member)?.as_array()?;
-    Some(
-        values
-            .iter()
-            .filter_map(|value| value.as_str().map(str::to_string))
-            .collect(),
-    )
-}
-
-/// The `ConstraintType` whose `Parameters` state the accounts and Regions a launch may
-/// deploy to (`smithy_query query="doc" shape="CreateConstraintInput" member="Type"`:
-/// `LAUNCH`, `NOTIFICATION`, `RESOURCE_UPDATE`, `STACKSET`, `TEMPLATE`).
-const CONSTRAINT_TYPE_STACKSET: &str = "STACKSET";
-
-/// The `STACKSET` constraint parameter naming the accounts a launch may deploy to.
-const STACK_SET_ACCOUNT_LIST: &str = "AccountList";
-
-/// The `STACKSET` constraint parameter naming the Regions a launch may deploy to.
-const STACK_SET_REGION_LIST: &str = "RegionList";
 
 /// The parameters the version's template declares, as this operation reports them.
 ///

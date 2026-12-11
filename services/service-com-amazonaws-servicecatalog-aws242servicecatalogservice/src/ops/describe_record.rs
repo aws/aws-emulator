@@ -178,42 +178,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })?;
 
             // "Information about the product created as the result of a request": the
-            // outputs reported belong to the stack the LAUNCH stood up, so only the record
-            // of a request that provisioned the product has any — and only once that
-            // provisioning has succeeded, since until then nothing has been produced. The
-            // record of a request that changed or terminated the provisioned product, and
-            // one whose provisioned product no longer exists, report none — except the
-            // record of an EXECUTION of a self-service action, which reports the action it
-            // ran (`crate::state::service_action_record_outputs`).
+            // outputs reported belong to the DEPLOYMENT the launch stood up — one stack,
+            // or the stack set a `STACKSET` constraint rolled the product out through —
+            // so only the record of a request that provisioned the product has any, and
+            // only once that provisioning has succeeded, since until then nothing has
+            // been produced. The record of a request that changed or terminated the
+            // provisioned product, and one whose provisioned product no longer exists,
+            // report none — except the record of an EXECUTION of a self-service action,
+            // which reports the action it ran
+            // (`crate::state::service_action_record_outputs`).
             let launch = (record.record_type == crate::state::RECORD_TYPE_PROVISION_PRODUCT
                 && record.status(now) == crate::state::RECORD_STATUS_SUCCEEDED)
                 .then(|| state.provisioned_product(&record.provisioned_product_id, now))
                 .flatten()
                 .and_then(|provisioned| {
-                    Some((provisioned.stack()?.to_string(), provisioned.region.clone()))
+                    Some((provisioned.deployment()?, provisioned.region.clone()))
                 });
 
             (record.detail(now), launch, crate::state::service_action_record_outputs(record))
         };
 
-        // The launch's outputs are the stack's, so they are READ from CloudFormation — key,
-        // value and description as it holds them, and the stack's own ARN beside them —
-        // rather than derived here. The read is dispatched IN PROCESS, by the framework's
-        // callback connector, to the CloudFormation mounted beside this service on the same
-        // engine (`crate::state::in_process_cloudformation`).
+        // The launch's outputs are its DEPLOYMENT's, so they are READ from CloudFormation —
+        // the stack's own ARN and the key, value and description of every output it holds
+        // for a single stack, and the stack set's own ARN for a stack-set launch — rather
+        // than derived here. The read is dispatched IN PROCESS, by the framework's callback
+        // connector, to the CloudFormation mounted beside this service on the same engine
+        // (`crate::state::in_process_cloudformation`).
         //
-        // A stack CloudFormation will not answer for leaves this record with no outputs to
-        // report: the record itself exists and is reported either way, the outputs being
-        // the stack's rather than the record's.
+        // A deployment CloudFormation will not answer for leaves this record with no
+        // outputs to report: the record itself exists and is reported either way, the
+        // outputs being the deployment's rather than the record's.
         let outputs = match &launch {
             None => service_action_outputs,
-            Some((stack, region)) => match crate::state::launch_outputs(ctx, region, stack).await {
-                Ok(outputs) => outputs,
-                Err(reason) => {
-                    ::tracing::debug!(%stack, %reason, "this launch's stack could not be read");
-                    Vec::new()
+            Some((deployment, region)) => {
+                match crate::state::deployment_outputs(ctx, region, deployment).await {
+                    Ok(outputs) => outputs,
+                    Err(reason) => {
+                        let deployed = deployment.handle();
+                        ::tracing::debug!(
+                            %deployed,
+                            %reason,
+                            "this launch's deployment could not be read"
+                        );
+                        Vec::new()
+                    }
                 }
-            },
+            }
         };
 
         // `PageToken` pages over those outputs: this service's own opaque cursor, the

@@ -220,16 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let path_id = provisioned.path_id.clone();
         let tags = provisioned.tags.clone();
 
-        // The resources behind the provisioned product are the stack its launch stood
-        // up, and this termination tears that stack down — unless the request asks for
-        // them to be kept: `RetainPhysicalResources` "when true, Service Catalog stops
-        // managing the specified provisioned product without deleting the underlying
-        // resources", which is this call leaving the stack where it is. A provisioned
-        // product no launch stood a stack up for has no resources to delete either.
+        // The resources behind the provisioned product are the ones its launch stood up,
+        // and this termination tears them down — unless the request asks for them to be
+        // kept: `RetainPhysicalResources` "when true, Service Catalog stops managing the
+        // specified provisioned product without deleting the underlying resources", which
+        // is this call leaving the deployment where it is. A provisioned product no launch
+        // deployed anything for has no resources to delete either.
         let torn_down = provisioned
-            .stack()
+            .deployment()
             .filter(|_| !input.retain_physical_resources)
-            .map(|stack| (stack.to_string(), provisioned.region.clone()));
+            .map(|deployment| (deployment, provisioned.region.clone()));
 
         // The termination this request starts is not instantaneous: the record is
         // answered in the non-terminal status and the clock owes its completion, so a
@@ -282,21 +282,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "This operation does not delete any records associated with the provisioned
-        // product": what it deletes is the stack the launch stood up, which is
+        // product": what it deletes is what the launch stood up — the stack of a plain
+        // launch, or the stack instances of a stack-set launch — which is
         // CloudFormation's resource and is torn down by CloudFormation rather than
         // forgotten here. The call is dispatched IN PROCESS, by the framework's callback
         // connector, to the CloudFormation mounted beside this service on the same
         // engine (`crate::state::in_process_cloudformation`).
         //
-        // The termination has already been accepted at this point, so a stack
+        // The termination has already been accepted at this point, so a deployment
         // CloudFormation will not delete — one it does not hold, because no launch stood
         // one up — does not un-accept it.
-        if let Some((stack, region)) = torn_down {
-            if let Err(reason) = crate::state::delete_launch_stack(ctx, &region, &stack).await {
+        if let Some((deployment, region)) = torn_down {
+            if let Err(reason) = crate::state::delete_launch(ctx, &region, &deployment).await {
+                let deployed = deployment.handle();
                 ::tracing::debug!(
-                    %stack,
+                    %deployed,
                     %reason,
-                    "CloudFormation tore no stack down for this termination"
+                    "CloudFormation tore nothing down for this termination"
                 );
             }
         }

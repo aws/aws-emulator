@@ -397,6 +397,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 // product: the plan has only been computed, and
                                 // executing it is what would launch one.
                                 stack_id: None,
+                                // ...and nothing has stood a stack set up for it either:
+                                // a plan is a change set over one stack, so the
+                                // provisioned product a plan creates is backed by that
+                                // stack once the plan is executed.
+                                stack_set_id: None,
                                 terminated_at: None,
                                 // This provisioned product exists because this plan
                                 // created it, and nothing has provisioned it yet.
