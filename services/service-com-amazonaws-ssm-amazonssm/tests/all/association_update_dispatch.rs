@@ -40,7 +40,8 @@ use service_com_amazonaws_ssm_amazonssm::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call, created, described, dispatch_owed_runs, service, AGENT, NODE, OTHER_NODE, REGION,
+    call, created, described, dispatch_owed_runs, service, AGENT, CLEAR_OF_THE_BOUNDARY, NODE,
+    OTHER_NODE, REGION,
 };
 
 /// The tag key the seeded nodes carry a value for, so a tag target selects a subset of the
@@ -107,16 +108,19 @@ fn dispatched_nodes(engine: &Arc<engine::InMemoryEngine>, association_id: &str) 
 /// Age every run the store holds past the span a run takes to finish, and the version in force
 /// past the span it is reported as being put in place for, so the result the clock owes is the
 /// one a read reports. The store is aged rather than the clock: what the store holds is what a
-/// read reports, so a run dispatched that long ago is this run.
+/// read reports, so a run dispatched that long ago is this run — and it is aged CLEAR of the
+/// instant each reading flips at ([`CLEAR_OF_THE_BOUNDARY`]), so no reading here is decided by
+/// how long the host takes to get to it or by what its clock does next.
 fn age_runs(engine: &Arc<engine::InMemoryEngine>) {
     let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
     let mut store = state.lock();
     for held in store.associations.values_mut() {
         if let Some(version) = held.versions.last_mut() {
-            version.created_at -= associations::ASSOCIATION_CREATION_DELAY + Duration::from_secs(1);
+            version.created_at -=
+                associations::ASSOCIATION_CREATION_DELAY + CLEAR_OF_THE_BOUNDARY;
         }
         if let Some(run) = held.last_run_mut() {
-            run.started_at -= associations::ASSOCIATION_EXECUTION_DELAY + Duration::from_secs(1);
+            run.started_at -= associations::ASSOCIATION_EXECUTION_DELAY + CLEAR_OF_THE_BOUNDARY;
         }
     }
 }

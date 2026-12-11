@@ -44,6 +44,8 @@ use service_com_amazonaws_ssm_amazonssm::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::state_manager_associations::CLEAR_OF_THE_BOUNDARY;
+
 /// The Region every request signs for. Deliberately not the emulator's default, so what is
 /// read here proves the Region came from the request's SigV4 credential scope.
 const REGION: &str = "eu-west-1";
@@ -787,7 +789,9 @@ async fn an_association_reports_the_patching_its_finished_run_applied() {
 }
 
 /// Move the instant the current run of `association_id` was dispatched far enough back that
-/// the clock owes its result, through the store this crate's other clock-owed suites move.
+/// the clock owes its result, through the store this crate's other clock-owed suites move —
+/// CLEAR of the instant that result flips at ([`CLEAR_OF_THE_BOUNDARY`]), so what is read
+/// below is decided by the store rather than by the host's clock.
 fn dispatched_before(engine: &Arc<engine::InMemoryEngine>, association_id: &str) {
     let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
     let mut store = state.lock();
@@ -795,7 +799,7 @@ fn dispatched_before(engine: &Arc<engine::InMemoryEngine>, association_id: &str)
         .association_mut(REGION, association_id)
         .and_then(|held| held.last_run_mut())
         .unwrap_or_else(|| panic!("the store must hold a run of {association_id}"));
-    run.started_at -= ASSOCIATION_EXECUTION_DELAY + Duration::from_secs(1);
+    run.started_at -= ASSOCIATION_EXECUTION_DELAY + CLEAR_OF_THE_BOUNDARY;
 }
 
 /// RULE: the compliance items a managed node holds are the patches its last patching

@@ -29,11 +29,13 @@
 //! big a page is and which shapes a resume token can take — rather than the single report the
 //! recorded unit happened to take.
 //!
-//! Nothing here waits for a span to pass, and no case rests on how fast the host runs: how far
-//! the run that reached a node has got is DRIVEN through the store, the one place the instant
-//! its completion is owed at is read from — held before that instant
-//! (`crate::state_manager_associations::hold_run_before_its_end`) for a case about a run that
-//! has not finished, and moved past it ([`finish_run`]) for one about a run that has.
+//! Nothing here waits for a span to pass, and no case rests on how fast the host runs or on
+//! what its clock does next: how far the run that reached a node has got is DRIVEN through the
+//! store, the one place the instant its completion is owed at is read from, and driven CLEAR
+//! of that instant (`crate::state_manager_associations::CLEAR_OF_THE_BOUNDARY`) — held before
+//! it (`crate::state_manager_associations::hold_run_before_its_end`) for a case about a run
+//! that has not finished, and moved past it
+//! (`crate::state_manager_associations::finish_latest_run_of`) for one about a run that has.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -41,14 +43,14 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_ssm_amazonssm::state::{
-    associations, ComAmazonawsSsmAmazonssmState, ManagedNodeRecord, RESOURCE_TYPE_EC2_INSTANCE,
+    ComAmazonawsSsmAmazonssmState, ManagedNodeRecord, RESOURCE_TYPE_EC2_INSTANCE,
     RESOURCE_TYPE_MANAGED_INSTANCE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call_in_region, created, error_code, hold_run_before_its_end, service, AGENT, NODE, OTHER_NODE,
-    OTHER_REGION, REGION, SHELL,
+    call_in_region, created, error_code, finish_latest_run_of, hold_run_before_its_end, service,
+    AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION, SHELL,
 };
 
 /// A hybrid node of [`REGION`] (`mi-` and 17 characters, as the modelled `InstanceId` pattern
@@ -184,21 +186,6 @@ fn association_id(description: &Value) -> String {
         .as_str()
         .unwrap_or("<unset>")
         .to_string()
-}
-
-/// Move the run of `association_id` back past the span a run takes to finish
-/// ([`associations::ASSOCIATION_EXECUTION_DELAY`]), so the clock owes its completion — the
-/// due instant is driven through the store rather than waited for, and nothing sleeps.
-fn finish_run(engine: &Arc<engine::InMemoryEngine>, association_id: &str) {
-    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
-    let mut store = state.lock();
-    let record = store
-        .association_mut(REGION, association_id)
-        .expect("the create persisted the association");
-    let run = record
-        .last_run_mut()
-        .expect("the create dispatched a run");
-    run.started_at -= associations::ASSOCIATION_EXECUTION_DELAY + Duration::from_secs(1);
 }
 
 /// One create, and which of the seeded nodes the association it persists applies to.
@@ -444,7 +431,8 @@ enum RunClock {
     /// Held BEFORE the instant the clock owes the run's completion at
     /// ([`hold_run_before_its_end`]).
     BeforeItsEnd,
-    /// Moved PAST that instant, so the clock owes the run's completion ([`finish_run`]).
+    /// Moved PAST that instant, so the clock owes the run's completion
+    /// ([`finish_latest_run_of`]).
     PastItsEnd,
     /// No run of the association reached the node, so there is no run to place.
     NoRunReachedTheNode,
@@ -528,7 +516,7 @@ async fn the_status_an_entry_reports_is_the_run_that_reached_the_node() {
         // about a run that has moves the instant past.
         match row.clock {
             RunClock::BeforeItsEnd => hold_run_before_its_end(&engine, &id),
-            RunClock::PastItsEnd => finish_run(&engine, &id),
+            RunClock::PastItsEnd => finish_latest_run_of(&engine, &id),
             RunClock::NoRunReachedTheNode => {}
         }
 
@@ -944,7 +932,7 @@ async fn a_report_changes_nothing_a_later_caller_sees() {
     // Two of the three runs are finished through the store, so their status is one the clock
     // no longer moves.
     for id in held.iter().take(2) {
-        finish_run(&engine, id);
+        finish_latest_run_of(&engine, id);
     }
     // And the third is held BEFORE its end through the store, so the `Pending` below is the
     // status the store settles on rather than one the host's speed decides.

@@ -253,10 +253,24 @@ pub(crate) fn dispatch_owed_runs(engine: &Arc<engine::InMemoryEngine>) -> usize 
     owed
 }
 
-/// How much further back than the longest span it brings to its end
-/// [`settle_created_associations`] ages the store, so the instants the clock owed are
-/// comfortably past rather than exactly due.
-const SETTLED_AGO: Duration = Duration::from_secs(1);
+/// How far CLEAR of the instant a reading flips at every drive below puts the stored instant
+/// that reading is taken from.
+///
+/// A status this service reports for an association is decided by comparing a stored instant
+/// with the clock (`associations::AssociationRunRecord::has_finished`, and the span a create's
+/// version is reported as still being put in place for), and that clock is a `SystemTime`:
+/// not monotonic, and stepped — forwards or backwards — by whatever keeps the host in time,
+/// at an instant no test chooses. A drive that left the reading a second from the instant it
+/// flips at would therefore decide it only until the next step of that clock: the same case
+/// would answer `Success` on one run and `Pending` on the next with nothing about the emulator
+/// changed, which is the shape of a test that fails and then passes when it is run again. An
+/// hour is longer than any delay the host can put between a drive and the read that follows
+/// it and longer than any step its clock takes while a test runs, so what these cases read is
+/// decided by the store in both directions.
+///
+/// THE one span every drive below is measured by, so no suite is clear of the boundary by a
+/// margin of its own.
+pub(crate) const CLEAR_OF_THE_BOUNDARY: Duration = Duration::from_secs(60 * 60);
 
 /// Bring every association the store holds to the END of the spans its CREATE owed: the
 /// version it applies is no longer being put in place
@@ -267,9 +281,10 @@ const SETTLED_AGO: Duration = Duration::from_secs(1);
 /// A case whose subject is the SETTLED association drives those instants back through the
 /// store — the one place they are read from, the way [`dispatch_owed_runs`] drives a dispatch
 /// forward and [`hold_runs_before_their_end`] holds a run before its own end — instead of
-/// reading inside the span the create happens to still be in: the spans are over before the
-/// first read and stay over however fast the host runs, so the status, the detail and the
-/// execution dates the case asserts cannot change under it. An association State Manager owes
+/// reading inside the span the create happens to still be in: the spans are over
+/// [`CLEAR_OF_THE_BOUNDARY`] before the first read and stay over, so the status, the detail
+/// and the execution dates the case asserts cannot change under it. An association State
+/// Manager owes
 /// no run (one applied only at its cron interval) holds no run to age and settles having
 /// executed nothing.
 ///
@@ -278,7 +293,7 @@ const SETTLED_AGO: Duration = Duration::from_secs(1);
 pub(crate) fn settle_created_associations(engine: &Arc<engine::InMemoryEngine>) {
     let span = associations::ASSOCIATION_CREATION_DELAY
         .max(associations::ASSOCIATION_EXECUTION_DELAY)
-        + SETTLED_AGO;
+        + CLEAR_OF_THE_BOUNDARY;
     let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
     let mut store = state.lock();
     for held in store.associations.values_mut() {
@@ -291,12 +306,6 @@ pub(crate) fn settle_created_associations(engine: &Arc<engine::InMemoryEngine>) 
         }
     }
 }
-
-/// How far out the holds below move the instant a run's completion is owed at: long enough
-/// that the run is still before it however slowly the host gets from the call that dispatched
-/// it to the read, so what a case reads is decided by the store rather than by how fast the
-/// host runs.
-const HELD_BEFORE_THE_END: Duration = Duration::from_secs(3_600);
 
 /// Hold the LATEST run of every association the store holds BEFORE the instant its completion
 /// is owed, by moving the dispatch instant that one is read from FORWARD through the store.
@@ -322,9 +331,65 @@ pub(crate) fn hold_runs_before_their_end(engine: &Arc<engine::InMemoryEngine>) {
     }
 }
 
-/// Where a held run's dispatch instant is written to, computed in ONE place for both holds.
+/// Where a held run's dispatch instant is written to, computed in ONE place for both holds:
+/// far enough out that its completion is owed no sooner than [`CLEAR_OF_THE_BOUNDARY`] from
+/// now.
 fn hold(run: &mut associations::AssociationRunRecord) {
-    run.started_at = SystemTime::now() + HELD_BEFORE_THE_END;
+    run.started_at = SystemTime::now() + CLEAR_OF_THE_BOUNDARY;
+}
+
+/// Move the LATEST run of ONE association of [`REGION`] PAST the instant its completion is
+/// owed at ([`associations::ASSOCIATION_EXECUTION_DELAY`]), so the clock owes that completion
+/// and every read of the run reports what it finished with.
+///
+/// The mirror of [`hold_run_before_its_end`], driving the same stored instant the other way:
+/// a case about what a caller reads once a run HAS finished moves that instant instead of
+/// waiting the span out, so nothing sleeps and the reading is decided by the store rather than
+/// by the host. The instant is written ABSOLUTELY, [`CLEAR_OF_THE_BOUNDARY`] past the end,
+/// so a run a case first held before its end is brought to its end by this just the same, and
+/// every earlier run of the association is left where it stands.
+///
+/// THE one way these suites bring ONE association's LATEST run to its end, so no suite drives
+/// it its own way.
+pub(crate) fn finish_latest_run_of(engine: &Arc<engine::InMemoryEngine>, association_id: &str) {
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    let run = store
+        .association_mut(REGION, association_id)
+        .and_then(associations::AssociationRecord::last_run_mut)
+        .expect("the call that dispatched the run persisted it");
+    run.started_at = SystemTime::now()
+        - (associations::ASSOCIATION_EXECUTION_DELAY + CLEAR_OF_THE_BOUNDARY);
+}
+
+/// Move EVERY run `association_id` has had past the instant its own completion is owed at, so
+/// the clock owes the result of each of them.
+///
+/// The whole-history form of [`finish_latest_run_of`], for a case that reads an association's
+/// executions rather than the one it ran last. Each instant is moved BACK by the same span
+/// ([`CLEAR_OF_THE_BOUNDARY`] further than the end it is owed at) rather than written where that
+/// one writes it, so the runs keep the relative order they were dispatched in — which is what the
+/// two names say apart. A run a case had HELD before its end is still brought clear of the
+/// boundary rather than onto it: the instant it lands on is the earlier of where the move leaves
+/// it and where the single-run drive would have written it.
+///
+/// THE one way these suites bring every run of ONE association to its end.
+pub(crate) fn finish_run_history_of(
+    engine: &Arc<engine::InMemoryEngine>,
+    association_id: &str,
+) {
+    let clear_of_the_end =
+        SystemTime::now() - (associations::ASSOCIATION_EXECUTION_DELAY + CLEAR_OF_THE_BOUNDARY);
+    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
+    let mut store = state.lock();
+    let record = store
+        .association_mut(REGION, association_id)
+        .expect("the create persisted the association");
+    for run in &mut record.executions {
+        run.started_at = (run.started_at
+            - (associations::ASSOCIATION_EXECUTION_DELAY + CLEAR_OF_THE_BOUNDARY))
+            .min(clear_of_the_end);
+    }
 }
 
 /// The same hold, for the latest run of ONE association of [`REGION`] — for a case that holds

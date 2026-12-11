@@ -47,8 +47,8 @@ use service_com_amazonaws_ssm_amazonssm::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call, call_in_region, created, dispatch_owed_runs, error_code, service, AGENT, NODE, OTHER_NODE,
-    OTHER_REGION, REGION,
+    call, call_in_region, created, dispatch_owed_runs, error_code, finish_run_history_of, service,
+    AGENT, NODE, OTHER_NODE, OTHER_REGION, REGION,
 };
 
 /// A hybrid node of [`REGION`] (`mi-` and 17 characters, as the modelled `InstanceId` pattern
@@ -207,22 +207,6 @@ fn stored_runs(
         .iter()
         .map(|run| (run.execution_id.clone(), run.started_at, run.nodes.clone()))
         .collect()
-}
-
-/// Move every run of `association_id` back past the span a run takes to finish
-/// ([`associations::ASSOCIATION_EXECUTION_DELAY`]), so the clock owes each one's completion.
-///
-/// The relative order of the runs is kept, and nothing waits for the span: the due instant is
-/// driven through the store, which is the one place it is read from.
-fn finish_runs(engine: &Arc<engine::InMemoryEngine>, association_id: &str) {
-    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
-    let mut store = state.lock();
-    let record = store
-        .association_mut(REGION, association_id)
-        .expect("the create persisted the association");
-    for run in &mut record.executions {
-        run.started_at -= associations::ASSOCIATION_EXECUTION_DELAY + Duration::from_secs(1);
-    }
 }
 
 /// Move the run at `index` of `association_id` further back by `span`, so two runs of one
@@ -556,7 +540,7 @@ async fn an_execution_reports_the_status_its_run_has_reached() {
             assert_dispatched_status(target, due, case);
         }
 
-        finish_runs(&engine, &id);
+        finish_run_history_of(&engine, &id);
         let finished = executions(&router, case, &json!({"AssociationId": id})).await;
         assert_finished_execution(&finished[0], reaches.len(), case);
         let reached = targets(
@@ -642,7 +626,7 @@ async fn the_executions_reported_are_the_ones_every_filter_admits() {
     let created = created(&router, case, &create_targeting(&[NODE])).await;
     let id = association_id(&created);
     start_once(&router, case, &id).await;
-    finish_runs(&engine, &id);
+    finish_run_history_of(&engine, &id);
     // The two dispatches fall in whatever second the host clock was at, so the first run is
     // moved further back: the rows below order instants, and an ordering only has something
     // to say about two runs a filter value can fall between.
@@ -754,7 +738,7 @@ async fn the_targets_reported_are_the_ones_every_filter_admits() {
     seed_nodes(&engine);
     let created = created(&router, case, &create_targeting(&[NODE, HYBRID])).await;
     let id = association_id(&created);
-    finish_runs(&engine, &id);
+    finish_run_history_of(&engine, &id);
     let execution_id = stored_runs(&engine, &id)
         .first()
         .map(|(execution_id, _, _)| execution_id.clone())
@@ -928,7 +912,7 @@ async fn the_reports_are_served_in_pages_of_at_most_max_results() {
     let id = association_id(&created);
     start_once(&router, case, &id).await;
     start_once(&router, case, &id).await;
-    finish_runs(&engine, &id);
+    finish_run_history_of(&engine, &id);
 
     let whole = executions(&router, case, &json!({"AssociationId": id})).await;
     let all_executions = execution_ids(&whole);
@@ -1326,7 +1310,7 @@ async fn reading_the_executions_changes_nothing_a_later_caller_sees() {
     let created = created(&router, case, &create_targeting(&[NODE, OTHER_NODE])).await;
     let id = association_id(&created);
     start_once(&router, case, &id).await;
-    finish_runs(&engine, &id);
+    finish_run_history_of(&engine, &id);
 
     let before = stored_runs(&engine, &id);
     let first = executions(&router, case, &json!({"AssociationId": id})).await;

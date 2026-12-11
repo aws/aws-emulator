@@ -44,7 +44,8 @@ use service_com_amazonaws_ssm_amazonssm::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::state_manager_associations::{
-    call, created, dispatch_owed_runs, service, AGENT, NODE, OTHER_NODE, REGION,
+    call, created, dispatch_owed_runs, finish_run_history_of, service, AGENT, NODE, OTHER_NODE,
+    REGION,
 };
 
 /// A node id of the form the modelled `InstanceId` pattern admits that no node is registered
@@ -115,19 +116,6 @@ fn association_id(description: &Value) -> String {
         .to_string()
 }
 
-/// Age every run `association_id` has had past the span a run takes to finish, so the result the
-/// clock owes each of them is the one a read reports.
-fn finish_the_runs(engine: &Arc<engine::InMemoryEngine>, association_id: &str) {
-    let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
-    let mut store = state.lock();
-    let record = store
-        .association_mut(REGION, association_id)
-        .expect("the create persisted the association");
-    for run in &mut record.executions {
-        run.started_at -= associations::ASSOCIATION_EXECUTION_DELAY + Duration::from_secs(1);
-    }
-}
-
 /// One association's targeting and the resources its run reaches.
 struct Row {
     case: &'static str,
@@ -179,7 +167,8 @@ fn rows() -> Vec<Row> {
 /// that reached NO resource is over at the instant it was dispatched, with the empty count and
 /// no date of a last execution.
 ///
-/// A run that DID reach resources takes the span a run takes ([`finish_the_runs`]) and nothing
+/// A run that DID reach resources takes the span a run takes
+/// (`crate::state_manager_associations::finish_run_history_of`) and nothing
 /// here waits for it, so its in-flight reading is asserted only while the clock has not reached
 /// the due instant the store holds — the one case in which that answer is settled. A run over no
 /// resource is over whatever the clock says, so that reading is asserted outright.
@@ -217,7 +206,7 @@ async fn an_execution_reports_its_result_over_the_resources_it_reached() {
 
         // Once the clock owes the run's result, every run is over: `Success` over the resources
         // it reached, with the date it finished at where it reached any.
-        finish_the_runs(&engine, &id);
+        finish_run_history_of(&engine, &id);
         let finished = only_execution(&router, case, &id).await;
         let count = if row.reaches == 0 {
             "{}".to_string()
