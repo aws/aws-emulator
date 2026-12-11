@@ -44,8 +44,13 @@ pub const FILTER_OPTION_BEGINS_WITH: &str = "BeginsWith";
 /// The comparison options a hierarchy read's filters accept: "For filters used with
 /// `GetParametersByPath`, valid options include `Equals` and `BeginsWith`" (the
 /// `ParameterStringFilter$Option` doc).
+///
+/// Held in the order the service LISTS them when it refuses an option outside the set
+/// ([`invalid_filter_option_message`]), which is the order the describe's own general pair is
+/// listed in ([`DESCRIBE_PARAMETERS_FILTER_OPTIONS`]) — one sequence, since the two reads
+/// publish the same two options.
 pub const PARAMETERS_BY_PATH_FILTER_OPTIONS: &[&str] =
-    &[FILTER_OPTION_EQUALS, FILTER_OPTION_BEGINS_WITH];
+    &[FILTER_OPTION_BEGINS_WITH, FILTER_OPTION_EQUALS];
 
 /// The options a `Label` filter accepts: "(Exception: For filters using `Label` as the
 /// Key name, the only valid option is `Equals`.)" (the same doc).
@@ -121,15 +126,23 @@ pub fn invalid_filter_key_message(key: &str, valid: &[&str]) -> String {
 /// What a `ParameterFilters` entry naming an option its key does not accept is refused
 /// with, where `valid` is the option vocabulary of THAT key.
 ///
-/// The options are listed in ascending order rather than in the order the vocabulary is
-/// declared in: the declaration order here follows the documentation's prose, and the
-/// service lists the options it accepts sorted.
+/// The options are listed in the order the vocabulary is held in, which is the order the
+/// service PUBLISHES them: the options every filter of the operation accepts, then the one a
+/// key additionally supports ([`NAME_FILTER_OPTIONS`]). Nothing is re-sorted here — the
+/// sequence is fixed text of the message, so it belongs to the vocabulary rather than to this
+/// renderer, exactly as the key listing beside it ([`invalid_filter_key_message`]) and the
+/// value listing below it ([`invalid_filter_value_message`]) are quoted as they are held.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-parameters-filter-option-refusals` steps `task#3` and `task#4`): a
+/// `DescribeParameters` whose `Name` filter names an option that key does not accept is
+/// refused `The following filter option is not valid: <the option>. Valid options include:
+/// [BeginsWith, Equals, Contains].` — the operation's two general options, then the one the
+/// `Name` key adds.
 pub fn invalid_filter_option_message(option: &str, valid: &[&str]) -> String {
-    let mut listed: Vec<&str> = valid.to_vec();
-    listed.sort_unstable();
     format!(
         "The following filter option is not valid: {option}. Valid options include: [{}].",
-        listed.join(", ")
+        valid.join(", ")
     )
 }
 
@@ -259,19 +272,32 @@ pub fn legacy_parameters_filter_option(key: &str) -> &'static str {
 /// The comparison options a parameter describe's filters accept: "For all filters used
 /// with `DescribeParameters`, valid options include `Equals` and `BeginsWith`" (the
 /// `ParameterStringFilter$Option` doc).
+///
+/// Held in the order the service LISTS them when it refuses an option outside the set
+/// ([`invalid_filter_option_message`]), which recorded behaviour pins through the `Name`
+/// key's own listing: that key's set is this pair followed by the option it adds.
 pub const DESCRIBE_PARAMETERS_FILTER_OPTIONS: &[&str] =
-    &[FILTER_OPTION_EQUALS, FILTER_OPTION_BEGINS_WITH];
+    &[FILTER_OPTION_BEGINS_WITH, FILTER_OPTION_EQUALS];
 
 /// The options a `Name` filter accepts: "The `Name` filter additionally supports the
-/// `Contains` option" (the same doc).
+/// `Contains` option" (the same doc) — so the operation's general pair
+/// ([`DESCRIBE_PARAMETERS_FILTER_OPTIONS`]) and then that addition, which is the order the
+/// service lists the set in.
 pub const NAME_FILTER_OPTIONS: &[&str] = &[
-    FILTER_OPTION_EQUALS,
     FILTER_OPTION_BEGINS_WITH,
+    FILTER_OPTION_EQUALS,
     FILTER_OPTION_CONTAINS,
 ];
 
 /// The options a `Path` filter accepts: "(Exception: For filters using the key `Path`,
-/// valid options include `Recursive` and `OneLevel`.)" (the same doc).
+/// valid options include `Recursive` and `OneLevel`.)" (the same doc) — the key's whole set
+/// rather than an addition to the operation's general pair, held in the order the service
+/// LISTS it.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-describe-parameters-filter-option-refusals` step `task#4`): a `Path` filter naming an
+/// option that key does not accept is refused `… Valid options include: [Recursive,
+/// OneLevel].`
 pub const PATH_FILTER_OPTIONS: &[&str] = &[FILTER_OPTION_RECURSIVE, FILTER_OPTION_ONE_LEVEL];
 
 /// How many filters one parameter describe carries, across both the deprecated

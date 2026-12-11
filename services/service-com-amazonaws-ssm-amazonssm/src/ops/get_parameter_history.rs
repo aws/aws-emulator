@@ -219,8 +219,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             already_served, page_cursor, page_token, PagedRead,
         };
         use crate::state::{
-            invalid_next_token_message, parameter_history_page_size, parse_parameter_query,
-            request_region, trimmed_name,
+            parameter_history_page_size, parse_parameter_query, request_region, trimmed_name,
+            UNISSUED_NEXT_TOKEN,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -330,9 +330,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::parameter_pagination`]). A value this read did not issue names
         // no position at all, however exactly it is shaped like one.
         let page_key = state.lock().page_token_key();
-        let unissued_token = |token: &str| {
+        let unissued_token = || {
             GetParameterHistoryErrorModeled::InvalidNextToken(InvalidNextToken {
-                message: Some(invalid_next_token_message(token)),
+                message: UNISSUED_NEXT_TOKEN,
             })
         };
         let resume_after = match input.next_token.as_deref() {
@@ -341,7 +341,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|cursor| cursor.parse::<i64>().ok())
             {
                 Some(version) if version > 0 => Some(version),
-                _ => return Err(unissued_token(token).into()),
+                _ => return Err(unissued_token().into()),
             },
         };
 
@@ -379,9 +379,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if resume_after
                 .is_some_and(|from| record.latest().is_none_or(|last| from > last.version))
             {
-                return Err(
-                    unissued_token(input.next_token.as_deref().unwrap_or_default()).into(),
-                );
+                return Err(unissued_token().into());
             }
 
             let mut parameters = Vec::new();

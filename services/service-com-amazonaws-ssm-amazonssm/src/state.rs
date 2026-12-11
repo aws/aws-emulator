@@ -2646,17 +2646,34 @@ pub const INVALID_NEXT_TOKEN: &str = "";
 /// The reads whose refusal travels through the shape-level `ValidationException` instead
 /// carry that envelope's own message member, which is where [`INVALID_NEXT_TOKEN`]'s empty
 /// sentence is stated.
+///
+/// RECORDED BEHAVIOUR for the PARAMETER STORE reads too (corpus `simparity-wire-aws-v1`,
+/// fixture `ssm-describe-parameters-unissued-next-token` step `task#3`): a
+/// `DescribeParameters` given a token the service never issued is refused 400
+/// `InvalidNextToken` with NO message member — the token a caller sent is not echoed back to
+/// it — so every paginated read of this service states that refusal through this one
+/// constant.
 pub const UNISSUED_NEXT_TOKEN: Option<String> = None;
 
-/// How a Parameter Store read states a `NextToken` it did not issue: the same class, worded
-/// with the rejected token, so a paginating client can see WHICH of the tokens it holds was
-/// refused.
+/// How a COMPLIANCE read states a `NextToken` it cannot read: the reason, as fixed text with
+/// no variable parts, so a client can tell a token the service cannot parse at all from one
+/// it parsed and no longer holds a position for.
 ///
-/// The token is the caller's own value, echoed back; nothing of the store is in the
-/// sentence.
-pub fn invalid_next_token_message(token: &str) -> String {
-    format!("The following token is invalid: {token}.")
-}
+/// `InvalidNextToken` is "the specified token isn't valid", and the compliance plane words
+/// that refusal with the reason rather than leaving the message member out
+/// ([`UNISSUED_NEXT_TOKEN`], what every other paginated read of this service states): the
+/// token a compliance read hands out is an opaque authenticated value, and a value that is
+/// not one of them is a token this read FAILED TO PARSE. Nothing of the request is repeated
+/// back — the token a caller sent is not echoed into the sentence.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-compliance-items-unparsable-next-token` step `task#2`): a `ListComplianceItems` given
+/// a token it cannot read is refused 400 beside this sentence.
+///
+/// Worded here rather than in one handler so the three reads of that plane
+/// (`ListComplianceItems`, `ListComplianceSummaries`, `ListResourceComplianceSummaries`)
+/// cannot word one refusal three ways.
+pub const UNREADABLE_COMPLIANCE_NEXT_TOKEN: &str = "Failed to parse token";
 
 /// The name this service is reported by in the envelope that follows a refusal worded by
 /// the service's own validation: the name its wire protocol carries as the `X-Amz-Target`

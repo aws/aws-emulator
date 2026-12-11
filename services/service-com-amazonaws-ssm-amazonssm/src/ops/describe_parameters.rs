@@ -254,10 +254,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             describe_parameters_default_filter_option, describe_parameters_filter_options,
             describe_parameters_page_size, filter_enum_values, invalid_filter_key_message,
             invalid_filter_option_message, invalid_filter_value_message,
-            invalid_next_token_message, is_describe_parameters_filter_key,
+            is_describe_parameters_filter_key,
             legacy_parameters_filter_option, parameter_path, request_region, tag_filter_key,
             DESCRIBE_PARAMETERS_FILTER_KEYS, FILTER_KEY_PATH, LEGACY_PARAMETERS_FILTER_KEYS,
-            MAX_DESCRIBE_PARAMETERS_FILTERS,
+            MAX_DESCRIBE_PARAMETERS_FILTERS, UNISSUED_NEXT_TOKEN,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -422,7 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(DescribeParametersErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(invalid_next_token_message(token)),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into())

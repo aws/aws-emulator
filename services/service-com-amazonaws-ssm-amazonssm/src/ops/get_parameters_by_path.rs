@@ -261,9 +261,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         use crate::state::{
             canonical_name, invalid_filter_key_message, invalid_filter_option_message,
-            invalid_next_token_message, is_parameters_by_path_filter_key, is_under_path,
+            is_parameters_by_path_filter_key, is_under_path,
             parameter_path, parameters_by_path_filter_options, parameters_by_path_page_size,
             request_region, FILTER_OPTION_EQUALS, PARAMETERS_BY_PATH_FILTER_KEYS,
+            UNISSUED_NEXT_TOKEN,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -343,7 +344,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(GetParametersByPathErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: Some(invalid_next_token_message(token)),
+                            message: UNISSUED_NEXT_TOKEN,
                         },
                     )
                     .into())

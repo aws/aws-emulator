@@ -3609,9 +3609,16 @@ pub const RUNBOOK_NOT_FOUND_MESSAGE: &str =
     "Invalid input for field document name, expected valid document in account.";
 
 /// The same, for a version selector the resolved runbook holds no version for.
-pub fn runbook_version_not_found_message(document_name: &str, version: &str) -> String {
-    format!("Document {document_name} version {version} does not exist.")
-}
+///
+/// A FIXED sentence with no variable parts, worded about the FIELD the request carried the
+/// selector in rather than about the runbook it failed to resolve to — the sibling of
+/// [`RUNBOOK_NOT_FOUND_MESSAGE`], which words the miss of the name the same way: Systems
+/// Manager states a field-level input refusal here and repeats neither the name a caller
+/// sent nor the version it asked for. Worded here rather than in either handler so the two
+/// operations that resolve a runbook (`StartAutomationExecution`, `StartExecutionPreview`)
+/// cannot word one refusal two ways.
+pub const RUNBOOK_VERSION_NOT_FOUND_MESSAGE: &str =
+    "Invalid input for field document version, expected valid document version in account.";
 
 /// The same, for the step names a runbook's flow members name that it does not declare
 /// ([`unknown_step_references`]).

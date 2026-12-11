@@ -242,10 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 Some(version) => Ok((document, version)),
                 None => Err(crate::state::execution_previews::PreviewFailure::new(
                     crate::state::execution_previews::STATUS_CODE_INVALID_DOCUMENT_VERSION,
-                    crate::state::automation::runbook_version_not_found_message(
-                        &document.name,
-                        requested_version,
-                    ),
+                    crate::state::automation::RUNBOOK_VERSION_NOT_FOUND_MESSAGE.to_string(),
                 )),
             });
         // A runbook, or a version of it, that resolves to NOTHING is not a refusal of this

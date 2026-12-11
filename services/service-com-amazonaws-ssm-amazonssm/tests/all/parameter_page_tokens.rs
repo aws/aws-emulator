@@ -6,7 +6,7 @@
 //! RULE under test: **a `NextToken` is opaque and carries its own position, so a read
 //! resumes only from a token it ISSUED: any other value — however exactly it is shaped like
 //! a position, and including a token another read or another endpoint issued — is refused
-//! with HTTP 400 `InvalidNextToken` naming the rejected token, never served as a page.** A
+//! with HTTP 400 `InvalidNextToken` carrying no message member, never served as a page.** A
 //! read that honoured a value of the right shape would hand a client that corrupted or
 //! reused a token the first page of a scan it was paging past, which is how a paginator
 //! loops or double-processes instead of failing fast.
@@ -22,7 +22,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::parameter_store::{call, error_code, error_message, router};
+use crate::parameter_store::{call, error_code, router};
 
 /// The parameter whose versions the history read pages through.
 const VERSIONED: &str = "/Tok/versioned";
@@ -172,13 +172,18 @@ async fn a_token_this_read_did_not_issue_is_refused() {
             body["NextToken"] = json!(token);
             let (status, refused) = call(&router, read.operation, &body).await;
             assert_eq!(
-                (status, error_code(&refused), error_message(&refused)),
-                (
-                    400,
-                    "InvalidNextToken".to_string(),
-                    format!("The following token is invalid: {token}.")
-                ),
+                (status, error_code(&refused)),
+                (400, "InvalidNextToken".to_string()),
                 "case {:?} / {case:?}: expected {} to refuse {token}, got {status} {refused}",
+                read.case,
+                read.operation
+            );
+            // No message member at all: the refusal states the class and nothing of the
+            // token the caller sent.
+            assert_eq!(
+                (refused.get("Message"), refused.get("message")),
+                (None, None),
+                "case {:?} / {case:?}: expected {} to carry no message member, got {refused}",
                 read.case,
                 read.operation
             );

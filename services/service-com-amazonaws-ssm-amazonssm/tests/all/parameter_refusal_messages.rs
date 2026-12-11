@@ -586,7 +586,8 @@ async fn a_rejected_filter_key_lists_the_operations_own_keys() {
 }
 
 /// A filter option a key does not accept is refused with a sentence naming the option and
-/// THAT key's legal options, listed in ascending order the way the service lists them.
+/// THAT key's legal options, listed in the order the service PUBLISHES them: the options
+/// every filter of the operation accepts, then the one the key additionally supports.
 /// Source: the `ParameterStringFilter$Option` doc — `Equals` and `BeginsWith` in general,
 /// `Contains` additionally for `Name`, `Recursive` and `OneLevel` for `Path`, and `Equals`
 /// alone for `Label`.
@@ -618,13 +619,13 @@ async fn a_rejected_filter_option_lists_the_keys_own_options() {
             "DescribeParameters",
             "Path",
             "Equals",
-            "OneLevel, Recursive",
+            "Recursive, OneLevel",
         ),
         (
             "DescribeParameters",
             "Name",
             "Recursive",
-            "BeginsWith, Contains, Equals",
+            "BeginsWith, Equals, Contains",
         ),
         (
             "DescribeParameters",

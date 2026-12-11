@@ -55,10 +55,11 @@ fn document_missing(name: &str) -> String {
 /// request.
 const NO_RUNBOOK: &str = "Invalid input for field document name, expected valid document in account.";
 
-/// The sentence the miss of a VERSION of a runbook that does resolve is worded with.
-fn version_missing(name: &str, version: &str) -> String {
-    format!("Document {name} version {version} does not exist.")
-}
+/// The sentence the miss of a VERSION of a runbook that does resolve is worded with: fixed
+/// text about the FIELD the version was carried in, the sibling of [`NO_RUNBOOK`], repeating
+/// no part of the request either.
+const NO_RUNBOOK_VERSION: &str =
+    "Invalid input for field document version, expected valid document version in account.";
 
 /// The failure class a preview of a document that does not resolve names: the error Systems
 /// Manager raises when the SSM document doesn't exist
@@ -230,13 +231,13 @@ async fn a_start_whose_runbook_resolves_to_nothing_is_served_and_the_preview_fai
         (
             "a version number the runbook does not hold",
             json!({"DocumentName": "Resolving", "DocumentVersion": "7"}),
-            version_missing("Resolving", "7"),
+            NO_RUNBOOK_VERSION.to_string(),
             INVALID_DOCUMENT_VERSION,
         ),
         (
             "a far larger version number it does not hold either",
             json!({"DocumentName": "Resolving", "DocumentVersion": "4096"}),
-            version_missing("Resolving", "4096"),
+            NO_RUNBOOK_VERSION.to_string(),
             INVALID_DOCUMENT_VERSION,
         ),
     ];

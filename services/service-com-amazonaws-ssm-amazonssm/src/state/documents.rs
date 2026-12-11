@@ -457,6 +457,29 @@ pub(super) fn declared_step_names(map: &::yaml_rust2::yaml::Hash) -> Vec<String>
         .unwrap_or_default()
 }
 
+/// How a document write states that the content it was handed, declared `JSON`, is not
+/// well-formed JSON: the parser's own POSITION in the submitted bytes.
+///
+/// The position is the diagnostic — without it a caller cannot locate the fault in a document
+/// body of any size — so the sentence is fixed text around the line and the column the parser
+/// stopped at, both 1-based and both read off the failure rather than guessed:
+/// `JSON not well-formed. at Line: <line>, Column: <column>`.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-update-document-content-refusals` step `task#6`): an `UpdateDocument` whose `JSON`
+/// content is truncated is refused `InvalidDocumentContent` carrying this sentence with the
+/// position of the fault.
+///
+/// Nothing of the content itself is repeated back: the sentence states WHERE the fault is and
+/// not what the caller sent.
+fn malformed_json_message(why: &::serde_json::Error) -> String {
+    format!(
+        "JSON not well-formed. at Line: {}, Column: {}",
+        why.line(),
+        why.column()
+    )
+}
+
 /// The ONE document tree `content` holds, or why it is not one document tree this
 /// service accepts.
 ///
@@ -510,12 +533,10 @@ pub fn parse_document_content(
     // own from the same bytes; [`load_single_document`] applies it (and the alias
     // rejection) again before the YAML loader sees them.
     guard_document_content(content)?;
-    if format == DEFAULT_DOCUMENT_FORMAT
-        && ::serde_json::from_str::<::serde_json::Value>(content).is_err()
-    {
-        return Err(ContentRejection::Content(
-            "Content isn't a valid JSON document".to_string(),
-        ));
+    if format == DEFAULT_DOCUMENT_FORMAT {
+        if let Err(why) = ::serde_json::from_str::<::serde_json::Value>(content) {
+            return Err(ContentRejection::Content(malformed_json_message(&why)));
+        }
     }
     let document = load_single_document(content)?;
     let Some(map) = document.as_hash() else {

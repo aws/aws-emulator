@@ -168,6 +168,41 @@ const DOCUMENT_VERSION_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.]{1,128}$";
 /// (`smithy_query(query="shape",shape="DocumentName")`).
 const DOCUMENT_NAME_PATTERN: &str = r"^[a-zA-Z0-9_\-.]{3,128}$";
 
+/// `com.amazonaws.ssm#DocumentDisplayName`'s expression as the model declares it
+/// (`smithy_query(query="shape",shape="DocumentDisplayName")`: `length 0..1024` with this
+/// pattern), which this service publishes as declared — the whole-value pair included, so the
+/// grammar a clause hands a caller admits exactly the names the service accepts rather than
+/// every value that merely CONTAINS a run of those characters (which the unanchored text, the
+/// empty string included, admits of any value at all).
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-document-display-name-character-grammar` steps `task#1` and `task#5`): a
+/// `CreateDocument` and an `UpdateDocument` whose `DisplayName` carries a character outside the
+/// class are each refused with this expression quoted, the anchors included.
+///
+/// ONE text, which the create and the update of a document both carry, so publishing it
+/// belongs to the expression as it does for every other entry of [`PUBLISHED_AS_DECLARED`].
+const DOCUMENT_DISPLAY_NAME_PATTERN: &str = r"^[\w\.\-\:\/ ]*$";
+
+/// The expression the live service holds the instant a Change Calendar read asks about to:
+/// the characters an ISO-8601 instant is written with — digits, the date/time and week
+/// designators, the zero-offset designator, and the separators an offset and a fractional
+/// second are spelled with.
+///
+/// This checkout's model declares NOTHING for the shape
+/// (`smithy_query(query="shape",shape="ISO8601String")`: a bare string), while the live
+/// service refuses a value outside this class at the member-constraint layer and names the
+/// expression in the clause, so a caller learns the accepted grammar from the refusal. Written
+/// out here for that reason, and published as the service publishes it — the whole-value pair
+/// included, since the whole of an `AtTime` is written with those characters.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-change-calendar-default-closed-weekly-recurrence` step `task#8`): a `GetCalendarState`
+/// whose `AtTime` is prose is refused `1 validation error detected: Value '<the value>' at
+/// 'atTime' failed to satisfy constraint: Member must satisfy regular expression pattern:
+/// <this expression>`.
+const AT_TIME_PATTERN: &str = r"^[0-9TWZ:\-\+\.]+$";
+
 /// `com.amazonaws.ssm#AccountId`'s expression as the model declares it
 /// (`smithy_query(query="shape",shape="AccountId")`), which is the only constraint this
 /// checkout's model carries on an account id.
@@ -499,6 +534,8 @@ const PUBLISHED_AS_DECLARED: &[&str] = &[
     PARAMETER_KEY_ID_PATTERN,
     MAX_CONCURRENCY_PATTERN,
     BASELINE_ID_PATTERN,
+    DOCUMENT_DISPLAY_NAME_PATTERN,
+    AT_TIME_PATTERN,
 ];
 
 /// The expressions this service publishes as the bare expression the model's own GROUP
@@ -553,6 +590,16 @@ enum Constraint {
     /// does not enclose every branch of an alternation would accept a value that merely
     /// opens with one of them under a find ([`satisfies`]), while the service refuses it.
     WholeValuePattern(&'static str),
+    /// The expression a value has to satisfy with its SHORTHAND CLASSES read as the ASCII
+    /// ones, for a member whose published expression names one.
+    ///
+    /// Quoted exactly as [`Self::Pattern`] is, and differs only in the CHECK: `\w` names the
+    /// ASCII word characters in the dialect this service publishes its expressions in, while
+    /// the engine this crate checks with reads the same shorthand as the whole Unicode word
+    /// class ([`satisfies_as_ascii`]) — so a value carrying a letter outside ASCII satisfies
+    /// the wider reading while the service refuses it, and the grammar a clause hands a
+    /// caller would then describe a weaker rule than the one enforced.
+    AsciiClassPattern(&'static str),
     /// The VALUES an enumerated type admits, as the model declares them — listed in a clause
     /// in the order this service lists a value set ([`in_hashed_enum_order`]'s derivation).
     EnumValues(&'static [&'static str]),
@@ -572,6 +619,7 @@ impl Constraint {
             Self::MinValue(min) => ViolationKind::MinValue(min.to_string()),
             Self::Pattern(regex) => ViolationKind::Pattern(quoted_pattern(regex)),
             Self::WholeValuePattern(regex) => ViolationKind::Pattern(quoted_pattern(regex)),
+            Self::AsciiClassPattern(regex) => ViolationKind::Pattern(quoted_pattern(regex)),
             // The ORDER a value set is listed in belongs to the enumerated type and is
             // derived from the values themselves, so a set nested inside a clause is listed
             // exactly as the clause about one value of that type lists it.
@@ -601,6 +649,7 @@ impl Constraint {
             Self::MinValue(min) => value.parse::<i64>().is_ok_and(|number| number < min),
             Self::Pattern(regex) => !satisfies(regex, value),
             Self::WholeValuePattern(regex) => !satisfies_as_a_whole(regex, value),
+            Self::AsciiClassPattern(regex) => !satisfies_as_ascii(regex, value),
             Self::EnumValues(values) => !values.contains(&value),
             Self::Present => false,
         }
@@ -670,7 +719,8 @@ struct StatedShape {
     constraints: &'static [Constraint],
 }
 
-/// One NESTED member whose stated constraint set is keyed by its PATH.
+/// One member whose stated constraint set is keyed by its PATH rather than by the signature
+/// the model declares for the shape it targets.
 ///
 /// The schema-keyed rows above recognise a member by the constraints the model declares for
 /// it ([`Declared`]), which is readable off a TOP-LEVEL member's own schema and off no
@@ -680,6 +730,11 @@ struct StatedShape {
 /// into a collection element folded away ([`folded`]) so one row covers every position — and
 /// by the OPERATIONS it holds for, because a path is not a shape: two operations spell the
 /// same filter path over different value shapes.
+///
+/// A TOP-LEVEL member is keyed this way too where the model declares NO constraint at all for
+/// the shape it targets: an empty signature is the signature of every unconstrained member of
+/// the service, so it identifies nothing, and the member the live service does constrain is
+/// named by its path and its operation instead.
 #[derive(Debug)]
 struct StatedPath {
     /// The operations this row holds for. Never empty, for the reason above.
@@ -1040,6 +1095,29 @@ const PARAMETER_KEY_ID: &[Constraint] = &[
     Constraint::MinLength(1),
 ];
 
+/// `com.amazonaws.ssm#DocumentDisplayName`: the expression the service publishes for a
+/// document's display name, read in the dialect it is published in
+/// ([`Constraint::AsciiClassPattern`]), then the band the model declares beside it — the
+/// EXPRESSION FIRST, the ceiling before the floor, which is the order every other member of
+/// this service whose set carries both is stated in ([`OPS_ITEM_ARN`],
+/// [`EXECUTION_PREVIEW_ID`]).
+///
+/// The row exists for the READING of the expression rather than to widen the set: the model
+/// declares the same text and the same band, and the engine this crate checks with reads
+/// `\w` as the whole Unicode word class, which admits a name carrying a letter outside ASCII
+/// that the grammar the clause QUOTES does not — so a caller compiling a validator out of the
+/// refusal would disagree with the service that sent it.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-document-display-name-character-grammar`): a document write whose `DisplayName`
+/// carries a character outside the published class is refused with that expression quoted,
+/// and the fixture walks characters on both sides of the ASCII boundary.
+const DOCUMENT_DISPLAY_NAME: &[Constraint] = &[
+    Constraint::AsciiClassPattern(DOCUMENT_DISPLAY_NAME_PATTERN),
+    Constraint::MaxLength(1024),
+    Constraint::MinLength(0),
+];
+
 /// `com.amazonaws.ssm#OpsItemArn`: the expression the live service holds the ARN an OpsItem
 /// is addressed by to ([`OPS_ITEM_ARN_PATTERN`]), then the band the model declares beside
 /// it — the EXPRESSION FIRST, the ceiling before the floor, which is the order every other
@@ -1176,6 +1254,23 @@ const STATED_SHAPES: &[StatedShape] = &[
         members: &[],
         operations: &[],
         constraints: DOCUMENT_VERSION,
+    },
+    StatedShape {
+        // The display name a document version carries, held to the expression the service
+        // publishes read in the dialect it is published in: `\w` is the ASCII word class
+        // there, so a name carrying a letter outside ASCII is outside the grammar the clause
+        // quotes. The whole set, since the member's band is this shape's too.
+        shapes: &["com.amazonaws.ssm#DocumentDisplayName"],
+        declared: Declared {
+            pattern: Some(DOCUMENT_DISPLAY_NAME_PATTERN),
+            min_length: Some(0),
+            max_length: Some(1024),
+            min_value: None,
+            max_value: None,
+        },
+        members: &[],
+        operations: &[],
+        constraints: DOCUMENT_DISPLAY_NAME,
     },
     StatedShape {
         shapes: &["com.amazonaws.ssm#DocumentName"],
@@ -1517,8 +1612,26 @@ const PARAMETER_STRING_FILTER_VALUE: &[Constraint] =
 const PARAMETERS_FILTER_VALUE: &[Constraint] =
     &[Constraint::MaxLength(1024), Constraint::MinLength(1)];
 
-/// Every NESTED member of this service whose stated constraint set is its own.
+/// `com.amazonaws.ssm#ISO8601String`: the character class the live service holds the instant
+/// a Change Calendar read asks about to ([`AT_TIME_PATTERN`]), which this checkout's model
+/// declares nothing of — the one constraint of the set, so a value outside it is refused at
+/// the member-constraint layer with the expression named rather than in a sentence of the
+/// handler's own.
+const AT_TIME: &[Constraint] = &[Constraint::Pattern(AT_TIME_PATTERN)];
+
+/// Every member of this service whose stated constraint set is keyed by its path.
 const STATED_PATHS: &[StatedPath] = &[
+    StatedPath {
+        // The one read that asks about an INSTANT (`smithy_query(query="operation",
+        // operation="GetCalendarState")`: `AtTime` targets `ISO8601String`). Named because the
+        // class is this PARAMETER's: the shape carries no constraint at all in this checkout's
+        // model, and the other members targeting it are OUTPUT members, which nothing is
+        // refused for.
+        operations: &["GetCalendarState"],
+        member: "atTime",
+        shape: "com.amazonaws.ssm#ISO8601String",
+        constraints: AT_TIME,
+    },
     StatedPath {
         // The one read whose `Filters` are a `SessionFilterList`
         // (`smithy_query(query="shape",shape="SessionFilter")`). Named because a path is not
@@ -1945,7 +2058,27 @@ static COMPILED_AS_A_WHOLE: LazyLock<HashMap<&'static str, ::regex::Regex>> = La
         .collect()
 });
 
-/// Every constraint every row of this module states, in no particular order: what the two
+/// Every expression a row states as an ASCII-CLASS requirement, compiled once with the
+/// engine's Unicode mode turned OFF, which is what makes `\w` the ASCII word class this
+/// service publishes it as rather than the whole Unicode one.
+///
+/// Compiled apart from [`COMPILED`] rather than rewritten into the row, so the text a clause
+/// QUOTES stays the one the service publishes ([`quoted_pattern`] keys by it).
+static COMPILED_AS_ASCII: LazyLock<HashMap<&'static str, ::regex::Regex>> = LazyLock::new(|| {
+    stated_constraint_set()
+        .filter_map(|constraint| match constraint {
+            Constraint::AsciiClassPattern(regex) => Some(*regex),
+            _ => None,
+        })
+        .filter_map(|regex| {
+            ::regex::Regex::new(&format!("(?-u){regex}"))
+                .ok()
+                .map(|re| (regex, re))
+        })
+        .collect()
+});
+
+/// Every constraint every row of this module states, in no particular order: what the three
 /// compiled sets above are built from.
 fn stated_constraint_set() -> impl Iterator<Item = &'static Constraint> {
     STATED_SHAPES
@@ -1967,6 +2100,16 @@ fn satisfies(regex: &str, value: &str) -> bool {
 /// satisfied, exactly as [`satisfies`] treats one.
 fn satisfies_as_a_whole(regex: &str, value: &str) -> bool {
     COMPILED_AS_A_WHOLE
+        .get(regex)
+        .is_none_or(|re| re.is_match(value))
+}
+
+/// Whether `value` satisfies `regex` with its shorthand classes read as the ASCII ones
+/// ([`COMPILED_AS_ASCII`]) — the dialect the live service publishes its expressions in. An
+/// expression this engine cannot compile that way is absent, which leaves it satisfied,
+/// exactly as [`satisfies`] treats one.
+fn satisfies_as_ascii(regex: &str, value: &str) -> bool {
+    COMPILED_AS_ASCII
         .get(regex)
         .is_none_or(|re| re.is_match(value))
 }
@@ -2334,7 +2477,9 @@ mod tests {
     /// service applies it with.
     fn row_pattern(constraints: &'static [Constraint]) -> Option<&'static str> {
         constraints.iter().find_map(|constraint| match constraint {
-            Constraint::Pattern(regex) | Constraint::WholeValuePattern(regex) => Some(*regex),
+            Constraint::Pattern(regex)
+            | Constraint::WholeValuePattern(regex)
+            | Constraint::AsciiClassPattern(regex) => Some(*regex),
             _ => None,
         })
     }

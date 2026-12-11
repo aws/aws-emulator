@@ -496,6 +496,15 @@ const LISTED_VALUE_ORDERS: &StatedEnumValueSets<'static> =
 ///   (`ssm-list-documents-filters-count-bound` step `task#4`, stated `Value at 'filters' …`
 ///   with no collection quoted either) — so the document plane's listing, sharing and
 ///   create withhold the value the tag write and the session plane withhold too.
+/// * The UPDATE of a document, the sibling of the create above, recorded in corpus
+///   `simparity-wire-aws-v1` over two constraint classes of one member: the `DisplayName` an
+///   `UpdateDocument` gives a version, stated
+///   `Value at 'displayName' failed to satisfy constraint: Member must satisfy regular
+///   expression pattern: …` for a name carrying a character outside the class
+///   (`ssm-document-display-name-character-grammar` step `task#5`) and for one past the
+///   modelled ceiling (`ssm-document-display-name-length-bound` step `task#4`) alike — so the
+///   document WRITE pair withholds the value over the expression and the length both, the
+///   create being in this list already.
 ///
 /// So the decision belongs to the OPERATION rather than to one member, one list position
 /// or one constraint class — and every OTHER operation quotes the value the framework
@@ -541,6 +550,7 @@ const VALUELESS_OPERATIONS: &[&str] = &[
     "DescribeDocumentPermission",
     "ModifyDocumentPermission",
     "ListDocuments",
+    "UpdateDocument",
 ];
 
 /// Whether the clauses of a refusal of `operation` state no value: it is one of

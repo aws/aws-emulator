@@ -218,6 +218,11 @@ pub fn rendered_instant(at: DateTime<Utc>) -> String {
 /// reported as "the time, as an ISO 8601 string, that you specified in your command" — so a
 /// request that stated one has its own text reported back and a request that stated none is
 /// reported the clock reading the answer was computed at.
+///
+/// The CHARACTER GRAMMAR of an `AtTime` is a member constraint, refused ahead of this read
+/// with the expression the service publishes named in the clause
+/// (`crate::service::refusal::stated_constraints`), so what is left here is text written with
+/// those characters that still names no instant this service can read.
 pub fn requested_instant(
     at_time: Option<&str>,
     now: SystemTime,

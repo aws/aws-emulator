@@ -61,10 +61,15 @@ const PUBLISHED_COMMAND: &str = "AWS-RunShellScript";
 const RUNBOOK_NOT_FOUND: &str =
     "Invalid input for field document name, expected valid document in account.";
 
+/// The sentence it refuses a start naming a VERSION the resolved runbook holds none of with:
+/// FIXED text about the field the selector travelled in, the sibling of
+/// [`RUNBOOK_NOT_FOUND`], with neither the runbook's name nor the number asked for in it.
+const RUNBOOK_VERSION_NOT_FOUND: &str =
+    "Invalid input for field document version, expected valid document version in account.";
+
 /// The sentence it refuses a read of an execution id it holds no execution for with: FIXED
 /// text too, with the id the request named nowhere in it.
 const EXECUTION_NOT_FOUND: &str = "The input automation execution does not exist.";
-
 /// A router with just this service mounted, and the engine it was mounted on — the handle
 /// a case reads the store through and moves the clock with.
 fn service() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
@@ -929,7 +934,7 @@ async fn a_start_that_resolves_nothing_is_refused_and_persists_nothing() {
             "a version the runbook does not hold",
             json!({"DocumentName": "Branching", "DocumentVersion": "7"}),
             "AutomationDefinitionVersionNotFoundException",
-            "7",
+            RUNBOOK_VERSION_NOT_FOUND,
         ),
         (
             "a parameter the runbook does not declare",
@@ -1693,8 +1698,9 @@ async fn a_start_runs_the_runbook_version_it_names() {
     }
 
     // A number the document holds no version for names none of its versions: the modelled
-    // miss, naming the version asked for, and nothing started. The newest version here is
-    // 3, so the rows are the number one past it and one far past it.
+    // miss, worded about the FIELD the version was carried in and repeating nothing the
+    // caller sent, and nothing started. The newest version here is 3, so the rows are the
+    // number one past it and one far past it.
     let held = stored(&engine);
     for (case, requested) in [
         ("one past the newest version", "4"),
@@ -1713,9 +1719,9 @@ async fn a_start_runs_the_runbook_version_it_names() {
         );
         assert_eq!(
             error_message(&refused),
-            format!("Document {name} version {requested} does not exist."),
-            "case {case:?}: expected the refusal to name the runbook and the version asked \
-             for, got {refused}"
+            "Invalid input for field document version, expected valid document version in \
+             account.",
+            "case {case:?}: expected the field-level input refusal, got {refused}"
         );
         assert_eq!(
             stored(&engine),
