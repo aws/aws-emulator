@@ -32,7 +32,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    b64, enabled_key, ok, refused, router, text, tracked_last_usage, unb64, REGION,
+    b64, data_key_pair_region, enabled_key, ok, ok_in, refused, router, sealing_key_in, text,
+    tracked_last_usage, unb64, REGION,
 };
 
 /// The operation under test.
@@ -160,16 +161,28 @@ async fn published_public_key(
 /// A peer key pair on the curve `key_pair_spec` names, as (PKCS#8 private key, DER X.509
 /// public key) — a pair the service itself generated and returned both halves of, which
 /// is the position a peer holding its own key pair is in.
+///
+/// Generated through the endpoint of the Region that OFFERS the spec
+/// ([`super::harness::data_key_pair_region`]) — under a sealing key of that Region, since a
+/// key belongs to the one Region that holds it. A data key pair is "for use outside of
+/// KMS", so the two halves take part in the same agreement whichever Region generated them.
 async fn peer_key_pair(
     router: &MultiServiceRouter,
     case: &str,
     wrapping_key_id: &str,
     key_pair_spec: &str,
 ) -> (Vec<u8>, Vec<u8>) {
-    let answer = ok(
+    let region = data_key_pair_region(key_pair_spec);
+    let wrapping_key = if region == REGION {
+        wrapping_key_id.to_string()
+    } else {
+        sealing_key_in(router, region, "a peer key pair").await
+    };
+    let answer = ok_in(
         router,
+        region,
         "GenerateDataKeyPair",
-        &json!({"KeyId": wrapping_key_id, "KeyPairSpec": key_pair_spec}),
+        &json!({"KeyId": wrapping_key, "KeyPairSpec": key_pair_spec}),
     )
     .await;
     (

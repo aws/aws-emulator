@@ -47,10 +47,13 @@
 //! ([`super::management_events::JSON_ENVELOPE`], the same value the framework's sequence
 //! renders a refusal of these operations through).
 //!
-//! What this service CHOOSES is stated once here and read by both paths — this layer and the
+//! What this service CHOOSES is stated once and read by both paths — this layer and the
 //! seam above ([`stated_refusal`], which words every refusal neither half applies to): the
-//! `@pattern` rendering ([`as_this_service_quotes_it`]) and the members whose value a refusal
-//! withholds ([`super::sensitive_members`]).
+//! `@pattern` rendering ([`as_this_service_quotes_it`]), the members whose value a refusal
+//! withholds ([`super::sensitive_members`]), the value set an enumerated member's clause
+//! states ([`super::enum_value_sets`]), the order a refusal states its clauses in
+//! ([`super::stated_clause_order`]) and which value a clause quotes back
+//! ([`super::stated_value_half`]).
 //!
 //! A refusal with NEITHER half is left to the framework's own sequence untouched: this layer
 //! answers `None` for it, so every other request — including every request these operations
@@ -58,7 +61,9 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
-use service_common::validation::{list_of_element, refusing_violations_with_mapped_echoes};
+use service_common::validation::{
+    list_of_element, refusing_violations_with_mapped_echoes, submitted_request_leaves,
+};
 use service_common::validation_message::{
     aws_validation_refusal_over_elements_quoting_withholding,
     aws_validation_refusal_withholding_with, element_constraint_set,
@@ -69,24 +74,49 @@ use smithy_server_runtime::{
     Refusal, Refused, Service, Violation,
 };
 
-/// The `@pattern` rendering this service's refusals use: the expression as the MODEL writes
-/// it, anchors included, which is what this service's recorded refusal of an alias name
-/// outside `AliasNameType`'s pattern carries — rather than the unanchoring other services'
-/// recordings show. The CHECK always ran the model's pattern as written; this is the quoting
-/// alone.
+/// The `@pattern` expressions this service publishes EXACTLY as the model writes them,
+/// anchors included — keyed by the EXPRESSION, because what a service publishes belongs to
+/// the SHAPE and so holds for every member targeting it, in any operation and at any depth.
+///
+/// One expression of this model is published that way: `AliasNameType`'s
+/// (`smithy_query(query="shape",shape="AliasNameType")`), which is what this service's
+/// recorded refusal of an alias name outside it carries. Every other expression is published
+/// without the whole-value pair Smithy wraps an expression in to turn a find into a
+/// whole-value match — the rendering this service's recorded refusal of a `CloudHsmClusterId`
+/// outside `CloudHsmClusterIdType` carries (`update-custom-key-store-cluster-id-bounds#task#1`
+/// of the `simparity-wire-aws-v1` corpus) — and an expression that anchors its own BRANCHES
+/// keeps the model's text, since the pair around such an expression is not that wrapping.
+const PUBLISHED_AS_DECLARED: &[&str] = &["^[a-zA-Z0-9:/_-]+$"];
+
+/// How a clause of this service quotes a `@pattern` back: the expression this service
+/// publishes for the member's SHAPE ([`PUBLISHED_AS_DECLARED`]), through the tree's one
+/// reading of that rule. The CHECK always ran the model's pattern as written; this is the
+/// quoting alone.
 fn as_this_service_quotes_it(pattern: &str) -> String {
-    pattern.to_string()
+    ::service_common::validation::unanchored_unless_published_as_declared(
+        pattern,
+        PUBLISHED_AS_DECLARED,
+    )
 }
 
 /// How this service states a constraint refusal that needs neither the request nor the
 /// operation's schema: the shared renderer every service on this protocol uses, with this
-/// service's two choices.
+/// service's choices.
 ///
 /// What [`super::EmulatedService::override_refusal`] answers with. The code, the envelope,
-/// the member paths and every requirement stay the shared renderer's and the framework's.
+/// the member paths and every requirement stay the shared renderer's and the framework's;
+/// the value set an enumerated member's clause states ([`super::enum_value_sets`]), the
+/// order the clauses are stated in ([`super::stated_clause_order`]) and the value half each
+/// clause carries ([`super::stated_value_half`]) are this service's, so a refusal reaching
+/// either path reads the same way.
 pub(super) fn stated_refusal(refusal: &Refusal) -> Option<Refused> {
+    let stated = super::stated_value_half::as_this_service_states_refusal(
+        &super::stated_clause_order::as_this_service_orders_refusal(
+            &super::enum_value_sets::as_this_service_states_refusal(refusal),
+        ),
+    );
     aws_validation_refusal_withholding_with(
-        refusal,
+        &stated,
         as_this_service_quotes_it,
         super::sensitive_members::withholds_value,
     )
@@ -142,9 +172,10 @@ where
 }
 
 /// The refusal `req` earns from `Op`'s own constraints when one of its clauses is about a
-/// COLLECTION whose submitted value could be stated, or about a collection's ELEMENTS — or
-/// `None`, which is every other request, including one refused only by clauses this changes
-/// nothing about, so the framework's own sequence answers it exactly as before.
+/// COLLECTION whose submitted value could be stated, about a collection's ELEMENTS, or about
+/// a value the framework's walk ELIDED — or `None`, which is every other request, including
+/// one refused only by clauses this changes nothing about, so the framework's own sequence
+/// answers it exactly as before.
 fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<RtResponse> {
     // The codec the request is SERVED in: this service answers through a protocol of its
     // own (`super::recorded_response_members`), and a pass that read the request with a
@@ -153,7 +184,19 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
         .override_protocol()
         .unwrap_or_else(|| svc.definition().wire_protocol(req).protocol());
     let (refusing, submitted_lists) = refusing_violations_with_mapped_echoes::<Op>(protocol, req);
-    if refusing.is_empty() {
+    // The character class the front door holds a custom key store's NAME to, which no
+    // validating walk applies because this model does not declare it
+    // ([`super::published_character_classes`]): read from the request itself, and only for an
+    // operation whose input declares such a member, so no other request is opened for it.
+    let published = if super::published_character_classes::declared_by(Op::INPUT_SCHEMA) {
+        super::published_character_classes::violations_in(&submitted_request_leaves::<Op>(
+            protocol, req,
+        ))
+    } else {
+        Vec::new()
+    };
+    let refuses_a_published_class = !published.is_empty();
+    if refusing.is_empty() && !refuses_a_published_class {
         return None;
     }
     // The schemas an element constraint set is read off: this operation's own input, so the
@@ -163,14 +206,35 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
     // collecting walk recorded for that member, in place of the size summary the framework
     // stored for it.
     let mut quoted_a_collection = false;
+    // ... and a value the walk ELIDED is restored to the whole value the request carried,
+    // from the echo recorded for that member ([`super::stated_value_half`]).
+    let mut restored_a_value = false;
     let mut violations: Vec<Violation> = Vec::with_capacity(refusing.len());
     for (violation, echo) in refusing {
-        let quoted = quoting_the_submitted_collection(violation.clone(), echo);
+        let quoted = quoting_the_submitted_collection(violation.clone(), echo.clone());
         if quoted.value != violation.value {
             quoted_a_collection = true;
         }
-        violations.push(quoted);
+        let whole = super::stated_value_half::quoting_the_whole_value(quoted.clone(), &echo);
+        if whole.value != quoted.value {
+            restored_a_value = true;
+        }
+        // The value set an enumerated member's clause states is this service's, exactly as
+        // it is on the seam above, so one type is listed alike whichever path answers the
+        // request ([`super::enum_value_sets`]) — and so is the value half a clause about a
+        // value with no text rendering states ([`super::stated_value_half`]), applied after
+        // the restoration so a half this service drops is not restored again.
+        violations.push(super::stated_value_half::as_this_service_states(
+            &super::enum_value_sets::as_this_service_states(&whole),
+        ));
     }
+    // ... and so is the order the clauses are stated in
+    // ([`super::stated_clause_order`]), which is a property of the member paths a refusal
+    // names and so is the same whichever path words it. The clauses the published class
+    // earns are counted and ordered with the walk's own, so a value breaking both the class
+    // and a declared bound is ONE refusal of two clauses.
+    violations.extend(published);
+    let violations = super::stated_clause_order::as_this_service_orders(&violations);
     // A clause stated AT a collection for a constraint its elements broke needs the element
     // set this operation's input declares for that member; where the schema declares none,
     // the framework's per-element clause stands and there is nothing to restate.
@@ -178,7 +242,8 @@ fn quoting_refusal<Op: Operation>(svc: &dyn Service, req: &RtRequest) -> Option<
         list_of_element(&violation.path)
             .is_some_and(|collection| element_constraint_set(&input_schemas, collection).is_some())
     });
-    if !quoted_a_collection && !groups_an_element {
+    if !quoted_a_collection && !groups_an_element && !restored_a_value && !refuses_a_published_class
+    {
         return None;
     }
     let refused = aws_validation_refusal_over_elements_quoting_withholding(

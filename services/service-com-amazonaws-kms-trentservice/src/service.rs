@@ -96,6 +96,9 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+/// Which values a constraint clause of this service states for a member of an enumerated
+/// type, and in which order it lists them.
+pub mod enum_value_sets;
 /// Every call this service serves, recorded as a management event of `kms.amazonaws.com`
 /// — and the ONE id each response names its request by.
 pub mod management_events;
@@ -103,6 +106,14 @@ pub mod management_events;
 pub mod recorded_response_members;
 /// Which members of this service a refusal states no value for, read from the model.
 pub mod sensitive_members;
+/// The order a constraint refusal of this service states its clauses in.
+pub mod stated_clause_order;
+/// Which value a constraint clause of this service quotes back, and which clause quotes
+/// none at all.
+pub mod stated_value_half;
+/// The character class the front door holds a custom key store's name to, which this
+/// service's model does not declare.
+pub mod published_character_classes;
 /// The collection a constraint clause about a collection member of this service quotes.
 pub mod submitted_collections;
 
@@ -261,12 +272,12 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // by [`sensitive_members`]; the code, the envelope, the member paths and every
         // requirement stay the shared renderer's and the framework's.
         //
-        // A `@pattern` requirement is quoted as the MODEL writes it, anchors included:
-        // that is what this service's recorded refusal of an alias name outside
-        // `AliasNameType`'s pattern carries, so the expression passes through unchanged
-        // rather than through the unanchoring other services' recordings show.
+        // A `@pattern` requirement is quoted as the expression this service PUBLISHES for
+        // the member's shape: the model's own text, anchors included, for the one shape
+        // whose recorded refusal shows that form (`AliasNameType`), and without the
+        // whole-value pair Smithy wraps an expression in for every other.
         //
-        // Both choices live in ONE place ([`submitted_collections::stated_refusal`]),
+        // Every choice lives in ONE place ([`submitted_collections::stated_refusal`]),
         // because the layer that states the COLLECTION a clause about a collection member
         // quotes — the one half this seam cannot state, since it is handed the violations
         // and never the request — words its refusals through the same function.

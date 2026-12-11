@@ -24,6 +24,29 @@ pub(crate) const REGION: &str = "us-east-1";
 /// policy governs.
 pub(crate) const ACCOUNT_KEY: &str = "AKIDEMULATOR";
 
+/// A Region of the China partition, which is the partition KMS offers the `SM2` data key
+/// pair in: "In China Regions, you can also choose an SM2 data key pair"
+/// (`smithy_query(query="doc",shape="GenerateDataKeyPair")`), so a case about that spec
+/// signs for this endpoint instead of [`REGION`].
+pub(crate) const CHINA_REGION: &str = "cn-north-1";
+
+/// The Region a data key pair of `key_pair_spec` is generated through: [`CHINA_REGION`]
+/// for a spec KMS offers in that partition alone, and [`REGION`] for every other spec.
+///
+/// A pair is "for use outside of KMS", so which Region generated it does not change what a
+/// caller can do with the two halves — only whether the request is served at all.
+pub(crate) fn data_key_pair_region(key_pair_spec: &str) -> &'static str {
+    if CHINA_ONLY_DATA_KEY_PAIR_SPECS.contains(&key_pair_spec) {
+        CHINA_REGION
+    } else {
+        REGION
+    }
+}
+
+/// The data key pair specs offered in the China Regions alone, read from the service's own
+/// statement of the rule rather than spelled again here.
+pub(crate) use service_com_amazonaws_kms_trentservice::state::CHINA_ONLY_DATA_KEY_PAIR_SPECS;
+
 /// A router with only this service mounted, over one shared engine — the same
 /// assembly `core/router` performs, minus the other services.
 pub(crate) fn router() -> MultiServiceRouter {
@@ -701,6 +724,18 @@ pub(crate) fn one_violation(clause: &str) -> String {
 /// A symmetric encryption key in the `Enabled` state.
 pub(crate) async fn enabled_key(router: &MultiServiceRouter) -> Value {
     create_key(router, &json!({"Description": "round trip"})).await
+}
+
+/// The key id of a symmetric encryption key in `region`, created through that Region's
+/// endpoint — the sealing key a data key pair generated there needs, since a KMS key
+/// belongs to the one Region that holds it.
+pub(crate) async fn sealing_key_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    description: &str,
+) -> String {
+    let answer = ok_in(router, region, "CreateKey", &json!({"Description": description})).await;
+    text(description, &answer["KeyMetadata"], "KeyId")
 }
 
 /// The alias ARN of `alias` (`alias/<name>`) as the endpoint of `region` names it:

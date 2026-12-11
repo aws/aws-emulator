@@ -67,6 +67,7 @@ mod macs;
 mod ml_kem;
 mod multi_region;
 mod pagination;
+mod regional_availability;
 mod signatures;
 
 pub use asymmetric::*;
@@ -82,6 +83,7 @@ pub use macs::*;
 pub use ml_kem::*;
 pub use multi_region::*;
 pub use pagination::*;
+pub use regional_availability::*;
 pub use signatures::*;
 
 /// The `ExpirationModelType` of imported key material that expires, which is the

@@ -20,10 +20,11 @@
 //! [`crate::state::generate_key_pair`] produces — the ONE generator every key pair in
 //! this service is drawn from, which draws each pair from the maintained library that
 //! implements its algorithm. Both halves come from that one pair, so the public key is
-//! the public half of the private key the answer carries. Every `DataKeyPairSpec` is
-//! offered in every Region, including `SM2`: that is how this service already treats
-//! the SM2 `KeySpec` ([`crate::state::key_spec_profile`]), and nothing in this crate
-//! distinguishes one partition from another.
+//! the public half of the private key the answer carries. A `DataKeyPairSpec` the service
+//! offers in one PARTITION alone — `SM2`, "in China Regions, you can also choose an SM2
+//! data key pair" (the operation doc below) — is refused in every Region outside it with
+//! the modelled `UnsupportedOperationException`, the rule and the sentence being
+//! [`crate::state::regional_availability`]'s; every other spec is offered in every Region.
 //!
 //! The pair is NOT persisted: a data key pair is "for use outside of KMS", so nothing
 //! about it is kept beyond the answer — the private key is dropped when `handle`
@@ -425,6 +426,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     input.key_pair_spec,
                     DATA_KEY_PAIR_SPEC_VALUES.join(", ")
                 )));
+            }
+
+            // A spec this service offers in ONE PARTITION alone names no key pair to
+            // generate in a Region outside it, which the model carries an error for:
+            // `UnsupportedOperationException`, "a specified parameter is not supported"
+            // — rather than a pair of a spec that Region does not offer. The rule and
+            // the sentence are the service's one statement of it
+            // (`crate::state::regional_availability`).
+            if let Some(message) =
+                crate::state::unoffered_data_key_pair_spec(&region, &input.key_pair_spec)
+            {
+                return Err(
+                    GenerateDataKeyPairErrorModeled::UnsupportedOperationException(
+                        UnsupportedOperationException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                );
             }
 
             // `Recipient` asks KMS to return the private key encrypted under the public

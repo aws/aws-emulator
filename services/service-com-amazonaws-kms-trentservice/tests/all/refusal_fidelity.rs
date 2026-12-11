@@ -182,13 +182,19 @@ async fn a_constraint_violation_on_a_sensitive_member_withholds_the_value() {
                 .to_string(),
         ),
         (
-            "a Signature past its ceiling, which is not a sensitive member",
+            // A BLOB that is not a sensitive member: its clause states no value either,
+            // for its own reason — a blob has no text rendering, so there is no value to
+            // quote (the walk's own `<n> bytes` summary is text no caller sent). What
+            // this service's recorded refusal of an over-long `Signature` carries
+            // (`kms-verify-signature-length-bound#task#5` of the `simparity-wire-aws-v1`
+            // corpus), and the rule `crate::service::stated_value_half` states.
+            "a Signature past its ceiling, a blob rather than a sensitive member",
             "Verify",
             json!({"KeyId": signing, "Message": b64(&filler(32)),
                    "Signature": b64(&filler(6145)),
                    "SigningAlgorithm": "RSASSA_PKCS1_V1_5_SHA_256"}),
-            "Value '6145 bytes' at 'signature' failed to satisfy constraint: Member must \
-             have length less than or equal to 6144"
+            "Value at 'signature' failed to satisfy constraint: Member must have length \
+             less than or equal to 6144"
                 .to_string(),
         ),
         (

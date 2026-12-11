@@ -26,7 +26,9 @@ use service_com_amazonaws_kms_trentservice::ops::types::DATA_KEY_PAIR_SPEC_VALUE
 use spki::der::{asn1::ObjectIdentifier, Decode, Encode};
 use spki::SubjectPublicKeyInfoRef;
 
-use super::harness::{create_alias, create_key, ok, router, text, unb64};
+use super::harness::{
+    create_alias_in, data_key_pair_region, ok_in, router, text, unb64, CHINA_REGION, REGION,
+};
 
 /// The operation under test.
 const OPERATION: &str = "GenerateDataKeyPair";
@@ -152,14 +154,17 @@ fn assert_curve_private_key(case: &str, answer: &Value) {
 /// For every elliptic-curve `DataKeyPairSpec`, the private half carries its curve and
 /// its public point; for every other spec the private half is the plain PKCS#8 of its
 /// own algorithm, with no SEC1 structure inside it.
+///
+/// Each row is driven through the endpoint of the Region that OFFERS its spec
+/// ([`super::harness::data_key_pair_region`]), under a sealing key of that Region.
 #[tokio::test]
 async fn an_elliptic_curve_private_key_carries_its_curve_and_its_public_point() {
     let router = router();
-    let metadata = create_key(&router, &json!({"Description": "private key DER"})).await;
-    let key_id = text("setup", &metadata, "KeyId");
 
     for spec in DATA_KEY_PAIR_SPEC_VALUES {
-        let answer = ok(&router, OPERATION, &request(spec, &key_id)).await;
+        let region = data_key_pair_region(spec);
+        let key_id = super::harness::sealing_key_in(&router, region, "private key DER").await;
+        let answer = ok_in(&router, region, OPERATION, &request(spec, &key_id)).await;
         assert_eq!(
             answer["KeyPairSpec"],
             json!(spec),
@@ -193,30 +198,47 @@ async fn an_elliptic_curve_private_key_carries_its_curve_and_its_public_point() 
 
 /// The form is the private key's own, not one key's or one request's: it holds for every
 /// sealing key and however the request names it.
+///
+/// The identifier forms are built in each Region that offers one of the curve specs, since
+/// a key — and the alias naming it — belongs to the one Region that holds it.
 #[tokio::test]
 async fn the_private_key_form_is_the_same_whichever_key_seals_it() {
     let router = router();
 
-    // Two keys and an alias on the first, so the rows differ in the key that seals the
-    // pair and in the identifier that resolves to it.
-    let first = create_key(&router, &json!({"Description": "first"})).await;
-    let second = create_key(&router, &json!({"Description": "second"})).await;
-    let first_id = text("setup", &first, "KeyId");
-    let first_arn = text("setup", &first, "Arn");
-    let second_id = text("setup", &second, "KeyId");
-    let alias = "alias/data-key-pair-private-key-der";
-    create_alias(&router, "setup", alias, &first_id).await;
+    for region in [REGION, CHINA_REGION] {
+        let specs: Vec<&&str> = CURVE_SPECS
+            .iter()
+            .filter(|spec| data_key_pair_region(spec) == region)
+            .collect();
+        if specs.is_empty() {
+            continue;
+        }
 
-    for (form, identifier) in [
-        ("by key id", first_id.as_str()),
-        ("by key ARN", first_arn.as_str()),
-        ("by alias", alias),
-        ("another key by key id", second_id.as_str()),
-    ] {
-        for spec in CURVE_SPECS {
-            let case = format!("{spec} / {form}");
-            let answer = ok(&router, OPERATION, &request(spec, identifier)).await;
-            assert_curve_private_key(&case, &answer);
+        // Two keys and an alias on the first, so the rows differ in the key that seals the
+        // pair and in the identifier that resolves to it.
+        let first = ok_in(&router, region, "CreateKey", &json!({"Description": "first"})).await
+            ["KeyMetadata"]
+            .clone();
+        let second = ok_in(&router, region, "CreateKey", &json!({"Description": "second"})).await
+            ["KeyMetadata"]
+            .clone();
+        let first_id = text("setup", &first, "KeyId");
+        let first_arn = text("setup", &first, "Arn");
+        let second_id = text("setup", &second, "KeyId");
+        let alias = "alias/data-key-pair-private-key-der";
+        create_alias_in(&router, region, "setup", alias, &first_id).await;
+
+        for (form, identifier) in [
+            ("by key id", first_id.as_str()),
+            ("by key ARN", first_arn.as_str()),
+            ("by alias", alias),
+            ("another key by key id", second_id.as_str()),
+        ] {
+            for spec in &specs {
+                let case = format!("{spec} / {form} / {region}");
+                let answer = ok_in(&router, region, OPERATION, &request(spec, identifier)).await;
+                assert_curve_private_key(&case, &answer);
+            }
         }
     }
 }

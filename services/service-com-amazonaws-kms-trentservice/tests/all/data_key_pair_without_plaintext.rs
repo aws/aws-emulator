@@ -35,9 +35,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use sm2::pkcs8::{DecodePrivateKey, EncodePublicKey};
 
 use super::harness::{
-    call, call_as, contains, create_alias, create_key, describe, error_code, iam_user,
-    is_lower_hex, ml_kem_public_key_spki, ok, router, router_with_identity_services, text, unb64,
-    REGION,
+    call, call_as, contains, create_alias, create_key, data_key_pair_region, describe, describe_in,
+    error_code, iam_user, is_lower_hex, ml_kem_public_key_spki, ok, ok_in, router,
+    router_with_identity_services, sealing_key_in, text, unb64, REGION,
 };
 
 /// The operation under test.
@@ -288,8 +288,13 @@ fn sealed_only(case: &str, answer: &Value) -> (Value, Vec<u8>) {
 
 /// The plaintext `Decrypt` recovers from `blob`, with the ciphertext's own encryption
 /// context, together with the key material id and key ARN it reports.
+///
+/// Through the endpoint of `region`, which is the Region holding the key that sealed the
+/// blob — a key belongs to one Region, so a pair generated through another Region's
+/// endpoint is opened there too.
 async fn decrypted(
     router: &MultiServiceRouter,
+    region: &str,
     case: &str,
     blob: &Value,
     encryption_context: Option<&Value>,
@@ -298,7 +303,7 @@ async fn decrypted(
     if let Some(encryption_context) = encryption_context {
         request["EncryptionContext"] = encryption_context.clone();
     }
-    let answer = ok(router, "Decrypt", &request).await;
+    let answer = ok_in(router, region, "Decrypt", &request).await;
     (
         unb64(case, &answer, "Plaintext"),
         answer["KeyMaterialId"].clone(),
@@ -309,21 +314,26 @@ async fn decrypted(
 /// For every `DataKeyPairSpec`, the answer carries a public key and the matching
 /// private key sealed and only sealed, the pair is of the requested type, and every
 /// call generates a new one.
+///
+/// Each row is driven through the endpoint of the Region that OFFERS its spec
+/// ([`super::harness::data_key_pair_region`]), under a sealing key of that Region, since a
+/// spec KMS offers in one partition alone is refused in every other.
 #[tokio::test]
 async fn a_pair_of_the_requested_spec_comes_back_with_its_private_key_only_sealed() {
     let router = router();
-    let metadata = create_key(&router, &json!({"Description": "data key pairs"})).await;
-    let key_id = text("setup", &metadata, "KeyId");
-    let key_arn = text("setup", &metadata, "Arn");
-    let material_id = text("setup", &describe(&router, &key_id).await, "CurrentKeyMaterialId");
 
     for row in SPEC_CASES {
         let case = row.spec;
+        let region = data_key_pair_region(row.spec);
+        let key_id = sealing_key_in(&router, region, "data key pairs").await;
+        let metadata = describe_in(&router, region, &key_id).await;
+        let key_arn = text("setup", &metadata, "Arn");
+        let material_id = text("setup", &metadata, "CurrentKeyMaterialId");
         let body = request(row.spec, &key_id, None);
 
-        let first = ok(&router, OPERATION, &body).await;
+        let first = ok_in(&router, region, OPERATION, &body).await;
         let (first_blob, first_public) = sealed_only(case, &first);
-        let second = ok(&router, OPERATION, &body).await;
+        let second = ok_in(&router, region, OPERATION, &body).await;
         let (second_blob, second_public) = sealed_only(case, &second);
 
         assert_eq!(
@@ -352,7 +362,7 @@ async fn a_pair_of_the_requested_spec_comes_back_with_its_private_key_only_seale
         // the operation exists for — and what it recovers is the other half of the
         // public key that came back in the clear.
         let (private, decrypt_material, decrypt_key) =
-            decrypted(&router, case, &first_blob, None).await;
+            decrypted(&router, region, case, &first_blob, None).await;
         assert_eq!(
             decrypt_material,
             json!(material_id),
@@ -381,7 +391,7 @@ async fn a_pair_of_the_requested_spec_comes_back_with_its_private_key_only_seale
 
         // "returns a unique data key pair for each request": the second call answers
         // another pair, not the same one re-sealed.
-        let (other, _, _) = decrypted(&router, case, &second_blob, None).await;
+        let (other, _, _) = decrypted(&router, region, case, &second_blob, None).await;
         assert_ne!(
             private, other,
             "case {case}: two calls must generate two different private keys"
@@ -415,7 +425,8 @@ async fn the_private_key_is_sealed_under_the_requests_encryption_context() {
         let answer = ok(&router, OPERATION, &body).await;
         let (blob, public) = sealed_only(case, &answer);
 
-        let (private, _, _) = decrypted(&router, case, &blob, encryption_context.as_ref()).await;
+        let (private, _, _) =
+            decrypted(&router, REGION, case, &blob, encryption_context.as_ref()).await;
         assert_eq!(
             derived_public_key(case, &pair, &private),
             public,
@@ -492,7 +503,7 @@ async fn the_answer_names_the_resolved_key_by_arn_whatever_identifier_named_it()
             // The ciphertext is a ciphertext OF that key: `Decrypt` opens it, reports
             // the same key, and yields the private key of the public key that came
             // back.
-            let (private, _, decrypt_key) = decrypted(&router, &case, &blob, None).await;
+            let (private, _, decrypt_key) = decrypted(&router, REGION, &case, &blob, None).await;
             assert_eq!(
                 decrypt_key,
                 json!(key_arn),
@@ -761,7 +772,7 @@ async fn a_grant_token_is_honoured_only_for_what_the_grant_permits() {
                 );
                 let (blob, public) = sealed_only(case, &payload);
                 let (private, _, _) =
-                    decrypted(&router, case, &blob, encryption_context.as_ref()).await;
+                    decrypted(&router, REGION, case, &blob, encryption_context.as_ref()).await;
                 assert_eq!(
                     derived_public_key(
                         case,

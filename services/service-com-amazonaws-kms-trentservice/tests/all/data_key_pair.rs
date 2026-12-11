@@ -35,8 +35,9 @@ use smithy_server_runtime::MultiServiceRouter;
 use sm2::pkcs8::{DecodePrivateKey, EncodePublicKey};
 
 use super::harness::{
-    b64, call, call_as, create_alias, create_key, describe, error_code, iam_user, is_lower_hex,
-    ml_kem_public_key_spki, ok, router, router_with_identity_services, text, unb64, REGION,
+    b64, call, call_as, create_alias, create_key, data_key_pair_region, describe_in, error_code,
+    iam_user, is_lower_hex, ml_kem_public_key_spki, ok, ok_in, router,
+    router_with_identity_services, sealing_key_in, text, unb64, REGION,
 };
 
 /// The operation under test.
@@ -313,8 +314,13 @@ fn halves(case: &str, answer: &Value) -> Answer {
 
 /// The plaintext `Decrypt` recovers from `blob`, with the ciphertext's own encryption
 /// context, together with the key material id and key ARN it reports.
+///
+/// Through the endpoint of `region`, which is the Region holding the key that sealed the
+/// blob — a key belongs to one Region, so a pair generated through another Region's
+/// endpoint is opened there too.
 async fn decrypted(
     router: &MultiServiceRouter,
+    region: &str,
     case: &str,
     blob: &Value,
     encryption_context: Option<&Value>,
@@ -323,7 +329,7 @@ async fn decrypted(
     if let Some(encryption_context) = encryption_context {
         request["EncryptionContext"] = encryption_context.clone();
     }
-    let answer = ok(router, "Decrypt", &request).await;
+    let answer = ok_in(router, region, "Decrypt", &request).await;
     (
         unb64(case, &answer, "Plaintext"),
         answer["KeyMaterialId"].clone(),
@@ -334,21 +340,26 @@ async fn decrypted(
 /// For every `DataKeyPairSpec`, the answer carries the two halves of one fresh pair of
 /// the requested type, the sealed copy opens to exactly the plaintext private key, and
 /// every call generates a new pair.
+///
+/// Each row is driven through the endpoint of the Region that OFFERS its spec
+/// ([`super::harness::data_key_pair_region`]), under a sealing key of that Region, since a
+/// spec KMS offers in one partition alone is refused in every other.
 #[tokio::test]
 async fn both_halves_of_a_fresh_pair_of_the_requested_spec_come_back() {
     let router = router();
-    let metadata = create_key(&router, &json!({"Description": "data key pairs"})).await;
-    let key_id = text("setup", &metadata, "KeyId");
-    let key_arn = text("setup", &metadata, "Arn");
-    let material_id = text("setup", &describe(&router, &key_id).await, "CurrentKeyMaterialId");
 
     for row in SPEC_CASES {
         let case = row.spec;
+        let region = data_key_pair_region(row.spec);
+        let key_id = sealing_key_in(&router, region, "data key pairs").await;
+        let metadata = describe_in(&router, region, &key_id).await;
+        let key_arn = text("setup", &metadata, "Arn");
+        let material_id = text("setup", &metadata, "CurrentKeyMaterialId");
         let body = request(row.spec, &key_id, None);
 
-        let first_answer = ok(&router, OPERATION, &body).await;
+        let first_answer = ok_in(&router, region, OPERATION, &body).await;
         let first = halves(case, &first_answer);
-        let second_answer = ok(&router, OPERATION, &body).await;
+        let second_answer = ok_in(&router, region, OPERATION, &body).await;
         let second = halves(case, &second_answer);
 
         assert_eq!(
@@ -391,7 +402,7 @@ async fn both_halves_of_a_fresh_pair_of_the_requested_spec_come_back() {
         // private key the answer returned in the clear, and the KMS key it names is the
         // one that sealed it.
         let (recovered, decrypt_material, decrypt_key) =
-            decrypted(&router, case, &first.blob, None).await;
+            decrypted(&router, region, case, &first.blob, None).await;
         assert_eq!(
             recovered, first.private,
             "case {case}: the sealed copy must open to the plaintext private key \
@@ -455,7 +466,7 @@ async fn the_private_key_is_sealed_under_the_requests_encryption_context() {
         );
 
         let (recovered, _, _) =
-            decrypted(&router, case, &halves.blob, encryption_context.as_ref()).await;
+            decrypted(&router, REGION, case, &halves.blob, encryption_context.as_ref()).await;
         assert_eq!(
             recovered, halves.private,
             "case {case}: the pair must survive the round trip through the encryption \
@@ -499,7 +510,11 @@ async fn the_answer_names_the_resolved_key_by_arn_whatever_identifier_named_it()
         let key_arn = text(case, &metadata, "Arn");
         let alias = format!("alias/data-key-pair-plaintext-{description}");
         create_alias(&router, case, &alias, &key_id).await;
-        let material_id = text(case, &describe(&router, &key_id).await, "CurrentKeyMaterialId");
+        let material_id = text(
+            case,
+            &describe_in(&router, REGION, &key_id).await,
+            "CurrentKeyMaterialId",
+        );
         keys.push((case, key_id, key_arn, alias, material_id));
     }
 
@@ -530,7 +545,8 @@ async fn the_answer_names_the_resolved_key_by_arn_whatever_identifier_named_it()
 
             // The ciphertext is a ciphertext OF that key: `Decrypt` opens it, reports
             // the same key, and yields the private key the answer returned.
-            let (recovered, _, decrypt_key) = decrypted(&router, &case, &halves.blob, None).await;
+            let (recovered, _, decrypt_key) =
+                decrypted(&router, REGION, &case, &halves.blob, None).await;
             assert_eq!(
                 decrypt_key,
                 json!(key_arn),
@@ -845,7 +861,7 @@ async fn a_grant_token_is_honoured_only_for_what_the_grant_permits() {
                     "case {case:?}: a grant-authorized request must answer one pair"
                 );
                 let (recovered, _, _) =
-                    decrypted(&router, case, &halves.blob, encryption_context.as_ref()).await;
+                    decrypted(&router, REGION, case, &halves.blob, encryption_context.as_ref()).await;
                 assert_eq!(
                     recovered, halves.private,
                     "case {case:?}: the sealed copy must open to the plaintext private key"
