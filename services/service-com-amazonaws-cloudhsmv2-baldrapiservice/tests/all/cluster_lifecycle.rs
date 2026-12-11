@@ -2910,14 +2910,17 @@ async fn a_drawn_removal_leaves_exactly_the_tags_it_does_not_name() {
 
 // --- `ModifyCluster` ----------------------------------------------------------------
 //
-// The rule: whether a cluster can be modified at all is a fact of its LIFECYCLE STATE,
-// read before any value the request carries is judged — a cluster that has not been
-// claimed, or that is on its way out, is refused with the state it is in, whatever the
-// modification asks for. A cluster whose state admits one has exactly the members the
-// request names written onto it — the backup retention policy, the HSM type, or both —
-// keeps every other member as it stands, and reports that from every later read. A request
-// that names no modification, names a value the service does not accept, or names a
-// cluster it cannot resolve changes NOTHING.
+// The rule: the precondition belongs to the MODIFICATION, not to the operation. A cluster's
+// backup retention window is how long the service keeps that cluster's backups, so it is
+// written for any cluster the store still holds, in EVERY lifecycle state one can be in —
+// still being created, waiting to be claimed, being claimed, claimed. Moving a cluster's
+// HSM type migrates the HSMs a claimed cluster holds key material in, so it is refused with
+// the state the cluster is in whenever that state holds nothing to migrate, settled before
+// the type the request names is judged and writing nothing of the request. A served
+// modification writes exactly the members the request names onto the cluster, keeps every
+// other member as it stands, and reports that from every later read. A request that names
+// no modification, names a value the service does not accept, or names a cluster it cannot
+// resolve changes NOTHING.
 
 /// The cluster state a created cluster settles in, where it waits for
 /// `InitializeCluster` (`smithy_query(query="shape",shape="ClusterState")`): terminal
@@ -3058,10 +3061,9 @@ async fn described_cluster(emulator: &Emulator, case: &str, cluster_id: &str) ->
     described["Clusters"][0].clone()
 }
 
-/// A cluster of the account in `subnet`, settled in the state it waits for
-/// `InitializeCluster` in, so the record a modification writes onto is not moving under
-/// the case. Answers its id and the cluster as it stands before the modification.
-async fn settled_cluster(emulator: &Emulator, case: &str, subnet: &str) -> (String, Value) {
+/// Create a cluster of the account in `subnet` and answer its id, WITHOUT waiting for the
+/// transition the clock owes it: the store holds it in one of [`UNCLAIMED_STATES`].
+async fn created_cluster(emulator: &Emulator, case: &str, subnet: &str) -> String {
     let created = emulator
         .ok(
             case,
@@ -3069,10 +3071,17 @@ async fn settled_cluster(emulator: &Emulator, case: &str, subnet: &str) -> (Stri
             &json!({ "HsmType": SERVED_HSM_TYPE, "SubnetIds": [subnet] }),
         )
         .await;
-    let cluster_id = created["Cluster"]["ClusterId"]
+    created["Cluster"]["ClusterId"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: no cluster id in {created}"))
-        .to_string();
+        .to_string()
+}
+
+/// A cluster of the account in `subnet`, settled in the state it waits for
+/// `InitializeCluster` in, so the record a modification writes onto is not moving under
+/// the case. Answers its id and the cluster as it stands before the modification.
+async fn settled_cluster(emulator: &Emulator, case: &str, subnet: &str) -> (String, Value) {
+    let cluster_id = created_cluster(emulator, case, subnet).await;
     poll_until(case, || async {
         described_cluster(emulator, case, &cluster_id).await["State"].as_str()
             == Some(SETTLED_STATE)
@@ -3099,8 +3108,9 @@ fn a_trust_anchor() -> String {
     pem_cert("Q2xvdWRIU00rdHJ1c3QrYW5jaG9y")
 }
 
-/// Claim `cluster_id` and look again until the store reports it claimed.
-pub(crate) async fn claim(emulator: &Emulator, case: &str, cluster_id: &str) {
+/// Submit the claim for `cluster_id` and answer the state `InitializeCluster` reports,
+/// WITHOUT waiting for the installation the clock owes it.
+async fn submit_claim(emulator: &Emulator, case: &str, cluster_id: &str) -> String {
     let answered = emulator
         .ok(
             case,
@@ -3112,11 +3122,19 @@ pub(crate) async fn claim(emulator: &Emulator, case: &str, cluster_id: &str) {
             }),
         )
         .await;
+    answered["State"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no state in {answered}"))
+        .to_string()
+}
+
+/// Claim `cluster_id` and look again until the store reports it claimed.
+pub(crate) async fn claim(emulator: &Emulator, case: &str, cluster_id: &str) {
+    let answered = submit_claim(emulator, case, cluster_id).await;
     assert_eq!(
-        answered["State"].as_str(),
-        Some(CLAIMING_STATE),
+        answered, CLAIMING_STATE,
         "case {case:?}: expected the claim to answer the state it installs the certificate \
-         in, got {answered}"
+         in, got {answered:?}"
     );
     poll_until(case, || async {
         described_cluster(emulator, case, cluster_id).await["State"].as_str()
@@ -3368,21 +3386,26 @@ async fn modify_cluster_refuses_what_it_cannot_modify_and_changes_nothing() {
 }
 
 /// The states a cluster passes through before it is claimed: `CREATE_IN_PROGRESS` while it
-/// is being created and [`SETTLED_STATE`] once it is. Neither admits a modification, so a
-/// case that calls `ModifyCluster` while the cluster is still on its way to the settled
-/// state asserts the refusal names ONE of them — and the whole sentence either way —
-/// rather than racing the transition.
+/// is being created and [`SETTLED_STATE`] once it is. Neither holds an HSM whose key
+/// material a type move could migrate, so a case that calls `ModifyCluster` while the
+/// cluster is still on its way to the settled state asserts the refusal names ONE of them —
+/// and the whole sentence either way — rather than racing the transition.
 const UNCLAIMED_STATES: &[&str] = &["CREATE_IN_PROGRESS", SETTLED_STATE];
 
-/// The sentence a modification of a cluster in `state` is refused with.
+/// The states a cluster whose claim has just been submitted can be in: the one the
+/// certificate is installed in, and the one the installation the clock owes leaves it in.
+const CLAIMING_STATES: &[&str] = &[CLAIMING_STATE, CLAIMED_STATE];
+
+/// The sentence a modification a cluster's lifecycle state does not admit is refused with.
 fn not_modifiable(cluster_id: &str, state: &str) -> String {
     format!("Cluster {cluster_id} is in state {state} and cannot be modified.")
 }
 
-/// Every shape a modification can take, as the members a request carries beside its
-/// `ClusterId`: each modifiable member alone and both together, with values this service
-/// accepts AND values it does not, so what a gated case asserts is that the STATE is
-/// answered whatever the modification asks for.
+/// Every shape a modification that MOVES THE CLUSTER'S HSM TYPE can take, as the members a
+/// request carries beside its `ClusterId`: the type alone, with a value this service
+/// accepts AND one it does not, and the type beside a retention policy the service does
+/// accept — so what a gated case asserts is that the state is answered whatever the type
+/// move asks for, and that nothing riding with it is written either.
 fn gated_modifications() -> Vec<(&'static str, Value)> {
     vec![
         (
@@ -3394,20 +3417,7 @@ fn gated_modifications() -> Vec<(&'static str, Value)> {
             json!({ "HsmType": RETIRED_HSM_TYPE }),
         ),
         (
-            "a retention policy inside the published range",
-            json!({ "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" } }),
-        ),
-        (
-            "a retention policy one below the published minimum",
-            json!({
-                "BackupRetentionPolicy": {
-                    "Type": "DAYS",
-                    "Value": (RETENTION_DAYS_MIN - 1).to_string(),
-                },
-            }),
-        ),
-        (
-            "both modifiable members in one request",
+            "an HsmType beside a retention policy inside the published range",
             json!({
                 "HsmType": SERVED_HSM_TYPE,
                 "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" },
@@ -3425,13 +3435,176 @@ fn modification_request(cluster_id: &str, members: &Value) -> Value {
     body
 }
 
+/// How far a case takes a cluster before it modifies its retention window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClusterProgress {
+    /// Created, with the transition the clock owes it not waited out.
+    JustCreated,
+    /// Created and settled where it waits to be claimed.
+    AwaitingClaim,
+    /// Claimed, with the installation the clock owes it not waited out.
+    BeingClaimed,
+    /// Claimed and settled.
+    Claimed,
+}
+
+impl ClusterProgress {
+    /// The states the store can hold a cluster in at this point: one state for a progress
+    /// that waits out the transition the clock owes, either side of it for one that does
+    /// not — the case asserts the window is written whichever it is.
+    fn states(self) -> &'static [&'static str] {
+        match self {
+            Self::JustCreated => UNCLAIMED_STATES,
+            Self::AwaitingClaim => &[SETTLED_STATE],
+            Self::BeingClaimed => CLAIMING_STATES,
+            Self::Claimed => &[CLAIMED_STATE],
+        }
+    }
+}
+
+/// A cluster of the account in `subnet` taken as far as `progress` asks.
+async fn cluster_at(
+    emulator: &Emulator,
+    case: &str,
+    subnet: &str,
+    progress: ClusterProgress,
+) -> String {
+    match progress {
+        ClusterProgress::JustCreated => created_cluster(emulator, case, subnet).await,
+        ClusterProgress::AwaitingClaim => settled_cluster(emulator, case, subnet).await.0,
+        ClusterProgress::BeingClaimed => {
+            let (cluster_id, _) = settled_cluster(emulator, case, subnet).await;
+            submit_claim(emulator, case, &cluster_id).await;
+            cluster_id
+        }
+        ClusterProgress::Claimed => claimed_cluster(emulator, case, subnet).await.0,
+    }
+}
+
+/// One retention-window modification, the lifecycle state the cluster is in when it is
+/// called, and the window the request names.
+struct RetentionInStateRow {
+    name: &'static str,
+    /// How far the cluster is taken before the modification.
+    progress: ClusterProgress,
+    /// The `BackupRetentionPolicy` the request names.
+    retention: (&'static str, &'static str),
+}
+
+/// The table: rows differ in the LIFECYCLE STATE the cluster is in when its retention
+/// window is modified — every state this service holds a live cluster in, before the claim
+/// and after it — and in the window they name, spanning each published bound of the `DAYS`
+/// range and values inside it. What is asserted is the rule rather than one request.
+fn retention_in_state_rows() -> Vec<RetentionInStateRow> {
+    vec![
+        RetentionInStateRow {
+            name: "a cluster that is still being created, at the published lower bound",
+            progress: ClusterProgress::JustCreated,
+            retention: ("DAYS", "7"),
+        },
+        RetentionInStateRow {
+            name: "a cluster waiting to be claimed, at the published upper bound",
+            progress: ClusterProgress::AwaitingClaim,
+            retention: ("DAYS", "379"),
+        },
+        RetentionInStateRow {
+            name: "a cluster waiting to be claimed, inside the published range",
+            progress: ClusterProgress::AwaitingClaim,
+            retention: ("DAYS", "200"),
+        },
+        RetentionInStateRow {
+            name: "a cluster whose claim is being installed, inside the published range",
+            progress: ClusterProgress::BeingClaimed,
+            retention: ("DAYS", "45"),
+        },
+        RetentionInStateRow {
+            name: "a claimed cluster, inside the published range",
+            progress: ClusterProgress::Claimed,
+            retention: ("DAYS", "120"),
+        },
+    ]
+}
+
 #[tokio::test]
-async fn modify_cluster_answers_the_state_of_a_cluster_that_admits_no_modification() {
+async fn modify_cluster_writes_the_retention_window_in_every_state_a_cluster_is_held_in() {
     let emulator = Emulator::new();
     let subnets = emulator.subnet_ids_in(REGION).await;
 
-    // A cluster settled where it waits to be claimed: its state admits no modification,
-    // and the refusal names that state rather than judging what the request asked for.
+    for row in retention_in_state_rows() {
+        let case = row.name;
+        let cluster_id = cluster_at(&emulator, case, &subnets[0], row.progress).await;
+        let before = described_cluster(&emulator, case, &cluster_id).await;
+        let held = before["State"].as_str().unwrap_or_default().to_string();
+        assert!(
+            row.progress.states().contains(&held.as_str()),
+            "case {case:?}: expected the cluster to be held in one of {:?}, got {held:?}",
+            row.progress.states()
+        );
+        assert_eq!(
+            retention_of(&before),
+            (
+                DEFAULT_RETENTION.0.to_string(),
+                DEFAULT_RETENTION.1.to_string()
+            ),
+            "case {case:?}: expected the created cluster to carry the default retention \
+             window, got {before}"
+        );
+
+        let answered = emulator
+            .ok(
+                case,
+                "ModifyCluster",
+                &modification_request(
+                    &cluster_id,
+                    &json!({
+                        "BackupRetentionPolicy": {
+                            "Type": row.retention.0,
+                            "Value": row.retention.1,
+                        },
+                    }),
+                ),
+            )
+            .await;
+        let expected = (row.retention.0.to_string(), row.retention.1.to_string());
+        assert_eq!(
+            retention_of(&answered["Cluster"]),
+            expected,
+            "case {case:?}: expected the modification to answer the window it wrote \
+             ({expected:?}), got {answered}"
+        );
+
+        // And the window is the stored cluster's, not the answer's: a later read reports
+        // it whatever state the cluster has settled into since.
+        let described = described_cluster(&emulator, case, &cluster_id).await;
+        assert_eq!(
+            retention_of(&described),
+            expected,
+            "case {case:?}: expected DescribeClusters to report the window the modification \
+             wrote ({expected:?}), got {described}"
+        );
+
+        // Nothing else moved with it: the window is the only member the request named.
+        for member in ["ClusterId", "HsmType", "SubnetMapping", "VpcId"] {
+            assert_eq!(
+                described.get(member),
+                before.get(member),
+                "case {case:?}: expected {member} to be left as it stands, got {:?} where \
+                 the cluster carried {:?}",
+                described.get(member),
+                before.get(member)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn modify_cluster_answers_the_state_of_a_cluster_with_no_hsm_type_to_migrate() {
+    let emulator = Emulator::new();
+    let subnets = emulator.subnet_ids_in(REGION).await;
+
+    // A cluster settled where it waits to be claimed: it holds no HSM whose key material a
+    // type move could migrate, and the refusal names that state rather than judging the
+    // type the request asked for.
     let (unclaimed, before) =
         settled_cluster(&emulator, "a cluster waiting to be claimed", &subnets[0]).await;
     for (name, members) in gated_modifications() {
@@ -3447,7 +3620,8 @@ async fn modify_cluster_answers_the_state_of_a_cluster_that_admits_no_modificati
              in, got {status} {response}"
         );
 
-        // And it wrote nothing: a refused modification leaves the record it refused.
+        // And it wrote nothing — the retention policy a row carries beside the type
+        // included: a refused modification leaves the record it refused.
         let still = described_cluster(&emulator, name, &unclaimed).await;
         assert_eq!(
             still, before,
@@ -3458,17 +3632,7 @@ async fn modify_cluster_answers_the_state_of_a_cluster_that_admits_no_modificati
     // The same holds while a cluster is still being created, where the state the store
     // holds at the instant of the call is either of the two unclaimed ones.
     for (name, members) in gated_modifications() {
-        let created = emulator
-            .ok(
-                name,
-                "CreateCluster",
-                &json!({ "HsmType": SERVED_HSM_TYPE, "SubnetIds": [subnets[0].clone()] }),
-            )
-            .await;
-        let fresh = created["Cluster"]["ClusterId"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {name:?}: no cluster id in {created}"))
-            .to_string();
+        let fresh = created_cluster(&emulator, name, &subnets[0]).await;
         let (status, response) = emulator
             .call("ModifyCluster", &modification_request(&fresh, &members))
             .await;
@@ -3490,24 +3654,30 @@ async fn modify_cluster_answers_the_state_of_a_cluster_that_admits_no_modificati
         );
     }
 
-    // The gate is the cluster's STATE, not the request: the modification the state refused
-    // is served, unchanged, once the cluster has been claimed.
+    // The gate is the cluster's STATE, not the request: the type move the state refused is
+    // served, unchanged, once the cluster has been claimed — and the cluster still carries
+    // the default window, since no refused row ever wrote the one it carried.
     claim(&emulator, "the claimed cluster", &unclaimed).await;
     let served = emulator
         .ok(
             "the claimed cluster",
             "ModifyCluster",
-            &modification_request(
-                &unclaimed,
-                &json!({ "BackupRetentionPolicy": { "Type": "DAYS", "Value": "30" } }),
-            ),
+            &modification_request(&unclaimed, &json!({ "HsmType": SERVED_HSM_TYPE })),
         )
         .await;
     assert_eq!(
+        served["Cluster"]["HsmType"].as_str(),
+        Some(SERVED_HSM_TYPE),
+        "expected the claimed cluster to take the type move its state refused before, got \
+         {served}"
+    );
+    assert_eq!(
         retention_of(&served["Cluster"]),
-        ("DAYS".to_string(), "30".to_string()),
-        "expected the claimed cluster to take the modification its state refused before, \
-         got {served}"
+        (
+            DEFAULT_RETENTION.0.to_string(),
+            DEFAULT_RETENTION.1.to_string()
+        ),
+        "expected the refused rows to have written no retention window, got {served}"
     );
 }
 

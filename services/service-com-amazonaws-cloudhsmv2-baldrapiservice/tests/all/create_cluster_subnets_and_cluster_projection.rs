@@ -1102,8 +1102,7 @@ async fn every_cluster_and_hsm_this_service_projects_stays_inside_the_modelled_s
             );
         }
 
-        // A modification is served only for a cluster whose lifecycle state admits one, so
-        // the cluster is claimed first — and the claimed projection is inside the modelled
+        // The cluster is claimed next, so the claimed projection is inside the modelled
         // shape too, certificate and new state included.
         claim(&emulator, case.name, &cluster_id).await;
         let claimed = described_cluster(&emulator, case.name, &cluster_id)

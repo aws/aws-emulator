@@ -182,17 +182,23 @@ pub const CLUSTER_DELETE_IN_PROGRESS: &str = "DELETE_IN_PROGRESS";
 /// A deleted cluster.
 pub const CLUSTER_DELETED: &str = "DELETED";
 
-/// The cluster states in which CloudHSM serves a modification of a cluster.
+/// The cluster states in which CloudHSM serves a move of a cluster's HSM type.
 ///
-/// A modification is gated on the cluster's lifecycle state: only a cluster that has been
-/// claimed — its certificate installed, so it holds key material a type migration or a
-/// retention window applies to — can be modified. Every other state of `ClusterState`
-/// (`smithy_query(query="shape",shape="ClusterState")`) is either on the way to one of
-/// these (`CREATE_IN_PROGRESS`, `UNINITIALIZED`, `INITIALIZE_IN_PROGRESS`), mid-change
-/// (`UPDATE_IN_PROGRESS`, `MODIFY_IN_PROGRESS`, `ROLLBACK_IN_PROGRESS`, `DEGRADED`) or on
-/// the way out (`DELETE_IN_PROGRESS`, `DELETED`), and a cluster in one of those is refused
-/// whatever the modification asks for.
-pub const MODIFIABLE_CLUSTER_STATES: &[&str] = &[CLUSTER_INITIALIZED, CLUSTER_ACTIVE];
+/// Moving the type is a migration of the HSMs a claimed cluster holds key material in, so
+/// it is gated on the cluster having been claimed — its certificate installed. Every other
+/// state of `ClusterState` (`smithy_query(query="shape",shape="ClusterState")`) is either
+/// on the way to one of these (`CREATE_IN_PROGRESS`, `UNINITIALIZED`,
+/// `INITIALIZE_IN_PROGRESS`), mid-change (`UPDATE_IN_PROGRESS`, `MODIFY_IN_PROGRESS`,
+/// `ROLLBACK_IN_PROGRESS`, `PENDING_ROLLBACK`, `DEGRADED`) or on the way out
+/// (`DELETE_IN_PROGRESS`, `DELETED`), and a cluster in one of those holds nothing a
+/// migration could move.
+///
+/// A cluster's backup retention window is NOT gated this way, and no state of a cluster
+/// this service holds refuses one: the window is how long the service keeps that cluster's
+/// backups, which needs neither an HSM nor a cluster certificate, and neither the
+/// operation's documentation nor `BackupRetentionPolicy`'s states a lifecycle
+/// precondition for changing it.
+pub const HSM_TYPE_MIGRATION_CLUSTER_STATES: &[&str] = &[CLUSTER_INITIALIZED, CLUSTER_ACTIVE];
 
 /// HSM states this service reports, spelled as `HsmState` models them.
 pub const HSM_CREATE_IN_PROGRESS: &str = "CREATE_IN_PROGRESS";
@@ -420,12 +426,12 @@ impl ClusterRecord {
         self.state == CLUSTER_DELETE_IN_PROGRESS || self.state == CLUSTER_DELETED
     }
 
-    /// Whether the cluster's lifecycle state admits a modification at all, by the rule
-    /// [`MODIFIABLE_CLUSTER_STATES`] states: read BEFORE any value a modification carries
-    /// is judged, so a cluster that cannot be modified is reported as such whatever the
-    /// request asks of it.
-    pub fn is_modifiable(&self) -> bool {
-        MODIFIABLE_CLUSTER_STATES.contains(&self.state.as_str())
+    /// Whether the cluster's lifecycle state admits a move of its HSM type, by the rule
+    /// [`HSM_TYPE_MIGRATION_CLUSTER_STATES`] states: read BEFORE the type the request names
+    /// is judged, so a cluster holding nothing to migrate is reported as being in the state
+    /// it is in whatever type the request asks for.
+    pub fn admits_hsm_type_migration(&self) -> bool {
+        HSM_TYPE_MIGRATION_CLUSTER_STATES.contains(&self.state.as_str())
     }
 
     /// Whether the cluster is waiting to be claimed, which is the only state
@@ -628,7 +634,7 @@ pub fn resource_not_found_text(resource_id: &str) -> String {
 }
 
 /// The sentence CloudHSM refuses a modification of a cluster whose lifecycle state does
-/// not admit one with.
+/// not admit that modification with.
 ///
 /// The fixed text is the service's; the two variable parts are the identifier the request
 /// named and the state the store holds for that cluster, so the client reads which state

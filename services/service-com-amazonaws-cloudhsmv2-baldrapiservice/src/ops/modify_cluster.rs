@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyCluster
-//! IMPLEMENTED: resolves the cluster the request names, refuses the call outright when
-//! that cluster's lifecycle state admits no modification, and otherwise writes the
-//! modification the request names onto the stored cluster — its backup retention policy,
-//! its HSM type, or both — answering with the cluster as it now stands, so a following
-//! `DescribeClusters` reports the same thing. The notes below are the scaffold's, kept for
-//! the next reader.
+//! IMPLEMENTED: resolves the cluster the request names and writes the modification the
+//! request names onto the stored cluster — its backup retention policy, its HSM type, or
+//! both — answering with the cluster as it now stands, so a following `DescribeClusters`
+//! reports the same thing. Each member carries its own precondition: the retention window
+//! is how long the service keeps the cluster's backups, so it is written in every state
+//! the cluster can be in, while moving the HSM type migrates the HSMs a claimed cluster
+//! holds key material in, so it is refused for a cluster whose lifecycle state holds
+//! nothing to migrate. The notes below are the scaffold's, kept for the next reader.
 //!
 //! Nothing else about `ModifyCluster` is asserted here — this file is the ONLY one to
 //! touch for this operation.
@@ -189,12 +191,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|cluster| !cluster.is_gone())
             .ok_or_else(|| cluster_not_found(&input.cluster_id))?;
 
-        // Whether the cluster can be modified AT ALL is a fact of its lifecycle state, and
-        // it is settled before any value the request carries is judged: a cluster in a
-        // state that admits no modification is reported as being in that state, rather
-        // than as having been asked for something the service does not serve. The rule
-        // (and which states admit one) is `crate::state`'s.
-        if !cluster.is_modifiable() {
+        // The precondition belongs to the MODIFICATION, not to the operation: what a
+        // cluster's lifecycle state gates is the change that needs the HSMs a claimed
+        // cluster holds key material in — moving its type — and that is settled before the
+        // type the request names is judged, so such a cluster is reported as being in the
+        // state it is in rather than as having been asked for something the service does
+        // not serve. The retention window is how long the service keeps that cluster's
+        // backups: no HSM and no cluster certificate are involved, so every state this
+        // store holds a cluster in admits a change of it. The rule (and which states admit
+        // a migration) is `crate::state`'s.
+        if input.hsm_type.is_some() && !cluster.admits_hsm_type_migration() {
             return Err(invalid_request(crate::state::cluster_not_modifiable_text(
                 &cluster.cluster_id,
                 &cluster.state,
