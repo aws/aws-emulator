@@ -15,7 +15,8 @@
 //! instance whose engine has no database activity stream or that is not in a state a
 //! modification can be taken in is `InvalidDBInstanceStateFault` (HTTP 400), and a value
 //! that is no Amazon RDS DB instance ARN of this Region at all is refused on the member that
-//! carried it —
+//! carried it — as a resource whose database activity stream this operation cannot modify,
+//! which is the statement Amazon RDS makes about such a value —
 //! `smithy_query(query="operation", operation="ModifyActivityStream")` for the faults and
 //! their statuses, and `smithy_query(query="shape", shape="ActivityStreamPolicyStatus")` for
 //! the four states a policy is reported in.
@@ -37,7 +38,8 @@
 
 use service_com_amazonaws_rds_amazonrdsv19::state::{
     ACTIVITY_STREAM_ENGINE_MESSAGE, DB_INSTANCE_STATUS_AVAILABLE, DB_INSTANCE_STATUS_CREATING,
-    DB_INSTANCE_STATUS_STOPPED, MODIFY_DB_INSTANCE_INVALID_STATE_MESSAGE,
+    DB_INSTANCE_STATUS_STOPPED, MODIFY_ACTIVITY_STREAM_UNSUPPORTED_RESOURCE_MESSAGE,
+    MODIFY_DB_INSTANCE_INVALID_STATE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -561,10 +563,16 @@ async fn a_value_that_is_no_db_instance_arn_is_refused_on_the_member() {
             "InvalidParameterValue",
         );
         let message = text(&refused, "Message");
-        let expected = format!("Invalid resource name: {value}");
+        // The value named no resource this operation acts on, which is what Amazon RDS
+        // states: a statement about the RESOURCE, with no part of the request in it.
+        let expected = MODIFY_ACTIVITY_STREAM_UNSUPPORTED_RESOURCE_MESSAGE;
         assert_eq!(
             message, expected,
             "case {value:?}: expected the wording {expected:?}, got {message:?}"
+        );
+        assert!(
+            !message.contains(value.as_str()),
+            "case {value:?}: the sentence states nothing the request carried, got {message:?}"
         );
     }
 

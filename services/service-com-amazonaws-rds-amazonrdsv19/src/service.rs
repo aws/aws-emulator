@@ -90,6 +90,7 @@ pub mod management_events;
 pub mod missing_parameter;
 pub mod query_error_envelope;
 pub mod recorded_response_members;
+pub mod service_worded_members;
 pub mod unresolved_reference;
 pub mod validator_enforced_members;
 
@@ -143,6 +144,10 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// which is the text AWS answers that class with — so there is nothing to reword there and
 /// the two cannot drift.
 ///
+/// A FEW members are the exception: the service publishes its own sentence for the domain of
+/// the member, and its own code for it, and both are what a client dispatching on the refusal
+/// reads. Those are held in [`service_worded_members`], which is asked first.
+///
 /// One rendering inside that clause is NOT the framework's: a `@pattern` requirement is
 /// quoted as the expression the service ADVERTISES rather than as the model writes it, which
 /// is the model's text less the whole-value anchor pair
@@ -152,6 +157,12 @@ const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 /// shared one every other service of this tree states that class with
 /// (`service_common::validation_message`), so the sentence here cannot drift from theirs.
 fn invalid_parameter_value(refusal: &Refusal) -> Option<Refused> {
+    // The few members whose value DOMAIN this service states in a sentence (and a code) of
+    // its own are answered that way first: for them the clause below is not the text the
+    // service answers with ([`service_worded_members`]).
+    if let Some(worded) = service_worded_members::refusal(refusal) {
+        return Some(worded);
+    }
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };

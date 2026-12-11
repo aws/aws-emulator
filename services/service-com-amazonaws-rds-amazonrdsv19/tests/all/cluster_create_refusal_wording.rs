@@ -171,14 +171,14 @@ async fn a_cluster_create_naming_a_subnet_group_that_does_not_exist_says_so() {
 
 /// One identifier refusal: the engine the create names, the subject this front door words a
 /// cluster identifier by, and whether the control plane that engine belongs to STATES the
-/// rule instead of naming that subject.
+/// rule for every clause instead of naming that subject.
 struct EngineWording {
     case: &'static str,
     engine: &'static str,
     /// The subject Amazon RDS names a cluster identifier by.
     subject: &'static str,
     /// Whether this engine's control plane words every identifier refusal by stating the
-    /// rule and naming the member, rather than by the subject.
+    /// rule and naming the member, rather than by the subject for the clauses that carry it.
     states_the_rule: bool,
 }
 
@@ -236,20 +236,22 @@ async fn an_identifier_refusal_is_worded_by_the_member_it_names() {
     // Values spanning the clauses of the identifier rule: a leading digit, a character
     // outside the alphabet, a multi-byte character, a trailing hyphen, two consecutive
     // hyphens and one past the length its own member bounds. A DB CLUSTER identifier answers
-    // its subject for every one of them, whichever clause it broke — except on the control
-    // plane that states the rule instead for every clause.
+    // its subject for a value that is no identifier TOKEN of the member at all, and states
+    // the rule for a token of that shape breaking one of the two hyphen rules — the split the
+    // DB instance identifier below answers too — except on the control plane that states the
+    // rule for every clause.
     let too_long = format!("e{}", "a".repeat(64));
-    let values: [(&str, &str); 6] = [
-        ("a leading digit", "1emu-wording-cl"),
-        ("a character outside the alphabet", "emu_wording_cl"),
-        ("a multi-byte character", "emu-wording-clé"),
-        ("a trailing hyphen", "emu-wording-cl-"),
-        ("two consecutive hyphens", "emu--wording-cl"),
-        ("one character past the length bound", too_long.as_str()),
+    let values: [(&str, &str, bool); 6] = [
+        ("a leading digit", "1emu-wording-cl", false),
+        ("a character outside the alphabet", "emu_wording_cl", false),
+        ("a multi-byte character", "emu-wording-clé", false),
+        ("a trailing hyphen", "emu-wording-cl-", true),
+        ("two consecutive hyphens", "emu--wording-cl", true),
+        ("one character past the length bound", too_long.as_str(), false),
     ];
 
     for row in ENGINE_WORDINGS {
-        for (value_case, value) in values {
+        for (value_case, value, breaks_a_hyphen_rule) in values {
             let case = format!("{}, {value_case}", row.case);
             let body = expect_error(
                 &case,
@@ -263,7 +265,7 @@ async fn an_identifier_refusal_is_worded_by_the_member_it_names() {
                 "InvalidParameterValue",
             );
             let message = text(&body, "Message");
-            let expected = if row.states_the_rule {
+            let expected = if row.states_the_rule || breaks_a_hyphen_rule {
                 states_the_rule("DBClusterIdentifier")
             } else {
                 // The two spaces after the colon are part of that wording.
@@ -278,9 +280,9 @@ async fn an_identifier_refusal_is_worded_by_the_member_it_names() {
 
     // The DB instance identifier, whose subject is the other one this front door words a
     // refusal by — again the member's, and there only where the value is no identifier token
-    // of that member at all: a token breaking a hyphen rule states the rule instead, which is
-    // how the instance path differs from the cluster path above. A request for the control
-    // plane that states the rule carries that sentence for either clause.
+    // of that member at all: a token breaking a hyphen rule states the rule instead, the same
+    // split the cluster path above answers. A request for the control plane that states the
+    // rule carries that sentence for either clause.
     for (case, engine, states_the_rule_for_every_clause) in [
         ("a DocumentDB instance", "docdb", true),
         ("an Amazon RDS instance", "postgres", false),

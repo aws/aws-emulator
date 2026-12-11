@@ -15,11 +15,10 @@
 //!      subject Amazon RDS names that member by, echoing the value exactly as the request
 //!      spelled it (`Invalid database identifier:  <value>` for a DB instance's,
 //!      `Invalid database cluster identifier:  <value>` for a DB cluster's);
-//!    * a DB INSTANCE identifier of that shape which still breaks one of the two HYPHEN
-//!      rules (a trailing hyphen, two consecutive hyphens) is refused instead with the one
-//!      sentence pair that names the member at fault and states the whole rule, which echoes
-//!      NOTHING the request carried — while a DB CLUSTER identifier keeps its subject there
-//!      too, which is how the two create paths differ.
+//!    * a DB INSTANCE or DB CLUSTER identifier of that shape which still breaks one of the
+//!      two HYPHEN rules (a trailing hyphen, two consecutive hyphens) is refused instead with
+//!      the one sentence pair that names the member at fault and states the whole rule, which
+//!      echoes NOTHING the request carried.
 //!
 //!    Both wordings are the Query API's `InvalidParameterValue` at HTTP 400.
 //! 2. A global database cluster's `Engine` / `EngineVersion` that no global database can run
@@ -38,9 +37,8 @@ use crate::sibling_global_databases::GLOBAL_DATABASE_ENGINES;
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
 
 /// The sentence pair Amazon RDS refuses an identifier with where the value broke the clause
-/// its member states the rule for: one of the two hyphen rules for a DB instance's
-/// identifier. Spelled out here so the wording is pinned by the test rather than by the code
-/// under test.
+/// its member states the rule for: one of the two hyphen rules. Spelled out here so the
+/// wording is pinned by the test rather than by the code under test.
 fn states_the_rule(member: &str) -> String {
     format!(
         "The parameter {member} is not a valid identifier. Identifiers must begin with a \
@@ -67,8 +65,8 @@ struct IdentifierPath {
     /// for an Aurora DB cluster).
     max_len: usize,
     /// Whether this member states the RULE for a token that breaks a hyphen rule instead of
-    /// answering its subject there, which is what the DB instance identifier does and the DB
-    /// cluster identifier does not.
+    /// answering its subject there, which is what both database identifiers of this front
+    /// door do.
     states_the_rule_for_a_hyphen_rule: bool,
 }
 
@@ -89,7 +87,7 @@ const IDENTIFIER_PATHS: &[IdentifierPath] = &[
         subject: "database cluster identifier",
         rest: &[("Engine", "aurora-mysql")],
         max_len: 63,
-        states_the_rule_for_a_hyphen_rule: false,
+        states_the_rule_for_a_hyphen_rule: true,
     },
 ];
 

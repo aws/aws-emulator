@@ -13,8 +13,8 @@
 //! to 63 letters, numbers, or hyphens. First character must be a letter. Can't end with a
 //! hyphen or contain two consecutive hyphens") cannot name a DB cluster at all — not one that
 //! exists, and not one that ever could — so it is refused as a parameter VALUE the member
-//! does not accept, with the subject wording this front door words a REFERENCE's refusals
-//! with for every clause ([`check_identifier_reference`]), before any record is read. The
+//! does not accept, in the wording this front door words that member's refusals with for the
+//! clause the value broke ([`check_identifier_reference`]), before any record is read. The
 //! modelled
 //! `DBClusterNotFoundFault` is then what it is modelled for: a WELL-FORMED identifier that
 //! names nothing. The two refusals are different answers to a caller — a not-found invites a
@@ -26,8 +26,8 @@
 
 use super::*;
 
-/// The member whose published rule every DB cluster reference is held to, and whose subject
-/// wording its refusal carries ([`crate::state::check_identifier_reference`]).
+/// The member whose published rule every DB cluster reference is held to, and in whose
+/// wording its refusal is stated ([`crate::state::check_identifier_reference`]).
 ///
 /// One spelling of the member name for this crate: the pre-boundary reference gate
 /// (`crate::service::unresolved_reference`) names the same member and reads it from here, so
@@ -120,29 +120,44 @@ mod tests {
         }
     }
 
-    /// A reference no DB cluster identifier could be is refused, with the subject wording
-    /// this member carries over the value exactly as the request sent it.
+    /// A reference no DB cluster identifier could be is refused in the wording this member
+    /// carries for the clause the value broke: its subject where the value is no identifier
+    /// token of the member at all, and the sentence that states the whole rule for a token
+    /// of that shape breaking one of the two hyphen rules.
     #[test]
-    fn a_reference_outside_the_grammar_is_refused_by_its_subject() {
+    fn a_reference_outside_the_grammar_is_refused_in_this_members_wording() {
+        // (case, the reference as sent, whether the value is an identifier token that breaks
+        // one of the two hyphen rules)
         let rows = [
-            ("a character the alphabet excludes", "Bad_Name!"),
-            ("a space inside the value", "emu cluster"),
-            ("a leading digit", "1-emu-cluster"),
-            ("a leading hyphen", "-emu-cluster"),
-            ("a trailing hyphen", "emu-cluster-"),
-            ("two consecutive hyphens", "emu--cluster"),
+            ("a character the alphabet excludes", "Bad_Name!", false),
+            ("a space inside the value", "emu cluster", false),
+            ("a leading digit", "1-emu-cluster", false),
+            ("a leading hyphen", "-emu-cluster", false),
+            ("a trailing hyphen", "emu-cluster-", true),
+            ("two consecutive hyphens", "emu--cluster", true),
             (
                 "one character past the widest published bound",
                 "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffffffffffgggg",
+                false,
             ),
         ];
 
-        for (case, named) in rows {
+        for (case, named, breaks_a_hyphen_rule) in rows {
             let refused = db_cluster_lookup_identifier(named);
+            let expected = if breaks_a_hyphen_rule {
+                format!(
+                    "The parameter {DB_CLUSTER_IDENTIFIER_MEMBER} is not a valid identifier. \
+                     Identifiers must begin with a letter; must contain only ASCII letters, \
+                     digits, and hyphens; and must not end with a hyphen or contain two \
+                     consecutive hyphens."
+                )
+            } else {
+                format!("Invalid database cluster identifier:  {named}")
+            };
             assert_eq!(
                 refused,
-                Err(format!("Invalid database cluster identifier:  {named}")),
-                "case {case:?}: expected the subject refusal, got {refused:?}"
+                Err(expected.clone()),
+                "case {case:?}: expected {expected:?}, got {refused:?}"
             );
         }
     }

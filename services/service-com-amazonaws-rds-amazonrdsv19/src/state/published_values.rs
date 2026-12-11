@@ -295,6 +295,18 @@ pub(super) const STARTABLE_DB_INSTANCE_STATUSES: &str =
     "stopped, inaccessible-encryption-credentials-recoverable, incompatible-network (only \
      valid for non-SqlServer instances)";
 
+/// The DB cluster statuses a start is accepted from, as Amazon RDS lists them inside the
+/// state refusal `StartDBCluster` answers ([`cluster_state_message`]): the stopped cluster a
+/// start brings back up, plus the state a start is how a caller recovers from — the sibling
+/// of the instance list above, which carries the same recoverable-credentials state.
+///
+/// The list is that refusal's fixed text, so it is one string rather than an array of
+/// statuses: RDS writes it comma-separated with no spaces, which is how the sentence reads
+/// it back. The only one of them this service ever puts a cluster in is
+/// [`DB_CLUSTER_STATUS_STOPPED`], which is what `StartDBCluster` accepts.
+pub const STARTABLE_DB_CLUSTER_STATUSES: &str =
+    "stopped,inaccessible-encryption-credentials-recoverable";
+
 /// The message `StartDBInstance` answers an `InvalidDBInstanceStateFault` with when the
 /// instance is in none of the statuses a start is accepted from.
 ///

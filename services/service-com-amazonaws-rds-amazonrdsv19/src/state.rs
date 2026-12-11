@@ -4420,19 +4420,20 @@ fn identifier_wording(member: &str) -> IdentifierWording {
         "DBInstanceIdentifier" | "NewDBInstanceIdentifier" => {
             IdentifierWording::SubjectForAValueThatIsNoToken("database identifier")
         }
-        // The identifier of a DB cluster, which RDS words by its own subject rather than
-        // by the DB instance's — the two refusals differ in that one word — for EVERY clause
-        // of the identifier rule: the ones the instance path states the rule for, and a value
-        // carrying a character the identifier alphabet excludes alike.
+        // The identifier of a DB cluster, whose subject is the other one this front door
+        // words a refusal by — the two differ in that one word — and which answers the same
+        // CLAUSE SPLIT as the instance's: its subject for a value that is no identifier token
+        // of the member at all, and the sentence pair that states the rule for a token of that
+        // shape which breaks one of the two hyphen rules.
         "DBClusterIdentifier" | "NewDBClusterIdentifier" => {
-            IdentifierWording::Subject("database cluster identifier")
+            IdentifierWording::SubjectForAValueThatIsNoToken("database cluster identifier")
         }
         // The identifier of a CUSTOM ENDPOINT of a DB cluster, which this front door words
         // by the subject it calls that member by — "cluster endpoint identifier" — for every
         // clause of the identifier rule, the way a DB subnet group's and an option group's
         // name are worded: the cluster-endpoint API answers the short sentence that echoes
-        // the value, including for a value carrying a character the identifier alphabet
-        // excludes, where the DB cluster's own identifier states the rule instead.
+        // the value for every clause, including the two hyphen rules the identifiers of the
+        // resources it belongs to state the rule for.
         "DBClusterEndpointIdentifier" => {
             IdentifierWording::Subject("cluster endpoint identifier")
         }

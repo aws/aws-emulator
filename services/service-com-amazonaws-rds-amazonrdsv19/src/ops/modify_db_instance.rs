@@ -448,6 +448,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_due_transitions(&region);
 
+        // `DBCapacityReservationIdentifier` names "the identifier or the name of the DB
+        // capacity reservation for the DB instance to use", so it is resolved against the DB
+        // capacity reservations this region holds (`CreateDBCapacityReservation` is what
+        // stores them) — and that resolution is INDEPENDENT of the instance this request
+        // addresses: a value that names no reservation is the modelled
+        // `DBCapacityReservationNotFoundFault` whether or not the instance exists, so the
+        // refusal names the member whose value could not be resolved rather than reporting the
+        // instance as the thing that is missing. What is kept is the reservation's own minted
+        // identifier, whichever of its two names the request used, so the modified instance
+        // reports the reservation it uses.
+        let capacity_reservation = match &input.db_capacity_reservation_identifier {
+            Some(named) => {
+                let Some(record) = store.resolve_db_capacity_reservation(&region, named) else {
+                    return Err(
+                        ModifyDBInstanceErrorModeled::DBCapacityReservationNotFoundFault(
+                            DBCapacityReservationNotFoundFault {
+                                message: Some(
+                                    crate::state::db_capacity_reservation_not_found_message(named),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                Some(record.identifier.clone())
+            }
+            None => None,
+        };
+
         // The message wording is this operation's own: the recorded `ModifyDBInstance`
         // answers "DB instance not found: <id>" where `DescribeDBInstances` answers
         // "DBInstance <id> not found." for the same fault, so each handler words it the
@@ -806,6 +835,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             engine: resulting_engine,
             resolved_engine_version,
             moved_to_subnet_group,
+            capacity_reservation,
             master_username,
             current_master_user_secret,
             dbi_resource_id,
@@ -943,6 +973,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let resolved_engine_version = accepted.resolved_engine_version;
         let moved_to_subnet_group = accepted.moved_to_subnet_group;
+        let capacity_reservation = accepted.capacity_reservation;
 
         // The record is TAKEN OUT and put back under this one guard, so nothing can see the
         // instance missing while the modification is written onto it. Its absence is
@@ -1134,6 +1165,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(value) = input.option_group_name {
             changed = true;
             record.option_group_name = Some(value);
+        }
+        // "After the modification completes, the DB instance uses reserved capacity from this
+        // reservation": the reservation resolved above is written onto the instance, so the
+        // instance's own report carries the reservation it now uses
+        // (`DBInstance$DBCapacityReservationIdentifier`) rather than a request member nothing
+        // kept. The value stored is the reservation's minted identifier, whichever of its two
+        // names the request named it by.
+        if let Some(value) = capacity_reservation {
+            changed = true;
+            record.db_capacity_reservation_identifier = Some(value);
         }
         if let Some(value) = input.vpc_security_group_ids {
             changed = true;
@@ -1337,6 +1378,9 @@ struct AcceptedModification {
     resolved_engine_version: Option<String>,
     /// `DBSubnetGroupName`, folded and resolved in the store, for the record.
     moved_to_subnet_group: Option<String>,
+    /// The DB capacity reservation `DBCapacityReservationIdentifier` resolved to, as its own
+    /// minted identifier: what the modified instance reports as the reservation it uses.
+    capacity_reservation: Option<String>,
     /// `MasterUsername`: the user the managed secret holds the password of.
     master_username: Option<String>,
     /// The secret the instance manages NOW, which decides whether this call mints one,

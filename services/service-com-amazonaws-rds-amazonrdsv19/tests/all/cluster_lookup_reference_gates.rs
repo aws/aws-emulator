@@ -9,8 +9,11 @@
 //!   Amazon Resource Name (ARN) of the DB cluster", so a reference whose identifier is
 //!   outside the grammar every DB cluster identifier is assigned under cannot name a DB
 //!   cluster at all: it is refused as a parameter value the member does not accept
-//!   (`InvalidParameterValue`, HTTP 400) BEFORE any record is read, and the modelled
-//!   `DBClusterNotFoundFault` is left for a WELL-FORMED identifier that names nothing.
+//!   (`InvalidParameterValue`, HTTP 400) BEFORE any record is read, in the wording this member
+//!   carries for the clause the value broke — its subject for a value that is no identifier
+//!   TOKEN of the member at all, the sentence that states the whole rule for a token of that
+//!   shape breaking one of the two hyphen rules — and the modelled `DBClusterNotFoundFault` is
+//!   left for a WELL-FORMED identifier that names nothing.
 //! * The fault that reports such an identifier names the IDENTIFIER the reference carries,
 //!   not the ARN as supplied: the ARN form is reduced to the identifier it names before the
 //!   lookup, so one cluster is reported by one name whichever form the request used.
@@ -43,12 +46,19 @@ const DB_CLUSTER_NOT_FOUND: &str = "DBClusterNotFoundFault";
 /// The engine the clusters below are created with.
 const ENGINE: &str = "aurora-mysql";
 
-/// The sentence a value no DB cluster identifier could be is refused with: the subject this
-/// member's refusals are worded by, and the value exactly as the request sent it. The two
-/// spaces after the colon are part of the template.
+/// The sentence a value that is no DB cluster identifier TOKEN at all is refused with: the
+/// subject this member's refusals are worded by for that clause, and the value exactly as the
+/// request sent it. The two spaces after the colon are part of the template.
 fn invalid_identifier_message(value: &str) -> String {
     format!("Invalid database cluster identifier:  {value}")
 }
+
+/// The sentence a value that IS such a token but breaks one of the two hyphen rules is
+/// refused with: it names the member at fault, states the whole rule and echoes nothing.
+const STATES_THE_RULE: &str = "The parameter DBClusterIdentifier is not a valid identifier. \
+                               Identifiers must begin with a letter; must contain only ASCII \
+                               letters, digits, and hyphens; and must not end with a hyphen \
+                               or contain two consecutive hyphens.";
 
 /// The sentence the lookup fault carries for the cluster identifier `identifier`.
 fn not_found_message(identifier: &str) -> String {
@@ -164,21 +174,22 @@ async fn a_reference_no_cluster_identifier_could_be_is_refused_as_a_parameter_va
     // numbers, or hyphens. First character must be a letter. Can't end with a hyphen or
     // contain two consecutive hyphens."
     let malformed = [
-        ("a character the alphabet excludes", "Bad_Name!".to_string()),
-        ("a space inside the value", "emu lookup".to_string()),
-        ("a leading digit", "1-emu-lookup".to_string()),
-        ("a leading hyphen", "-emu-lookup".to_string()),
-        ("a trailing hyphen", "emu-lookup-".to_string()),
-        ("two consecutive hyphens", "emu--lookup".to_string()),
-        ("one character past the published bound", "e".repeat(64)),
+        ("a character the alphabet excludes", "Bad_Name!".to_string(), false),
+        ("a space inside the value", "emu lookup".to_string(), false),
+        ("a leading digit", "1-emu-lookup".to_string(), false),
+        ("a leading hyphen", "-emu-lookup".to_string(), false),
+        ("a trailing hyphen", "emu-lookup-".to_string(), true),
+        ("two consecutive hyphens", "emu--lookup".to_string(), true),
+        ("one character past the published bound", "e".repeat(64), false),
         (
             "an ARN whose identifier breaks the grammar",
             cluster_arn("emu--lookup"),
+            true,
         ),
     ];
 
     for row in CLUSTER_CALLS {
-        for (shape, value) in &malformed {
+        for (shape, value, breaks_a_hyphen_rule) in &malformed {
             let case = format!("{}, {shape}", row.case);
             let body = expect_error(
                 &case,
@@ -188,9 +199,13 @@ async fn a_reference_no_cluster_identifier_could_be_is_refused_as_a_parameter_va
             );
             let message = text(&body, "Message");
             // An ARN-form reference is reduced to the identifier it names, so that is the
-            // value the refusal quotes.
+            // value the refusal quotes where it quotes one at all.
             let quoted = identifier_named(value);
-            let expected = invalid_identifier_message(quoted);
+            let expected = if *breaks_a_hyphen_rule {
+                STATES_THE_RULE.to_string()
+            } else {
+                invalid_identifier_message(quoted)
+            };
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected {expected:?}, got {message:?}"

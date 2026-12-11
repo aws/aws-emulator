@@ -215,7 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cluster to start, so a cluster that is running, still coming up, still stopping
         // or on its way out cannot take a start — the modelled cluster state fault. The
         // status the clock has yet to settle is real, so a start issued immediately after a
-        // stop sees `stopping` and is refused.
+        // stop sees `stopping` and is refused. The refusal names every status a start IS
+        // accepted from ([`crate::state::STARTABLE_DB_CLUSTER_STATUSES`]), which is what a
+        // caller reads out of it to decide whether to wait.
         if cluster.status != crate::state::DB_CLUSTER_STATUS_STOPPED {
             let status = cluster.status.clone();
             return Err(StartDBClusterErrorModeled::InvalidDBClusterStateFault(
@@ -223,7 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(crate::state::cluster_state_message(
                         &identifier,
                         &status,
-                        crate::state::DB_CLUSTER_STATUS_STOPPED,
+                        crate::state::STARTABLE_DB_CLUSTER_STATUSES,
                     )),
                 },
             )

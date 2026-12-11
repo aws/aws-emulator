@@ -877,7 +877,7 @@ struct IdentifierCase {
 /// clauses — a trailing hyphen, two consecutive hyphens, a character outside the alphabet
 /// and a leading digit — across the DB parameter group's name, which states the rule, the DB
 /// CLUSTER parameter group's, which RDS words by its subject, a snapshot identifier and the
-/// two database identifiers RDS words by their subject, the DB instance's twice: once for a
+/// two database identifiers RDS words by their subject, each of those twice: once for a
 /// value that is no identifier token at all, which its subject answers, and once for a token
 /// breaking a hyphen rule, which the sentence pair answers.
 const IDENTIFIER_CASES: &[IdentifierCase] = &[
@@ -947,12 +947,12 @@ const IDENTIFIER_CASES: &[IdentifierCase] = &[
         subject: Some("database cluster identifier"),
     },
     IdentifierCase {
-        case: "a DB cluster identifier with two consecutive hyphens, worded by its subject too",
+        case: "a DB cluster identifier with two consecutive hyphens, which states the rule instead",
         action: "CreateDBCluster",
         member: "DBClusterIdentifier",
         value: "emu--guard-cl",
         rest: &[("Engine", "aurora-mysql")],
-        subject: Some("database cluster identifier"),
+        subject: None,
     },
 ];
 

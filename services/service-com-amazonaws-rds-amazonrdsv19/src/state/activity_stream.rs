@@ -30,9 +30,13 @@
 //! as it stands, the way every other idempotent write of this service does.
 //!
 //! A `ResourceArn` that names no DB instance of this service at all is refused on the MEMBER,
-//! with the one sentence this front door gives every operation that addresses its resource by
-//! ARN ([`tags::invalid_resource_name_message`]), so this operation cannot drift from the tag
-//! writes and the Data API toggles in how it words an unusable reference. A `ResourceArn` that
+//! with the sentence Amazon RDS answers a resource whose database activity stream this
+//! operation cannot modify with ([`MODIFY_ACTIVITY_STREAM_UNSUPPORTED_RESOURCE_MESSAGE`]): the
+//! value addressed something the operation does not serve, which is a statement about the
+//! RESOURCE rather than about the form of the reference. The start and the stop keep the one
+//! sentence this front door gives every operation that cannot use a reference it was handed
+//! ([`tags::invalid_resource_name_message`]), the wording the tag writes and the Data API
+//! toggles answer such a value with. A `ResourceArn` that
 //! IS a DB instance ARN but names another REGION is refused on the member too, and before any
 //! lookup: a regional endpoint serves its own Region's resources only, so such a value names
 //! nothing it could act on whatever this store holds ([`check_arn_parameter_region`]).
@@ -88,6 +92,43 @@ pub const ACTIVITY_STREAM_POLICY_UNLOCKING: &str = "unlocking-policy";
 /// change the answer.
 pub const ACTIVITY_STREAM_ENGINE_MESSAGE: &str =
     "This operation is supported for RDS for Oracle and Microsoft SQL Server.";
+
+/// The sentence `ModifyActivityStream` refuses a `ResourceArn` that names no resource whose
+/// database activity stream audit policy it can write with.
+///
+/// The operation addresses "the RDS for Oracle or Microsoft SQL Server DB instance" whose
+/// policy is to change, so a value that names no DB instance of this service at all — a value
+/// that is no ARN, or an ARN of one of this service's other resource types — names no resource
+/// this operation acts on. Amazon RDS states exactly that, as a statement about the RESOURCE
+/// rather than about the form of the value, so the sentence has no variable part: it quotes
+/// neither the value nor the resource. That is a different claim from the one every operation
+/// that addresses a resource by ARN makes about an unusable REFERENCE
+/// ([`tags::invalid_resource_name_message`], "the name you sent is not a resource name"), and a
+/// caller reading "this resource" knows to change resource rather than to reformat its ARN.
+pub const MODIFY_ACTIVITY_STREAM_UNSUPPORTED_RESOURCE_MESSAGE: &str =
+    "You can't modify the database activity stream on this resource.";
+
+/// The sentence `ModifyActivityStream` refuses an `AuditPolicyState` outside the two states
+/// the member publishes with.
+///
+/// `AuditPolicyState` targets an enum of exactly two members ([`AUDIT_POLICY_STATE_LOCKED`],
+/// [`AUDIT_POLICY_STATE_UNLOCKED`]), and Amazon RDS answers a value outside them with its OWN
+/// sentence naming that pair rather than with the clause a modelled constraint is reported in:
+/// entirely fixed text, which quotes neither the value rejected nor the member that carried it.
+/// The code it travels with is `InvalidParameterCombination`
+/// (`crate::scaffolded::Scaffolded::invalid_parameter_combination`), which is what a client
+/// dispatching on the code branches on.
+pub const AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE: &str =
+    "The audit policy state is invalid. The only supported values are locked and unlocked.";
+
+/// Whether `state` is one of the two states `AuditPolicyState` publishes.
+///
+/// The comparison is exact: the member's values are written in lower case
+/// (`smithy_query(query="shape",shape="AuditPolicyState")` reports `locked` and `unlocked`),
+/// and an enum member is matched as the model spells it.
+pub fn audit_policy_state_is_supported(state: &str) -> bool {
+    state == AUDIT_POLICY_STATE_LOCKED || state == AUDIT_POLICY_STATE_UNLOCKED
+}
 
 /// The sentence a start is refused with when its `KmsKeyId` names the account's DEFAULT RDS
 /// key: a database activity stream is encrypted under a CUSTOMER MANAGED key, and the Amazon
@@ -226,6 +267,10 @@ pub enum ActivityStreamRefusal {
     /// is unusable, so this is refused on the MEMBER that carried it rather than reported as a
     /// resource that might yet appear.
     UnusableArn(String),
+    /// `AuditPolicyState` carries a value outside the two states the member publishes, which
+    /// is a refusal of the PARAMETER PAIR this operation takes rather than of the resource it
+    /// addresses ([`AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE`] says which code it carries).
+    UnsupportedAuditPolicyState(String),
     /// A DB instance ARN that names no DB instance this account holds in the request's
     /// region.
     NotFound(String),
@@ -261,24 +306,41 @@ impl ComAmazonawsRdsAmazonrdsv19State {
     /// request can act on is one whose own reports carry the ARN it named. An ARN naming
     /// another REGION is refused on the member before that lookup, because a regional endpoint
     /// could not act on it whatever it holds ([`check_arn_parameter_region`]).
+    ///
+    /// The STATE asked for is judged ahead of all of that: it is a fact of the request alone
+    /// ([`audit_policy_state_is_supported`]), so a value outside the pair the member publishes
+    /// is answered without resolving anything.
     pub fn set_activity_stream_audit_policy(
         &mut self,
         region: &str,
         resource_arn: &str,
         audit_policy_state: Option<&str>,
     ) -> Result<ActivityStreamReport, ActivityStreamRefusal> {
+        // The state asked for is judged before the resource is resolved: "to either locked
+        // (default) or unlocked" is the whole domain of `AuditPolicyState`, so a value outside
+        // it names no state this call could write on any resource, and Amazon RDS answers it
+        // with the sentence that states the pair ([`AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE`]).
+        if let Some(state) = audit_policy_state {
+            if !audit_policy_state_is_supported(state) {
+                return Err(ActivityStreamRefusal::UnsupportedAuditPolicyState(
+                    AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE.to_string(),
+                ));
+            }
+        }
         // `ResourceArn` names "the RDS for Oracle or Microsoft SQL Server DB INSTANCE", so a
         // value that is no DB instance ARN of this service — one that is no ARN, or an ARN
         // of another of its resource types — names no DB instance for this call to resolve
-        // at all, and is refused on the member that carried it as a resource this service
-        // does not know.
+        // at all. Amazon RDS reports that as the RESOURCE not being one it can modify the
+        // database activity stream of
+        // ([`MODIFY_ACTIVITY_STREAM_UNSUPPORTED_RESOURCE_MESSAGE`]), which is what the value
+        // says about the request: it addressed something this operation does not serve.
         let addressed = parse_rds_resource_arn(resource_arn).filter(|parsed| {
             tags::TaggedKind::from_arn_resource_type(parsed.resource_type)
                 == Some(tags::TaggedKind::DbInstance)
         });
         let Some(parsed) = addressed else {
             return Err(ActivityStreamRefusal::UnusableArn(
-                tags::invalid_resource_name_message(resource_arn),
+                MODIFY_ACTIVITY_STREAM_UNSUPPORTED_RESOURCE_MESSAGE.to_string(),
             ));
         };
         // And the ARN has to name the Region this endpoint serves: Amazon RDS is regional, so

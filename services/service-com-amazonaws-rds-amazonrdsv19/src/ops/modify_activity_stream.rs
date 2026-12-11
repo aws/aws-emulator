@@ -145,6 +145,14 @@ fn refusal_of(refusal: crate::state::ActivityStreamRefusal) -> ModifyActivityStr
         crate::state::ActivityStreamRefusal::UnusableArn(message) => {
             crate::scaffolded::Scaffolded::invalid_parameter_value(message)
         }
+        // The state asked for is outside the pair `AuditPolicyState` publishes, which Amazon
+        // RDS answers with `InvalidParameterCombination` rather than with the code a value
+        // outside a member's domain usually carries — the code is what a client dispatches on,
+        // so it is the service's and not this emulator's choice
+        // (`crate::state::AUDIT_POLICY_STATE_UNSUPPORTED_MESSAGE`).
+        crate::state::ActivityStreamRefusal::UnsupportedAuditPolicyState(message) => {
+            crate::scaffolded::Scaffolded::invalid_parameter_combination(message)
+        }
         crate::state::ActivityStreamRefusal::NotFound(message) => {
             ModifyActivityStreamErrorModeled::DBInstanceNotFoundFault(DBInstanceNotFoundFault {
                 message: Some(message),

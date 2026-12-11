@@ -8,11 +8,13 @@
 //! letters, numbers, or hyphens. First character must be a letter. Can't end with a hyphen
 //! or contain two consecutive hyphens"), and the refusal is worded by the CONTROL PLANE whose
 //! engine the request names: the Amazon DocumentDB control plane states the whole rule and
-//! names the member at fault, echoing nothing, while Amazon RDS and Amazon Neptune word it by
-//! the subject that member carries — `Invalid database cluster identifier:  <value>` for a DB
-//! cluster, with the rejected value exactly as the request spelled it (the two spaces after
-//! the colon are part of that wording). Both are the Query API's `InvalidParameterValue` at
-//! HTTP 400, and neither creates anything.
+//! names the member at fault for every clause, echoing nothing, while Amazon RDS and Amazon
+//! Neptune word it by the clause the value broke — the subject that member carries for a value
+//! that is no identifier TOKEN of it at all (`Invalid database cluster identifier:  <value>`
+//! for a DB cluster, with the rejected value exactly as the request spelled it; the two spaces
+//! after the colon are part of that wording), and the sentence that states the rule for a
+//! token of that shape breaking one of the two hyphen rules. Every one of them is the Query
+//! API's `InvalidParameterValue` at HTTP 400, and none creates anything.
 //!
 //! The tables span what the rule generalises over: the ENGINE (both sibling control planes,
 //! both Aurora engines and a Multi-AZ one) crossed with WHICH clause the value breaks and the
@@ -92,23 +94,26 @@ const CLUSTER_SUBJECT: &str = "database cluster identifier";
 const INSTANCE_SUBJECT: &str = "database identifier";
 
 /// Values outside the identifier rule, spanning the clauses it states and the shapes a value
-/// can break them in. 64 characters is past the longest bound any engine's cluster identifier
-/// carries ("from 1 to 63 (for Aurora DB clusters) or 1 to 52 (for Multi-AZ DB clusters)"),
-/// so one row covers the length clause for every engine.
-fn rejected_values() -> Vec<(&'static str, String)> {
+/// can break them in, each with whether it is an identifier TOKEN that breaks one of the two
+/// hyphen rules — the clause this front door states the rule for. 64 characters is past the
+/// longest bound any engine's cluster identifier carries ("from 1 to 63 (for Aurora DB
+/// clusters) or 1 to 52 (for Multi-AZ DB clusters)"), so one row covers the length clause for
+/// every engine.
+fn rejected_values() -> Vec<(&'static str, String, bool)> {
     vec![
-        ("an underscore", "emu_cpw_cl".to_string()),
-        ("upper case and punctuation", "Emu_CPW_Cl!".to_string()),
-        ("a dot", "emu.cpw.cl".to_string()),
-        ("a space", "emu cpw cl".to_string()),
-        ("a non-ASCII letter", "emu-cpw-clé".to_string()),
-        ("a leading digit", "9emu-cpw-cl".to_string()),
-        ("a leading hyphen", "-emu-cpw-cl".to_string()),
-        ("a trailing hyphen", "emu-cpw-cl-".to_string()),
-        ("two consecutive hyphens", "emu--cpw-cl".to_string()),
+        ("an underscore", "emu_cpw_cl".to_string(), false),
+        ("upper case and punctuation", "Emu_CPW_Cl!".to_string(), false),
+        ("a dot", "emu.cpw.cl".to_string(), false),
+        ("a space", "emu cpw cl".to_string(), false),
+        ("a non-ASCII letter", "emu-cpw-clé".to_string(), false),
+        ("a leading digit", "9emu-cpw-cl".to_string(), false),
+        ("a leading hyphen", "-emu-cpw-cl".to_string(), false),
+        ("a trailing hyphen", "emu-cpw-cl-".to_string(), true),
+        ("two consecutive hyphens", "emu--cpw-cl".to_string(), true),
         (
             "one character past every engine's length bound",
             format!("e{}", "a".repeat(63)),
+            false,
         ),
     ]
 }
@@ -118,7 +123,7 @@ async fn a_cluster_identifier_refusal_is_worded_by_the_control_plane_the_engine_
     let router = emulator();
 
     for engine_row in ENGINES {
-        for (value_case, value) in rejected_values() {
+        for (value_case, value, breaks_a_hyphen_rule) in rejected_values() {
             let case = format!("{}, {value_case}", engine_row.case);
             let body = expect_error(
                 &case,
@@ -135,7 +140,7 @@ async fn a_cluster_identifier_refusal_is_worded_by_the_control_plane_the_engine_
                 INVALID_PARAMETER_VALUE,
             );
             let message = text(&body, "Message");
-            if engine_row.states_the_rule {
+            if engine_row.states_the_rule || breaks_a_hyphen_rule {
                 let expected = states_the_rule("DBClusterIdentifier");
                 assert_eq!(
                     message, expected,
@@ -175,9 +180,10 @@ async fn an_instance_identifier_refusal_is_worded_by_the_control_plane_the_engin
     let router = emulator();
 
     // The DB INSTANCE identifier, whose wording splits on the clause for this front door's
-    // own API — the subject for a value that is no identifier TOKEN of the member at all, the
-    // rule for a token breaking one of the two hyphen rules — while the control plane that
-    // states the rule carries that one sentence for either clause.
+    // own API in the same way the cluster identifier's does — the subject for a value that is
+    // no identifier TOKEN of the member at all, the rule for a token breaking one of the two
+    // hyphen rules — while the control plane that states the rule carries that one sentence
+    // for either clause.
     for engine_row in [
         ("the Amazon DocumentDB control plane", "docdb", true),
         ("the Amazon Neptune control plane", "neptune", false),
