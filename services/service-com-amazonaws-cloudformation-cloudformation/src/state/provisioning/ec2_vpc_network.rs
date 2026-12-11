@@ -84,8 +84,8 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{
-    call_query, xml_element, xml_elements, xml_scalar_children, Created, Readiness, Refusal,
-    Removal,
+    call_query, xml_element, xml_elements, xml_entry_structures, xml_scalar_children,
+    xml_set_items, Created, Readiness, Refusal, Removal,
 };
 // One inline rule of a security group is read into the `IpPermission` parameters an authorize
 // call takes by the group's own arm, against the published members of that rule property type
@@ -98,7 +98,9 @@ use crate::state::provisioner::{
     security_group_rule_parameters, tags_of, EC2_SECURITY_GROUP_EGRESS_MEMBERS,
     EC2_SECURITY_GROUP_INGRESS_MEMBERS,
 };
-use crate::state::template::{EC2_SECURITY_GROUP_EGRESS, EC2_SECURITY_GROUP_INGRESS};
+use crate::state::template::{
+    list_attribute_element, EC2_SECURITY_GROUP_EGRESS, EC2_SECURITY_GROUP_INGRESS,
+};
 use crate::state::StoredResource;
 
 /// The resource types this module provisions.
@@ -285,6 +287,44 @@ const VPC_ENDPOINT_LIST_MEMBERS: &[(&str, &str)] = &[
     ("SecurityGroupIds", "SecurityGroupId"),
     ("SubnetIds", "SubnetId"),
 ];
+
+/// The `Fn::GetAtt` attributes `AWS::EC2::VPCEndpoint` publishes, from that type's own "Return
+/// values" section: the id Amazon EC2 assigned the endpoint (which is also what its `Ref`
+/// returns), the instant that service created it, the DNS entries it answers on and the
+/// endpoint network interfaces it is reached through.
+///
+/// Every one of them is READ-ONLY — a value only Amazon EC2 can produce — so each is published
+/// from what that service reported for the endpoint it created
+/// ([`vpc_endpoint_attributes`]) rather than computed here. The two that are LISTS are carried
+/// one element per indexed key, which is the carrier a string-valued attribute map has for one
+/// ([`list_attribute_element`]), so a template reading the attribute resolves to the whole list
+/// and one reading an index resolves to that element.
+const VPC_ENDPOINT_ID_ATTRIBUTE: &str = "Id";
+const VPC_ENDPOINT_CREATION_TIMESTAMP_ATTRIBUTE: &str = "CreationTimestamp";
+const VPC_ENDPOINT_DNS_ENTRIES_ATTRIBUTE: &str = "DnsEntries";
+const VPC_ENDPOINT_NETWORK_INTERFACE_IDS_ATTRIBUTE: &str = "NetworkInterfaceIds";
+
+/// The members of the endpoint record each of those attributes is read from, as `ec2Query`
+/// spells them: `VpcEndpoint$CreationTimestamp` ("the date and time that the endpoint was
+/// created"), `VpcEndpoint$DnsEntries` ("(Interface endpoint) The DNS entries for the
+/// endpoint") whose entries are `DnsEntry` structures, and
+/// `VpcEndpoint$NetworkInterfaceIds` ("the network interfaces for the endpoint"), whose entries
+/// are ids.
+const CREATION_TIMESTAMP_ELEMENT: &str = "creationTimestamp";
+const DNS_ENTRY_SET_ELEMENT: &str = "dnsEntrySet";
+const DNS_NAME_ELEMENT: &str = "dnsName";
+const HOSTED_ZONE_ID_ELEMENT: &str = "hostedZoneId";
+const NETWORK_INTERFACE_ID_SET_ELEMENT: &str = "networkInterfaceIdSet";
+
+/// What stands between the two halves of one `DnsEntries` element: CloudFormation publishes
+/// each DNS entry of a VPC endpoint as "a combination of the hosted zone ID and the DNS name",
+/// written `<HostedZoneId>:<DnsName>` — which is the form the `Fn::Select`/`Fn::Split` pair a
+/// template pulls the DNS name out of a DNS entry with reads.
+const DNS_ENTRY_SEPARATOR: char = ':';
+
+/// The element name `ec2Query` gives one entry of a list: the same `<item>` every other set of
+/// such an answer carries its entries under ([`set_entry`] reads the first of them).
+const SET_ENTRY: &str = "item";
 
 /// Every property `AWS::EC2::Route` publishes, from AWS's CloudFormation resource reference
 /// for the type read against `CreateRoute`'s member list
@@ -1247,15 +1287,78 @@ async fn create_vpc_endpoint(
         &tags_of(&resource.properties, propagated),
     )
     .await?;
-    // The type's published `Fn::GetAtt Id`, which IS the id EC2 assigned. The ones that are
-    // LISTS (`DnsEntries`, `NetworkInterfaceIds`) are no single value an attribute carries,
-    // so none is invented here.
+    // The type's published `Fn::GetAtt` attributes, which are the READ-ONLY values Amazon EC2
+    // reports for the endpoint it created: the id it assigned, the instant it created the
+    // endpoint at, the DNS entries an interface endpoint answers on — each the
+    // `<HostedZoneId>:<DnsName>` pair CloudFormation publishes one as — and the endpoint
+    // network interfaces it is reached through ([`vpc_endpoint_attributes`]).
     let mut attributes = BTreeMap::new();
-    attributes.insert("Id".to_string(), endpoint_id.clone());
+    attributes.insert(VPC_ENDPOINT_ID_ATTRIBUTE.to_string(), endpoint_id.clone());
+    attributes.extend(vpc_endpoint_attributes(&answered));
     Ok(Created {
         physical_resource_id: Some(endpoint_id),
         attributes,
     })
+}
+
+/// The `Fn::GetAtt` attributes an `AWS::EC2::VPCEndpoint` publishes BESIDE its `Id`, as Amazon
+/// EC2 reported them for the endpoint ([`VPC_ENDPOINT_ID_ATTRIBUTE`] and its siblings name the
+/// set).
+///
+/// `document` is an answer carrying ONE endpoint record — the create's own `<vpcEndpoint>` — so
+/// each list is read out of the set that record nests its entries in ([`xml_set_items`],
+/// [`xml_entry_structures`]) rather than as every `<item>` of the document, which would fold the
+/// endpoint's subnets and security groups into its network interfaces.
+///
+/// A member that service reports NO value for is published as no attribute at all rather than as
+/// an empty one: a gateway endpoint is served through no endpoint network interface and answers
+/// on no DNS entry, and an attribute carrying nothing is one nothing publishes rather than one
+/// whose value is the empty string. An entry reporting only one of its two halves is no
+/// `<HostedZoneId>:<DnsName>` pair, so it is left out for the same reason.
+fn vpc_endpoint_attributes(document: &str) -> BTreeMap<String, String> {
+    let mut attributes = BTreeMap::new();
+    if let Some(created_at) =
+        xml_element(document, CREATION_TIMESTAMP_ELEMENT).filter(|instant| !instant.is_empty())
+    {
+        attributes.insert(
+            VPC_ENDPOINT_CREATION_TIMESTAMP_ATTRIBUTE.to_string(),
+            created_at,
+        );
+    }
+    let dns_entries: Vec<String> = xml_entry_structures(document, DNS_ENTRY_SET_ELEMENT, SET_ENTRY)
+        .iter()
+        .filter_map(|entry| {
+            let hosted_zone_id = reported_text(entry, HOSTED_ZONE_ID_ELEMENT)?;
+            let dns_name = reported_text(entry, DNS_NAME_ELEMENT)?;
+            Some(format!("{hosted_zone_id}{DNS_ENTRY_SEPARATOR}{dns_name}"))
+        })
+        .collect();
+    let network_interface_ids: Vec<String> =
+        xml_set_items(document, NETWORK_INTERFACE_ID_SET_ELEMENT)
+            .into_iter()
+            .filter(|id| !id.is_empty())
+            .collect();
+    for (attribute, elements) in [
+        (VPC_ENDPOINT_DNS_ENTRIES_ATTRIBUTE, dns_entries),
+        (
+            VPC_ENDPOINT_NETWORK_INTERFACE_IDS_ATTRIBUTE,
+            network_interface_ids,
+        ),
+    ] {
+        for (index, element) in elements.into_iter().enumerate() {
+            attributes.insert(list_attribute_element(attribute, index), element);
+        }
+    }
+    attributes
+}
+
+/// One scalar member of a structure an answer reported, as the non-empty text it holds.
+fn reported_text(members: &::serde_json::Map<String, Value>, member: &str) -> Option<String> {
+    members
+        .get(member)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 /// Create the internet gateway an `AWS::EC2::InternetGateway` declares, in Amazon EC2.
@@ -1969,7 +2072,7 @@ pub(in crate::state) fn set_entry(document: &str, set: &str, member: &str) -> Op
     let entries = document
         .find(&format!("<{set}>"))
         .map(|start| &document[start..])?;
-    xml_scalar_children(entries, "item")
+    xml_scalar_children(entries, SET_ENTRY)
         .get(member)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -2538,6 +2641,154 @@ mod tests {
                 answered.as_deref(),
                 *expected,
                 "case {case:?}: expected {expected:?}, got {answered:?}"
+            );
+        }
+    }
+
+    /// One VPC endpoint record as Amazon EC2's ec2Query wire spells it, carrying the sets a
+    /// create answers for one: the subnets it was placed in and the security groups on its
+    /// interfaces (whose `<item>` entries belong to NO published attribute), the endpoint
+    /// network interfaces, the DNS entries and the instant it was created at.
+    fn endpoint_answer(
+        network_interface_ids: &[&str],
+        dns_entries: &[(&str, &str)],
+        creation_timestamp: &str,
+    ) -> String {
+        let interfaces: String = network_interface_ids
+            .iter()
+            .map(|id| format!("<item>{id}</item>"))
+            .collect();
+        let entries: String = dns_entries
+            .iter()
+            .map(|(hosted_zone_id, dns_name)| {
+                let zone = if hosted_zone_id.is_empty() {
+                    String::new()
+                } else {
+                    format!("<hostedZoneId>{hosted_zone_id}</hostedZoneId>")
+                };
+                let name = if dns_name.is_empty() {
+                    String::new()
+                } else {
+                    format!("<dnsName>{dns_name}</dnsName>")
+                };
+                format!("<item>{name}{zone}</item>")
+            })
+            .collect();
+        format!(
+            "<CreateVpcEndpointResponse><requestId>r-1</requestId><vpcEndpoint>\
+             <vpcEndpointId>vpce-0123456789abcdef0</vpcEndpointId>\
+             <vpcEndpointType>Interface</vpcEndpointType>\
+             <vpcId>vpc-0123456789abcdef0</vpcId>\
+             <state>pending</state>\
+             <subnetIdSet><item>subnet-0123456789abcdef0</item>\
+             <item>subnet-00112233445566778</item></subnetIdSet>\
+             <groupSet><item><groupId>sg-0123456789abcdef0</groupId>\
+             <groupName>default</groupName></item></groupSet>\
+             <networkInterfaceIdSet>{interfaces}</networkInterfaceIdSet>\
+             <dnsEntrySet>{entries}</dnsEntrySet>\
+             <creationTimestamp>{creation_timestamp}</creationTimestamp>\
+             </vpcEndpoint></CreateVpcEndpointResponse>"
+        )
+    }
+
+    /// RULE: the `Fn::GetAtt` attributes a VPC endpoint publishes beside its `Id` are the
+    /// read-only values Amazon EC2 reports for it — the instant it was created at, the DNS
+    /// entries it answers on and the endpoint network interfaces it is reached through — each
+    /// read off the member of that service's answer it is reported in, with a list carried one
+    /// element per indexed key and a DNS entry written as the `<HostedZoneId>:<DnsName>` pair
+    /// CloudFormation publishes one as.
+    ///
+    /// The rows span what the rule generalises over: how MANY entries and interfaces the
+    /// endpoint has (one zone, two zones and a published name beside them, and none at all),
+    /// whether the record reports an instant, and an entry reporting only one of its two
+    /// halves. The sets of the same record that are NOT published attributes — the subnets and
+    /// the security groups, whose entries are `<item>`s too — are in every answer, so a row
+    /// that published one of them in place of the network interfaces would fail.
+    #[test]
+    fn the_published_endpoint_attributes_are_the_members_amazon_ec2_reports() {
+        /// What one row is: the case, the network interfaces, the DNS entries and the instant
+        /// the answer reports, and the attributes the endpoint must then publish.
+        type Row<'a> = (
+            &'a str,
+            &'a [&'a str],
+            &'a [(&'a str, &'a str)],
+            &'a str,
+            &'a [(&'a str, &'a str)],
+        );
+        let rows: &[Row<'_>] = &[
+            (
+                "an interface endpoint in one zone",
+                &["eni-0123456789abcdef0"],
+                &[
+                    ("Z01234567ABCDE", "endpoint.example"),
+                    ("Z01234567ABCDE", "zonal.example"),
+                ],
+                "2026-01-02T03:04:05.000Z",
+                &[
+                    ("CreationTimestamp", "2026-01-02T03:04:05.000Z"),
+                    ("DnsEntries.0", "Z01234567ABCDE:endpoint.example"),
+                    ("DnsEntries.1", "Z01234567ABCDE:zonal.example"),
+                    ("NetworkInterfaceIds.0", "eni-0123456789abcdef0"),
+                ],
+            ),
+            (
+                "an interface endpoint in two zones with a private hosted zone pending",
+                &["eni-0123456789abcdef0", "eni-00112233445566778"],
+                &[
+                    ("Z01234567ABCDE", "endpoint.example"),
+                    ("Z01234567ABCDE", "zonal-a.example"),
+                    ("Z01234567ABCDE", "zonal-b.example"),
+                    ("ZONEIDPENDING", "service.example"),
+                ],
+                "2026-01-02T03:04:05.000Z",
+                &[
+                    ("CreationTimestamp", "2026-01-02T03:04:05.000Z"),
+                    ("DnsEntries.0", "Z01234567ABCDE:endpoint.example"),
+                    ("DnsEntries.1", "Z01234567ABCDE:zonal-a.example"),
+                    ("DnsEntries.2", "Z01234567ABCDE:zonal-b.example"),
+                    ("DnsEntries.3", "ZONEIDPENDING:service.example"),
+                    ("NetworkInterfaceIds.0", "eni-0123456789abcdef0"),
+                    ("NetworkInterfaceIds.1", "eni-00112233445566778"),
+                ],
+            ),
+            (
+                "an endpoint served through no interface and answering on no DNS entry",
+                &[],
+                &[],
+                "2026-01-02T03:04:05.000Z",
+                &[("CreationTimestamp", "2026-01-02T03:04:05.000Z")],
+            ),
+            (
+                "an answer reporting no instant",
+                &["eni-0123456789abcdef0"],
+                &[("Z01234567ABCDE", "endpoint.example")],
+                "",
+                &[
+                    ("DnsEntries.0", "Z01234567ABCDE:endpoint.example"),
+                    ("NetworkInterfaceIds.0", "eni-0123456789abcdef0"),
+                ],
+            ),
+            (
+                "an entry reporting only its DNS name",
+                &[],
+                &[("", "endpoint.example")],
+                "2026-01-02T03:04:05.000Z",
+                &[("CreationTimestamp", "2026-01-02T03:04:05.000Z")],
+            ),
+        ];
+        for (case, network_interface_ids, dns_entries, creation_timestamp, expected) in rows {
+            let answered = vpc_endpoint_attributes(&endpoint_answer(
+                network_interface_ids,
+                dns_entries,
+                creation_timestamp,
+            ));
+            let wanted: BTreeMap<String, String> = expected
+                .iter()
+                .map(|(attribute, value)| ((*attribute).to_string(), (*value).to_string()))
+                .collect();
+            assert_eq!(
+                answered, wanted,
+                "case {case:?}: expected {wanted:?}, got {answered:?}"
             );
         }
     }

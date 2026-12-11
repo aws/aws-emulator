@@ -891,6 +891,27 @@ pub(crate) fn xml_elements(document: &str, tag: &str) -> Vec<String> {
     }
 }
 
+/// The entries of the `<set>` an `ec2Query` answer flattens a list of VALUES under, each as the
+/// text its `<item>` holds.
+///
+/// [`xml_elements`] reads every `<item>` ANYWHERE in the document, which folds every set of the
+/// answer into one — a VPC endpoint reports its route tables, its subnets and its network
+/// interfaces as `<item>` lists of the same record — so a reader of ONE of them is bounded by
+/// that set's own end tag, and an `<item>` of another set cannot be mistaken for one of these.
+/// A set the answer does not carry, and one it carries empty, are both the empty list, which is
+/// what that service reported.
+pub(crate) fn xml_set_items(document: &str, set: &str) -> Vec<String> {
+    let open = format!("<{set}>");
+    let Some(start) = document.find(&open) else {
+        return Vec::new();
+    };
+    let entries = &document[start + open.len()..];
+    let end = entries
+        .find(&format!("</{set}>"))
+        .unwrap_or(entries.len());
+    xml_elements(&entries[..end], "item")
+}
+
 /// The map an awsQuery answer carries under `parent`, as the JSON object the rest of this
 /// module compares: one entry per `<entry><key>…</key><value>…</value></entry>`, which is
 /// how the query protocol serializes a map member (`Attributes` on

@@ -59,7 +59,7 @@ use super::ec2_vpc_network::{
     declared_scalar, forgiving, refuse_unmapped_properties, required, scalar, tag_resource,
     EC2_API_VERSION, EC2_SIGNING_NAME,
 };
-use super::{call_query, xml_element, xml_elements, Created, Refusal};
+use super::{call_query, xml_element, xml_set_items, Created, Refusal};
 use crate::state::provisioner::{ec2_in_place::retag_ec2_resource, tags_of};
 use crate::state::StoredResource;
 
@@ -259,7 +259,7 @@ fn unapplied_member(resource: &StoredResource, member: &str) -> Refusal {
 /// resource's failure, in the code and the sentence Amazon EC2 worded it in rather than one
 /// invented here.
 fn created_flow_log_id(document: &str) -> Result<String, Refusal> {
-    if let Some(flow_log_id) = set_items(document, FLOW_LOG_ID_SET)
+    if let Some(flow_log_id) = xml_set_items(document, FLOW_LOG_ID_SET)
         .into_iter()
         .find(|flow_log_id| !flow_log_id.is_empty())
     {
@@ -273,24 +273,6 @@ fn created_flow_log_id(document: &str) -> Result<String, Refusal> {
             .filter(|message| !message.is_empty())
             .unwrap_or_else(|| format!("Amazon EC2 answered no {FLOW_LOG_ID_SET}")),
     })
-}
-
-/// The entries of the `<set>` an `ec2Query` answer flattens a list of VALUES under, each as the
-/// text its `<item>` holds.
-///
-/// Only that set's own entries: the read is bounded by the set's end tag, so an `<item>` of
-/// another set of the same answer — the per-resource report of a flow log that was not created —
-/// cannot be mistaken for one of these.
-fn set_items(document: &str, set: &str) -> Vec<String> {
-    let open = format!("<{set}>");
-    let Some(start) = document.find(&open) else {
-        return Vec::new();
-    };
-    let entries = &document[start + open.len()..];
-    let end = entries
-        .find(&format!("</{set}>"))
-        .unwrap_or(entries.len());
-    xml_elements(&entries[..end], "item")
 }
 
 /// Apply a CHANGED `AWS::EC2::FlowLog` declaration to the flow log the stack created.
