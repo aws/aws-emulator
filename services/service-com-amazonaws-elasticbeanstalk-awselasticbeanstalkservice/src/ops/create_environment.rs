@@ -6,7 +6,9 @@
 //! from what was stored. The request has to name where the environment's configuration
 //! comes from — a configuration template, a solution stack or a custom platform version —
 //! and that absent-parameter check runs before any resource the request names is looked
-//! up. A CNAME prefix the caller states has to be one a host name
+//! up; the platform version a `SolutionStackName` or a `PlatformArn` names is then
+//! resolved BEFORE the application the environment is created in, since the request
+//! names it on its own. A CNAME prefix the caller states has to be one a host name
 //! label can carry and must not already be held by a live environment — the same rule
 //! `CheckDNSAvailability` reports on. A request that names no `EnvironmentName` takes it
 //! from the environment manifest (`env.yaml`) in the source bundle of the version it
@@ -271,10 +273,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "OperationsRole: The ARN of an existing IAM role to be used as the
         // environment's operations role" — the launch may carry one from the
         // start, and it is the same member `AssociateEnvironmentOperationsRole`
-        // sets later, so handing it over is decided here the same way: IAM says
-        // whether this caller may pass the role, and the role itself has to
-        // EXIST ([`crate::state::operations_role`]).
+        // sets later, so handing it over is decided here the same way: the value
+        // has to be an IAM role ARN, IAM says whether this caller may pass the
+        // role, and the role itself has to EXIST
+        // ([`crate::state::operations_role`]). This launch creates its own
+        // target, so there is no existing resource for either reading to follow.
         if let Some(operations_role) = input.operations_role.as_deref() {
+            if let Some(message) = crate::state::malformed_operations_role_refusal(operations_role)
+            {
+                return Err(CreateEnvironmentError::invalid_parameter_value(message));
+            }
             if !crate::service::authorization::may_pass_role(&*self.engine, ctx, operations_role) {
                 return Err(
                     CreateEnvironmentErrorModeled::InsufficientPrivilegesException(
@@ -396,6 +404,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         // completed is available again, so settle those first.
         store.materialize_due_transitions();
 
+        // The PLATFORM VERSION this launch runs is resolved BEFORE the
+        // application the environment is created in: it is named by a member of
+        // the request alone — `SolutionStackName` against the catalog this service
+        // publishes, `PlatformArn` against the versions this account and this
+        // service hold — so a request naming one that does not exist asks for a
+        // launch that could not happen whatever else the account holds, and is
+        // refused on that member. `CreateConfigurationTemplate` and
+        // `UpdateEnvironment` resolve the same two members in the same place, so
+        // no operation of this service reports a different precondition for one
+        // unusable platform identifier. What this places the two members AHEAD of
+        // is the application lookup; their order against the request-only checks
+        // that follow it (the manifest fallback for an absent `EnvironmentName`,
+        // the name-already-exists refusal, the `VersionLabel` and `TemplateName`
+        // lookups) is not one any recorded answer settles.
+
+        // "SolutionStackName: the name of an Elastic Beanstalk solution stack
+        // (platform version) to use with the environment." A solution stack
+        // name names a platform version out of this service's own published
+        // catalog, so a name the catalog does not offer names nothing that can
+        // be launched — the same refusal the ARN form gets below.
+        if let Some(message) =
+            crate::state::unpublished_solution_stack_refusal(input.solution_stack_name.as_deref())
+        {
+            return Err(CreateEnvironmentError::invalid_parameter_value(message));
+        }
+
+        // "PlatformArn: The Amazon Resource Name (ARN) of the custom platform to
+        // use with the environment." A platform version is either CUSTOM — created
+        // in this account by `CreatePlatformVersion` — or MANAGED, one of the
+        // versions this service publishes (`ListAvailableSolutionStacks`). An ARN
+        // that answers to neither names nothing that can be launched, so the
+        // request is refused rather than accepted against a platform that does not
+        // exist; a custom version still being built cannot be launched either.
+        if let Some(platform_arn) = input.platform_arn.as_ref() {
+            match store.platform_versions.get(platform_arn) {
+                Some(platform_version) if !platform_version.is_ready() => {
+                    return Err(CreateEnvironmentError::invalid_parameter_value(format!(
+                        "Platform '{platform_arn}' is not ready to be used; its status is {}.",
+                        platform_version.status
+                    )));
+                }
+                Some(_) => {}
+                None if crate::state::managed_platform_version(&region, platform_arn).is_some() => {}
+                None => {
+                    return Err(CreateEnvironmentError::invalid_parameter_value(format!(
+                        "No Platform named '{platform_arn}' found."
+                    )));
+                }
+            }
+        }
+
+        // "ApplicationName: the name of the application that is associated with
+        // this environment": the environment is created INSIDE it, so a name this
+        // account holds no application under names nothing to launch under.
         if !store.applications.contains_key(&input.application_name) {
             return Err(CreateEnvironmentError::invalid_parameter_value(
                 crate::state::missing_application_message(&input.application_name),
@@ -497,42 +559,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             }
             None => None,
         };
-
-        // "SolutionStackName: the name of an Elastic Beanstalk solution stack
-        // (platform version) to use with the environment." A solution stack
-        // name names a platform version out of this service's own published
-        // catalog, so a name the catalog does not offer names nothing that can
-        // be launched — the same refusal the ARN form gets below.
-        if let Some(message) =
-            crate::state::unpublished_solution_stack_refusal(input.solution_stack_name.as_deref())
-        {
-            return Err(CreateEnvironmentError::invalid_parameter_value(message));
-        }
-
-        // "PlatformArn: The Amazon Resource Name (ARN) of the custom platform to
-        // use with the environment." A platform version is either CUSTOM — created
-        // in this account by `CreatePlatformVersion` — or MANAGED, one of the
-        // versions this service publishes (`ListAvailableSolutionStacks`). An ARN
-        // that answers to neither names nothing that can be launched, so the
-        // request is refused rather than accepted against a platform that does not
-        // exist; a custom version still being built cannot be launched either.
-        if let Some(platform_arn) = input.platform_arn.as_ref() {
-            match store.platform_versions.get(platform_arn) {
-                Some(platform_version) if !platform_version.is_ready() => {
-                    return Err(CreateEnvironmentError::invalid_parameter_value(format!(
-                        "Platform '{platform_arn}' is not ready to be used; its status is {}.",
-                        platform_version.status
-                    )));
-                }
-                Some(_) => {}
-                None if crate::state::managed_platform_version(&region, platform_arn).is_some() => {}
-                None => {
-                    return Err(CreateEnvironmentError::invalid_parameter_value(format!(
-                        "No Platform named '{platform_arn}' found."
-                    )));
-                }
-            }
-        }
 
         // The CNAME a prefix forms is a DNS name, so it has to be one a host name
         // can carry within the length a prefix is published in, and the name it

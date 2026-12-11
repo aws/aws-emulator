@@ -2,11 +2,14 @@
 
 //! @op AssociateEnvironmentOperationsRole
 //! Implemented: stores the operations role on the named environment, so every later
-//! read of that environment reports it. The environment the request names is
-//! RESOLVED FIRST — an environment whose termination has completed is no
+//! read of that environment reports it. The FORM of the role value is settled
+//! FIRST — the member takes the ARN of an IAM role, and a value outside that
+//! grammar names no role any account could hold, which is a statement about the
+//! request alone (`crate::state::operations_role`). The environment the request
+//! names is RESOLVED NEXT — an environment whose termination has completed is no
 //! environment this operation acts on, so naming one is refused as naming no
-//! environment is, before any value of the request is checked against another
-//! service's state. The role itself then has to be one this service can act
+//! environment is, before this account's records are read for any other value of
+//! the request. The role itself then has to be one this service can act
 //! under — an existing IAM role of this account whose trust policy admits it — and a
 //! value naming none is refused with the environment left as it was
 //! (`crate::state::operations_role`). Whether the caller may change the environment at
@@ -203,25 +206,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // The FORM of the role the request carries is settled FIRST: the member
+        // takes "the ARN of an existing IAM role" and the model constrains it by
+        // length alone, so a value outside that ARN grammar names no role any
+        // account could hold. That is a statement about the REQUEST — it needs
+        // nothing of this account — so it is answered before the environment is
+        // looked for, and the caller is told which value to correct instead of
+        // being sent to repair a target the request was never going to reach
+        // ([`crate::state::operations_role`]).
+        if let Some(message) =
+            crate::state::malformed_operations_role_refusal(&input.operations_role)
+        {
+            return Err(
+                AssociateEnvironmentOperationsRoleError::invalid_parameter_value(message),
+            );
+        }
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             AssociateEnvironmentOperationsRoleError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",
             )
         })?;
 
-        // The ENVIRONMENT this call acts on is resolved FIRST: a request naming
-        // one this account does not hold is refused for that, whatever else it
-        // carried, so a caller is told the target is gone rather than being sent
-        // to repair a role on an environment that would not have been there to
-        // associate it with. The store is given back before the role is asked
-        // about, since that question goes to IAM over the in-process hop.
+        // The ENVIRONMENT this call acts on is then resolved: a request naming one
+        // this account does not hold is refused for that, whatever a well-formed
+        // role value of it would have resolved to, so a caller is told the target
+        // is gone rather than being sent to repair a role on an environment that
+        // would not have been there to associate it with. The store is given back
+        // before the role is asked about, since that question goes to IAM over the
+        // in-process hop.
         resolved_environment_id(&state, &input.environment_name)?;
 
-        // And the role has to EXIST: a value IAM holds no role under names
-        // nothing that can be associated, so the request is refused and the
-        // environment keeps the role it carried. Whether this service can act
-        // under the role it does name is paid by the calls that follow, not here
-        // ([`crate::state::operations_role`]).
+        // And the role has to EXIST: a well-formed value IAM holds no role under
+        // names nothing that can be associated, so the request is refused and the
+        // environment keeps the role it carried. That is a question about this
+        // account's IAM records, so it is answered once the target is settled.
+        // Whether this service can act under the role it does name is paid by the
+        // calls that follow, not here ([`crate::state::operations_role`]).
         if let Some(message) =
             crate::state::operations_role_refusal(ctx, &region, &input.operations_role).await
         {

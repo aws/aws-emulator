@@ -27,13 +27,15 @@ struct EnvironmentCase {
 }
 
 /// The rows, differing along what the rule generalises over: the form and the
-/// length of the stored role (including both modelled bounds), the length of the
-/// environment name (including both modelled bounds), and whether a role was
-/// stored at all.
+/// length of the stored role (the shortest and the longest value the member
+/// accepts), the length of the environment name (including both modelled
+/// bounds), and whether a role was stored at all.
 ///
 /// The bounds come from the model:
 /// `smithy_query(query="shape",shape="EnvironmentName,OperationsRole")` reports
-/// `EnvironmentName` length 4..40 and `OperationsRole` length 1..256.
+/// `EnvironmentName` length 4..40 and `OperationsRole` length 1..256 — and the
+/// member's own documentation narrows the value to the ARN of an existing IAM
+/// role, so the shortest value it accepts is an ARN rather than one character.
 fn environment_cases() -> Vec<EnvironmentCase> {
     let account = engine::emulator_account_id();
     let role_prefix = format!("arn:aws:iam::{account}:role/");
@@ -60,8 +62,11 @@ fn environment_cases() -> Vec<EnvironmentCase> {
         },
         EnvironmentCase {
             name: "min-role-env".to_string(),
-            // The modelled minimum role length of 1.
-            role: Some("r".to_string()),
+            // The SHORTEST value this member accepts: the member's modelled
+            // length is 1..256, but an operations role is "the ARN of an
+            // existing IAM role", so the shortest one is an IAM role ARN whose
+            // role name is one character.
+            role: Some(format!("{role_prefix}r")),
         },
         EnvironmentCase {
             name: "no-role-env".to_string(),

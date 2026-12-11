@@ -5,27 +5,34 @@
 //! IAM service mounted beside it on one shared engine — so the roles under test
 //! are the ones IAM really holds, and a role nobody holds is really absent.
 //!
-//! The rule under test: an operation that acts on an existing environment
-//! resolves the environment its request names against this service's state
-//! FIRST, and a name no running environment of the account answers to is refused
-//! as not found before any other value of the request is checked against another
-//! service's state. So a request that is wrong in both respects — a name nothing
-//! carries and a role IAM holds nothing under — is refused for the environment,
-//! and the refusal names the environment alone; a caller keyed on the message
-//! then repairs the target it really lost instead of a role that was never
-//! reached.
+//! The rule under test has two halves, because the request's `OperationsRole`
+//! raises two different kinds of question:
+//!
+//! * its FORM is a statement about the REQUEST — the member takes "the ARN of an
+//!   existing IAM role" while the model constrains it by length alone, so a value
+//!   outside the IAM role ARN grammar names no role any account could hold. It is
+//!   settled from the value by itself, so it is refused in the role's own wording
+//!   BEFORE the environment the call acts on is resolved.
+//! * whether IAM HOLDS a role under a WELL-FORMED ARN is a question about this
+//!   account's records, so it is asked only once the target is settled: a request
+//!   naming no running environment is refused for the ENVIRONMENT, and the
+//!   refusal names the environment alone — a caller keyed on the message then
+//!   repairs the target it really lost instead of a role that was never reached.
 //!
 //! The rows span what the rule generalises over: the FORM of the environment name
 //! (a name never created, the shortest and the longest the model allows for
 //! `EnvironmentName` — `len 4..40` — and a name whose environment existed and
 //! whose termination has completed, which is absent to a call that acts on a
-//! running one) crossed with the operations-role value (a name IAM holds no role
-//! under, such a name under a path, a value that is no ARN at all, and a role IAM
-//! DOES hold — which must not change the answer either).
+//! running one) crossed with the operations-role value (values that are no IAM
+//! role ARN at all — a one-character value, which the member's own `len 1..256`
+//! admits, a bare role name and an ARN of another service's resource — a
+//! well-formed name IAM holds no role under, such a name under a path, and a role
+//! IAM DOES hold).
 //!
-//! The other half of the rule is pinned below: for an environment that IS there,
-//! the role is still resolved and a value naming none is still refused in the
-//! role's own wording, so the precedence is an ORDER and not a dropped check.
+//! The other half of the order is pinned below: for an environment that IS there,
+//! the role is still resolved against IAM and a well-formed value naming none is
+//! still refused in the role's own wording, so the precedence is an ORDER and not
+//! a dropped check.
 //!
 //! The templates are written out HERE rather than imported from the service, so
 //! a change to the service's builders that changes the wire wording fails this
@@ -130,10 +137,20 @@ async fn stored_role(emulator: &Emulator, case: &str, environment_name: &str) ->
         .map(str::to_string)
 }
 
-/// A request naming no running environment is refused for the ENVIRONMENT,
-/// whatever the operations role it carries names.
+/// Which member a row's refusal is about: the value the request carried on
+/// `OperationsRole` — the only one a request carrying no IAM role ARN can reach —
+/// or the environment it named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refused {
+    OperationsRole,
+    Environment,
+}
+
+/// A request naming no running environment is refused for the ROLE VALUE when
+/// that value is no IAM role ARN, and for the ENVIRONMENT whenever it is one —
+/// whatever IAM holds under it.
 #[tokio::test]
-async fn an_absent_environment_is_reported_before_the_operations_role() {
+async fn a_malformed_operations_role_is_reported_before_the_environment() {
     let case = "the fixture";
     let emulator = Emulator::with_identity_services();
     given_application(&emulator, case).await;
@@ -148,8 +165,11 @@ async fn an_absent_environment_is_reported_before_the_operations_role() {
     );
     wait_for_status(&emulator, case, TERMINATED, eb::state::STATUS_TERMINATED).await;
 
-    // The role values a row may name: one IAM holds, and three it holds nothing
-    // under.
+    // The role values a row may name: three that are no IAM role ARN at all — a
+    // one-character value (the shortest `OperationsRole`'s own `len 1..256`
+    // admits), a bare role name, and an ARN of another service's resource — and
+    // three that ARE one: a name IAM holds nothing under, such a name under a
+    // path, and a role IAM holds.
     let held = given_role(
         &emulator,
         "eb-ops-order-held",
@@ -157,7 +177,9 @@ async fn an_absent_environment_is_reported_before_the_operations_role() {
     );
     let absent = format!("arn:aws:iam::{}:role/eb-ops-order-absent", account());
     let under_a_path = format!("arn:aws:iam::{}:role/team/eb-ops-order-absent", account());
-    let not_an_arn = "eb-ops-order-not-an-arn".to_string();
+    let one_character = "r".to_string();
+    let bare_name = "eb-ops-order-not-an-arn".to_string();
+    let other_vendor = "arn:aws:s3:::eb-ops-order-bucket/role".to_string();
 
     // The environment names a row may carry: never created, at each modelled
     // length bound, and one whose termination has completed.
@@ -165,51 +187,84 @@ async fn an_absent_environment_is_reported_before_the_operations_role() {
     let shortest = "g".repeat(ENVIRONMENT_NAME_MIN);
     let longest = "g".repeat(ENVIRONMENT_NAME_MAX);
 
-    // (case, the EnvironmentName the request carries, the OperationsRole it carries)
-    let rows: [(&str, &str, &str); 8] = [
+    // (case, the EnvironmentName the request carries, the OperationsRole it
+    // carries, the member the refusal is about)
+    let rows: [(&str, &str, &str, Refused); 12] = [
+        (
+            "a name never created, a one-character value",
+            never_created.as_str(),
+            one_character.as_str(),
+            Refused::OperationsRole,
+        ),
+        (
+            "a name never created, a bare role name",
+            never_created.as_str(),
+            bare_name.as_str(),
+            Refused::OperationsRole,
+        ),
+        (
+            "a name never created, an ARN of another service's resource",
+            never_created.as_str(),
+            other_vendor.as_str(),
+            Refused::OperationsRole,
+        ),
+        (
+            "the shortest name the model allows, a one-character value",
+            shortest.as_str(),
+            one_character.as_str(),
+            Refused::OperationsRole,
+        ),
+        (
+            "the longest name the model allows, a bare role name",
+            longest.as_str(),
+            bare_name.as_str(),
+            Refused::OperationsRole,
+        ),
+        (
+            "an environment whose termination completed, a one-character value",
+            TERMINATED,
+            one_character.as_str(),
+            Refused::OperationsRole,
+        ),
         (
             "a name never created, a role IAM holds nothing under",
             never_created.as_str(),
             absent.as_str(),
+            Refused::Environment,
         ),
         (
             "a name never created, a name under a path IAM holds nothing under",
             never_created.as_str(),
             under_a_path.as_str(),
-        ),
-        (
-            "a name never created, a value that is no ARN",
-            never_created.as_str(),
-            not_an_arn.as_str(),
+            Refused::Environment,
         ),
         (
             "a name never created, a role IAM DOES hold",
             never_created.as_str(),
             held.as_str(),
+            Refused::Environment,
         ),
         (
             "the shortest name the model allows, a role IAM holds nothing under",
             shortest.as_str(),
             absent.as_str(),
+            Refused::Environment,
         ),
         (
             "the longest name the model allows, a role IAM holds nothing under",
             longest.as_str(),
             absent.as_str(),
-        ),
-        (
-            "an environment whose termination completed, a role IAM holds nothing under",
-            TERMINATED,
-            absent.as_str(),
+            Refused::Environment,
         ),
         (
             "an environment whose termination completed, a role IAM DOES hold",
             TERMINATED,
             held.as_str(),
+            Refused::Environment,
         ),
     ];
 
-    for (case, environment_name, operations_role) in rows {
+    for (case, environment_name, operations_role, refused_member) in rows {
         let refused = associate(&emulator, environment_name, operations_role).await;
         assert_eq!(
             refused.status, 400,
@@ -222,20 +277,30 @@ async fn an_absent_environment_is_reported_before_the_operations_role() {
             "case {case:?}: expected InvalidParameterValue, got body {}",
             refused.body
         );
-        let expected = no_environment_found(environment_name);
+        let expected = match refused_member {
+            Refused::OperationsRole => invalid_operations_role(operations_role),
+            Refused::Environment => no_environment_found(environment_name),
+        };
         assert_eq!(
             refused.error_message(),
             expected,
             "case {case:?}: expected {expected:?}, got {:?}",
             refused.error_message()
         );
-        // The refusal is about the environment alone: it neither echoes the role
-        // the request carried nor advertises repairing one.
+        // A refusal about the role value says nothing about the environment, and
+        // one about the environment says nothing about the role: a caller keyed
+        // on the message is sent to one member only.
         let message = refused.error_message();
-        assert!(
-            !message.contains(operations_role) && !message.contains("Operations role"),
-            "case {case:?}: the refusal must name the environment alone, got {message:?}"
-        );
+        match refused_member {
+            Refused::OperationsRole => assert!(
+                !message.contains(environment_name) && !message.contains("No Environment found"),
+                "case {case:?}: the refusal must name the role value alone, got {message:?}"
+            ),
+            Refused::Environment => assert!(
+                !message.contains(operations_role) && !message.contains("Operations role"),
+                "case {case:?}: the refusal must name the environment alone, got {message:?}"
+            ),
+        }
     }
 
     // The terminated environment carries no role either: a refused association
@@ -259,14 +324,24 @@ async fn an_absent_environment_is_reported_before_the_operations_role() {
 }
 
 /// The other half of the order: once the environment IS there, the operations
-/// role is resolved and a value naming no existing role is still refused in the
-/// role's own wording — and a value naming one is associated and read back.
+/// role is resolved against IAM and a well-formed value naming no role is still
+/// refused in the role's own wording — and a value naming one is associated and
+/// read back. A value that is no ARN is refused on the value even here.
 #[tokio::test]
 async fn an_existing_environment_still_resolves_the_operations_role() {
     let case = "an environment that is there";
     let emulator = Emulator::with_identity_services();
     given_application(&emulator, case).await;
     given_environment(&emulator, case, RUNNING).await;
+
+    let malformed = associate(&emulator, RUNNING, "r").await;
+    let expected = invalid_operations_role("r");
+    assert_eq!(
+        malformed.error_message(),
+        expected,
+        "case {case:?}: expected {expected:?}, got {:?}",
+        malformed.error_message()
+    );
 
     let absent = format!("arn:aws:iam::{}:role/eb-ops-order-absent", account());
     let refused = associate(&emulator, RUNNING, &absent).await;

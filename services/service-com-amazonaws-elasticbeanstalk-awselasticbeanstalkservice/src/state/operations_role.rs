@@ -12,9 +12,18 @@
 //! separate rules follow from that one sentence, and they are answered at
 //! different moments:
 //!
-//! 1. The ASSOCIATION requires an EXISTING role: a value IAM holds no role under
-//!    names nothing that can be associated, so the request is refused and the
-//!    environment keeps whatever role it carried.
+//! 1. The ASSOCIATION requires an EXISTING role: a value that is not an IAM role
+//!    ARN, and a well-formed one IAM holds no role under, name nothing that can
+//!    be associated, so the request is refused and the environment keeps whatever
+//!    role it carried. The two halves are read at DIFFERENT moments, because they
+//!    are different kinds of statement: whether the value is an IAM role ARN at
+//!    all ([`malformed_operations_role_refusal`]) is a statement about the
+//!    REQUEST, settled from the value alone and therefore before any resource the
+//!    request names is resolved, while whether IAM HOLDS a role under a
+//!    well-formed ARN ([`operations_role_refusal`]) is a question about this
+//!    account's records, resolved after the environment the call acts on — so a
+//!    caller that named no environment is told that, and one that named an
+//!    environment is told about its role.
 //! 2. A SUBSEQUENT call acting on that environment is made WITH the role's
 //!    permissions, which Elastic Beanstalk can only take on if the role's trust
 //!    policy admits it — so a call acting on an environment whose operations role
@@ -47,9 +56,29 @@ pub fn invalid_operations_role_message(operations_role: &str) -> String {
     format!("Operations role ARN '{operations_role}' isn't valid. Specify an existing IAM role.")
 }
 
-/// The refusal the operations role `operations_role` earns from rule 1, or `None`
-/// when IAM holds a role under the name it carries (and for every value nothing
-/// could be read about — see the module docs).
+/// The refusal a value that is no IAM role ARN at all earns, or `None` for one
+/// that is — the FORM half of rule 1.
+///
+/// The member takes "the Amazon Resource Name (ARN) of an existing IAM role", and
+/// the model constrains it by LENGTH alone (`len 1..256`), so the form is the
+/// service's to read: a value outside the IAM role ARN grammar
+/// (`arn:<partition>:iam::<account>:role/<name>`, [`super::is_iam_role_arn`] is
+/// the crate's one reading of it) names no role any account could hold, which is
+/// settled from the value by itself with nothing to ask IAM and nothing to look
+/// up in this service's own records.
+pub fn malformed_operations_role_refusal(operations_role: &str) -> Option<String> {
+    (!super::is_iam_role_arn(operations_role))
+        .then(|| invalid_operations_role_message(operations_role))
+}
+
+/// The refusal a WELL-FORMED operations role ARN earns from rule 1 when IAM holds
+/// no role under the name it carries, or `None` when IAM holds one (and for every
+/// value nothing could be read about — see the module docs).
+///
+/// The EXISTENCE half, which is a question about this account's IAM records
+/// rather than about the request, so a caller asks it after the resource the call
+/// acts on is resolved. The form half is
+/// [`malformed_operations_role_refusal`].
 pub async fn operations_role_refusal(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
