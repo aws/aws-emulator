@@ -35,7 +35,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::query_wire::{element, opt_element};
 use super::rds_cluster_lifecycle_calls::{rds, served, DEADLINE, LOOK};
-use super::rds_engine_log_export_to_cloudwatch_logs::{filtered_events, BOOT_STACK_SIZE};
+use super::rds_engine_log_export_to_cloudwatch_logs::{
+    events_in_group_held, filtered_events, BOOT_STACK_SIZE,
+};
 
 /// The log group Amazon RDS publishes Enhanced Monitoring OS metric documents into.
 const OS_METRICS_GROUP: &str = "RDSOSMetrics";
@@ -131,13 +133,19 @@ async fn poll_instance(router: &MultiServiceRouter, case: &str, identifier: &str
 }
 
 /// The OS metric documents the group holds for one instance, in the order they were ingested.
+///
+/// Amazon RDS brings the group into being with the FIRST document it publishes into it, so a
+/// group CloudWatch Logs does not hold yet holds none of them ([`events_in_group_held`]): a
+/// count taken before any document has arrived is zero, which is the condition the waits below
+/// are waiting on rather than a read that fails for having got there first.
 async fn documents_of(
     router: &MultiServiceRouter,
     case: &str,
     instance: &Monitored,
 ) -> Vec<Value> {
-    filtered_events(router, case, OS_METRICS_GROUP, None)
+    events_in_group_held(router, case, OS_METRICS_GROUP, None)
         .await
+        .unwrap_or_default()
         .into_iter()
         .filter(|(stream, _)| *stream == instance.resource_id)
         .map(|(_, message)| {

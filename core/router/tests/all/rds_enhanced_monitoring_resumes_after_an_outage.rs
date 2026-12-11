@@ -18,8 +18,11 @@
 //! by a start. Each leg is established by a CONDITION under a generous deadline — the
 //! instance's own reported status, then the group growing by a document — never by a wall
 //! clock, and the suite holds ONE instance, so no second monitored instance can keep the
-//! publisher's clock alive on its behalf. That the documents STOP while the interval is 0 is
-//! pinned by `rds_enhanced_monitoring_os_metrics`; what is pinned here is that they come back.
+//! publisher's clock alive on its behalf. The counts the legs compare span the states the
+//! group itself passes through: not there at all before the first document is published, there
+//! but holding nothing of a given instance, and growing. That the documents STOP while the
+//! interval is 0 is pinned by `rds_enhanced_monitoring_os_metrics`; what is pinned here is
+//! that they come back.
 //!
 //! Only a cross-service suite can pin this: the documents are published by Amazon RDS and read
 //! back through CloudWatch Logs' own readers, over ONE engine, exactly as
@@ -33,7 +36,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::query_wire::{element, opt_element};
 use super::rds_cluster_lifecycle_calls::{rds, served, DEADLINE};
-use super::rds_engine_log_export_to_cloudwatch_logs::{filtered_events, BOOT_STACK_SIZE};
+use super::rds_engine_log_export_to_cloudwatch_logs::{events_in_group_held, BOOT_STACK_SIZE};
 
 /// The log group Amazon RDS publishes Enhanced Monitoring OS metric documents into.
 const OS_METRICS_GROUP: &str = "RDSOSMetrics";
@@ -119,9 +122,15 @@ async fn poll_status(router: &MultiServiceRouter, case: &str, status: &str) -> S
 }
 
 /// How many OS metric documents the group holds in the stream of `resource_id`.
+///
+/// Amazon RDS brings the group these documents are published into being with the FIRST
+/// document it publishes into it, so a group CloudWatch Logs does not hold yet holds none of
+/// them ([`events_in_group_held`]): every count below is of documents that have ARRIVED, and
+/// one taken before any has is zero rather than a read that fails for having got there first.
 async fn documents(router: &MultiServiceRouter, case: &str, resource_id: &str) -> usize {
-    filtered_events(router, case, OS_METRICS_GROUP, None)
+    events_in_group_held(router, case, OS_METRICS_GROUP, None)
         .await
+        .unwrap_or_default()
         .into_iter()
         .filter(|(stream, message)| {
             // The stream is the instance's own `DbiResourceId`, and the document names it
@@ -262,6 +271,24 @@ fn a_monitored_db_instance_publishes_again_once_it_is_back_in_service() {
                 .expect("a current-thread runtime");
             runtime.block_on(async {
                 const CASE: &str = "a monitored postgres instance";
+                // Before anything is created, the group Amazon RDS publishes these documents
+                // into is not there at all, and it holds none of them: this is the state every
+                // wait below starts from, so the waits are for a DOCUMENT arriving rather than
+                // reads whose answer depends on which of the two clocks got there first.
+                const NOTHING_PUBLISHED: &str = "nothing has been published yet";
+                assert!(
+                    events_in_group_held(&router, NOTHING_PUBLISHED, OS_METRICS_GROUP, None)
+                        .await
+                        .is_none(),
+                    "case {NOTHING_PUBLISHED:?}: CloudWatch Logs holds no {OS_METRICS_GROUP} \
+                     until a document is published into it"
+                );
+                let held = documents(&router, NOTHING_PUBLISHED, INSTANCE).await;
+                assert_eq!(
+                    held, 0,
+                    "case {NOTHING_PUBLISHED:?}: a group no document has been published into \
+                     holds no document of {INSTANCE}, got {held}"
+                );
                 served(
                     &router,
                     CASE,
@@ -281,6 +308,24 @@ fn a_monitored_db_instance_publishes_again_once_it_is_back_in_service() {
                 // The documents arrive on their own first, so each leg below is about losing
                 // and regaining them rather than about getting the first one.
                 poll_more_documents(&router, CASE, &resource_id, 0).await;
+                // The same read over the group now that it IS there, for a resource id no
+                // instance has: a count is of ONE instance's own documents, so a group holding
+                // documents still holds none of another instance's. The two states are read
+                // apart — the group is held HERE, where it was not before the first document.
+                const OTHER_INSTANCE: &str = "db-NOINSTANCEOFTHISSUITEHASTHISRESOURCEID";
+                assert!(
+                    events_in_group_held(&router, OTHER_INSTANCE, OS_METRICS_GROUP, None)
+                        .await
+                        .is_some(),
+                    "case {OTHER_INSTANCE:?}: {OS_METRICS_GROUP} is held once a document has been \
+                     published into it"
+                );
+                let other = documents(&router, OTHER_INSTANCE, OTHER_INSTANCE).await;
+                assert_eq!(
+                    other, 0,
+                    "case {OTHER_INSTANCE:?}: the group holds no document of a resource id no \
+                     instance has, got {other}"
+                );
 
                 for leg in LEGS {
                     let case = leg.case;

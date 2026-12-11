@@ -160,8 +160,16 @@ pub(crate) async fn logs(
     request: Value,
     case: &str,
 ) -> Value {
+    let body = logs_answer(router, operation, request).await.served(case);
+    parsed_logs_answer(&body, case)
+}
+
+/// What ONE CloudWatch Logs call answered, served or refused: the one place the call itself is
+/// made, so a reader that asserts on the status and one that reads a refusal apart cannot
+/// disagree about the target or the headers its client sends.
+async fn logs_answer(router: &MultiServiceRouter, operation: &str, request: Value) -> Answer {
     let target = format!("Logs_20140328.{operation}");
-    let body = dispatch(
+    dispatch(
         router,
         "logs",
         "POST",
@@ -173,8 +181,11 @@ pub(crate) async fn logs(
         request.to_string(),
     )
     .await
-    .served(case);
-    serde_json::from_str(&body).unwrap_or_else(|error| {
+}
+
+/// One served CloudWatch Logs answer, parsed.
+fn parsed_logs_answer(body: &str, case: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|error| {
         panic!("case {case:?}: CloudWatch Logs answers JSON, got {error} in {body}")
     })
 }
@@ -442,11 +453,58 @@ pub(crate) async fn filtered_events(
     log_group: &str,
     pattern: Option<&str>,
 ) -> Vec<(String, String)> {
+    let answer = logs(router, "FilterLogEvents", filter_request(log_group, pattern), case).await;
+    events_of(&answer)
+}
+
+/// The messages the log group carries, filtered by `pattern` where the caller names one — or
+/// `None` while CloudWatch Logs holds no group of that name at all.
+///
+/// For a reader POLLING for the first record of a group a service publishes into: such a group
+/// is brought into being by the first delivery made into it, so until then the read is of a
+/// group that is not there, which CloudWatch Logs answers
+/// `ResourceNotFoundException`/HTTP 400 for (`FilterLogEvents`). That answer is the condition
+/// the reader is waiting for not holding YET rather than a call that failed, so it is reported
+/// as "no messages held" and the caller looks again; every other refusal is still a failure.
+///
+/// A caller that establishes the group some other way wants the refusal
+/// ([`filtered_events`]).
+pub(crate) async fn events_in_group_held(
+    router: &MultiServiceRouter,
+    case: &str,
+    log_group: &str,
+    pattern: Option<&str>,
+) -> Option<Vec<(String, String)>> {
+    let answer = logs_answer(router, "FilterLogEvents", filter_request(log_group, pattern)).await;
+    if answer.status == ABSENT_GROUP_STATUS
+        && answer.body.contains(ABSENT_GROUP_ERROR)
+        && answer.body.contains(ABSENT_GROUP_RESOURCE)
+    {
+        return None;
+    }
+    let body = answer.served(case);
+    Some(events_of(&parsed_logs_answer(&body, case)))
+}
+
+/// The status CloudWatch Logs refuses a read of a log group it does not hold with, the error
+/// that refusal carries and the resource its message names: the modelled
+/// `ResourceNotFoundException` at HTTP 400 (`FilterLogEvents`), about the log GROUP rather than
+/// about anything else that read could fail to find.
+const ABSENT_GROUP_STATUS: u16 = 400;
+const ABSENT_GROUP_ERROR: &str = "ResourceNotFoundException";
+const ABSENT_GROUP_RESOURCE: &str = "log group";
+
+/// One `FilterLogEvents` request over `log_group`, filtered by `pattern` where there is one.
+fn filter_request(log_group: &str, pattern: Option<&str>) -> Value {
     let mut request = json!({ "logGroupName": log_group });
     if let Some(pattern) = pattern {
         request["filterPattern"] = Value::String(pattern.to_string());
     }
-    let answer = logs(router, "FilterLogEvents", request, case).await;
+    request
+}
+
+/// The `(log stream, message)` pairs one `FilterLogEvents` answer carries.
+fn events_of(answer: &Value) -> Vec<(String, String)> {
     answer["events"]
         .as_array()
         .cloned()

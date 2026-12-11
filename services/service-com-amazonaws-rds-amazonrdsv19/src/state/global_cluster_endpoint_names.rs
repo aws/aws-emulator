@@ -217,6 +217,44 @@ mod tests {
         }
     }
 
+    /// RULE: the suffix a global database's name ends in sits the LABEL of the control plane
+    /// that owns its engine under the zone this emulator may announce a name in — never the
+    /// whole domain AWS publishes, which resolves nowhere near this process.
+    #[test]
+    fn the_suffix_carries_the_control_planes_label_under_the_announced_zone() {
+        // The rows span what the composition generalises over: the endpoint domain of each
+        // control plane an engine of this family belongs to
+        // (`super::super::endpoint_domain`), and the zones a name is announced in — none at
+        // all, an address literal, and a host an operator serves this emulator at.
+        let rows: &[(&str, &str, Option<&str>, &str)] = &[
+            (
+                "the relational control plane, reached in process",
+                super::super::RDS_ENDPOINT_DOMAIN,
+                None,
+                "rds.localhost",
+            ),
+            (
+                "the document control plane, reached on the loopback",
+                super::super::DOCDB_ENDPOINT_DOMAIN,
+                Some("127.0.0.1:9297"),
+                "docdb.localhost",
+            ),
+            (
+                "the graph control plane, served by an operator",
+                super::super::NEPTUNE_ENDPOINT_DOMAIN,
+                Some("emulator.internal:9297"),
+                "neptune.emulator.internal",
+            ),
+        ];
+        for (case, engine_domain, reached, expected) in rows {
+            let suffix = global_cluster_endpoint_suffix(engine_domain, *reached);
+            assert_eq!(
+                &suffix, expected,
+                "case {case:?}: expected the suffix {expected:?}, got {suffix:?}"
+            );
+        }
+    }
+
     /// RULE: the label the name carries is the resource id's own opaque token, whatever prefix the
     /// id was minted under.
     #[test]

@@ -163,6 +163,9 @@ fn modelled_cases() -> Vec<Case> {
         Case {
             local: "WorkGroupSummary",
             schema: WORK_GROUP_SUMMARY_SCHEMA,
+            // The upgrade-agent configuration a listing reports on every summary, which the
+            // model declares no member for
+            // (`crate::ops::types::work_group_summary_wire`).
             recorded: &["UpgradeAgentConfiguration"],
         },
         Case {
