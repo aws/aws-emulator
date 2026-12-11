@@ -221,6 +221,17 @@ pub async fn published_registry_authority<Eng: Send + Sync + 'static>(
     }
 }
 
+/// Whether an authority this registry PUBLISHED is a `host:port` of the interface the core
+/// binds its listeners on — the tree's one reading of that question
+/// (`service_common::data_plane_addressing::authority_names_a_bound_socket`), re-exported here
+/// because this crate is the one a reader of a published registry authority already holds.
+///
+/// It is the form [`published_registry_authority`] answers with
+/// ([`::service_common::data_plane_addressing::published_listener_authority`]), so a consumer
+/// that has to tell whether a value it was handed is an address this emulator ANSWERS at reads
+/// it rather than re-deriving which hosts and ports name a socket of this process — a reading
+/// that drifts the moment the core binds a spelling one copy has not been taught.
+pub use ::service_common::data_plane_addressing::authority_names_a_bound_socket;
 
 /// The NAME this emulator serves the registry of `region` under, written over `endpoint` — an
 /// address this emulator answers that registry at: this registry's own documented labels

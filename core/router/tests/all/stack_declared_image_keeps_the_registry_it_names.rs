@@ -61,6 +61,8 @@
 
 use serde_json::json;
 
+use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::state::authority_names_a_bound_socket;
+
 use super::cloudformation_registry_backed_task_definition::{
     aws_registry_uri, build_router, deploy, ecr, ecs,
 };
@@ -415,49 +417,32 @@ fn not_a_registry_authority(authority: &str, account: &str, region: &str) -> Opt
 
 /// Why `authority` is NOT an address this emulator answers the registry of `account` in `region`
 /// at, or `None` when it is one: either the registry's own name in the layout AWS publishes
-/// ([`not_a_registry_authority`]), or the `host:port` of a socket on the loopback interface the
-/// core binds its listeners on ([`is_a_loopback_socket`]), which is what the owning service
-/// publishes for a registry it serves on a socket of its own.
+/// ([`not_a_registry_authority`]), or the `host:port` of a socket on the interface the core binds
+/// its listeners on, which is what the owning service publishes for a registry it serves on a
+/// socket of its own.
 ///
 /// Both are addresses a container client can open a connection to here; neither is a host this
 /// process answers nothing for. The complaint names both readings, so a failure says which forms
 /// were looked for.
+///
+/// The socket half is the owning service's own reading of it
+/// ([`authority_names_a_bound_socket`], re-exported from the crate that publishes such an
+/// address), so this suite cannot accept an address the services would refuse nor refuse one
+/// they publish.
 fn not_an_address_of_its_registry(
     authority: &str,
     account: &str,
     region: &str,
 ) -> Option<String> {
-    if is_a_loopback_socket(authority) {
+    if authority_names_a_bound_socket(authority) {
         return None;
     }
     not_a_registry_authority(authority, account, region).map(|complaint| {
         format!(
-            "{complaint} — and it is no `host:port` of the loopback interface this emulator's \
+            "{complaint} — and it is no `host:port` of the interface this emulator's \
              listeners are bound on either"
         )
     })
-}
-
-/// Whether `authority` is the `host:port` of a socket on the loopback interface: a port after the
-/// last `:`, over the literal `localhost`, an IPv4 address of the `127.0.0.0/8` block or the IPv6
-/// loopback — the interface the core binds every listener it vends on, and so the only address a
-/// client out of this process reaches one at.
-///
-/// Source: RFC 6761 reserves `localhost` for the loopback interface, and `127.0.0.0/8` and `::1`
-/// are the loopback addresses of the two address families.
-fn is_a_loopback_socket(authority: &str) -> bool {
-    let Some((host, port)) = authority.rsplit_once(':') else {
-        return false;
-    };
-    if port.is_empty() || !port.bytes().all(|digit| digit.is_ascii_digit()) {
-        return false;
-    }
-    let host = host.trim_start_matches('[').trim_end_matches(']');
-    host.eq_ignore_ascii_case("localhost")
-        || host == "::1"
-        || host
-            .parse::<std::net::Ipv4Addr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 /// Every row's revision is read back with the image its declaration asked for: one derived from

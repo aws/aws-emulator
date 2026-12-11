@@ -818,6 +818,33 @@ pub fn host_names_the_bound_interface(host: &str) -> bool {
             .is_ok_and(|named| named == bound)
 }
 
+/// Whether `authority` is a `host:port` of the interface this emulator's listeners are BOUND
+/// on — the reading for an ADDRESS a service PUBLISHED for a plane it serves on a core
+/// listener of its own ([`published_listener_authority`]), which is what makes such a value
+/// dialable by the client that was handed it.
+///
+/// Both halves of the address are read, which is what a client needs to open the connection:
+///
+/// * a PORT, parsed off the authority ([`addressed_port`]) and within the range a TCP port is
+///   numbered in — a plane served on a socket of its own answers on that socket's port, and a
+///   value carrying none would be dialled on the scheme's default, which is not the port the
+///   core bound for the resource;
+/// * a HOST naming the bound interface ([`host_names_the_bound_interface`]) — the loopback
+///   interface by any of its spellings, the address an operator bound this emulator on, or any
+///   host under a wildcard bind — which is the only interface a listener of this process is
+///   reached at, so any other host names somewhere this emulator is not.
+///
+/// The composition of the two, stated once: a published address is judged by the same reading
+/// wherever it is read back, including by a test of another service that follows such a value
+/// (`service-com-amazonaws-ecr-amazonec2containerregistry-v20150921`'s `state` re-exports it
+/// for the suites that read a published registry authority). Nothing writes the pair of
+/// readings out a second time — call this module.
+#[must_use]
+pub fn authority_names_a_bound_socket(authority: &str) -> bool {
+    addressed_port(Some(authority)).is_some_and(|port| (1..=i32::from(u16::MAX)).contains(&port))
+        && host_names_the_bound_interface(authority)
+}
+
 /// Whether a request target carries a DOT SEGMENT — `.` or `..`, in the clear or
 /// percent-encoded, read through the one decoding of a request path
 /// ([`::smithy_server_runtime::percent_decode`]) so an encoded separator cannot hide one.
@@ -1065,6 +1092,42 @@ mod tests {
                 admitted, *expected,
                 "case {host:?}: expected host_names_the_bound_interface {expected}, got \
                  {admitted}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_an_authority_carrying_a_port_of_the_bound_interface_is_a_bound_socket() {
+        // The rows span what the composed reading generalises over, on the DEFAULT bind every
+        // test runs under (loopback): the host's spelling (the loopback literal, the loopback
+        // name, a bracketed IPv6 loopback literal, another address of the `127.0.0.0/8`
+        // block), the port (present, absent, out of the range a TCP port is numbered in, not a
+        // number at all), and a host this emulator answers nothing for with and without a
+        // port.
+        let cases: &[(&str, bool)] = &[
+            ("127.0.0.1:9297", true),
+            ("localhost:9297", true),
+            ("LOCALHOST:9297", true),
+            ("[::1]:9297", true),
+            ("127.2.3.4:1", true),
+            ("127.0.0.1:65535", true),
+            ("127.0.0.1", false),
+            ("localhost", false),
+            ("127.0.0.1:0", false),
+            ("127.0.0.1:65536", false),
+            ("127.0.0.1:https", false),
+            ("127.0.0.1:", false),
+            ("example.com:9297", false),
+            ("10.0.0.7:9297", false),
+            ("123456789012.dkr.ecr.us-east-1.amazonaws.com:443", false),
+            ("", false),
+        ];
+        for (authority, expected) in cases {
+            let read = authority_names_a_bound_socket(authority);
+            assert_eq!(
+                read, *expected,
+                "case {authority:?}: expected authority_names_a_bound_socket {expected}, got \
+                 {read}"
             );
         }
     }
