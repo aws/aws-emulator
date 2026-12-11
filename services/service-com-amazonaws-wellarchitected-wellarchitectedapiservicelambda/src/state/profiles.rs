@@ -28,10 +28,7 @@ use super::*;
 ///
 /// Shared by the two operations that record a profile's answers from this member
 /// (`CreateProfile` and `UpdateProfile`), so neither can normalise or refuse one
-/// differently; the refusal is worded the way the framework's own constraint walk words a
-/// member failure ([`member_constraint_exception`]), so a handler-enforced rule reads like
-/// a modelled one. The offending choice ids are sorted and deduplicated, so a refusal does
-/// not depend on the order the request listed them in.
+/// differently.
 pub fn recorded_profile_questions(
     updates: &[crate::ops::types::ProfileQuestionUpdate],
 ) -> Result<BTreeMap<String, BTreeSet<String>>, crate::ops::types::ValidationException> {
@@ -62,26 +59,31 @@ pub fn recorded_profile_questions(
             )
         })?;
         let selected = update.selected_choice_ids.clone().unwrap_or_default();
-        let mut undefined: Vec<&str> = selected
+        // A `SelectedChoiceIds` entry is a choice of the question it answers, and the
+        // profile template's own catalog is the only place a client discovers those ids, so
+        // an id that catalog does not offer selects nothing and is refused naming THAT id —
+        // the one value of the request the caller has to drop — in the request's own order,
+        // and nothing else about the question. `Reason` is carried holding no value: the
+        // refusal is about one value inside the member rather than a finding about the
+        // member, so there is nothing for a client to look in `Fields` for.
+        if let Some(undefined) = selected
             .iter()
-            .map(String::as_str)
-            .filter(|choice_id| !published.offers_choice(choice_id))
-            .collect();
-        if !undefined.is_empty() {
-            undefined.sort_unstable();
-            undefined.dedup();
-            return Err(member_constraint_exception(
-                PROFILE_QUESTIONS_MEMBER,
-                &format!(
-                    "every choice must be a choice of question {question_id}, which {} is not",
-                    undefined.join(", ")
-                ),
-            ));
+            .find(|choice_id| !published.offers_choice(choice_id))
+        {
+            return Err(unstated_reason_exception(format!(
+                "Invalid {SELECTED_CHOICE_ID_SUBJECT} '{undefined}' provided."
+            )));
         }
         questions.insert(question_id.to_string(), selected.into_iter().collect());
     }
     Ok(questions)
 }
+
+/// The subject a refused profile-question choice is reported as: ONE entry of the member
+/// that carries them (`ProfileQuestionUpdate$SelectedChoiceIds`), named in the lowerCamel
+/// spelling this service states a value's own subject in, because the refusal is about one
+/// selected choice and not about the list.
+pub const SELECTED_CHOICE_ID_SUBJECT: &str = "selectedChoiceId";
 
 /// `ProfileOwnerType$SELF`: a profile the CALLING account owns
 /// (`smithy_query(query="shape", shape="ProfileOwnerType")`, which publishes `SELF` and

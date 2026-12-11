@@ -451,18 +451,39 @@ async fn an_identifier_the_template_does_not_publish_is_refused() {
             "case {case:?}: an identifier the template does not publish must be refused, got \
              {answer:?}"
         );
-        let fields = answer
-            .body
-            .get("Fields")
+        let refused_choice = entry
+            .get("SelectedChoiceIds")
             .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        assert!(
-            fields
-                .iter()
-                .any(|field| field.get("Name").and_then(Value::as_str) == Some("ProfileQuestions")),
-            "case {case:?}: the refusal must name ProfileQuestions in Fields, got {answer:?}"
-        );
+            .and_then(|ids| ids.first())
+            .and_then(Value::as_str);
+        match refused_choice {
+            // A choice the question does not offer is reported as THAT choice — the one
+            // value of the request the caller drops — and no per-member finding.
+            Some(choice_id) => assert_eq!(
+                answer.body.get("Message").and_then(Value::as_str),
+                Some(
+                    format!("[Validation] Invalid selectedChoiceId '{choice_id}' provided.")
+                        .as_str()
+                ),
+                "case {case:?}: the refusal must name the selected choice, got {answer:?}"
+            ),
+            // A question the template does not ask is a finding about the member that
+            // carried the updates.
+            None => {
+                let fields = answer
+                    .body
+                    .get("Fields")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                assert!(
+                    fields.iter().any(|field| field.get("Name").and_then(Value::as_str)
+                        == Some("ProfileQuestions")),
+                    "case {case:?}: the refusal must name ProfileQuestions in Fields, got \
+                     {answer:?}"
+                );
+            }
+        }
         assert!(
             client.store().lock().profiles.is_empty(),
             "case {case:?}: a refused create must store nothing"

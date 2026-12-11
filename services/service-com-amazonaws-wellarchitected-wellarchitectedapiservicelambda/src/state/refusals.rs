@@ -760,6 +760,92 @@ pub fn field_validation_exception(
     }
 }
 
+/// The `Message` of a refusal whose findings are ALL in `Fields`: the message states the
+/// CLASS of the failure and each finding states itself, so the sentence carries no
+/// variable part.
+pub const FIELDS_FAILED_SENTENCE: &str = "The validation of one or more fields has failed.";
+
+/// The modelled `ValidationException` for a member whose value the service MATCHED against
+/// a catalog it holds and found outside it: the class of the failure in `Message` — which
+/// therefore carries no value from the request or from the store — the modelled
+/// `FIELD_VALIDATION_FAILED` classification, and ONE `Fields` entry naming the input member
+/// the value arrived in and carrying that member's own detail, which is where the values the
+/// catalog DOES define are handed back.
+///
+/// The other way round from [`field_validation_exception`], which repeats its finding in
+/// `Message`: both envelopes are recorded, and which one a refusal carries follows the
+/// validator that produced the finding rather than the request.
+pub fn fields_failed_exception(
+    member: &str,
+    detail: String,
+) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message: tagged_message(VALIDATION_TAG, FIELDS_FAILED_SENTENCE),
+        reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+        fields: Some(vec![crate::ops::types::ValidationExceptionField {
+            name: member.to_string(),
+            message: detail,
+        }]),
+    }
+}
+
+/// [`field_validation_exception`] with the classification CARRIED HOLDING NO VALUE: the
+/// findings are the same, and `Reason` tells a client reading it that the failure is none
+/// of the modelled classifications rather than telling it nothing
+/// ([`unstated_reason_exception`] says why that is the form).
+pub fn unclassified_field_validation_exception(
+    fields: &[(String, String)],
+) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        reason: Some(String::new()),
+        ..field_validation_exception(fields)
+    }
+}
+
+/// The modelled `ValidationException` for a value bound OUTSIDE the request body that the
+/// service's own parameter layer measured and refused against a published numeric bound.
+///
+/// Answered by the reads the SHARE plane serves, for the reason their own layer gives: it
+/// builds the refusal it would have answered on its own and the front door answers it as
+/// the `Message` of the exception the caller sees, so the whole inner envelope — its tagged
+/// message, its `Fields` rendered as the JSON text they travel in, and its classification —
+/// arrives nested inside that message. The exception's own `Reason` is carried holding no
+/// value, because the classification the caller reads is the nested one, and its `Fields`
+/// repeat the inner findings so a client that reads them does not have to parse the
+/// message.
+pub fn nested_field_validation_exception(
+    fields: &[(String, String)],
+) -> crate::ops::types::ValidationException {
+    let inner = field_validation_exception(fields);
+    let entries: Vec<String> = fields
+        .iter()
+        .map(|(name, message)| {
+            format!(
+                "{{\"Name\":{},\"Message\":{}}}",
+                json_text(name),
+                json_text(message)
+            )
+        })
+        .collect();
+    let nested = format!(
+        "{{\"message\":{},\"fields\":{},\"reason\":{}}}",
+        json_text(&inner.message),
+        json_text(&format!("[{}]", entries.join(","))),
+        json_text(inner.reason.as_deref().unwrap_or_default())
+    );
+    crate::ops::types::ValidationException {
+        message: tagged_message(VALIDATION_TAG, &nested),
+        reason: Some(String::new()),
+        fields: inner.fields,
+    }
+}
+
+/// `value` as the JSON string literal it is carried as, escapes and all, so the nested
+/// envelope above is assembled with a JSON writer rather than by hand.
+fn json_text(value: &str) -> String {
+    ::serde_json::Value::String(value.to_string()).to_string()
+}
+
 /// The modelled `ValidationException` for a value the service could not decode:
 /// `Reason` `CANNOT_PARSE`, which tells the caller the value cannot be corrected, only
 /// obtained again, plus one `Fields` entry naming the member whose value could not be
@@ -876,6 +962,17 @@ pub const QUESTION_ID_MEMBER: &str = "QuestionId";
 /// See [`PILLAR_ID_MEMBER`].
 pub const CHOICE_ID_MEMBER: &str = "ChoiceId";
 
+/// What a read of a workload's Trusted Advisor checks is refused with while that
+/// workload's integration with Trusted Advisor is not activated: the precondition the
+/// caller has to meet, in a sentence that carries nothing of the request — the workload is
+/// what the caller just named — and no per-member finding, because no member of the
+/// request is what failed.
+///
+/// Shared by both views of those checks (the per-account details and the summaries), so
+/// neither can word the precondition differently.
+pub const TRUSTED_ADVISOR_NOT_ENABLED_MESSAGE: &str =
+    "Trusted advisor is not enabled for this workload.";
+
 /// The refusal for the first enum member of an answer-recording request carrying a value
 /// outside its modelled value set, if any does: the answer's own `Reason` (an
 /// `AnswerReason`) and each `ChoiceUpdate`'s `Status` (a `ChoiceStatus`) and `Reason` (a
@@ -976,28 +1073,29 @@ pub fn undefined_choice_refusal(
 /// The rule [`undefined_choice_refusal`] applies to each member that carries a choice of an
 /// ANSWER, stated once for any member that names a choice: a choice belongs to the question
 /// that offers it, so an id naming a choice of another question — or of none — belongs to
-/// no choice of this question. `member` is the member the finding names, and the offending
-/// ids are sorted and deduplicated, so the refusal does not depend on the order the request
-/// listed them in.
+/// no choice of this question. `member` is the member the finding names.
+///
+/// Worded the way this class is recorded ([`fields_failed_exception`]): the class sentence
+/// in `Message`, and the detail — the member, that it holds invalid choices, and the
+/// question's whole choice catalog, which is the only place a client discovers those ids —
+/// in the `Fields` entry, in the lens's own order. Nothing of the request is echoed back.
+/// The same wording every member of this service that names a choice of a question is
+/// refused with ([`crate::service::lens_content_validation::undefined_choices`]), so the
+/// members cannot word one rule differently.
 pub fn undefined_choice_member_refusal<'id>(
     member: &str,
     question: &ReviewQuestion,
-    choice_ids: impl Iterator<Item = &'id str>,
+    mut choice_ids: impl Iterator<Item = &'id str>,
 ) -> Option<crate::ops::types::ValidationException> {
-    let mut undefined: Vec<&str> = choice_ids
-        .filter(|choice_id| !question.defines_choice(choice_id))
-        .collect();
-    if undefined.is_empty() {
+    if !choice_ids.any(|choice_id| !question.defines_choice(choice_id)) {
         return None;
     }
-    undefined.sort_unstable();
-    undefined.dedup();
-    Some(member_constraint_exception(
+    let valid: Vec<&str> = question.each_choice_id().collect();
+    Some(fields_failed_exception(
         member,
-        &format!(
-            "every choice must be a choice of question {}, which {} is not",
-            question.question_id,
-            undefined.join(", ")
+        format!(
+            "{member} contains invalid choices. Valid choices are: [{}].",
+            valid.join(", ")
         ),
     ))
 }
@@ -1051,13 +1149,18 @@ pub const JIRA_CONFIGURATION_MEMBER: &str = "JiraConfiguration";
 /// a lens it holds none for there is nothing to judge, so the value is taken as given
 /// rather than refused for a pillar the real lens may well define.
 ///
-/// `member` is the member the finding names, `lens` the lens as the request named it, and
-/// the offending ids are sorted and deduplicated, so the refusal does not depend on the
-/// order the request listed them in. Shared by every operation that names pillars of a lens
-/// review in a member of ITS OWN — the pillars a workload prioritises, the pillars a Jira
-/// configuration selects, the pillar of the best practice a check read addresses — so those
-/// cannot word it differently: each reports WHICH ids it refused, because that is what tells
-/// the caller which entry of its request to fix.
+/// `member` is the member the finding names. Every member here carries its pillar ids in
+/// the request BODY and is matched against a catalog the service holds, so the refusal is
+/// the envelope that class is recorded with ([`fields_failed_exception`]): the class
+/// sentence in `Message`, and the detail — the member, that it holds invalid pillar ids,
+/// and the pillar ids the lens DOES define, which is what a caller repairs the request
+/// from and is not discoverable from the refusal otherwise — in the `Fields` entry. The
+/// defined ids are listed in the lens's own order; nothing of the request is echoed back.
+///
+/// Shared by every operation that names pillars of a lens review in a member of ITS OWN —
+/// the pillars a Jira configuration selects, the notes a review records per pillar, the
+/// pillar of the best practice a check read addresses — so those cannot word it
+/// differently.
 ///
 /// The member that merely SCOPES a read of one lens review to one pillar is worded by
 /// [`crate::service::lens_content_validation::undefined_pillar`] instead: there the value
@@ -1067,27 +1170,26 @@ pub const JIRA_CONFIGURATION_MEMBER: &str = "JiraConfiguration";
 /// admit.
 pub fn undefined_pillar_refusal<'id>(
     member: &str,
-    lens: &str,
     content: &LensContentView,
-    pillar_ids: impl Iterator<Item = &'id str>,
+    mut pillar_ids: impl Iterator<Item = &'id str>,
 ) -> Option<crate::ops::types::ValidationException> {
     let defined = content.pillar_ids();
     if defined.is_empty() {
         return None;
     }
-    let mut undefined: Vec<&str> = pillar_ids
-        .filter(|pillar_id| !defined.contains(pillar_id))
-        .collect();
-    if undefined.is_empty() {
+    if !pillar_ids.any(|pillar_id| !defined.contains(pillar_id)) {
         return None;
     }
-    undefined.sort_unstable();
-    undefined.dedup();
-    Some(member_constraint_exception(
+    let valid: Vec<&str> = content
+        .pillars()
+        .iter()
+        .map(|(pillar_id, _)| pillar_id.as_str())
+        .collect();
+    Some(fields_failed_exception(
         member,
-        &format!(
-            "every pillar must be a pillar of lens {lens}, which {} is not",
-            undefined.join(", ")
+        format!(
+            "{member} contains one or more invalid pillar IDs. Valid pillar IDs are: [{}].",
+            valid.join(", ")
         ),
     ))
 }

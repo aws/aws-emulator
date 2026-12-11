@@ -807,8 +807,11 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// and question refusals already apply.
     ///
     /// A workload whose Trusted Advisor integration is not activated
-    /// ([`WorkloadRecord::trusted_advisor_integration_enabled`]) has none of the checks
-    /// fetched, so it reports no check at all until a caller activates it. Reads only.
+    /// ([`WorkloadRecord::trusted_advisor_integration_enabled`]) has nothing READ for it, so
+    /// the request is refused on that precondition — before the identifiers of the best
+    /// practice are judged, because the request is well formed and the feature is off — and
+    /// activating it (through `CreateWorkload`'s or `UpdateWorkload`'s `DiscoveryConfig`) is
+    /// what makes the checks of a best practice reportable. Reads only.
     pub fn best_practice_checks(
         &self,
         workload_id: &str,
@@ -830,12 +833,19 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
 
         let pinned = workload.lens_review_version(lens);
         let content = self.lens_content_at(lens, pinned);
-        if let Some(exception) = undefined_pillar_refusal(
-            PILLAR_ID_MEMBER,
-            lens,
-            &content,
-            std::iter::once(pillar_id),
-        ) {
+        // A check is what Trusted Advisor read for the workload, so whether that
+        // integration is activated for the workload is a precondition of the READ rather
+        // than a filter on its result: a workload nobody activated it for has no check to
+        // report and is told so, ahead of every rule about the best practice the request
+        // names, so a caller is not sent to fix identifiers that are not what failed.
+        if !workload.trusted_advisor_integration_enabled() {
+            return Err(BestPracticeRefusal::Undefined(unstated_reason_exception(
+                TRUSTED_ADVISOR_NOT_ENABLED_MESSAGE.to_string(),
+            )));
+        }
+        if let Some(exception) =
+            undefined_pillar_refusal(PILLAR_ID_MEMBER, &content, std::iter::once(pillar_id))
+        {
             return Err(BestPracticeRefusal::Undefined(exception));
         }
         if let Some(exception) = undefined_pillar_question_refusal(
@@ -861,9 +871,11 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
             }
         }
 
+        // Every check reported here is one Trusted Advisor read for a best practice of this
+        // lens; the integration the reading is done under was required above, so what
+        // remains is the catalog for the best practice the request named.
         let checks = question
             .as_ref()
-            .filter(|_| workload.trusted_advisor_integration_enabled())
             .map(|question| checks_for_best_practice(lens, question, choice_id))
             .unwrap_or_default();
         Ok(BestPracticeChecks {

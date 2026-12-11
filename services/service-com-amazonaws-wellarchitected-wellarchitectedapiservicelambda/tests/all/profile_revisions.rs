@@ -755,6 +755,7 @@ async fn a_revision_a_profile_cannot_record_writes_nothing() {
         age_profile(&client, &arn, AGE);
         let before = read_profile(&client, &arn, case).await;
 
+        let body_sent = body.clone();
         let answer = client.update_profile(&arn, body).await;
         assert_eq!(
             (answer.status, answer.error_code.as_str()),
@@ -762,16 +763,13 @@ async fn a_revision_a_profile_cannot_record_writes_nothing() {
             "case {case:?}: expected {status} {error_code}, got {answer:?}"
         );
         if named_by_the_handler {
-            let fields = answer
-                .body
-                .get("Fields")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
             assert!(
-                fields.iter().any(|field| field.get("Name").and_then(Value::as_str)
-                    == Some("ProfileQuestions")),
-                "case {case:?}: the refusal must name ProfileQuestions in Fields, got {answer:?}"
+                super::profile_lifecycle::names_what_it_refused(
+                    &answer,
+                    body_sent.get("ProfileQuestions").unwrap_or(&Value::Null)
+                ),
+                "case {case:?}: the refusal must name ProfileQuestions in Fields or the one \
+                 selected choice it could not record, got {answer:?}"
             );
         }
         assert_eq!(

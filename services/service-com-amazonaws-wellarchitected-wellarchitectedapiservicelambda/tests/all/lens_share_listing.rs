@@ -19,14 +19,14 @@
 //! 3. At any `MaxResults` the pages enumerate every share exactly once and the last page
 //!    carries no `NextToken`; a `NextToken` this service did not issue is a 400 rather than
 //!    an empty page.
-//! 4. Each published bound of the list's own members is served and one step outside it is a
-//!    400 `ValidationException` — a page size outside the published range is refused, never
-//!    quietly clamped into it.
+//! 4. Each bound of the list's own members that the read serves is served and one step
+//!    outside it is a 400 `ValidationException` — a page size outside the range it serves
+//!    is refused, never quietly clamped into it.
 //! 5. The lens is resolved by what the `LensAlias` NAMES, not by its spelling: an ARN and
-//!    that ARN with a version pinned after it reach the same shares, a lens that exists and
-//!    holds no shares reports an empty page (one Amazon Web Services publishes, which
-//!    "cannot be shared", and a custom lens no version has been published from), and an
-//!    alias naming no lens at all is a 404 naming the LENS that was missing.
+//!    that ARN with a version pinned after it reach the same shares, a lens that can be
+//!    shared and holds none reports an empty page (one Amazon Web Services publishes, which
+//!    "cannot be shared"), and an alias naming no lens at all — or a custom lens no version
+//!    has been published from, which cannot be shared — is a 404 naming the LENS.
 //!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
@@ -70,6 +70,12 @@ const SHARE_STATUSES: [&str; 8] = [
 /// The `ShareStatus` a share carries while it waits on the invitation its recipient has to
 /// answer, the `PENDING` member of that same enum.
 const NEW_SHARE_STATUS: &str = "PENDING";
+
+/// The largest page this read serves, and the page a request that names no `MaxResults`
+/// gets from it: the ceiling the recorded service enforces for this operation, which is
+/// narrower than the `@range(min: 1, max: 50)` its `MaxResults` member publishes. Spelled
+/// out here rather than read back out of the code under test.
+const SERVED_MAX_RESULTS: usize = 10;
 
 /// `GET /lenses/{LensAlias}/shares`, the wire form of `ListLensShares`, with every filter
 /// and paging member bound to the query string. The alias is percent-encoded because a
@@ -373,8 +379,8 @@ async fn listing_narrows_by_prefix_and_status_and_never_changes_what_a_later_cal
 }
 
 /// Rule 3: at any `MaxResults` the pages enumerate every share exactly once, and a token
-/// this service never issued is refused. Rows are the published `@range(1, 50)` minimum,
-/// values between it and the share count, the count itself and the published maximum.
+/// this service never issued is refused. Rows are the minimum page size this read serves,
+/// values between it and the share count, the count itself and the ceiling it serves.
 #[tokio::test]
 async fn paging_enumerates_every_share_exactly_once_at_any_page_size() {
     let client = Client::new();
@@ -394,7 +400,7 @@ async fn paging_enumerates_every_share_exactly_once_at_any_page_size() {
     }
     all.sort();
 
-    for page_size in [1usize, 2, 3, SHARE_COUNT, 50] {
+    for page_size in [1usize, 2, 3, SHARE_COUNT, SERVED_MAX_RESULTS] {
         let case = format!("max-results-{page_size}");
         let mut walked: Vec<String> = Vec::new();
         let mut token: Option<String> = None;
@@ -453,9 +459,11 @@ async fn paging_enumerates_every_share_exactly_once_at_any_page_size() {
     }
 }
 
-/// Rule 4: `MaxResults` is `@range(min: 1, max: 50)` and `SharedWithPrefix`
-/// `@length(max: 100)` (`smithy_query(query="operation", operation="ListLensShares")`), so
-/// each published bound is served and one step outside it is a 400 `ValidationException`.
+/// Rule 4: this read serves a page of at most ten shares — the ceiling the recorded
+/// service enforces for it, narrower than the `@range(min: 1, max: 50)` its `MaxResults`
+/// member publishes (`smithy_query(query="operation", operation="ListLensShares")`) — and
+/// `SharedWithPrefix` is `@length(max: 100)`, so each bound the read serves is served and
+/// one step outside it is a 400 `ValidationException`.
 #[tokio::test]
 async fn the_published_bounds_are_served_and_one_step_outside_them_is_refused() {
     let client = Client::new();
@@ -474,7 +482,7 @@ async fn the_published_bounds_are_served_and_one_step_outside_them_is_refused() 
     // (case, query, shares the page must carry, whether more are owed after it)
     for (case, query, expected, more_owed) in [
         ("max-results-at-the-minimum", "MaxResults=1".to_string(), 1, true),
-        ("max-results-at-the-maximum", "MaxResults=50".to_string(), 2, false),
+        ("max-results-at-the-maximum", format!("MaxResults={SERVED_MAX_RESULTS}"), 2, false),
         // No principal of this lens is a hundred characters long, so the prefix at its
         // published bound selects an empty page rather than failing.
         (
@@ -503,7 +511,14 @@ async fn the_published_bounds_are_served_and_one_step_outside_them_is_refused() 
 
     for (case, query) in [
         ("max-results-below-the-range", "MaxResults=0".to_string()),
-        ("max-results-above-the-range", "MaxResults=51".to_string()),
+        (
+            "max-results-one-past-the-served-ceiling",
+            format!("MaxResults={}", SERVED_MAX_RESULTS + 1),
+        ),
+        (
+            "max-results-above-the-modelled-range",
+            "MaxResults=51".to_string(),
+        ),
         (
             "prefix-past-the-maximum-length",
             format!("SharedWithPrefix={overlong_prefix}"),
@@ -521,9 +536,10 @@ async fn the_published_bounds_are_served_and_one_step_outside_them_is_refused() 
     }
 }
 
-/// Rule 5: the lens is resolved by what the `LensAlias` names. A lens that exists and holds
-/// no shares reports an empty page; an alias naming no lens at all is a 404 that NAMES the
-/// lens as the missing resource.
+/// Rule 5: the lens is resolved by what the `LensAlias` names. A lens that exists, can be
+/// shared and holds no shares reports an empty page; an alias naming no lens at all, and a
+/// lens no version has been published from — which cannot be shared, so there are no shares
+/// of it to list — are each a 404 that NAMES the lens as the missing resource.
 #[tokio::test]
 async fn the_lens_is_resolved_by_what_the_alias_names() {
     let client = Client::new();
@@ -553,9 +569,9 @@ async fn the_lens_is_resolved_by_what_the_alias_names() {
         .iter()
         .find(|alias| **alias != state::FRAMEWORK_LENS_ALIAS)
         .expect("the official lens catalog carries more than the framework lens");
-    // An imported lens no version has been published from is stored and holds no shares
-    // either: it "cannot be applied to workloads or shared with other Amazon Web Services
-    // accounts until it's published with CreateLensVersion" (`ImportLens` doc).
+    // An imported lens no version has been published from "cannot be applied to workloads
+    // or shared with other Amazon Web Services accounts until it's published with
+    // CreateLensVersion" (`ImportLens` doc), so it is not a lens this read resolves at all.
     let draft = import(
         &client,
         &lens_document("Listed-draft-lens", None, &[("governance", 1, 2)]).to_string(),
@@ -574,7 +590,6 @@ async fn the_lens_is_resolved_by_what_the_alias_names() {
             "an-official-lens-arn",
             state::official_lens_arn(state::FRAMEWORK_LENS_ALIAS),
         ),
-        ("an-unpublished-custom-lens", draft_arn.clone()),
     ] {
         let listed = list_shares(&client, &alias, "").await;
         assert_eq!(
@@ -590,14 +605,55 @@ async fn the_lens_is_resolved_by_what_the_alias_names() {
         );
     }
 
-    // An alias that resolves to no lens at all is a 404 naming the LENS, by the alias as
-    // sent: a bare name outside the official catalog, and a well-formed custom lens ARN
-    // nothing is stored under.
+    // The unpublished lens is the missing resource, named by the id the store holds it
+    // under — the identity of the lens that could not be resolved, whichever spelling the
+    // request used.
+    let unpublished = list_shares(&client, &draft_arn, "").await;
+    assert_eq!(
+        (unpublished.status, unpublished.error_code.as_str()),
+        (404, "ResourceNotFoundException"),
+        "case \"an-unpublished-custom-lens\": expected a 404, got {unpublished:?}"
+    );
+    let lens_id = draft_arn
+        .rsplit('/')
+        .next()
+        .expect("a custom lens ARN ends in the lens id")
+        .to_string();
+    assert_eq!(
+        unpublished.body.get("ResourceId").and_then(Value::as_str),
+        Some(lens_id.as_str()),
+        "case \"an-unpublished-custom-lens\": the 404 must name the lens's id, got {unpublished:?}"
+    );
+    assert_eq!(
+        unpublished.body.get("ResourceType").and_then(Value::as_str),
+        Some(state::LENS_RESOURCE_TYPE),
+        "case \"an-unpublished-custom-lens\": the 404 must name the LENS as missing, got \
+         {unpublished:?}"
+    );
+    assert_eq!(
+        unpublished.body.get("Message").and_then(Value::as_str),
+        Some(
+            format!(
+                "[ResourceNotFound] {} with id {lens_id} not found. Lens is not published.",
+                state::LENS_RESOURCE_TYPE
+            )
+            .as_str()
+        ),
+        "case \"an-unpublished-custom-lens\": unexpected Message, got {unpublished:?}"
+    );
+
+    // An alias that resolves to no SHAREABLE lens is the one 404 this read answers,
+    // whichever way it resolves to none: a bare name outside the official catalog, a
+    // well-formed custom lens ARN nothing is stored under, and the unpublished lens above —
+    // all name the LENS as missing, by the identity the name carries.
     for (case, alias) in [
         ("an-alias-naming-no-lens", "notalens".to_string()),
         ("an-unknown-custom-lens-arn", ABSENT_LENS_ARN.to_string()),
     ] {
         let refused = list_shares(&client, &alias, "").await;
+        let named = alias
+            .rsplit_once("lens/")
+            .map_or(alias.as_str(), |(_, id)| id);
         assert_eq!(
             refused.status, 404,
             "case {case:?}: expected HTTP 404, got {refused:?}"
@@ -621,8 +677,19 @@ async fn the_lens_is_resolved_by_what_the_alias_names() {
                 .get("ResourceId")
                 .and_then(Value::as_str)
                 .unwrap_or(""),
-            alias,
-            "case {case:?}: the 404 must name the alias as sent, got {refused:?}"
+            named,
+            "case {case:?}: the 404 must name the lens's own identity, got {refused:?}"
+        );
+        assert_eq!(
+            refused.body.get("Message").and_then(Value::as_str),
+            Some(
+                format!(
+                    "[ResourceNotFound] {} with id {named} not found. Lens is not published.",
+                    state::LENS_RESOURCE_TYPE
+                )
+                .as_str()
+            ),
+            "case {case:?}: unexpected Message, got {refused:?}"
         );
     }
 

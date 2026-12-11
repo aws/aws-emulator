@@ -186,10 +186,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // `MaxResults` is modelled `@range(min: 1, max: 50)`, this service's common bound,
-        // and a request that omits it asks for a full page — so the modelled maximum is
-        // both the ceiling and the default (`crate::state::page_size`).
-        let page_size = crate::state::page_size(input.max_results);
+        // `MaxResults` is modelled `@range(min: 1, max: 50)`, but this read serves at most
+        // `LENS_SHARES_MAX_RESULTS_CEILING` shares a page — a request past that ceiling is
+        // refused before this handler runs (`crate::service`) — and a request that omits the
+        // member asks for a full page of that size.
+        let page_size = crate::state::page_size_up_to(
+            input.max_results,
+            crate::state::LENS_SHARES_MAX_RESULTS_CEILING,
+        );
 
         // An opaque token this service did not issue is a bad request, not an empty page.
         // A token is this service's own cursor, not a value a caller composes: it cannot
@@ -219,11 +223,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved record rather than derived from the alias a second time. A custom lens is
         // named by its ARN, so a name that is not one names no stored lens here
         // (`crate::state::lens_by_alias`) and falls to the arms below.
-        let lens_id = match store
-            .lens_by_alias(&input.lens_alias)
-            .map(|record| record.lens_id.clone())
-        {
-            Some(lens_id) => lens_id,
+        let lens_id = match store.lens_by_alias(&input.lens_alias) {
+            Some(record) => {
+                // "The lens cannot be applied to workloads or shared with other Amazon Web
+                // Services accounts until it's published with CreateLensVersion"
+                // (`ImportLens` doc): a lens no version has been published from cannot be
+                // shared at all, so there is no lens HERE to list the shares of — it is the
+                // missing resource, reported by the id the store holds it under exactly as
+                // a read of the lens itself reports it (`crate::state::lens_not_published`,
+                // shared with `GetLens`).
+                if record.published_version().is_none() {
+                    return Err(ListLensSharesErrorModeled::ResourceNotFoundException(
+                        crate::state::lens_not_published(&record.lens_id),
+                    )
+                    .into());
+                }
+                record.lens_id.clone()
+            }
             // A lens Amazon Web Services publishes is not a stored lens — it is published
             // content named by its own alias ([`crate::state::lens_alias`]) — and it EXISTS,
             // the same reading `DeleteLensShare` makes of one, so it enumerates through the
@@ -232,10 +248,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None if crate::state::is_published_official_lens(&input.lens_alias) => {
                 crate::state::lens_alias(&input.lens_alias).to_string()
             }
-            // A name that resolves to no lens at all is the missing resource.
+            // A name that resolves to no lens at all is the missing resource, reported the
+            // same way a lens that cannot be shared is: this read resolves a SHAREABLE
+            // lens, so both "no lens of that name" and "a lens nothing was published from"
+            // are one answer — the lens as the missing resource, named by its own identity
+            // ([`crate::state::lens_alias`] takes it out of whichever spelling the request
+            // used) and stating why it is not there.
             None => {
                 return Err(ListLensSharesErrorModeled::ResourceNotFoundException(
-                    crate::state::unknown_lens_not_found(&input.lens_alias),
+                    crate::state::lens_not_published(crate::state::lens_alias(&input.lens_alias)),
                 )
                 .into())
             }

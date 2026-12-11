@@ -50,25 +50,13 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use crate::ops::types::{ChoiceUpdate, ValidationException, ValidationExceptionField};
+use crate::ops::types::{ChoiceUpdate, ValidationException};
 use crate::state;
 
 /// The member a finding about the lens of a review names: `LensAlias`, the member every
 /// operation that addresses one lens review carries it in (`GetLensReviewInput$LensAlias`,
 /// `GetAnswerInput$LensAlias`, `GetReviewTemplateLensReviewInput$LensAlias`, …).
 pub const LENS_ALIAS_MEMBER: &str = "LensAlias";
-
-/// The `Message` of a refusal whose findings are ALL in `Fields`: the message states the
-/// class of the failure and each finding states itself, so the sentence carries no
-/// variable part.
-const FIELDS_FAILED_SENTENCE: &str = "The validation of one or more fields has failed.";
-
-/// `sentence` behind this service's failure-class tag, from the one place this service
-/// tags a validation message ([`state::unclassified_exception`]), so the tag is not
-/// restated here.
-fn tagged(sentence: &str) -> String {
-    state::unclassified_exception(sentence.to_string()).message
-}
 
 /// The refusal for a list of lenses a request asks to APPLY that the store will not
 /// apply ([`state::LensesRefusal`]).
@@ -340,16 +328,11 @@ fn already_selected_choices(choice_ids: &[&str]) -> ValidationException {
 /// of this class does, and it is why a value bound outside the body is worded the other way
 /// round ([`undefined_pillar`]).
 ///
-/// Every finding of this class is built here, so the member a client attributes the failure
-/// to, and the place the actionable detail lives, cannot drift between the members and the
-/// operations that carry one.
+/// Built by the one place this service builds that envelope
+/// ([`state::fields_failed_exception`]), which the pillar ids of a lens review are refused
+/// through as well, so the member a client attributes the failure to, and the place the
+/// actionable detail lives, cannot drift between the members and the operations that carry
+/// one.
 fn fields_failed(member: &str, detail: String) -> ValidationException {
-    ValidationException {
-        message: tagged(FIELDS_FAILED_SENTENCE),
-        reason: Some(state::REASON_FIELD_VALIDATION_FAILED.to_string()),
-        fields: Some(vec![ValidationExceptionField {
-            name: member.to_string(),
-            message: detail,
-        }]),
-    }
+    state::fields_failed_exception(member, detail)
 }

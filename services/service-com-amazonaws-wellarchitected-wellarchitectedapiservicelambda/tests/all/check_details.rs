@@ -9,8 +9,9 @@
 //! `(LensArn, PillarId, QuestionId, ChoiceId)` names, reported once per account related to
 //! the workload — the account that owns it, then each account its `AccountIds` names — and
 //! only while that workload's Trusted Advisor integration is activated. A best practice
-//! with no associated check, a best practice of another lens and a workload whose
-//! integration is not activated therefore report nothing, a workload that does not exist
+//! with no associated check and a best practice of another lens therefore report nothing, a
+//! workload whose integration is not activated is refused on that precondition before the
+//! best practice it names is judged at all, a workload that does not exist
 //! and a lens the workload does not review do not resolve, and a pillar, question or choice
 //! the lens's content does not define is refused. The reported checks are paged by
 //! `MaxResults`/`NextToken`, and the whole read writes nothing.
@@ -441,9 +442,10 @@ async fn a_check_is_reported_once_per_account_related_to_the_workload() {
     }
 }
 
-/// Checks are fetched only while the workload's Trusted Advisor integration is activated,
-/// so the reported set moves with the `DiscoveryConfig` a caller writes — and with nothing
-/// else.
+/// A check is read for the workload only while that workload's Trusted Advisor integration
+/// is activated: while it is not, the read is refused on that precondition rather than
+/// answered with an empty set, and the refusal moves with the `DiscoveryConfig` a caller
+/// writes — and with nothing else.
 #[tokio::test]
 async fn checks_are_reported_only_while_the_integration_is_activated() {
     let client = Client::new();
@@ -457,19 +459,14 @@ async fn checks_are_reported_only_while_the_integration_is_activated() {
     .collect();
 
     // A workload whose integration nobody configured: the service defaults it to DISABLED,
-    // so nothing is fetched.
+    // so the read is refused on the precondition.
     let workload_id = workload(&client, "integration", &[], None).await;
     let unset = list_check_details(&client, &workload_id, request.clone()).await;
-    assert_eq!(unset.status, 200, "case \"unset\": expected 200, got {unset:?}");
-    assert_eq!(
-        details_of(&unset),
-        Vec::<Value>::new(),
-        "case \"unset\": a workload with no activated integration reports no check, got {unset:?}"
-    );
+    assert_refused_on_the_integration(&unset, "unset");
 
     for (case, status, want) in [
-        ("activated", INTEGRATION_ENABLED, expected.clone()),
-        ("deactivated-again", INTEGRATION_DISABLED, Vec::new()),
+        ("activated", INTEGRATION_ENABLED, Some(expected.clone())),
+        ("deactivated-again", INTEGRATION_DISABLED, None),
     ] {
         let updated = client
             .update(
@@ -482,13 +479,49 @@ async fn checks_are_reported_only_while_the_integration_is_activated() {
             "case {case:?}: expected UpdateWorkload 200, got {updated:?}"
         );
         let answer = list_check_details(&client, &workload_id, request.clone()).await;
-        assert_eq!(answer.status, 200, "case {case:?}: expected 200, got {answer:?}");
-        assert_eq!(
-            reported(&details_of(&answer)),
-            want,
-            "case {case:?}: expected the checks the integration status implies, got {answer:?}"
-        );
+        match want {
+            Some(want) => {
+                assert_eq!(answer.status, 200, "case {case:?}: expected 200, got {answer:?}");
+                assert_eq!(
+                    reported(&details_of(&answer)),
+                    want,
+                    "case {case:?}: expected the checks the integration status implies, got \
+                     {answer:?}"
+                );
+            }
+            None => assert_refused_on_the_integration(&answer, case),
+        }
     }
+}
+
+/// The refusal a read of a workload's checks gets while its Trusted Advisor integration is
+/// not activated: the modelled 400 `ValidationException` stating that precondition, with
+/// `Reason` carried holding no value and no per-member finding — no member of the request
+/// is what failed.
+///
+/// `pub(crate)` because the SUMMARIZED view of the same checks is refused identically
+/// (`super::check_summaries`, `super::check_best_practice_agreement`).
+pub(crate) fn assert_refused_on_the_integration(answer: &Answer, case: &str) {
+    assert_eq!(
+        (answer.status, answer.error_code.as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: a workload with no activated integration must be refused, got {answer:?}"
+    );
+    assert_eq!(
+        answer.body.get("Message").and_then(Value::as_str),
+        Some("[Validation] Trusted advisor is not enabled for this workload."),
+        "case {case:?}: the refusal must state the precondition, got {answer:?}"
+    );
+    assert_eq!(
+        answer.body.get("Reason").and_then(Value::as_str),
+        Some(""),
+        "case {case:?}: the refusal is classified by no modelled reason, got {answer:?}"
+    );
+    assert_eq!(
+        answer.body.get("Fields"),
+        None,
+        "case {case:?}: no member of the request failed, got {answer:?}"
+    );
 }
 
 /// Every reported check, following `NextToken` to the end. Answers them in the order they

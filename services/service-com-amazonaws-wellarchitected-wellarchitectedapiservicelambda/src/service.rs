@@ -71,7 +71,9 @@ use std::marker::PhantomData;
 use std::sync::Arc;
 
 use aws_smithy_schema::{Schema, ShapeType};
-use aws_smithy_schema_server::constraints::{self, RangeTrait, Violation, ViolationKind};
+use aws_smithy_schema_server::constraints::{
+    self, PatternTrait, RangeTrait, Violation, ViolationKind,
+};
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
     OperationContext, Refusal, Refused, ServerHttpProtocol, Service,
@@ -467,10 +469,125 @@ fn modelled_refusal<Op: Operation>(
     };
     let violations = constraints::validate(&input, Op::INPUT_SCHEMA);
     if violations.is_empty() {
-        return None;
+        // A page size the model admits but this operation does not serve breaks no
+        // constraint trait, so it is measured here, against the same bounds the refusal of
+        // an out-of-range value states.
+        return narrowed_page_size_refusal::<Op>(&input);
     }
     let violations = with_submitted_values_but_the_withheld(violations, &input, Op::INPUT_SCHEMA);
-    Some(constraint_refusal(&violations, Op::INPUT_SCHEMA))
+    Some(constraint_refusal(
+        &violations,
+        Op::INPUT_SCHEMA,
+        Op::NAME,
+    ))
+}
+
+/// The member every paginated operation of this service asks for a page size in.
+const PAGE_SIZE_MEMBER: &str = "MaxResults";
+
+/// The reads whose refused PAGE SIZE the share plane answers, and whether that layer's
+/// whole refusal arrives nested inside the message.
+///
+/// A resource's shares, and the share invitations offered to the caller, are served by the
+/// component that owns sharing, and its refusal of a page size carries no classification of
+/// its own: `Reason` is emitted holding no value. For a read of ONE resource's shares the
+/// whole refusal it built arrives nested inside the message
+/// ([`crate::state::nested_field_validation_exception`]); the read of the invitations
+/// offered to the caller states the sentence directly
+/// ([`crate::state::unclassified_field_validation_exception`]). Every other paginated read
+/// states the sentence directly and classifies it `FIELD_VALIDATION_FAILED`
+/// ([`crate::state::field_validation_exception`]).
+///
+/// SOURCE: the recorded refusals of `ListProfileShares`, `ListTemplateShares` and
+/// `ListLensShares` (nested), of `ListShareInvitations` (direct, unclassified) and of
+/// `GetConsolidatedReport` and `ListWorkloads` (direct, classified). `ListWorkloadShares` is
+/// NOT listed: no recording shows how its refusal reads, so it keeps the form every other
+/// read of this service has rather than being moved on a guess.
+const SHARE_PLANE_PAGE_SIZES: &[(&str, bool)] = &[
+    ("ListLensShares", true),
+    ("ListProfileShares", true),
+    ("ListTemplateShares", true),
+    ("ListShareInvitations", false),
+];
+
+/// Whether `operation`'s page-size refusal is the share plane's, and whether it is nested.
+fn share_plane_page_size(operation: &str) -> Option<bool> {
+    SHARE_PLANE_PAGE_SIZES
+        .iter()
+        .find(|(named, _)| *named == operation)
+        .map(|(_, nested)| *nested)
+}
+
+/// The envelope `operation` answers the page-size findings `bounded` in, by the rule
+/// [`SHARE_PLANE_PAGE_SIZES`] states. A finding about any OTHER bounded member keeps this
+/// service's own field validation, whichever operation it is on.
+fn page_size_refusal(
+    operation: &str,
+    bounded: &[(String, String)],
+) -> crate::ops::types::ValidationException {
+    let share_plane = bounded
+        .iter()
+        .all(|(name, _)| name == PAGE_SIZE_MEMBER)
+        .then(|| share_plane_page_size(operation))
+        .flatten();
+    match share_plane {
+        Some(true) => crate::state::nested_field_validation_exception(bounded),
+        Some(false) => crate::state::unclassified_field_validation_exception(bounded),
+        None => crate::state::field_validation_exception(bounded),
+    }
+}
+
+/// The page-size bounds an operation SERVES where they are narrower than the ones its
+/// `MaxResults` member publishes, as `(operation, member, min, max)`.
+///
+/// A `@range` is a member trait and the model states one maximum for this member on nearly
+/// every paginated operation, but the service answers some of them from a smaller page:
+/// `ListLensShares` serves at most [`crate::state::LENS_SHARES_MAX_RESULTS_CEILING`]
+/// shares, so a request asking for more is refused however far inside the modelled range it
+/// is, and the sentence states the bounds the operation enforces rather than the modelled
+/// ones. The runtime schema carries only the modelled trait, so the narrower bound is
+/// stated here, in the one place the refusal of an out-of-range page size is worded.
+const NARROWED_PAGE_SIZES: &[(&str, &str, i32, i32)] = &[(
+    "ListLensShares",
+    PAGE_SIZE_MEMBER,
+    1,
+    crate::state::LENS_SHARES_MAX_RESULTS_CEILING,
+)];
+
+/// The narrowed page-size bounds of `operation`, if it has any.
+fn narrowed_page_size(operation: &str) -> Option<(&'static str, i32, i32)> {
+    NARROWED_PAGE_SIZES
+        .iter()
+        .find(|(named, ..)| *named == operation)
+        .map(|(_, member, min, max)| (*member, *min, *max))
+}
+
+/// How this service states a page size the model admits but the operation does not serve,
+/// or `None` when the request asks for a page that operation serves (or asks for none).
+///
+/// The value is read off the SAME built input the validating walk measured
+/// ([`service_common::validation::submitted_renderings`], the one place a request is
+/// re-read, and the only one that renders a NUMBER a request carried), so the member the
+/// bound is enforced on is the one the request carried.
+fn narrowed_page_size_refusal<Op: Operation>(
+    input: &dyn aws_smithy_schema::serde::SerializableStruct,
+) -> Option<crate::ops::types::ValidationException> {
+    let (member, min, max) = narrowed_page_size(Op::NAME)?;
+    let path = lower_camel(member);
+    let asked: i64 = service_common::validation::submitted_renderings(input, Op::INPUT_SCHEMA)
+        .into_iter()
+        .find(|(leaf, _)| *leaf == path)?
+        .1?
+        .parse()
+        .ok()?;
+    if asked >= i64::from(min) && asked <= i64::from(max) {
+        return None;
+    }
+    let sentence = range_sentence(member, Some(f64::from(min)), Some(f64::from(max)))?;
+    Some(page_size_refusal(
+        Op::NAME,
+        &[(member.to_string(), sentence)],
+    ))
 }
 
 /// `violations` with the value each clause states restored to the value the REQUEST
@@ -529,24 +646,35 @@ fn missing_property(member_path: &str, input_schema: &Schema) -> String {
 /// A value the request BODY carried is measured by the layer that READ the body, and that
 /// layer reports what it found rather than naming the member: such a refusal is stated as
 /// its findings ([`schema_findings`]), with the required `Message` alone. A value bound
-/// OUTSIDE the body is parsed by the service itself, so a value outside the set its
-/// enumerated type admits is a field validation naming that TYPE
-/// ([`enumerated_type_fields`]), and a value outside a modelled numeric `@range` is a
-/// service LIMIT naming the member and its published bounds. Every other constraint keeps
-/// the facts the framework's envelope carried, in the modelled shape.
+/// OUTSIDE the body is parsed by the service itself, so each class of value has its own
+/// refusal: a value whose characters the member's own name expression does not admit is
+/// stated as that member's requirement ([`named_value_refusal`]); a value outside the set
+/// its enumerated type admits is a field validation naming the MEMBER where the model
+/// requires that member and the TYPE where it does not
+/// ([`required_enumerated_member_refusal`], [`enumerated_type_fields`]); and a value
+/// outside a numeric `@range` is a service LIMIT naming the member and its bounds, in the
+/// envelope the layer that measured it answers ([`page_size_refusal`]). Every other
+/// constraint keeps the facts the framework's envelope carried, in the modelled shape.
 fn constraint_refusal(
     violations: &[Violation],
     input_schema: &Schema,
+    operation: &str,
 ) -> crate::ops::types::ValidationException {
     if let Some(findings) = schema_findings(violations, input_schema) {
         return crate::state::unclassified_exception(findings);
+    }
+    if let Some(exception) = named_value_refusal(violations, input_schema) {
+        return exception;
+    }
+    if let Some(exception) = required_enumerated_member_refusal(violations, input_schema) {
+        return exception;
     }
     if let Some(fields) = enumerated_type_fields(violations, input_schema) {
         return crate::state::field_validation_exception(&fields);
     }
     let bounded: Vec<(String, String)> = violations
         .iter()
-        .filter_map(|violation| bounded_member(violation, input_schema))
+        .filter_map(|violation| bounded_member(violation, input_schema, operation))
         .collect();
     if bounded.is_empty() {
         crate::state::unclassified_exception(
@@ -556,7 +684,122 @@ fn constraint_refusal(
                 .unwrap_or_else(|| "The user input is not valid.".to_string()),
         )
     } else {
-        crate::state::field_validation_exception(&bounded)
+        page_size_refusal(operation, &bounded)
+    }
+}
+
+/// The expression this service admits the characters of a NAME by, as the model writes it
+/// (`smithy_query(query="operation", operation="ListShareInvitations")`, member
+/// `TemplateNamePrefix`).
+const NAME_CHARACTER_PATTERN: &str = "^[A-Za-z0-9-_.,:/()@!&?#+'\u{2019}\\s]+$";
+
+/// What this service states a value for such a member has to look like: the length it
+/// accepts and the characters it admits, as the service itself lists them.
+///
+/// The list is the SERVICE's, not a rendering of the expression above: it is ordered
+/// uppercase, digits, lowercase, it omits two characters the expression also admits (the
+/// question mark and whitespace), and the length it states is not the member's own
+/// `@length`. So it is stated here as the fixed text it is rather than derived.
+const NAME_VALUE_REQUIREMENT: &str =
+    "must be 1-128 characters, allowed characters are A-Z, 0-9, a-z, - _ . , : / ( ) @ ! \
+     & # + ' and \u{2019}";
+
+/// How this service states a value bound OUTSIDE the body for a member whose value must be
+/// a NAME — one whose `@pattern` is [`NAME_CHARACTER_PATTERN`] — that is not one, or `None`
+/// for any other refusal.
+///
+/// Such a member is parsed by the service rather than read through the schema layer, and
+/// what it answers is the member's own requirement: the member as the model declares it and
+/// what a value for it has to be. Both of the member's string rules state it — a value
+/// whose characters it does not admit and one whose length it does not, which is the one
+/// requirement the service publishes for it — and the rejected value is NOT echoed, so the
+/// refusal discloses nothing the caller did not send. `Reason` is carried holding no value:
+/// no per-member finding was produced, so there is nothing for a client to look in `Fields`
+/// for.
+///
+/// Stated for one violation only: a request that breaks another rule as well is answered by
+/// the layer that covers both rather than half in each voice.
+fn named_value_refusal(
+    violations: &[Violation],
+    input_schema: &Schema,
+) -> Option<crate::ops::types::ValidationException> {
+    let [violation] = violations else {
+        return None;
+    };
+    if service_common::front_door::binds_to_body(input_schema, &violation.path) {
+        return None;
+    }
+    let member = top_level_member(&violation.path, input_schema)?;
+    let name = member.member_name()?;
+    let names_a_name = match &violation.kind {
+        ViolationKind::Pattern(regex) => regex == NAME_CHARACTER_PATTERN,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => {
+            pattern_of(member) == Some(NAME_CHARACTER_PATTERN)
+        }
+        _ => false,
+    };
+    if !names_a_name {
+        return None;
+    }
+    Some(crate::state::unstated_reason_exception(format!(
+        "Invalid {name} given ({NAME_VALUE_REQUIREMENT})"
+    )))
+}
+
+/// The members a request of this service binds OUTSIDE its body that the model declares
+/// `@required` AND whose type enumerates its values.
+///
+/// SOURCE: `smithy_query(query="operation", operation="GetConsolidatedReport")` —
+/// `Format` is `@httpQuery("Format")`, `@required`, targeting `ReportFormat`. No other
+/// operation of this service requires an enumerated member outside its body. The runtime
+/// schema carries constraint traits only, not `@required`, so the model's answer is stated
+/// here.
+const REQUIRED_ENUMERATED_MEMBERS_OUTSIDE_THE_BODY: &[&str] = &["Format"];
+
+/// How this service states a value outside the set its enumerated type admits for a member
+/// the model REQUIRES outside the body, or `None` for any other refusal.
+///
+/// Such a member has one requirement — it has to be there and it has to be one of the
+/// values the type publishes — so that is what the finding states, naming the MEMBER a
+/// caller sent rather than the type it was parsed into, and the message states the class of
+/// the failure alone ([`crate::state::fields_failed_exception`]): the detail is the field's,
+/// which is where a client reads which member to fix. The values are the ones the MODEL
+/// declares for that member, in the order this service publishes a value set in.
+fn required_enumerated_member_refusal(
+    violations: &[Violation],
+    input_schema: &Schema,
+) -> Option<crate::ops::types::ValidationException> {
+    let [violation] = violations else {
+        return None;
+    };
+    let ViolationKind::EnumValue(permitted) = &violation.kind else {
+        return None;
+    };
+    if service_common::front_door::binds_to_body(input_schema, &violation.path) {
+        return None;
+    }
+    let name = top_level_member(&violation.path, input_schema)?.member_name()?;
+    if !REQUIRED_ENUMERATED_MEMBERS_OUTSIDE_THE_BODY.contains(&name) {
+        return None;
+    }
+    Some(crate::state::fields_failed_exception(
+        name,
+        format!(
+            "{name} must be present in request and it's value must be {}.",
+            admitted_values(permitted)
+        ),
+    ))
+}
+
+/// The values an enumerated member admits, as a sentence lists them: sorted, so the list is
+/// the same whatever order the model declares them in, with the last joined by "or".
+fn admitted_values(permitted: &[String]) -> String {
+    let mut admitted: Vec<&str> = permitted.iter().map(String::as_str).collect();
+    admitted.sort_unstable();
+    match admitted.split_last() {
+        None => String::new(),
+        Some((last, &[])) => (*last).to_string(),
+        Some((last, leading)) => format!("{} or {last}", leading.join(", ")),
     }
 }
 
@@ -768,15 +1011,20 @@ fn enumerated_type_name(permitted: &[String]) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// The `(member, message)` finding for a value outside a modelled numeric `@range`, or
-/// `None` for any other violation.
+/// The `(member, message)` finding for a value outside the numeric bounds the operation
+/// serves, or `None` for any other violation.
 ///
 /// The member is named as the MODEL names it (`MaxResults`), not as the validating walk
 /// spells its path (`maxResults`): the path is lowerCamel by construction, while
 /// `Fields$Name` is "the field name for which validation failed" — the member a caller
-/// sent. Both bounds are read off the member's own `@range` trait, so the sentence
-/// states the published range rather than only the bound that failed.
-fn bounded_member(violation: &Violation, input_schema: &Schema) -> Option<(String, String)> {
+/// sent. The bounds are the ones the OPERATION enforces — its own narrowed page size where
+/// it has one ([`NARROWED_PAGE_SIZES`]), else the member's `@range` trait, both bounds of
+/// it, so the sentence states the whole range rather than only the bound that failed.
+fn bounded_member(
+    violation: &Violation,
+    input_schema: &Schema,
+    operation: &str,
+) -> Option<(String, String)> {
     if !matches!(
         violation.kind,
         ViolationKind::MinValue(_) | ViolationKind::MaxValue(_)
@@ -785,23 +1033,38 @@ fn bounded_member(violation: &Violation, input_schema: &Schema) -> Option<(Strin
     }
     let member = top_level_member(&violation.path, input_schema)?;
     let name = member.member_name()?.to_string();
-    let range = range_of(member)?;
-    let message = match (range.min, range.max) {
-        (Some(min), Some(max)) => format!(
-            "{name} must be between {} and {}.",
+    let (min, max) = match narrowed_page_size(operation).filter(|(narrowed, ..)| *narrowed == name)
+    {
+        Some((_, min, max)) => (Some(f64::from(min)), Some(f64::from(max))),
+        None => {
+            let range = range_of(member)?;
+            (range.min, range.max)
+        }
+    };
+    let message = range_sentence(&name, min, max)?;
+    Some((name, message))
+}
+
+/// The sentence a value outside `member`'s numeric bounds states, or `None` when there are
+/// no bounds to state. One wording, so a bound the model publishes and one the operation
+/// enforces read alike.
+fn range_sentence(member: &str, min: Option<f64>, max: Option<f64>) -> Option<String> {
+    match (min, max) {
+        (Some(min), Some(max)) => Some(format!(
+            "{member} must be between {} and {}.",
             render_bound(min),
             render_bound(max)
-        ),
-        (Some(min), None) => format!(
-            "{name} must be greater than or equal to {}.",
+        )),
+        (Some(min), None) => Some(format!(
+            "{member} must be greater than or equal to {}.",
             render_bound(min)
-        ),
-        (None, Some(max)) => {
-            format!("{name} must be less than or equal to {}.", render_bound(max))
-        }
-        (None, None) => return None,
-    };
-    Some((name, message))
+        )),
+        (None, Some(max)) => Some(format!(
+            "{member} must be less than or equal to {}.",
+            render_bound(max)
+        )),
+        (None, None) => None,
+    }
 }
 
 /// The input member a violation path starts at, by matching the path's first segment
@@ -821,6 +1084,16 @@ fn range_of(member: &Schema) -> Option<RangeTrait> {
     let traits = member.traits()?;
     let range = traits.get(&RangeTrait::TRAIT_ID)?;
     range.as_any().downcast_ref::<RangeTrait>().copied()
+}
+
+/// A member's `@pattern` expression, if it declares one.
+fn pattern_of(member: &Schema) -> Option<&'static str> {
+    let traits = member.traits()?;
+    let pattern = traits.get(&PatternTrait::TRAIT_ID)?;
+    pattern
+        .as_any()
+        .downcast_ref::<PatternTrait>()
+        .map(|pattern| pattern.regex)
 }
 
 /// Lowercase the first character, the spelling the validating walk gives a member's

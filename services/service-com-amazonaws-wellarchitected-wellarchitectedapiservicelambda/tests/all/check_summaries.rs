@@ -11,8 +11,9 @@
 //! accounts the workload relates to, carrying how many of those accounts carry each
 //! `CheckStatus` and the one status the check carries for the workload — and only while that
 //! workload's Trusted Advisor integration is activated. A best practice with no associated
-//! check, a best practice of another lens and a workload whose integration is not activated
-//! therefore report nothing, a workload that does not exist and a lens the workload does not
+//! check and a best practice of another lens therefore report nothing, a workload whose
+//! integration is not activated is refused on that precondition before the best practice it
+//! names is judged at all, a workload that does not exist and a lens the workload does not
 //! review do not resolve, and a pillar, question or choice the lens's content does not
 //! define is refused. The summaries are paged by `MaxResults`/`NextToken`, and the whole
 //! read writes nothing.
@@ -525,8 +526,10 @@ async fn a_summary_counts_the_accounts_related_to_the_workload() {
     }
 }
 
-/// Checks are fetched only while the workload's Trusted Advisor integration is activated, so
-/// the reported set moves with the `DiscoveryConfig` a caller writes — and with nothing else.
+/// A check is read for the workload only while that workload's Trusted Advisor integration
+/// is activated: while it is not, the read is refused on that precondition rather than
+/// answered with an empty set, and the refusal moves with the `DiscoveryConfig` a caller
+/// writes — and with nothing else.
 #[tokio::test]
 async fn summaries_are_reported_only_while_the_integration_is_activated() {
     let client = Client::new();
@@ -540,23 +543,14 @@ async fn summaries_are_reported_only_while_the_integration_is_activated() {
     .collect();
 
     // A workload whose integration nobody configured: the service defaults it to DISABLED,
-    // so nothing is fetched.
+    // so the read is refused on the precondition.
     let workload_id = workload(&client, "integration", &[], None).await;
     let unset = list_check_summaries(&client, &workload_id, request.clone()).await;
-    assert_eq!(
-        unset.status, 200,
-        "case \"unset\": expected 200, got {unset:?}"
-    );
-    assert_eq!(
-        summaries_of(&unset),
-        Vec::<Value>::new(),
-        "case \"unset\": a workload with no activated integration reports no check, \
-         got {unset:?}"
-    );
+    super::check_details::assert_refused_on_the_integration(&unset, "unset");
 
     for (case, status, want) in [
-        ("activated", INTEGRATION_ENABLED, expected.clone()),
-        ("deactivated-again", INTEGRATION_DISABLED, Vec::new()),
+        ("activated", INTEGRATION_ENABLED, Some(expected.clone())),
+        ("deactivated-again", INTEGRATION_DISABLED, None),
     ] {
         let updated = client
             .update(
@@ -569,15 +563,21 @@ async fn summaries_are_reported_only_while_the_integration_is_activated() {
             "case {case:?}: expected UpdateWorkload 200, got {updated:?}"
         );
         let answer = list_check_summaries(&client, &workload_id, request.clone()).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {case:?}: expected 200, got {answer:?}"
-        );
-        assert_eq!(
-            reported(&summaries_of(&answer)),
-            want,
-            "case {case:?}: expected the checks the integration status implies, got {answer:?}"
-        );
+        match want {
+            Some(want) => {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case:?}: expected 200, got {answer:?}"
+                );
+                assert_eq!(
+                    reported(&summaries_of(&answer)),
+                    want,
+                    "case {case:?}: expected the checks the integration status implies, got \
+                     {answer:?}"
+                );
+            }
+            None => super::check_details::assert_refused_on_the_integration(&answer, case),
+        }
     }
 }
 

@@ -469,17 +469,18 @@ async fn an_absent_required_property_is_named_as_the_schema_declares_it() {
 }
 
 /// Rule 3: a value bound outside the body that is outside its enumerated type's set is a
-/// field validation naming that TYPE.
+/// field validation naming that TYPE — where the model leaves that member OPTIONAL. A
+/// member the model REQUIRES states its own presence-and-value requirement instead and is
+/// pinned by `super::parameter_refusal_envelopes`.
 ///
 /// The types are the ones this service binds outside its body
 /// (`smithy_query(query="operation",
-/// operation="DeleteLens,ListLenses,ListProfiles,ListShareInvitations,ListWorkloadShares,ListAnswers,GetConsolidatedReport")`):
+/// operation="DeleteLens,ListLenses,ListProfiles,ListShareInvitations,ListWorkloadShares,ListAnswers")`):
 /// `LensStatus` -> `LensStatusType`, `LensType` -> `LensType`, `ProfileOwnerType` ->
 /// `ProfileOwnerType`, `ShareResourceType` -> `ShareResourceType`, `Status` ->
-/// `ShareStatus`, `QuestionPriority` -> `QuestionPriority`, `Format` -> `ReportFormat`.
-/// Rows span the operation, the member, the type and the value sent — a member of another
-/// enum, a lowercased member of this one and a value no enum publishes — and include the
-/// last operation, which is still scaffolded, so the envelope cannot come from a handler.
+/// `ShareStatus`, `QuestionPriority` -> `QuestionPriority`. Rows span the operation, the
+/// member, the type and the value sent — a member of another enum, a lowercased member of
+/// this one and a value no enum publishes.
 #[tokio::test]
 async fn an_out_of_set_query_enum_names_the_type_it_was_parsed_into() {
     let client = Client::new();
@@ -531,12 +532,6 @@ async fn an_out_of_set_query_enum_names_the_type_it_was_parsed_into() {
                  QuestionPriority=URGENT"
             ),
             "QuestionPriority",
-        ),
-        (
-            "GetConsolidatedReport$Format",
-            "GET",
-            "/consolidatedReport?Format=CSV".to_string(),
-            "ReportFormat",
         ),
     ];
 

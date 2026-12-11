@@ -221,7 +221,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // pillar of this lens review and is refused rather than stored.
         if let Some(exception) = crate::state::undefined_pillar_refusal(
             crate::state::PILLAR_NOTES_MEMBER,
-            &input.lens_alias,
             content.of(&input.lens_alias),
             input
                 .pillar_notes
@@ -241,7 +240,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_default();
         if let Some(exception) = crate::state::undefined_pillar_refusal(
             crate::state::JIRA_CONFIGURATION_MEMBER,
-            &input.lens_alias,
             content.of(&input.lens_alias),
             selected_pillars
                 .iter()

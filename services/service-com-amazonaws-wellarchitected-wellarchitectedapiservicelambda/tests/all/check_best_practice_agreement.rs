@@ -283,7 +283,8 @@ async fn both_views_resolve_a_request_to_the_same_best_practice() {
 }
 
 /// The activation gate is the same gate for both views: a workload whose Trusted Advisor
-/// integration is not activated has no check fetched, so neither view reports one.
+/// integration is not activated has nothing read for it, so neither view serves the request
+/// — both refuse it on that precondition, identically.
 #[tokio::test]
 async fn both_views_share_the_activation_gate() {
     let client = Client::new();
@@ -293,35 +294,56 @@ async fn both_views_share_the_activation_gate() {
         (
             "activated",
             INTEGRATION_ENABLED,
-            vec![
+            Some(vec![
                 "amazon-s3-bucket-permissions".to_string(),
                 "amazon-rds-public-snapshots".to_string(),
                 "amazon-ebs-public-snapshots".to_string(),
-            ],
+            ]),
         ),
-        ("not-activated", INTEGRATION_DISABLED, Vec::new()),
+        ("not-activated", INTEGRATION_DISABLED, None),
     ] {
         let workload_id =
             workload(&client, &format!("agree-gate-{case}"), &[], integration).await;
         let details = list_check_details(&client, &workload_id, request.clone()).await;
         let summaries = list_check_summaries(&client, &workload_id, request.clone()).await;
-        assert_eq!(
-            (details.status, summaries.status),
-            (200, 200),
-            "case {case:?}: both views resolve the request, got {details:?} and {summaries:?}"
-        );
-        assert_eq!(
-            check_ids(&entries(&details, "CheckDetails")),
-            want,
-            "case {case:?}: the per-account view reports what the activation implies, \
-             got {details:?}"
-        );
-        assert_eq!(
-            check_ids(&entries(&summaries, "CheckSummaries")),
-            want,
-            "case {case:?}: the summarized view reports what the activation implies, \
-             got {summaries:?}"
-        );
+        match &want {
+            Some(want) => {
+                assert_eq!(
+                    (details.status, summaries.status),
+                    (200, 200),
+                    "case {case:?}: both views resolve the request, got {details:?} and \
+                     {summaries:?}"
+                );
+                assert_eq!(
+                    check_ids(&entries(&details, "CheckDetails")),
+                    *want,
+                    "case {case:?}: the per-account view reports what the activation implies, \
+                     got {details:?}"
+                );
+                assert_eq!(
+                    check_ids(&entries(&summaries, "CheckSummaries")),
+                    *want,
+                    "case {case:?}: the summarized view reports what the activation implies, \
+                     got {summaries:?}"
+                );
+            }
+            None => {
+                for (view, answer) in
+                    [("CheckDetails", &details), ("CheckSummaries", &summaries)]
+                {
+                    super::check_details::assert_refused_on_the_integration(
+                        answer,
+                        &format!("{case}/{view}"),
+                    );
+                }
+                assert_eq!(
+                    message(&details),
+                    message(&summaries),
+                    "case {case:?}: both views word the precondition identically, got \
+                     {details:?} and {summaries:?}"
+                );
+            }
+        }
     }
 }
 

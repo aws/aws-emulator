@@ -230,7 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // review, shared with `UpdateLensReview`.
         if let Some(exception) = crate::state::undefined_pillar_refusal(
             crate::state::PILLAR_NOTES_MEMBER,
-            &input.lens_alias,
             content.of(&input.lens_alias),
             input
                 .pillar_notes

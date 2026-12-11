@@ -43,8 +43,9 @@
 //! production. The HTTP client is the shared `super::workload_harness`; every request is
 //! issued through the one wire helper its own suite already spells.
 
-use super::custom_lens_deletion::{delete_lens, get_lens};
-use super::custom_lens_import::export;
+use serde_json::Value;
+
+use super::custom_lens_deletion::{delete_lens, get_lens};use super::custom_lens_import::export;
 use super::custom_lens_versions::create_version;
 use super::lens_resolution::field_names;
 use super::lens_share_deletion::delete_share;
@@ -86,6 +87,10 @@ enum Refusal {
     /// resolves to no lens at all — neither a published official alias nor a custom lens,
     /// which only its ARN names.
     NoSuchLens,
+    /// 404 `ResourceNotFoundException` naming the LENS by the identity the name carries,
+    /// and stating that it is not published: what the SHARE plane answers a name it
+    /// resolves to no lens it could list the shares of.
+    NoShareableLens,
 }
 
 impl Named {
@@ -130,6 +135,33 @@ fn assert_refused(case: &str, answer: &Answer, alias: &str, expected: Refusal) {
             alias,
             &format!("lens with alias {alias}"),
         ),
+        // The share plane answers one 404 for a name it resolves to no SHAREABLE lens,
+        // naming the lens by the identity the name carries
+        // (`super::lens_share_listing` rule 5 pins it in full).
+        Refusal::NoShareableLens => {
+            let named = state::lens_alias(alias);
+            assert_eq!(
+                (answer.status, answer.error_code.as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}: expected 404 ResourceNotFoundException, got {answer:?}"
+            );
+            assert_eq!(
+                answer.body.get("ResourceId").and_then(Value::as_str),
+                Some(named),
+                "case {case:?}: the 404 must name the lens's own identity, got {answer:?}"
+            );
+            assert_eq!(
+                answer.body.get("Message").and_then(Value::as_str),
+                Some(
+                    format!(
+                        "[ResourceNotFound] {} with id {named} not found. Lens is not published.",
+                        state::LENS_RESOURCE_TYPE
+                    )
+                    .as_str()
+                ),
+                "case {case:?}: unexpected Message, got {answer:?}"
+            );
+        }
     }
 }
 
@@ -182,7 +214,11 @@ async fn every_lens_operation_refuses_the_bare_id_of_a_stored_custom_lens() {
             Named::CreateLensShare,
             Refusal::NotPermitted,
         ),
-        ("ListLensShares", Named::ListLensShares, Refusal::NoSuchLens),
+        (
+            "ListLensShares",
+            Named::ListLensShares,
+            Refusal::NoShareableLens,
+        ),
         (
             "DeleteLensShare",
             Named::DeleteLensShare,
@@ -294,7 +330,7 @@ async fn the_share_operations_resolve_no_lens_for_any_non_arn_form_of_the_name()
             &format!("{case}-listed"),
             &listed,
             form,
-            Refusal::NoSuchLens,
+            Refusal::NoShareableLens,
         );
 
         let revoked = delete_share(&client, form, &share_id, &format!("revoke-{case}")).await;

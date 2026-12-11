@@ -51,10 +51,13 @@ fn refused(answer: &Answer, case: &str) -> Value {
 /// `FIELD_VALIDATION_FAILED`, one `Fields` entry naming the member and the published
 /// bounds, and `Message` stating that sentence.
 ///
-/// Rows differ along the operation (two implemented, one still scaffolded), along how
-/// `MaxResults` reaches the service (a body member, or the `@httpQuery` binding
-/// `ListProfiles` gives it), along which bound is broken, and along how far past it the
-/// value is. Each published bound is also tested ON the bound and one step past it.
+/// Rows differ along the operation, along how `MaxResults` reaches the service (a body
+/// member, or the `@httpQuery` binding `ListProfiles` gives it), along which bound is
+/// broken, and along how far past it the value is. Each published bound is also tested ON
+/// the bound and one step past it.
+///
+/// The reads the SHARE plane serves word the same finding in their own envelope;
+/// `super::parameter_refusal_envelopes` pins that split over every read of this service.
 #[tokio::test]
 async fn out_of_range_page_size_names_the_member_and_its_bounds() {
     let client = Client::new();
@@ -93,6 +96,7 @@ async fn out_of_range_page_size_names_the_member_and_its_bounds() {
             (path.to_string(), Some(json!({ "MaxResults": max_results })))
         }
     };
+    let sentence = "MaxResults must be between 1 and 50.";
 
     for (operation, method, path, in_query) in &rows {
         for max_results in [-1, 0, 51, 100, 1_000] {
@@ -107,15 +111,12 @@ async fn out_of_range_page_size_names_the_member_and_its_bounds() {
             );
             assert_eq!(
                 body.get("Fields"),
-                Some(&json!([{
-                    "Name": "MaxResults",
-                    "Message": "MaxResults must be between 1 and 50.",
-                }])),
+                Some(&json!([{ "Name": "MaxResults", "Message": sentence }])),
                 "case {case:?}: Fields must name the member and its bounds, got {body:?}"
             );
             assert_eq!(
                 body.get("Message").and_then(Value::as_str),
-                Some("[Validation] MaxResults must be between 1 and 50."),
+                Some(format!("[Validation] {sentence}").as_str()),
                 "case {case:?}: Message must state the field's sentence once, got {body:?}"
             );
         }

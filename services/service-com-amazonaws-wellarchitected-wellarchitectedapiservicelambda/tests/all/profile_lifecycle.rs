@@ -56,6 +56,40 @@ const QUESTION_DESCRIPTION_MEMBERS: [&str; 5] = [
     "MaxSelectedChoices",
 ];
 
+/// Whether a refusal of a `ProfileQuestions` entry names WHAT it refused: the member that
+/// carried the updates, in `Fields`, or the one selected choice the question it answers
+/// does not offer, in `Message`. Which of the two a refusal states follows the value that
+/// failed; `super::catalog_value_refusals` pins each form on its own.
+///
+/// `questions` is the `ProfileQuestions` the request sent, so the choice a refusal names
+/// has to be one of the ids the caller actually supplied.
+pub(crate) fn names_what_it_refused(answer: &Answer, questions: &Value) -> bool {
+    let named_member = answer
+        .body
+        .get("Fields")
+        .and_then(Value::as_array)
+        .is_some_and(|fields| {
+            fields
+                .iter()
+                .any(|field| field.get("Name").and_then(Value::as_str) == Some("ProfileQuestions"))
+        });
+    let message = answer
+        .body
+        .get("Message")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let named_choice = questions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.get("SelectedChoiceIds"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(Value::as_str)
+        .any(|choice| message == format!("[Validation] Invalid selectedChoiceId '{choice}' provided."));
+    named_member || named_choice
+}
+
 /// A minimal valid `CreateProfile` request; a caller overrides the members its case
 /// varies. The question it answers and the choice it selects are read off the table the
 /// profile template publishes, which is what a profile may record.
@@ -628,6 +662,7 @@ async fn a_question_update_a_profile_cannot_record_is_refused() {
     for (case, questions, named_by_the_handler) in cases {
         let client = Client::new();
         let mut request = minimal_profile("refused-profile", &format!("tok-{case}"));
+        let questions_sent = questions.clone();
         request["ProfileQuestions"] = questions;
 
         let answer = client.create_profile(request).await;
@@ -637,18 +672,10 @@ async fn a_question_update_a_profile_cannot_record_is_refused() {
             "case {case:?}: expected a 400 ValidationException, got {answer:?}"
         );
         if named_by_the_handler {
-            let fields = answer
-                .body
-                .get("Fields")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
             assert!(
-                fields
-                    .iter()
-                    .any(|field| field.get("Name").and_then(Value::as_str)
-                        == Some("ProfileQuestions")),
-                "case {case:?}: the refusal must name ProfileQuestions in Fields, got {answer:?}"
+                names_what_it_refused(&answer, &questions_sent),
+                "case {case:?}: the refusal must name ProfileQuestions in Fields or the one \
+                 selected choice it could not record, got {answer:?}"
             );
         }
         assert!(

@@ -1170,6 +1170,16 @@ pub const MAX_RESULTS_CEILING: i32 = 50;
 /// what every other paginated member of this service allows.
 pub const IMPROVEMENTS_MAX_RESULTS_CEILING: i32 = 100;
 
+/// The page `ListLensShares` serves at most, and the one a request that omits `MaxResults`
+/// gets from it.
+///
+/// Its `MaxResults` member publishes `@range(min: 1, max: 50)` like most of this service's
+/// paginated reads, but the recorded service answers a page size past this ceiling with the
+/// refusal of an out-of-range page size, stating these bounds — so this is the page size
+/// that read serves, and the one its refusal is worded from
+/// (`crate::service` holds that wording).
+pub const LENS_SHARES_MAX_RESULTS_CEILING: i32 = 10;
+
 /// [`MAX_RESULTS_CEILING`] applied to the `MaxResults` a request carried: the modelled
 /// range restated in the handler, so the page size is in `1..=MAX_RESULTS_CEILING`
 /// whatever reaches it.
