@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CopyJobTemplate
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CopyJobTemplate`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Copies the job's own stored template document into the Amazon S3 object the request
+//! names, byte for byte, and answers the language that document is written in.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CopyJobTemplate::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The copy is a WRITE into another service's resources, so it is made where objects live:
+//! this emulator's own Amazon S3, reached the way every emulated service reaches it — the
+//! AWS SDK over the in-process transport the operation callback hands over
+//! (`service_common::s3_client`), which opens no socket and resolves no name. An object this
+//! service reports as copied is therefore an object Amazon S3's own `GetObject` serves, and
+//! a caller that copies a template and reads it back gets the document it created the job
+//! from rather than `NoSuchKey`.
+//!
+//! What the stored object carries is what THIS write declares and nothing else: the template
+//! text as its bytes, no media type at all (so the object store records its own default for
+//! an object stored without one), and the full-object integrity checksum
+//! [`COPY_CHECKSUM_ALGORITHM`] — every other property a later read reports (the entity tag,
+//! the modification instant, the bucket's default encryption) is the object store's to
+//! decide.
 //!
 //! ## Shape of an operation
 //!
@@ -149,18 +157,175 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CopyJobTemplate` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CopyJobTemplateErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CopyJobTemplate"))
+        // What is copied is the job's OWN template: the document the request that created
+        // the job carried, stored with it then (`crate::state::Job::template`), in the
+        // language that request named. It is read out of the store here and nothing else is
+        // done under the guard — the write below awaits, so the guard is released first.
+        let (template, template_type) = {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(CopyJobTemplateErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into());
+            };
+            let mut store = state.lock();
+
+            // A job lives under a queue of a farm, and the copy reads it by all three ids:
+            // either level missing is a 404, and nothing is written.
+            if store.farm(&input.farm_id).is_none() {
+                return Err(CopyJobTemplateErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+                )
+                .into());
+            }
+            if store.queue(&input.farm_id, &input.queue_id).is_none() {
+                return Err(CopyJobTemplateErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
+                )
+                .into());
+            }
+            let Some(job) = store.settled_job(&input.farm_id, &input.queue_id, &input.job_id)
+            else {
+                return Err(CopyJobTemplateErrorModeled::ResourceNotFoundException(
+                    crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),
+                )
+                .into());
+            };
+            match (job.template.clone(), job.template_type.clone()) {
+                (Some(template), Some(template_type)) => (template, template_type),
+                // A job the store holds no template document for has nothing to copy, and
+                // the `@required` `templateType` of this operation's own output is the
+                // language of a document — so there is no answer to give, which is the
+                // modeled server failure rather than an empty success.
+                _ => {
+                    ::tracing::warn!(
+                        job_id = %input.job_id,
+                        "a job's template cannot be copied: the store holds no template for it"
+                    );
+                    return Err(CopyJobTemplateErrorModeled::InternalServerErrorException(
+                        crate::state::state_unavailable(),
+                    )
+                    .into());
+                }
+            }
+        };
+
+        // The Region the destination bucket is addressed in: the one the request was signed
+        // for. It reaches the endpoint URL's AUTHORITY on the hop below, so it is narrowed
+        // to a Region LABEL first (`service_common::arn::region_label`) — a value carrying
+        // `/`, `@` or `:` would re-point that authority, which is no address to write to.
+        let signed_region = crate::state::request_region(ctx.parts());
+        let Some(region) = ::service_common::arn::region_label(&signed_region) else {
+            ::tracing::warn!(
+                "a job template cannot be copied: the request names no Region to address the \
+                 object store in"
+            );
+            return Err(CopyJobTemplateErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        if let Some(refused) =
+            copy_to_object_store(ctx, region, &input.target_s3_location, template).await
+        {
+            return Err(refused.into());
+        }
+
+        // The language of the document that was copied, which is the stored job's own: this
+        // operation reports what the object now holds, never a value of its own.
+        Ok(CopyJobTemplateOutput { template_type })
     }
+}
+
+/// The integrity checksum the write of a copied template DECLARES, over the whole object.
+///
+/// A service writes into a caller's bucket through an AWS SDK, and an SDK computes a CRC32
+/// checksum for every upload it makes unless the caller asks for another algorithm (the
+/// default request checksum calculation of every current SDK), so the object a copy leaves
+/// behind carries that checksum under the `FULL_OBJECT` type a one-shot write stores, and a
+/// client that downloads it can verify the bytes it got. Named here rather than left to the
+/// transport: the in-process hop every emulated service shares computes a checksum only
+/// where one is asked for (`service_common::s3_client`), so this is the SERVICE stating what
+/// its write carries.
+const COPY_CHECKSUM_ALGORITHM: ::aws_sdk_s3::types::ChecksumAlgorithm =
+    ::aws_sdk_s3::types::ChecksumAlgorithm::Crc32;
+
+/// Store `template` as the object `location` names, through this emulator's own Amazon S3,
+/// and answer what the object store said about it.
+///
+/// `None` only once the store has taken the object — a success this operation reports is an
+/// object Amazon S3 itself serves. What a refusal ESTABLISHED is read by the one
+/// classification of such an answer in this tree
+/// (`service_common::s3_object_read::answered_refusal`), so this service does not decide for
+/// itself what an object-store code meant:
+///
+/// * the store answered that there is nothing at that address — no bucket of that name — so
+///   the destination the request named is not one an object can be written to, which is the
+///   modeled 400 naming the member that carried it;
+/// * the store answered that the write is not permitted, which is the modeled 403;
+/// * anything else, and nothing answering at all, is the modeled 500: the template was not
+///   copied, and the caller's request is not what is at fault.
+///
+/// The write declares the template's bytes and [`COPY_CHECKSUM_ALGORITHM`], and NO media
+/// type: Amazon S3 records its own default type for an object stored without one, which is
+/// what every later read of the object then reports.
+///
+/// Call it with NO state guard held — it awaits.
+async fn copy_to_object_store(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    location: &S3Location,
+    template: String,
+) -> Option<CopyJobTemplateErrorModeled> {
+    use ::service_common::s3_object_read::ObjectRead;
+
+    let written = ::service_common::s3_client::s3_client(ctx.callback(), region)
+        .put_object()
+        .bucket(&location.bucket_name)
+        .key(&location.key)
+        .checksum_algorithm(COPY_CHECKSUM_ALGORITHM)
+        .body(::aws_sdk_s3::primitives::ByteStream::from(
+            template.into_bytes(),
+        ))
+        .send()
+        .await;
+    let Err(error) = written else {
+        return None;
+    };
+    Some(match ::service_common::s3_object_read::answered_refusal(&error) {
+        ObjectRead::Absent => CopyJobTemplateErrorModeled::ValidationException(
+            crate::state::field_validation_failed(
+                &target_bucket_member(),
+                &format!(
+                    "The Amazon S3 bucket {} doesn't exist.",
+                    location.bucket_name
+                ),
+            ),
+        ),
+        ObjectRead::Denied => CopyJobTemplateErrorModeled::AccessDeniedException(
+            crate::ops::types::AccessDeniedException {
+                // The sentence this service's model states for the condition: a refusal
+                // that names no part of the request, because what was refused is the
+                // action.
+                message: "You don't have permission to perform the action.".to_string(),
+                context: None,
+            },
+        ),
+        ObjectRead::Unreadable | ObjectRead::Unanswered | ObjectRead::Served(_) => {
+            CopyJobTemplateErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+        }
+    })
+}
+
+/// The dotted path of the destination's bucket name, spelled the way this framework's
+/// boundary validator spells a path into a structure member.
+fn target_bucket_member() -> String {
+    use ::aws_smithy_schema_server::constraints::path;
+    path::join(&[
+        path::member("targetS3Location"),
+        path::member("bucketName"),
+    ])
 }

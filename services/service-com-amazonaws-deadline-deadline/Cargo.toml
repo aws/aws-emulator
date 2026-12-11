@@ -20,6 +20,12 @@ service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true 
 # log group: it is reached through the shared engine, which needs the owning service's state
 # TYPE and its own log-group record (`state::session_log_groups`).
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
+# The AWS SDK for Amazon S3, driven over the in-process callback
+# (`OperationContext::callback`): `CopyJobTemplate` writes a job's template into the object
+# store that owns objects (`src/ops/copy_job_template.rs`), through the tree's shared client
+# construction (`service_common::s3_client`). Only the generated client is needed — the
+# emulator supplies the transport.
+aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
 smithy-macros = { workspace = true }
 aws-smithy-schema = { workspace = true }
 aws-smithy-schema-server = { workspace = true }
@@ -60,6 +66,10 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # a job's CREATE_IN_PROGRESS -> CREATE_COMPLETE due instant without blocking the runtime.
 # A dev-dependency, so the service's own build keeps the workspace feature set.
 tokio = { workspace = true, features = ["time"] }
+# Mounted beside this service in the job-template copy suite: the copy writes an object, and
+# what it wrote is read back through Amazon S3's own front door rather than out of a store
+# this service reaches into.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [lints]
 workspace = true

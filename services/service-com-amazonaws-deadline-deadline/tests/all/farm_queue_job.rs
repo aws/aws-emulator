@@ -94,6 +94,21 @@ impl Emulator {
         emulator
     }
 
+    /// [`Emulator::new`] with Amazon S3 mounted BESIDE this service on the same engine.
+    ///
+    /// A job template this service COPIES becomes an object Amazon S3 owns, so a suite about
+    /// that copy is only meaningful with the object store reachable through the same engine —
+    /// which is how the router mounts every service in production.
+    pub(crate) fn with_object_store() -> Self {
+        let mut emulator = Self::new();
+        emulator
+            .router
+            .register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+                emulator.engine.clone(),
+            ));
+        emulator
+    }
+
     /// This service's store inside the emulator's engine — the very store the handlers
     /// read and write.
     ///
@@ -194,9 +209,20 @@ impl Emulator {
     /// them ([`Emulator::with_cloud_watch_logs_and_identity`]) reads an XML answer instead, so
     /// it exchanges through here — over the same router and the same shared engine.
     pub(crate) async fn answered(&self, request: http::Request<Bytes>) -> (u16, Bytes) {
-        let response = self.router.dispatch(request).await;
+        let response = self.responded(request).await;
         let status = response.status().as_u16();
         (status, response.into_body())
+    }
+
+    /// The WHOLE answer this router gave one request: its status, its headers and its body.
+    ///
+    /// [`Emulator::answered`] reports the status and the bytes, which is all this service's
+    /// own JSON answers carry that a suite reads. A suite that reads the METADATA another
+    /// service reports beside an object's bytes ([`Emulator::with_object_store`]) needs the
+    /// headers too, so both go through here — over the same router and the same shared
+    /// engine.
+    pub(crate) async fn responded(&self, request: http::Request<Bytes>) -> http::Response<Bytes> {
+        self.router.dispatch(request).await
     }
 
     pub(crate) async fn get(&self, path: &str) -> (u16, Value) {
