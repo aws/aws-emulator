@@ -291,7 +291,11 @@ async fn terminal_state_owed(
 /// Make every state the clock still owes this run DUE, by moving its due instants into the
 /// past through the store — the span itself is not what any row is about, so it is moved
 /// rather than slept out.
-fn make_owed_states_due(
+///
+/// Shared with every other suite of this target that drives a submitted job run
+/// ([`super::emr_serverless_spark_save_as_table_in_glue`]), so two of them cannot disagree on
+/// how an owed state is made due.
+pub(crate) fn make_owed_states_due(
     engine: &Arc<engine::InMemoryEngine>,
     application_id: &str,
     job_run_id: &str,

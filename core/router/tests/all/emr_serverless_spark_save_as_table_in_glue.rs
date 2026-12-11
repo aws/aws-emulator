@@ -28,12 +28,28 @@
 //! partitioned at all) and WHERE the table's location comes from (the write's own `path` option,
 //! and the database's own `LocationUri`). A second suite drives the other half of the same
 //! writer: what each SAVE MODE means for a table that is already registered.
+//!
+//! Every wait below is on the CONDITION it waits for and on no span of this host's time: the
+//! lifecycle spans this service's clock owes a submitted run are made DUE through the store
+//! rather than slept out (`make_owed_states_due`, shared with the suite that pins a run settling
+//! unpolled), each poll looks again until what it waits for holds, and the deadline those polls
+//! carry is taken from the bounds the SERVICE keeps for one execution ([`PATIENCE`]) instead of
+//! being picked for an idle host — so a host that gives an execution a small share of itself
+//! delays a row instead of failing it.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
+use service_com_amazonaws_emrserverless_awstoledowebservice::state::spark_job_run::{
+    APPLICATION_READ_CEILING, WORKLOAD_HOST_WAIT,
+};
 use smithy_server_runtime::MultiServiceRouter;
+
+// The one reading of "make the spans this run still owes DUE" this target holds, shared with
+// the suite that pins a run settling without being polled at all.
+use crate::emr_serverless_job_run_settles_without_being_polled::make_owed_states_due;
 
 /// The Region every request below is signed for: the one whose `CreateBucket` needs no location
 /// constraint in its body.
@@ -71,11 +87,21 @@ const STDERR_LOG_TYPE: &str = "STDERR";
 /// configuration names none, as its own logging documentation gives it.
 const DEFAULT_LOG_GROUP: &str = "/aws/emr-serverless";
 
-/// How long a poll waits for a job run to come to REST: the stages the clock owes it, the
-/// execution of its own program and the span the state that execution answered falls due after,
-/// with room to spare. The wait is on the CONDITION, so a loaded host delays a row instead of
-/// breaking it.
-const DEADLINE: Duration = Duration::from_secs(180);
+/// How long a poll waits for the condition it waits on before declaring that the work never
+/// happened.
+///
+/// GENEROUS rather than tight, and taken from the bounds the SERVICE itself keeps: what a row
+/// waits for is one execution of a submitted program, which is work of this emulator's own and
+/// no span anybody waits out, and the service gives that execution the object store's answer
+/// about the program plus the whole wait for the thread that runs it before it settles the run
+/// itself. This is that bound twice over, so a host running a whole suite at once — which gives
+/// the execution a small share of the machine — delays a row instead of failing it, and a
+/// deadline sized for an idle host cannot turn a passing row into a failing one. Nothing below
+/// asserts how long anything took: every wait is on the CONDITION, and this bound trips only
+/// where the run never came to rest at all.
+const PATIENCE: Duration = APPLICATION_READ_CEILING
+    .saturating_add(WORKLOAD_HOST_WAIT)
+    .saturating_mul(2);
 
 /// How long a poll sleeps between reads.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -95,12 +121,14 @@ const CATALOG_ACTIONS: [&str; 6] = [
     "glue:GetPartitions",
 ];
 
-/// The whole emulator over one engine, exactly as `core/router/src/lib.rs` assembles it.
-fn router() -> MultiServiceRouter {
+/// The whole emulator over one engine, exactly as `core/router/src/lib.rs` assembles it — with
+/// that engine kept beside it, so a row can make the spans this service's lifecycle owes a
+/// submitted run DUE through the store instead of waiting them out ([`make_owed_states_due`]).
+fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine = aws_emulator_router::new_engine();
-    let mut router = aws_emulator_router::build_router(engine);
+    let mut router = aws_emulator_router::build_router(Arc::clone(&engine));
     router.set_request_authentication(false);
-    router
+    (router, engine)
 }
 
 /// A SigV4 `Authorization` whose credential scope names `service`, which is what routes the
@@ -426,15 +454,21 @@ fn rows() -> Vec<Row> {
 }
 
 /// Poll `GetJobRun` until the run reports a state it never leaves, and answer that read.
+///
+/// The spans the clock owes the run are made due before each read ([`make_owed_states_due`]), so
+/// what this waits for is the EXECUTION of the run's own program answering and nothing of this
+/// host's speed.
 async fn poll_until_terminal(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     application_id: &str,
     job_run_id: &str,
 ) -> Value {
     let path = format!("/applications/{application_id}/jobruns/{job_run_id}");
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + PATIENCE;
     loop {
+        make_owed_states_due(engine, application_id, job_run_id);
         let answer = emr_serverless_ok(router, case, "GET", &path, &json!({})).await;
         let state = answer["jobRun"]["state"].as_str().unwrap_or_default().to_string();
         if TERMINAL_STATES.contains(&state.as_str()) {
@@ -456,7 +490,7 @@ async fn poll_until_delivered(
     case: &str,
     stream: &str,
 ) -> String {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let (status, answered) = logs(
             router,
@@ -493,7 +527,7 @@ async fn poll_until_delivered(
 /// its key: the object is a gzip stream, and what this suite reads of its text it reads from the
 /// same log delivered as events ([`poll_until_delivered`]).
 async fn poll_until_published(router: &MultiServiceRouter, case: &str, key: &str) {
-    let deadline = Instant::now() + DEADLINE;
+    let deadline = Instant::now() + PATIENCE;
     loop {
         let (status, _body) = s3(router, "HEAD", &format!("/{BUCKET}/{key}"), &[]).await;
         if status == 200 {
@@ -525,6 +559,7 @@ struct Ran {
 /// log delivered as the events of a CloudWatch Logs stream.
 async fn ran(
     router: &MultiServiceRouter,
+    engine: &Arc<engine::InMemoryEngine>,
     case: &str,
     ordinal: &str,
     program: &str,
@@ -576,7 +611,7 @@ async fn ran(
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: StartJobRun must answer an id"))
         .to_string();
-    let answer = poll_until_terminal(router, case, &application_id, &job_run_id).await;
+    let answer = poll_until_terminal(router, engine, case, &application_id, &job_run_id).await;
     poll_until_published(
         router,
         case,
@@ -609,7 +644,7 @@ async fn ran(
 /// RULE: see the suite docs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_spark_run_registers_its_table_as_its_role_and_logs_the_catalogs_refusal() {
-    let router = router();
+    let (router, engine) = emulator();
     let (status, body) = s3(&router, "PUT", &format!("/{BUCKET}"), &[]).await;
     assert!(
         (200..300).contains(&status),
@@ -635,6 +670,7 @@ async fn a_spark_run_registers_its_table_as_its_role_and_logs_the_catalogs_refus
         .await;
         let answered = ran(
             &router,
+            &engine,
             case,
             &index.to_string(),
             SAVE_AS_TABLE_PROGRAM,
@@ -877,7 +913,7 @@ spark.stop()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_save_mode_decides_what_a_table_already_there_means() {
     let case = "a table written once per save mode";
-    let router = router();
+    let (router, engine) = emulator();
     let (status, body) = s3(&router, "PUT", &format!("/{BUCKET}"), &[]).await;
     assert!(
         (200..300).contains(&status),
@@ -896,6 +932,7 @@ async fn a_save_mode_decides_what_a_table_already_there_means() {
     .await;
     let answered = ran(
         &router,
+        &engine,
         case,
         "modes",
         SAVE_MODES_PROGRAM,
