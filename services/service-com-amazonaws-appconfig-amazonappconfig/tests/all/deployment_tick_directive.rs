@@ -81,7 +81,10 @@ const GROWTH_SHARES: &[f64] = &[0.0, 25.0, 50.0, 75.0, 100.0];
 ///
 /// A ceiling on the WAIT, not a statement about how long a rollout takes: a deployment
 /// still in flight here is one nothing is advancing, which is the defect this suite pins.
-const SETTLED_BY: Duration = Duration::from_secs(120);
+/// Several times the window the rows' strategy paces its rollout over, so a host that
+/// descheduled this row for as long as a whole rollout still answers on the rule rather
+/// than on how fast it ran; a row reaches none of it while the clock is doing its work.
+const SETTLED_BY: Duration = Duration::from_secs(240);
 
 /// How often the deployment under observation is read while waiting for that condition.
 ///
@@ -234,12 +237,15 @@ async fn given_tick_extension(
 /// between a dispatch and a delivery — a statement about how fast the host runs rather than
 /// about the rule.
 ///
-/// That the position is EXACTLY the one due at the instant the tick was dispatched is
-/// checked where it can be, against a clock a test owns: `state::extension_actions`'
-/// `a_dispatched_point_states_the_position_the_clock_has_already_made_due`. What the ticks
-/// of a whole rollout report is pinned by this function's caller, which asks them for every
-/// share the rollout grew through — a position a tick reported stale is a share no tick of
-/// that rollout ever reports.
+/// That the position is EXACTLY the one due at the instant the tick was dispatched, and
+/// that the ticks of a whole rollout walk every share of its growth grid from the share it
+/// started from through to every target, are checked where they can be, against a clock a
+/// test owns: `state::extension_actions`'
+/// `a_dispatched_point_states_the_position_the_clock_has_already_made_due` and
+/// `the_ticks_of_a_rollout_report_every_share_it_grows_through`. What this function's caller
+/// asks of the ticks it drained is that their shares run through that grid without a gap —
+/// a share no tick of a completed rollout reports is a share it stood at that every tick of
+/// it reported stale.
 async fn settled(
     router: &MultiServiceRouter,
     case: &str,
@@ -616,36 +622,57 @@ async fn steer_a_rollout(
         json!(environment),
         "case {case:?}: a tick names the environment under deployment, got {tick}"
     );
-    // Every position is one of the shares this strategy's growth factor reaches, and a
-    // rollout only ever grows, so the positions consecutive ticks of one deployment
-    // report never go backwards.
-    let mut reached = 0.0_f64;
-    let mut walked: Vec<f64> = Vec::new();
+    // Every position is one of the shares this strategy's growth factor reaches.
+    //
+    // The positions are read as a SET rather than as the sequence the queue handed them
+    // over in: a tick's event is built when its target is invoked and becomes observable on
+    // the queue only once the call that delivered it there has returned, and nothing bounds
+    // the span between those two instants ([`settled`]), so the order two ticks come off the
+    // queue in is not the order they were dispatched in. That no tick reports a position the
+    // rollout had already moved past is held from ABOVE against the first read taken after
+    // each delivery ([`settled`]), and exactly, against a clock a test owns, by
+    // `state::extension_actions`' `the_ticks_of_a_rollout_report_every_share_it_grows_through`.
+    let mut reported: Vec<f64> = Vec::new();
     for tick in &ticks {
         let position = tick["PercentageComplete"].as_f64().unwrap_or_default();
         assert!(
-            GROWTH_SHARES.contains(&position) && position >= reached,
-            "case {case:?}: expected a rollout position among {GROWTH_SHARES:?} that \
-             does not go back from {reached}, got {position}"
+            GROWTH_SHARES.contains(&position),
+            "case {case:?}: expected a rollout position among {GROWTH_SHARES:?}, got \
+             {position}"
         );
-        reached = position;
-        if walked.last() != Some(&position) {
-            walked.push(position);
+        if !reported.contains(&position) {
+            reported.push(position);
         }
     }
     // A rollout nothing aborted is ticked right through its growth steps — the interval
-    // AppConfig paces the action point by divides every one of those steps many times over
-    // — so the positions its ticks report walk the WHOLE grid: the share it started from
-    // through to every target. A tick reporting a share the rollout has already moved past
-    // is reporting a stale position, and that leaves the share it was really standing at
-    // reported by no tick of the rollout at all.
+    // AppConfig paces the action point by divides every one of those steps many times over —
+    // so the shares its ticks report run through the grid WITHOUT A GAP: from the first share
+    // any of them reported through to every target, every share of the grid is reported by
+    // one of them. A share missing from that run is a share the rollout stood at for a whole
+    // growth interval that no tick of it ever asked about, which is a tick reporting a
+    // position the rollout had already moved past.
+    //
+    // The run begins no later than the share the rollout's FIRST growth step reaches, and
+    // the only share this suite does not ask a tick to have reported is the one BEFORE that
+    // step: a rollout stands at the share it starts from for one owed transition's span
+    // only, so whether a tick of this deployment was dispatched inside that span is a
+    // statement about how fast the host ran rather than about the rule — which the unit test
+    // named above pins on a clock it owns, for the whole walk and for the share a rollout
+    // starts from. Every share from the first growth step on stands for a whole growth
+    // interval of the declared window, which the tick interval divides many times over.
     if row.expected_state != "ROLLED_BACK" {
-        for share in GROWTH_SHARES {
+        let from = reported.iter().copied().fold(f64::INFINITY, f64::min);
+        assert!(
+            from <= GROWTH_FACTOR,
+            "case {case:?}: the ticks of a rollout report the shares it grew through from \
+             its first growth step ({GROWTH_FACTOR}) at the latest, got {reported:?}"
+        );
+        for share in GROWTH_SHARES.iter().filter(|share| **share >= from) {
             assert!(
-                walked.contains(share),
+                reported.contains(share),
                 "case {case:?}: the ticks of a rollout that reached every target report \
-                 every share it grew through, got the walk {walked:?} with no tick \
-                 reporting {share}"
+                 every share it grew through from the first one they reported ({from}) on, \
+                 got {reported:?} with no tick reporting {share}"
             );
         }
     }

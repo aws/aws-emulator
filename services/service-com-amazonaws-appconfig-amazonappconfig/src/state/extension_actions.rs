@@ -2041,4 +2041,225 @@ mod tests {
             );
         }
     }
+
+    /// One row of [`the_ticks_of_a_rollout_report_every_share_it_grows_through`]: the case,
+    /// the strategy's growth type and growth factor, its rollout minutes and its final bake
+    /// minutes, and the shares of targets the ticks of that rollout report, in order.
+    type TickWalkRow = (&'static str, &'static str, f32, i32, i32, &'static [f64]);
+
+    /// The application id the walk's fixtures live under (the model's `Id` shape,
+    /// `^[a-z0-9]{4,7}$`).
+    const WALK_APPLICATION: &str = "walkapp";
+    /// The environment id of the same fixtures.
+    const WALK_ENVIRONMENT: &str = "walkenv";
+
+    /// A store holding one application, one environment of it and one deployment of
+    /// `strategy` started at `started_at` — the record `StartDeployment` leaves behind, so
+    /// the schedule the walk below observes is the one the service itself arms.
+    fn store_with_a_deployment(
+        strategy: &super::super::DeploymentStrategy,
+        started_at: SystemTime,
+    ) -> ServiceStore {
+        let mut store = ServiceStore::default();
+        store
+            .try_insert_application(super::super::Application::new(
+                WALK_APPLICATION.to_string(),
+                "app".to_string(),
+                None,
+                HashMap::new(),
+            ))
+            .expect("the application is stored");
+        let application = store
+            .application_mut(WALK_APPLICATION)
+            .expect("the application is stored");
+        application
+            .try_insert_environment(super::super::Environment::new(
+                WALK_ENVIRONMENT.to_string(),
+                WALK_APPLICATION.to_string(),
+                "env".to_string(),
+                None,
+                Vec::new(),
+                HashMap::new(),
+            ))
+            .expect("the environment is stored");
+        let deployment = Deployment::start(
+            super::super::NewDeployment {
+                deployment_number: 1,
+                application_id: WALK_APPLICATION.to_string(),
+                environment_id: WALK_ENVIRONMENT.to_string(),
+                configuration_profile_id: "walkcfg".to_string(),
+                configuration_name: "config".to_string(),
+                configuration_location_uri: "hosted".to_string(),
+                configuration_version: "1".to_string(),
+                description: None,
+                kms_key_identifier: None,
+                version_label: None,
+                applied_extensions: Vec::new(),
+                tags: HashMap::new(),
+            },
+            strategy,
+            started_at,
+        );
+        application
+            .environments
+            .get_mut(WALK_ENVIRONMENT)
+            .expect("the environment is stored")
+            .deployments
+            .insert(1, deployment);
+        store
+    }
+
+    /// The `AT_DEPLOYMENT_TICK` invocations of ONE rollout report every share of targets
+    /// that rollout stands at, in order and never one it has already moved past: the share
+    /// it starts from — the share it stands at until its first growth step falls due —
+    /// followed by each cumulative step of its growth grid through to every target.
+    ///
+    /// Driven against a clock this test OWNS rather than against the host's: at each instant
+    /// of the deployment's own schedule the walk dispatches exactly what a driven deployment
+    /// dispatches there ([`drive_deployment`]) — the point the deployment then owes
+    /// ([`next_owed_point`]), with a tick's event built for the invocation itself
+    /// ([`current_tick_event`]) — so which shares the ticks of a rollout report is decided by
+    /// that schedule and by nothing else.
+    ///
+    /// The rows differ along how the rollout is paced: the growth TYPE, the growth factor (a
+    /// share that takes four intervals, one that takes two, one that walks ten steps and one
+    /// that reaches every target in a single interval), the rollout window and whether a
+    /// final bake window keeps the deployment in flight after the rollout is over.
+    #[test]
+    fn the_ticks_of_a_rollout_report_every_share_it_grows_through() {
+        let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // The walk asks the deployment more often than the ticks are paced by, the way a
+        // service a client is polling is asked, so no tick the schedule owes is stepped over.
+        let step = TICK_INTERVAL / 5;
+        let rows: [TickWalkRow; 5] = [
+            (
+                "a linear rollout growing by a quarter of its targets per interval",
+                super::super::GROWTH_LINEAR,
+                25.0,
+                1,
+                0,
+                &[0.0, 25.0, 50.0, 75.0, 100.0],
+            ),
+            (
+                "a linear rollout with a final bake window to monitor",
+                super::super::GROWTH_LINEAR,
+                50.0,
+                1,
+                1,
+                &[0.0, 50.0, 100.0],
+            ),
+            (
+                "a linear rollout walking ten growth steps",
+                super::super::GROWTH_LINEAR,
+                10.0,
+                1,
+                0,
+                &[0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0],
+            ),
+            (
+                "an exponential rollout, which doubles the share it reaches per interval",
+                super::super::GROWTH_EXPONENTIAL,
+                12.5,
+                2,
+                0,
+                &[0.0, 12.5, 25.0, 50.0, 100.0],
+            ),
+            (
+                "a rollout reaching every target in a single interval",
+                super::super::GROWTH_LINEAR,
+                100.0,
+                1,
+                0,
+                &[0.0, 100.0],
+            ),
+        ];
+        for (case, growth_type, growth_factor, duration, bake, expected) in rows {
+            let strategy = super::super::DeploymentStrategy {
+                id: "strat1".to_string(),
+                name: "strat".to_string(),
+                description: None,
+                deployment_duration_in_minutes: duration,
+                growth_type: growth_type.to_string(),
+                growth_factor,
+                final_bake_time_in_minutes: bake,
+                replicate_to: super::super::REPLICATE_TO_NONE.to_string(),
+                tags: HashMap::new(),
+            };
+            let mut store = store_with_a_deployment(&strategy, started_at);
+            // The whole schedule and one tick interval past it: the rollout window, the bake
+            // window AppConfig monitors afterwards, and the completion at the end of them.
+            let horizon = started_at
+                + super::super::rollout_window(duration)
+                + super::super::bake_duration(bake)
+                + TICK_INTERVAL;
+            let mut walked: Vec<f64> = Vec::new();
+            let mut now = started_at;
+            while now <= horizon {
+                for _ in 0..MAX_DRIVE_ROUNDS {
+                    let owed = next_owed_point(
+                        &mut store,
+                        WALK_APPLICATION,
+                        WALK_ENVIRONMENT,
+                        1,
+                        "us-west-2",
+                        now,
+                    );
+                    let Some(owed) = owed else { break };
+                    // A dispatch carries the event of a LIFECYCLE point it took with it and
+                    // builds a TICK's event for the invocation itself, which is how a tick is
+                    // told apart here exactly as the dispatch tells it apart.
+                    if owed.event.is_some() {
+                        continue;
+                    }
+                    let event = current_tick_event(
+                        &mut store,
+                        WALK_APPLICATION,
+                        WALK_ENVIRONMENT,
+                        1,
+                        &owed.triggered_by,
+                        now,
+                    );
+                    // The clock has finished with the deployment, which is not ticked.
+                    let Some(event) = event else { continue };
+                    let position = event
+                        .members
+                        .get("PercentageComplete")
+                        .and_then(Value::as_f64)
+                        .unwrap_or_else(|| {
+                            panic!(
+                                "case {case:?}: a tick states the rollout position it is \
+                                 asking about, got {:?}",
+                                event.members
+                            )
+                        });
+                    // A share reported by several ticks in a row is the rollout standing
+                    // still; one reported again AFTER a later share would stand in this walk
+                    // as its own entry, which is a stale position.
+                    if walked.last() != Some(&position) {
+                        walked.push(position);
+                    }
+                }
+                now += step;
+            }
+            assert_eq!(
+                walked, expected,
+                "case {case:?}: expected the ticks of the rollout to report the shares \
+                 {expected:?}, got {walked:?}"
+            );
+            // And the walk really covered the whole rollout: the deployment the ticks were
+            // asking about is the one the schedule has finished with by the horizon.
+            let state = store
+                .application(WALK_APPLICATION)
+                .and_then(|application| application.environments.get(WALK_ENVIRONMENT))
+                .and_then(|environment| environment.deployments.get(&1))
+                .map(|deployment| deployment.state.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                state,
+                super::super::DEPLOYMENT_COMPLETE,
+                "case {case:?}: expected the rollout to have completed by the end of its \
+                 schedule, got {state:?}"
+            );
+        }
+    }
 }
