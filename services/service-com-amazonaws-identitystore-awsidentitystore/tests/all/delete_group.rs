@@ -19,7 +19,13 @@
 //!   nothing created — still answers an empty 200 and removes nothing else;
 //! * `Revision`, when sent, is the caller's expected current revision: the delete
 //!   happens only on a match, and a mismatch is refused with `ConflictException`
-//!   (HTTP 409) leaving the group exactly as it was.
+//!   (HTTP 409) leaving the group exactly as it was;
+//! * the rule is the SAME for every `@idempotent` delete this crate serves — a delete
+//!   of a resource id its store does not hold is that empty 200 whichever resource
+//!   kind it names, and the modelled `ResourceNotFoundException` is reserved for an
+//!   identity store this account does not have;
+//! * a delete RELEASES the per-store capacity the resource it removed occupied, so a
+//!   store that was at its bound takes one more create afterwards.
 //!
 //! The suites are TABLES: rows differ along the axis each rule generalises over
 //! (how many memberships the group holds, the form of the id — bare, ARN, prefixed,
@@ -28,10 +34,12 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
 use crate::identity_store_lifecycle::{
     assert_resource_arn, create_group, create_user, user_name, walk_memberships, MAX_RESULTS_MIN,
 };
+/// The crate under test, aliased so a capacity bound can be named rather than restated.
+use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// A well-formed `ResourceId` nothing in any store was ever minted with: the modelled
@@ -493,4 +501,278 @@ async fn a_revision_is_an_expected_current_revision() {
             );
         }
     }
+}
+
+/// One resource kind this service deletes: the `@idempotent` delete, the create and the
+/// read that go with it, and the members each names the resource by.
+///
+/// `DeleteGroup` is not special. Both deletes are `@idempotent`
+/// (`smithy_query(query="operation",operation="DeleteGroup,DeleteUser")`), so the rows
+/// of a table built from this share ONE rule: a delete of a resource id the store does
+/// not hold removes nothing and answers the same empty 200, and a delete releases the
+/// per-store capacity the removed resource occupied.
+#[derive(Debug, Clone, Copy)]
+struct Deletable {
+    /// The `@idempotent` delete.
+    delete: &'static str,
+    /// The create that mints a resource of this kind.
+    create: &'static str,
+    /// The read that reports whether the store still holds one.
+    read: &'static str,
+    /// The input (and created-response) member carrying the resource id.
+    id_member: &'static str,
+    /// The create's unique-name member.
+    name_member: &'static str,
+    /// This kind's segment in the optional ARN form the modelled `ResourceId` admits
+    /// (`arn:aws:identitystore:::(user|group|membership)/<id>`).
+    arn_segment: &'static str,
+    /// How many resources of this kind one identity store holds, which is what a delete
+    /// of one releases capacity under.
+    capacity: usize,
+}
+
+/// The two resource kinds whose deletes this table holds to one rule. The memberships'
+/// own delete has the same rule and its own suite.
+fn deletables() -> [Deletable; 2] {
+    [
+        Deletable {
+            delete: "DeleteGroup",
+            create: "CreateGroup",
+            read: "DescribeGroup",
+            id_member: "GroupId",
+            name_member: "DisplayName",
+            arn_segment: "group",
+            capacity: identitystore::state::MAX_GROUPS_PER_STORE,
+        },
+        Deletable {
+            delete: "DeleteUser",
+            create: "CreateUser",
+            read: "DescribeUser",
+            id_member: "UserId",
+            name_member: "UserName",
+            arn_segment: "user",
+            capacity: identitystore::state::MAX_USERS_PER_STORE,
+        },
+    ]
+}
+
+/// A request naming one resource of `kind` in `store`.
+fn addressed(kind: Deletable, store: &str, id: &str) -> Value {
+    let mut request = json!({ "IdentityStoreId": store });
+    request[kind.id_member] = json!(id);
+    request
+}
+
+/// Create one resource of `kind` under `name` and return its id.
+async fn create_of_kind(
+    router: &MultiServiceRouter,
+    kind: Deletable,
+    name: &str,
+    case: &str,
+) -> String {
+    let mut request = json!({ "IdentityStoreId": STORE });
+    request[kind.name_member] = json!(name);
+    let created = ok(router, kind.create, request, case).await;
+    string(&created, kind.id_member, case)
+}
+
+/// One delete that must answer an empty 200.
+async fn delete_of_kind(router: &MultiServiceRouter, kind: Deletable, request: Value, case: &str) {
+    let deleted = ok(router, kind.delete, request, case).await;
+    assert_eq!(
+        deleted,
+        json!({}),
+        "case {case:?}: expected {} to answer an empty body, got {deleted}",
+        kind.delete
+    );
+}
+
+/// Whether `store` still holds the resource of `kind` that `id` names, read back through
+/// that kind's own reader.
+async fn holds(
+    router: &MultiServiceRouter,
+    kind: Deletable,
+    store: &str,
+    id: &str,
+    case: &str,
+) -> bool {
+    let (status, code, body) = call(router, kind.read, addressed(kind, store, id)).await;
+    if status == 200 {
+        return true;
+    }
+    assert_eq!(
+        status, NOT_FOUND,
+        "case {case:?}: expected {} to answer 200 or {NOT_FOUND}, got {status} {code} with {body}",
+        kind.read
+    );
+    assert!(
+        code.ends_with("ResourceNotFoundException"),
+        "case {case:?}: expected {} to refuse with ResourceNotFoundException, \
+         got {code:?} with {body}",
+        kind.read
+    );
+    false
+}
+
+/// Every `@idempotent` delete of this crate answers a resource id its store does not
+/// hold the same way: the empty 200, with the modelled not-found reserved for an
+/// identity store this account does not have. `DeleteGroup` and `DeleteUser` are rows of
+/// one table here, so neither can drift from the rule the other follows.
+#[tokio::test]
+async fn every_idempotent_delete_answers_an_absent_resource_with_the_empty_success() {
+    /// A well-formed `IdentityStoreId` of THIS account that nothing has written to, so it
+    /// holds no resource of either kind.
+    const UNWRITTEN_STORE: &str = "d-0e0f000102";
+
+    let kinds = deletables();
+    for (index, kind) in kinds.iter().copied().enumerate() {
+        // Both resource kinds exist in the live store, so a delete that reached past the
+        // kind it owns would show up as the other kind going missing.
+        let other = kinds[1 - index];
+        let router = emulator();
+        let own = create_of_kind(&router, kind, &own_name(kind, "absent-rule"), kind.delete).await;
+        let foreign =
+            create_of_kind(&router, other, &own_name(other, "absent-rule"), kind.delete).await;
+
+        // The one call that does remove something: after it, every row below names an id
+        // this store does not hold.
+        delete_of_kind(
+            &router,
+            kind,
+            addressed(kind, STORE, &own),
+            &format!("{}: the resource it holds", kind.delete),
+        )
+        .await;
+
+        // Rows differ along WHY the id names no resource of this kind: never minted, the
+        // same in its ARN form, minted and already deleted, and minted for the OTHER
+        // resource kind.
+        let absent: [(&str, String); 4] = [
+            ("an id nothing minted", UNMINTED_ID.to_string()),
+            (
+                "the ARN of an id nothing minted",
+                format!("arn:aws:identitystore:::{}/{UNMINTED_ID}", kind.arn_segment),
+            ),
+            ("the id this delete just removed", own.clone()),
+            (
+                "an id minted for the other resource kind",
+                foreign.clone(),
+            ),
+        ];
+        for (row, id) in absent {
+            // And along the store addressed: one this account has and holds records in,
+            // and one this account has that nothing ever wrote to.
+            for (store_row, store) in [
+                ("the store that holds the other kind", STORE),
+                ("a store of this account nothing wrote to", UNWRITTEN_STORE),
+            ] {
+                let case = format!("{}: {row}, addressed to {store_row}", kind.delete);
+                delete_of_kind(&router, kind, addressed(kind, store, &id), &case).await;
+                // Nothing moved: the id stays absent as this kind, the other kind's
+                // resource is untouched, and the store nothing wrote to was not vivified
+                // with one.
+                assert!(
+                    !holds(&router, kind, STORE, &id, &case).await,
+                    "case {case:?}: expected {id} to stay absent as a {} resource",
+                    kind.arn_segment
+                );
+                assert!(
+                    holds(&router, other, STORE, &foreign, &case).await,
+                    "case {case:?}: expected the other kind's resource {foreign} to survive"
+                );
+                assert!(
+                    !holds(&router, other, UNWRITTEN_STORE, &foreign, &case).await,
+                    "case {case:?}: expected the untouched store to hold no resource"
+                );
+            }
+
+            // The SAME id, addressed to a store this account does not have, is the one
+            // thing a delete reports as not found — and the missing resource it names is
+            // the identity store, not the user or the group.
+            let case = format!("{}: {row}, addressed to another account's store", kind.delete);
+            let body = refused(
+                &router,
+                kind.delete,
+                addressed(kind, MISSING_STORE, &id),
+                NOT_FOUND,
+                "ResourceNotFoundException",
+                &case,
+            )
+            .await;
+            assert_eq!(
+                body["ResourceType"].as_str().unwrap_or_default(),
+                "IDENTITY_STORE",
+                "case {case:?}: expected the identity store to be the missing resource, got {body}"
+            );
+        }
+    }
+}
+
+/// A delete RELEASES the per-store capacity the resource it removed occupied: a store at
+/// its bound for a resource kind takes exactly one more create of that kind per delete.
+#[tokio::test]
+async fn a_delete_releases_the_per_store_capacity_the_resource_held() {
+    // Rows are the resource kinds a store bounds, each tracking the crate's own constant
+    // rather than restating a number.
+    for kind in deletables() {
+        let case = format!("{}: capacity released", kind.delete);
+        let router = emulator();
+        let mut first = String::new();
+        for index in 0..kind.capacity {
+            let id = create_of_kind(&router, kind, &own_name(kind, &format!("cap-{index}")), &case)
+                .await;
+            if index == 0 {
+                first = id;
+            }
+        }
+        // The store is full: one more create is refused with the modelled quota error.
+        let mut one_too_many = json!({ "IdentityStoreId": STORE });
+        one_too_many[kind.name_member] = json!(own_name(kind, "one-too-many"));
+        refused(
+            &router,
+            kind.create,
+            one_too_many.clone(),
+            402,
+            "ServiceQuotaExceededException",
+            &case,
+        )
+        .await;
+
+        // The delete gives one slot back.
+        delete_of_kind(&router, kind, addressed(kind, STORE, &first), &case).await;
+        let fresh = ok(&router, kind.create, one_too_many.clone(), &case).await;
+        let fresh = string(&fresh, kind.id_member, &case);
+        assert_ne!(
+            fresh, first,
+            "case {case:?}: expected the create after the delete to mint a new id"
+        );
+        assert!(
+            holds(&router, kind, STORE, &fresh, &case).await,
+            "case {case:?}: expected the store to hold the resource created in the freed slot"
+        );
+        assert!(
+            !holds(&router, kind, STORE, &first, &case).await,
+            "case {case:?}: expected the deleted resource {first} to be gone"
+        );
+
+        // And exactly one slot: the store is at its bound again.
+        let mut past_the_bound = json!({ "IdentityStoreId": STORE });
+        past_the_bound[kind.name_member] = json!(own_name(kind, "past-the-bound"));
+        refused(
+            &router,
+            kind.create,
+            past_the_bound,
+            402,
+            "ServiceQuotaExceededException",
+            &case,
+        )
+        .await;
+    }
+}
+
+/// A unique name for a resource of `kind`: the modelled `UserName` pattern
+/// (`^[\p{L}\p{M}\p{S}\p{N}\p{P}]+$`) admits no whitespace, so a row's spaces become
+/// hyphens, and the kind is part of the name so two kinds in one store never collide.
+fn own_name(kind: Deletable, row: &str) -> String {
+    format!("{}-{}", kind.arn_segment, row.replace(' ', "-"))
 }

@@ -65,7 +65,7 @@ pub const MAX_USERS_PER_STORE: usize = 500;
 
 /// The number of groups one identity store will hold. Chosen for the same reason, and
 /// answered through the same modelled error, as [`MAX_USERS_PER_STORE`]; capacity is
-/// released by `DeleteGroup` once that operation is implemented.
+/// released by `DeleteGroup` (see [`IdentityStoreData::remove_group`]).
 pub const MAX_GROUPS_PER_STORE: usize = 500;
 
 /// The number of group memberships one identity store will hold. CHOSEN for the same
@@ -926,8 +926,8 @@ impl IdentityStoreData {
 
     /// Remove the user `user_id` names, with the `UserName` claim it held and every
     /// membership that names it as a member. `None` when this store holds no such
-    /// user, so the caller can report it as not found rather than answer a success
-    /// that removed nothing.
+    /// user, so the caller can record that its call removed nothing — `DeleteUser` is
+    /// `@idempotent`, so it still answers the same empty success.
     ///
     /// The memberships go with the user because `CreateGroupMembership` requires BOTH
     /// ends to exist in the identity store, so a membership naming a user the store no

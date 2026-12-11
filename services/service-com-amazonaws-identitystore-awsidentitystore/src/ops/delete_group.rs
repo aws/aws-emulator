@@ -10,10 +10,11 @@
 //! (`smithy_query(query="operation",operation="DeleteGroup")`), so a delete that finds
 //! no such GROUP still answers an empty 200: the post-condition "this group is not in
 //! this identity store" already holds. That is what the recorded unit
-//! `identitystore.delete-already-deleted-group-is-idempotent` observes; the sibling
-//! `DeleteUser` reports a user it does not hold as not found instead, which is the
-//! behaviour its own issue and units fixed, so the two are deliberately left as their
-//! own recordings describe them.
+//! `identitystore.delete-already-deleted-group-is-idempotent` observes, and it is the
+//! one rule every `@idempotent` delete of this crate follows — the siblings
+//! `DeleteUser` and `DeleteGroupMembership` answer a resource id their store does not
+//! hold with that same empty success, and reserve the modelled
+//! `ResourceNotFoundException` for an identity store this account does not have.
 //!
 //! Idempotence covers the group, NOT the identifier the call is addressed to: an
 //! `IdentityStoreId` naming no store this emulator serves (another account's) is refused
