@@ -96,9 +96,9 @@
 //! format, so the codec is taken from the workspace's shared
 //! [`service_common::date_time_json::DateTimeRestJson`], which supplies it at the protocol
 //! seam and is the model's own `restJson1` in every other respect. It never overrides a
-//! member that DOES declare a format, so the three shapes whose schemas this crate writes
-//! out by hand — `Schedule` and the two outbound-request batch inputs — keep answering and
-//! parsing exactly as before.
+//! member that DOES declare a format, so this is the ONE place the declared form is
+//! supplied and every shape in `crate::ops::types` takes its schema and its codec from the
+//! model through `#[smithy_macros::smithy(shape = ...)]`.
 
 use service_common::response_media_type::ResponseMediaType;
 use smithy_server_runtime::{

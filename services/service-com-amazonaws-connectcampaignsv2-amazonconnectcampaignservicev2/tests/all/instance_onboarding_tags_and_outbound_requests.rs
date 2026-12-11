@@ -1042,51 +1042,6 @@ async fn a_client_token_outside_its_pattern_is_refused_and_a_valid_one_reaches_t
     }
 }
 
-/// EVERY `date-time` member this service's model declares reports
-/// `@timestampFormat("date-time")` on its own member schema — the one thing the JSON
-/// codec consults when it reads or writes a timestamp (`Schema::timestamp_format()`),
-/// and whose absence made the codec fall back to epoch seconds and REFUSE the ISO-8601
-/// instant every SDK sends.
-///
-/// The catalogue is every member of every shape of this service's model whose target is
-/// `TimeStamp` — the only timestamp shape it declares, and one the model marks
-/// `@timestampFormat("date-time")` — from
-/// `smithy_query(query="shape", shape="Schedule,ProfileOutboundRequest")` and
-/// `smithy_query(query="closure", operation="PutOutboundRequestBatch")`. It includes the
-/// two `Schedule` members the issue did not cite, which `CreateCampaign` and
-/// `DescribeCampaign` carry.
-#[test]
-fn every_modelled_date_time_member_schema_carries_the_date_time_format() {
-    use aws_smithy_schema::traits::TimestampFormat;
-    use aws_smithy_schema::Schema;
-    use service_com_amazonaws_connectcampaignsv2_amazonconnectcampaignservicev2::ops::types::{
-        OutboundRequest, ProfileOutboundRequest, Schedule,
-    };
-
-    let date_time_members: &[(&str, &Schema)] = &[
-        (
-            "OutboundRequest$expirationTime",
-            &OutboundRequest::M_EXPIRATION_TIME,
-        ),
-        ("Schedule$startTime", &Schedule::M_START_TIME),
-        ("Schedule$endTime", &Schedule::M_END_TIME),
-        (
-            "ProfileOutboundRequest$expirationTime",
-            &ProfileOutboundRequest::M_EXPIRATION_TIME,
-        ),
-    ];
-
-    for (case, schema) in date_time_members {
-        let format = schema.timestamp_format().map(|carried| carried.format());
-        assert_eq!(
-            format,
-            Some(TimestampFormat::DateTime),
-            "case {case:?}: the member targets TimeStamp, which the model marks \
-             @timestampFormat(\"date-time\"); its member schema reported {format:?}"
-        );
-    }
-}
-
 /// A campaign configured for several channels takes a request on each of them: the
 /// channel gate is the campaign's own `channelSubtypeConfig`, not a fixed channel.
 ///

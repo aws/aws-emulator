@@ -6,34 +6,12 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! `OutboundRequest` is the ONE shape here whose schema is written out below rather
-//! than produced by `#[smithy_macros::smithy(shape = ...)]`, and the reason is a single
-//! trait the vendored codegen does not read: `@timestampFormat`.
-//!
 //! `OutboundRequest$expirationTime` targets `TimeStamp`, which the model marks
-//! `@timestampFormat("date-time")` (`smithy_query(query="closure",
-//! operation="PutOutboundRequestBatch", model_path="services/service-com-amazonaws-\
-//! connectcampaignsv2-amazonconnectcampaignservicev2/smithy-model/com-amazonaws-\
-//! connectcampaignsv2-amazonconnectcampaignservicev2.json")` reports
-//! `"timestampFormat": "date-time"` on it). `vendor/smithy-macros` never emits
-//! `with_timestamp_format`, so a macro-built member schema reports no format and the
-//! restJson1 codec falls back to its protocol default, epoch seconds — a NUMBER where
-//! the model, and every AWS SDK's serializer for a `date-time` member, requires an RFC
-//! 3339 string. On this REQUEST path that is worse than a rendering difference: the
-//! ISO-8601 `expirationTime` every SDK sends is REFUSED with a 400
-//! `ValidationException` ("invalid timestamp: failed to parse int") before the handler
-//! ever runs, so no batch can be submitted at all. The schema below is the model's,
-//! member for member — same shape ids, same order, same constraint traits — plus the
-//! `date-time` format the model declares.
-//!
-//! This is a PER-SHAPE workaround that has to be kept in step with the model by hand.
-//! The generator gap is filed as
-//! `issues/things-that-do-not-work/20261022T000000Z-smithy-macros-drops-timestampformat-from-member-schemas.md`;
-//! the fix belongs in `vendor/smithy-macros` (chain `.with_timestamp_format(..)` when
-//! building a member schema), which a service crate may not change. REMOVE this block
-//! and put `#[smithy_macros::smithy(shape = ...)]` back on the struct once the codegen
-//! learns the trait — `tests/all/instance_onboarding_tags_and_outbound_requests.rs`
-//! pins the wire form, so it fails if the attribute does not carry it.
+//! `@timestampFormat("date-time")`, so the instant travels as an RFC 3339 string. That
+//! form is supplied for every format-less timestamp member of this model at the one
+//! place this service installs it, its protocol seam (`crate::service`'s
+//! `override_protocol`), so every shape here — this one included — takes its schema and
+//! its codec from the model through `#[smithy_macros::smithy(shape = ...)]`.
 #![allow(unused_imports)]
 
 use super::*;
@@ -47,146 +25,14 @@ pub struct PutOutboundRequestBatchInput {
     pub outbound_requests: Vec<OutboundRequest>,
 }
 
-/// `OutboundRequest$clientToken`'s constraint traits, as the codegen captures them from
-/// its target shape `ClientToken`: `@length(min: 0, max: 200)` and
-/// `@pattern("^[a-zA-Z0-9_\\-.]*$")`.
-#[allow(non_upper_case_globals)]
-static M_CLIENT_TOKEN_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    ::std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(
-                ::std::option::Option::Some(0),
-                ::std::option::Option::Some(200),
-            ),
-        ));
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::PatternTrait::new(r"^[a-zA-Z0-9_\-.]*$"),
-        ));
-        m
-    });
-
-/// `OutboundRequest`, with its schema written out instead of derived; see the module
-/// docs for why.
+/// One request submitted to a campaign's outbound batch; its `expirationTime` travels
+/// as a `date-time` string (see the module docs).
+#[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#OutboundRequest")]
 #[derive(Debug, Clone)]
 pub struct OutboundRequest {
     pub client_token: String,
     pub expiration_time: ::aws_smithy_types::DateTime,
     pub channel_subtype_parameters: ChannelSubtypeParameters,
-}
-
-#[allow(non_upper_case_globals)]
-impl OutboundRequest {
-    pub const M_CLIENT_TOKEN: ::aws_smithy_schema::Schema =
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.connectcampaignsv2#OutboundRequest$clientToken",
-                "com.amazonaws.connectcampaignsv2",
-                "clientToken",
-            ),
-            ::aws_smithy_schema::ShapeType::String,
-            "clientToken",
-            0,
-        )
-        .with_traits(&M_CLIENT_TOKEN_TRAITS);
-
-    pub const M_EXPIRATION_TIME: ::aws_smithy_schema::Schema =
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.connectcampaignsv2#OutboundRequest$expirationTime",
-                "com.amazonaws.connectcampaignsv2",
-                "expirationTime",
-            ),
-            ::aws_smithy_schema::ShapeType::Timestamp,
-            "expirationTime",
-            1,
-        )
-        // The one call the vendored codegen omits; see the module docs.
-        .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
-
-    pub const M_CHANNEL_SUBTYPE_PARAMETERS: ::aws_smithy_schema::Schema =
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.connectcampaignsv2#OutboundRequest$channelSubtypeParameters",
-                "com.amazonaws.connectcampaignsv2",
-                "channelSubtypeParameters",
-            ),
-            ::aws_smithy_schema::ShapeType::Union,
-            "channelSubtypeParameters",
-            2,
-        );
-
-    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
-        ::aws_smithy_schema::ShapeId::from_static(
-            "com.amazonaws.connectcampaignsv2#OutboundRequest",
-            "com.amazonaws.connectcampaignsv2",
-            "OutboundRequest",
-        ),
-        ::aws_smithy_schema::ShapeType::Structure,
-        &[
-            &Self::M_CLIENT_TOKEN,
-            &Self::M_EXPIRATION_TIME,
-            &Self::M_CHANNEL_SUBTYPE_PARAMETERS,
-        ],
-    );
-}
-
-pub static OUTBOUND_REQUEST_SCHEMA: &::aws_smithy_schema::Schema = &OutboundRequest::SCHEMA;
-
-impl ::aws_smithy_schema::serde::SerializableStruct for OutboundRequest {
-    fn serialize_members(
-        &self,
-        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-        serializer.write_string(&Self::M_CLIENT_TOKEN, self.client_token.as_str())?;
-        serializer.write_timestamp(&Self::M_EXPIRATION_TIME, &self.expiration_time)?;
-        serializer.write_struct(
-            &Self::M_CHANNEL_SUBTYPE_PARAMETERS,
-            &self.channel_subtype_parameters,
-        )?;
-        Ok(())
-    }
-}
-
-impl ::aws_smithy_schema_server::DeserializableStruct for OutboundRequest {
-    fn deserialize(
-        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
-    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
-        let mut client_token: Option<String> = None;
-        let mut expiration_time: Option<::aws_smithy_types::DateTime> = None;
-        let mut channel_subtype_parameters: Option<ChannelSubtypeParameters> = None;
-        deserializer.read_struct(&Self::SCHEMA, &mut |member, d| {
-            match member.member_index() {
-                Some(0) => client_token = Some(d.read_string(&Self::M_CLIENT_TOKEN)?),
-                Some(1) => expiration_time = Some(d.read_timestamp(&Self::M_EXPIRATION_TIME)?),
-                Some(2) => {
-                    // Name this member as a failure inside the nested shape passes
-                    // back out, exactly as the codegen's read does.
-                    channel_subtype_parameters = Some(
-                        <ChannelSubtypeParameters as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)
-                            .map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(
-                                    error,
-                                    "channelSubtypeParameters",
-                                )
-                            })?,
-                    );
-                }
-                _ => {}
-            }
-            Ok(())
-        })?;
-        Ok(Self {
-            // `@required`: absent is a refusal, not a default.
-            client_token: client_token
-                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("clientToken"))?,
-            expiration_time: expiration_time
-                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("expirationTime"))?,
-            channel_subtype_parameters: channel_subtype_parameters.ok_or_else(|| {
-                ::aws_smithy_schema_server::missing_member("channelSubtypeParameters")
-            })?,
-        })
-    }
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.connectcampaignsv2#ChannelSubtypeParameters")]

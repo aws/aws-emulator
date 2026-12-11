@@ -6,16 +6,12 @@
 //! Each structure/union is declared exactly once across this service's `types/`
 //! modules, and `types/mod.rs` re-exports them all.
 //!
-//! `ProfileOutboundRequest` is the one shape here whose schema is written out below
-//! rather than derived, for the same reason as `OutboundRequest` in
-//! `put_outbound_request_batch_types`: its `expirationTime` targets `TimeStamp`, which
-//! the model marks `@timestampFormat("date-time")` (`smithy_query(query="shape",
-//! shape="ProfileOutboundRequest")`), and `vendor/smithy-macros` never chains
-//! `.with_timestamp_format(..)` onto a member schema, so the restJson1 codec would fall
-//! back to epoch seconds and refuse the RFC 3339 instant every SDK sends. The gap is
-//! filed as
-//! `issues/things-that-do-not-work/20261022T000000Z-smithy-macros-drops-timestampformat-from-member-schemas.md`;
-//! put the attribute back once the codegen learns the trait.
+//! `ProfileOutboundRequest$expirationTime` targets `TimeStamp`, which the model marks
+//! `@timestampFormat("date-time")`, so the instant travels as an RFC 3339 string. That
+//! form is supplied for every format-less timestamp member of this model at the one
+//! place this service installs it, its protocol seam (`crate::service`'s
+//! `override_protocol`), so every shape here — this one included — takes its schema and
+//! its codec from the model through `#[smithy_macros::smithy(shape = ...)]`.
 #![allow(unused_imports)]
 
 use super::*;
@@ -29,175 +25,15 @@ pub struct PutProfileOutboundRequestBatchInput {
     pub profile_outbound_requests: Vec<ProfileOutboundRequest>,
 }
 
-/// `ProfileOutboundRequest$clientToken`'s and `$profileId`'s constraint traits, as the
-/// codegen captures them from their target shapes: `ClientToken` is
-/// `@length(min: 0, max: 200)` + `@pattern("^[a-zA-Z0-9_\\-.]*$")` and `ProfileId` is
-/// `@pattern("^[a-f0-9]{32}$")`.
-#[allow(non_upper_case_globals)]
-static M_PROFILE_CLIENT_TOKEN_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    ::std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(
-                ::std::option::Option::Some(0),
-                ::std::option::Option::Some(200),
-            ),
-        ));
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::PatternTrait::new(r"^[a-zA-Z0-9_\-.]*$"),
-        ));
-        m
-    });
-
-#[allow(non_upper_case_globals)]
-static M_PROFILE_ID_TRAITS: ::std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    ::std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::PatternTrait::new("^[a-f0-9]{32}$"),
-        ));
-        m
-    });
-
-/// `ProfileOutboundRequest`, with its schema written out instead of derived; see the
-/// module docs for why.
+/// One request submitted to a campaign's profile outbound batch; its `expirationTime`
+/// travels as a `date-time` string (see the module docs).
+#[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#ProfileOutboundRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ProfileOutboundRequest {
     pub client_token: String,
     pub profile_id: String,
     pub expiration_time: Option<::aws_smithy_types::DateTime>,
     pub event_trigger_context: Option<EventTriggerContext>,
-}
-
-#[allow(non_upper_case_globals)]
-impl ProfileOutboundRequest {
-    pub const M_CLIENT_TOKEN: ::aws_smithy_schema::Schema =
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.connectcampaignsv2#ProfileOutboundRequest$clientToken",
-                "com.amazonaws.connectcampaignsv2",
-                "clientToken",
-            ),
-            ::aws_smithy_schema::ShapeType::String,
-            "clientToken",
-            0,
-        )
-        .with_traits(&M_PROFILE_CLIENT_TOKEN_TRAITS);
-
-    pub const M_PROFILE_ID: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
-        ::aws_smithy_schema::ShapeId::from_static(
-            "com.amazonaws.connectcampaignsv2#ProfileOutboundRequest$profileId",
-            "com.amazonaws.connectcampaignsv2",
-            "profileId",
-        ),
-        ::aws_smithy_schema::ShapeType::String,
-        "profileId",
-        1,
-    )
-    .with_traits(&M_PROFILE_ID_TRAITS);
-
-    pub const M_EXPIRATION_TIME: ::aws_smithy_schema::Schema =
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.connectcampaignsv2#ProfileOutboundRequest$expirationTime",
-                "com.amazonaws.connectcampaignsv2",
-                "expirationTime",
-            ),
-            ::aws_smithy_schema::ShapeType::Timestamp,
-            "expirationTime",
-            2,
-        )
-        // The one call the vendored codegen omits; see the module docs.
-        .with_timestamp_format(::aws_smithy_schema::traits::TimestampFormat::DateTime);
-
-    pub const M_EVENT_TRIGGER_CONTEXT: ::aws_smithy_schema::Schema =
-        ::aws_smithy_schema::Schema::new_member(
-            ::aws_smithy_schema::ShapeId::from_static(
-                "com.amazonaws.connectcampaignsv2#ProfileOutboundRequest$eventTriggerContext",
-                "com.amazonaws.connectcampaignsv2",
-                "eventTriggerContext",
-            ),
-            ::aws_smithy_schema::ShapeType::Structure,
-            "eventTriggerContext",
-            3,
-        );
-
-    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
-        ::aws_smithy_schema::ShapeId::from_static(
-            "com.amazonaws.connectcampaignsv2#ProfileOutboundRequest",
-            "com.amazonaws.connectcampaignsv2",
-            "ProfileOutboundRequest",
-        ),
-        ::aws_smithy_schema::ShapeType::Structure,
-        &[
-            &Self::M_CLIENT_TOKEN,
-            &Self::M_PROFILE_ID,
-            &Self::M_EXPIRATION_TIME,
-            &Self::M_EVENT_TRIGGER_CONTEXT,
-        ],
-    );
-}
-
-pub static PROFILE_OUTBOUND_REQUEST_SCHEMA: &::aws_smithy_schema::Schema =
-    &ProfileOutboundRequest::SCHEMA;
-
-impl ::aws_smithy_schema::serde::SerializableStruct for ProfileOutboundRequest {
-    fn serialize_members(
-        &self,
-        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
-    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
-        serializer.write_string(&Self::M_CLIENT_TOKEN, self.client_token.as_str())?;
-        serializer.write_string(&Self::M_PROFILE_ID, self.profile_id.as_str())?;
-        if let Some(value) = self.expiration_time.as_ref() {
-            serializer.write_timestamp(&Self::M_EXPIRATION_TIME, value)?;
-        }
-        if let Some(value) = self.event_trigger_context.as_ref() {
-            serializer.write_struct(&Self::M_EVENT_TRIGGER_CONTEXT, value)?;
-        }
-        Ok(())
-    }
-}
-
-impl ::aws_smithy_schema_server::DeserializableStruct for ProfileOutboundRequest {
-    fn deserialize(
-        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
-    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
-        let mut client_token: Option<String> = None;
-        let mut profile_id: Option<String> = None;
-        let mut expiration_time: Option<::aws_smithy_types::DateTime> = None;
-        let mut event_trigger_context: Option<EventTriggerContext> = None;
-        deserializer.read_struct(&Self::SCHEMA, &mut |member, d| {
-            match member.member_index() {
-                Some(0) => client_token = Some(d.read_string(&Self::M_CLIENT_TOKEN)?),
-                Some(1) => profile_id = Some(d.read_string(&Self::M_PROFILE_ID)?),
-                Some(2) => expiration_time = Some(d.read_timestamp(&Self::M_EXPIRATION_TIME)?),
-                Some(3) => {
-                    // Name this member as a failure inside the nested shape passes
-                    // back out, exactly as the codegen's read does.
-                    event_trigger_context = Some(
-                        <EventTriggerContext as ::aws_smithy_schema_server::DeserializableStruct>::deserialize(d)
-                            .map_err(|error| {
-                                ::aws_smithy_schema_server::within_member(
-                                    error,
-                                    "eventTriggerContext",
-                                )
-                            })?,
-                    );
-                }
-                _ => {}
-            }
-            Ok(())
-        })?;
-        Ok(Self {
-            // `@required`: absent is a refusal, not a default.
-            client_token: client_token
-                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("clientToken"))?,
-            profile_id: profile_id
-                .ok_or_else(|| ::aws_smithy_schema_server::missing_member("profileId"))?,
-            expiration_time,
-            event_trigger_context,
-        })
-    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.connectcampaignsv2#EventTriggerContext")]
