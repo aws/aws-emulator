@@ -150,16 +150,18 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 ///
 /// A kind's sentence is a property of the RESOURCE, and almost every refusal is worded by
 /// the kind alone — but not quite every one: the recipe PUBLISH states the recipe sentence
-/// without its terminating period while every recipe read ends in one, the run lookup
-/// states a missing JOB with the definite article where every job lookup states the bare
-/// kind, and the project-session START states the project sentence without its terminating
-/// period while every project read ends in one, and the ruleset CREATE states a missing
-/// DATASET in the past tense where every dataset lookup states `wasn't found.`. What
-/// decides those is therefore the site the refusal is stated at, and a site off this list
-/// keeps its kind's form, so one row here can never reword another operation.
-const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 4] = [
+/// without its terminating period while every recipe read ends in one, the run-addressing
+/// operations state a missing JOB with the definite article where every job lookup states
+/// the bare kind (the run READ ending in a period and the run STOP not), and the
+/// project-session START states the project sentence without its terminating period while
+/// every project read ends in one, and the ruleset CREATE states a missing DATASET in the
+/// past tense where every dataset lookup states `wasn't found.`. What decides those is
+/// therefore the site the refusal is stated at, and a site off this list keeps its kind's
+/// form, so one row here can never reword another operation.
+const SITE_NOT_FOUND_FORMS: [(&str, &str, NotFoundForm); 5] = [
     ("PublishRecipe", "Recipe", NotFoundForm::KindPredicate),
     ("DescribeJobRun", "Job", NotFoundForm::ArticleSentence),
+    ("StopJobRun", "Job", NotFoundForm::ArticlePredicate),
     (
         "StartProjectSession",
         "Project",

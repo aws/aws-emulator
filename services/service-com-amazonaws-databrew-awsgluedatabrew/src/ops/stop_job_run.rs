@@ -160,8 +160,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The JOB has to resolve: a job this account does not hold has no run of its own
-        // to stop, and the refusal names the identifier that failed to resolve exactly as
-        // `DescribeJobRun`'s does.
+        // to stop, and the refusal names the identifier that failed to resolve — worded in
+        // the form THIS site states a job miss in (`crate::state::SITE_NOT_FOUND_FORMS`),
+        // which is the definite-article predicate the run-addressing operations use rather
+        // than the bare-kind sentence a plain job lookup states.
         if !store.jobs.contains_key(&input.name) {
             return Err(StopJobRunErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
