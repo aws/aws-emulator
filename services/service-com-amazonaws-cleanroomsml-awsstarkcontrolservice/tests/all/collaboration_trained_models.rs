@@ -19,12 +19,15 @@
 //!
 //! The rule under test for the EXPORT (at the end of this file): a start hands one version
 //! of a trained model's artifacts to the members it names only when the collaboration the
-//! addressed membership belongs to grants each of those members the ML ability that admits
-//! receiving model output, and only when the model it names resolves to one of that
-//! collaboration's models this regional endpoint holds — either question answered no is the
-//! modelled `AccessDeniedException` (403), stating what was not granted or what did not
-//! resolve and closed by the clause every authorization refusal of this service ends in,
-//! with nothing persisted. The job a start does accept carries the transient
+//! addressed membership belongs to grants the CALLER — the member whose membership the
+//! request addresses, which is the member receiving the artifacts — the ML ability that
+//! admits receiving model output, only when that membership has an ML configuration of its
+//! own to receive them into, and only when the model it names resolves to one of that
+//! collaboration's models this regional endpoint holds. Either condition of the caller's own
+//! membership is the modelled `ValidationException` (400), naming the account, the membership
+//! and what is missing; a model that resolves to nothing is the modelled
+//! `ResourceNotFoundException` (404), naming the kind and the ARN the request carried. Either
+//! way nothing is persisted. The job a start does accept carries the transient
 //! `TrainedModelExportJobStatus` until the span the start began has passed, and
 //! `ListCollaborationTrainedModelExportJobs` is the read it is reported back through. Those
 //! cases live beside the list's because both turn on the one persisted trained-model record
@@ -916,6 +919,30 @@ async fn collaboration_granting(
     (collaboration, membership)
 }
 
+/// Assign `membership` its ML configuration through `region`'s endpoint: the ML output
+/// location every ML result of that membership is handed to, which `PutMLConfiguration` is
+/// the assignment of and which an export requires the RECEIVING membership to have.
+async fn configure_ml(router: &MultiServiceRouter, region: &str, membership: &str) {
+    let assigned = signed_call(
+        router,
+        region,
+        "PUT",
+        &format!("/memberships/{membership}/ml-configurations"),
+        Some(json!({
+            "defaultOutputLocation": {
+                "roleArn": format!("arn:aws:iam::{ACCOUNT}:role/CleanRoomsMLOutput"),
+                "destination": { "s3Destination": { "s3Uri": "s3://ml-output/exports/" } },
+            },
+        })),
+    )
+    .await;
+    assert_eq!(
+        assigned.status, 200,
+        "PutMLConfiguration for {membership} failed: {:?}",
+        assigned.body
+    );
+}
+
 /// `StartTrainedModelExportJob` for `trained_model_arn` under `membership`, through
 /// `region`'s endpoint.
 async fn start_export(
@@ -1049,22 +1076,30 @@ fn assert_export_summary(case: &str, expected: &Value, observed: &Value) {
     );
 }
 
-/// The sentence a refusal decided from a grant states: the one the modelled error states
-/// about itself, with nothing of the collaboration's own configuration in it. Spelled out
-/// here rather than built from the crate's constant, so a changed sentence fails the case
-/// that reads it.
-fn grant_refusal() -> String {
-    "You do not have sufficient access to perform this action.".to_string()
+/// The sentence a refusal decided from the caller's own ML member abilities states: the
+/// account that asked, the membership it asked under and the ability the collaboration has
+/// not granted it. Spelled out here rather than built from the crate's formatter, so a
+/// changed template fails the cases that read it.
+fn ability_refusal(account: &str, membership: &str) -> String {
+    format!(
+        "Account {account} with membership ID {membership} does not have \
+         CAN_RECEIVE_MODEL_OUTPUT member ability."
+    )
+}
+
+/// The sentence a refusal decided from the caller's own ML configuration states — spelled
+/// out for the same reason as [`ability_refusal`].
+fn configuration_refusal(account: &str, membership: &str) -> String {
+    format!(
+        "Account {account} with membership ID {membership} does not have a valid ML \
+         Configuration setup."
+    )
 }
 
 /// The sentence a refusal states for a trained model the request named that the
 /// collaboration does not hold — spelled out for the same reason.
-fn reference_refusal(trained_model_arn: &str, collaboration: &str) -> String {
-    format!(
-        "TRAINED_MODEL: {trained_model_arn} not found in the collaboration: {collaboration}. \
-         Please ensure the arn is correct and that it exists in the collaboration. because no \
-         resource-based policy allows the cleanrooms-ml:StartTrainedModelExportJob action"
-    )
+fn reference_refusal(trained_model_arn: &str) -> String {
+    format!("Trained Model: {trained_model_arn} not found.")
 }
 
 /// The message the answer carries, or the empty string when it carries none.
@@ -1095,6 +1130,7 @@ async fn an_accepted_export_is_reported_by_the_collaboration_list() {
         json!([declared_member(MEMBER_ACCOUNT, &[ML_ABILITY_MODEL_OUTPUT])]),
     )
     .await;
+    configure_ml(&router, REGION, &membership).await;
 
     let unversioned = seed(
         &engine,
@@ -1202,6 +1238,7 @@ async fn an_accepted_export_settles_to_active() {
         json!([]),
     )
     .await;
+    configure_ml(&router, REGION, &membership).await;
     let model = seed(
         &engine,
         trained_model(&collaboration, &membership, REGION, "settling"),
@@ -1256,43 +1293,47 @@ async fn an_accepted_export_settles_to_active() {
     );
 }
 
-/// A member the collaboration has not granted the ability that admits receiving a model's
-/// artifacts may not be handed them: the start is refused `AccessDeniedException` (403),
-/// stating only that the call is not allowed — a member the collaboration has granted
-/// nothing is told nothing about its grants — and nothing is persisted.
+/// The membership an export is started under is the RECEIVING member's
+/// (`StartTrainedModelExportJobRequest$membershipIdentifier`), so the grant that decides the
+/// start is the CALLER's own: a collaboration that has not granted the calling account the
+/// ability that admits receiving a model's artifacts refuses the start with the modelled
+/// `ValidationException` (400), naming the account, the membership it called under and the
+/// ability it needs — and nothing is persisted.
 ///
-/// The rows differ along why the receiving member holds the ability in neither place it
-/// could be granted: no ML ability at all, the other ability of the catalog, a declared
-/// member granted none, and an account the collaboration holds no grant for.
+/// The rows differ along what the caller's grant leaves out and along what the request asks
+/// for while it is missing: no ML ability at all or only the other ability of the catalog,
+/// the calling account or a declared member of the collaboration receiving, that member
+/// granted the ability or not — and a membership of its own per row, so both variable parts
+/// of the sentence are checked against more than one value.
 #[tokio::test]
-async fn a_start_is_refused_for_a_member_without_the_model_output_ability() {
+async fn a_start_is_refused_when_the_calling_membership_lacks_the_model_output_ability() {
     let (router, engine) = emulator_with_cleanrooms();
 
     // (case, the creator's ML abilities, the declared members, the receiving account)
     let cases: Vec<(&str, &[&str], Value, &str)> = vec![
         (
-            "the creator is granted no ML ability at all",
+            "the caller is granted no ML ability at all",
             &[],
             json!([]),
             ACCOUNT,
         ),
         (
-            "the creator is granted only the other ability of the catalog",
+            "the caller is granted only the other ability of the catalog",
             &[ML_ABILITY_INFERENCE_OUTPUT],
             json!([]),
             ACCOUNT,
         ),
         (
-            "the receiving member is declared with no ML ability",
-            &[ML_ABILITY_MODEL_OUTPUT],
-            json!([declared_member(MEMBER_ACCOUNT, &[])]),
+            "the caller holds nothing while a granted member would receive",
+            &[],
+            json!([declared_member(MEMBER_ACCOUNT, &[ML_ABILITY_MODEL_OUTPUT])]),
             MEMBER_ACCOUNT,
         ),
         (
-            "the receiving account is not a member of the collaboration",
-            &[ML_ABILITY_MODEL_OUTPUT],
-            json!([declared_member(MEMBER_ACCOUNT, &[ML_ABILITY_MODEL_OUTPUT])]),
-            OUTSIDE_ACCOUNT,
+            "the caller holds only the other ability while a member granted none would receive",
+            &[ML_ABILITY_INFERENCE_OUTPUT],
+            json!([declared_member(MEMBER_ACCOUNT, &[])]),
+            MEMBER_ACCOUNT,
         ),
     ];
 
@@ -1322,17 +1363,17 @@ async fn a_start_is_refused_for_a_member_without_the_model_output_ability() {
         )
         .await;
         assert_eq!(
-            answer.status, 403,
-            "case {case:?}: expected HTTP 403, got {} with {:?}",
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with {:?}",
             answer.status, answer.body
         );
         assert_eq!(
             answer.error_code(),
-            "AccessDeniedException",
-            "case {case:?}: expected AccessDeniedException, got {:?}",
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
             answer.body
         );
-        let expected = grant_refusal();
+        let expected = ability_refusal(ACCOUNT, &membership);
         let message = message_of(&answer);
         assert_eq!(
             message, expected,
@@ -1350,11 +1391,247 @@ async fn a_start_is_refused_for_a_member_without_the_model_output_ability() {
     }
 }
 
+/// The other half of the same rule: once the collaboration grants the CALLER the ability
+/// that admits receiving a model's artifacts, the start is accepted whatever the receiving
+/// members hold — the grant the start turns on is the one of the membership the request
+/// addresses, which is the member the artifacts are handed to.
+///
+/// The rows differ along who the request names as receiving: the calling account, a declared
+/// member granted nothing, and an account the collaboration holds no grant for.
+/// `TrainedModelExportOutputConfiguration$members` is modelled `len 1..1`, so each row names
+/// exactly one.
+#[tokio::test]
+async fn a_start_by_a_granted_membership_is_accepted_whatever_the_named_members_hold() {
+    let (router, engine) = emulator_with_cleanrooms();
+    let (collaboration, membership) = collaboration_granting(
+        &router,
+        REGION,
+        "export-granted-caller",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([declared_member(MEMBER_ACCOUNT, &[])]),
+    )
+    .await;
+    configure_ml(&router, REGION, &membership).await;
+    let model = seed(
+        &engine,
+        trained_model(&collaboration, &membership, REGION, "granted-caller"),
+    );
+
+    // (case, the account the request hands the artifacts to)
+    let cases: Vec<(&str, &str)> = vec![
+        ("the calling account receives", ACCOUNT),
+        (
+            "a declared member granted no ML ability receives",
+            MEMBER_ACCOUNT,
+        ),
+        (
+            "an account the collaboration holds no grant for receives",
+            OUTSIDE_ACCOUNT,
+        ),
+    ];
+
+    for (index, (case, receiver)) in cases.into_iter().enumerate() {
+        let name = format!("export-granted-{index}");
+        let answer = start_export(
+            &router,
+            REGION,
+            &membership,
+            &model,
+            json!({
+                "name": name,
+                "outputConfiguration": { "members": [{ "accountId": receiver }] },
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: expected HTTP 200, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "",
+            "case {case:?}: the start must answer no error, got {:?}",
+            answer.body
+        );
+
+        let listed = list_exports(&router, REGION, &collaboration, &model, "").await;
+        let reported = exported_named(case, &listed, &name);
+        assert_eq!(
+            reported["outputConfiguration"]["members"],
+            json!([{ "accountId": receiver }]),
+            "case {case:?}: the job reports the member the start named, got {reported:?}"
+        );
+    }
+}
+
+/// A membership that has assigned no ML configuration is not set up to receive a model's
+/// artifacts: the start is refused the modelled `ValidationException` (400), naming the
+/// account, the membership and the setup it does not have — and nothing is persisted. The
+/// grant is answered before this, so a caller that holds neither is told about the grant.
+///
+/// The rows differ along why this membership holds no configuration: none was ever assigned
+/// while a sibling membership's is, and the one it had was released.
+#[tokio::test]
+async fn a_start_is_refused_when_the_calling_membership_has_no_ml_configuration() {
+    let (router, engine) = emulator_with_cleanrooms();
+
+    // A sibling membership, configured, so a case can show that one membership's
+    // configuration is not another's.
+    let (_sibling_collaboration, sibling) = collaboration_granting(
+        &router,
+        REGION,
+        "export-unconfigured-sibling",
+        &[ML_ABILITY_MODEL_OUTPUT],
+        json!([]),
+    )
+    .await;
+    configure_ml(&router, REGION, &sibling).await;
+
+    // (case, whether this membership's configuration is assigned and then released)
+    for (index, (case, released)) in [
+        ("no ML configuration was ever assigned", false),
+        ("the configuration this membership had was released", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (collaboration, membership) = collaboration_granting(
+            &router,
+            REGION,
+            &format!("export-unconfigured-{index}"),
+            &[ML_ABILITY_MODEL_OUTPUT],
+            json!([]),
+        )
+        .await;
+        let model = seed(
+            &engine,
+            trained_model(
+                &collaboration,
+                &membership,
+                REGION,
+                &format!("unconfigured-{index}"),
+            ),
+        );
+        if released {
+            configure_ml(&router, REGION, &membership).await;
+            let deleted = signed_call(
+                &router,
+                REGION,
+                "DELETE",
+                &format!("/memberships/{membership}/ml-configurations"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                deleted.status, 200,
+                "case {case:?}: DeleteMLConfiguration failed: {:?}",
+                deleted.body
+            );
+        }
+
+        let answer = start_export(
+            &router,
+            REGION,
+            &membership,
+            &model,
+            json!({
+                "name": "export-unconfigured",
+                "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+            }),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 400,
+            "case {case:?}: expected HTTP 400, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {:?}",
+            answer.body
+        );
+        let expected = configuration_refusal(ACCOUNT, &membership);
+        let message = message_of(&answer);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+        );
+
+        let listed = list_exports(&router, REGION, &collaboration, &model, "").await;
+        assert_eq!(
+            exported_names(&listed),
+            Vec::<String>::new(),
+            "case {case:?}: a refused start persisted a job: {:?}",
+            listed.body
+        );
+
+        // The other half of the same rule: once THIS membership has a configuration of its
+        // own, the same start is accepted.
+        configure_ml(&router, REGION, &membership).await;
+        let accepted = start_export(
+            &router,
+            REGION,
+            &membership,
+            &model,
+            json!({
+                "name": "export-configured",
+                "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+            }),
+        )
+        .await;
+        assert_eq!(
+            accepted.status, 200,
+            "case {case:?}: a configured membership's start must be accepted, got {} with {:?}",
+            accepted.status, accepted.body
+        );
+        let listed = list_exports(&router, REGION, &collaboration, &model, "").await;
+        assert_eq!(
+            exported_names(&listed),
+            vec!["export-configured".to_string()],
+            "case {case:?}: the accepted start is the one job reported: {:?}",
+            listed.body
+        );
+    }
+
+    // And when the caller holds neither the ability nor a configuration, the grant is what
+    // the refusal is decided from: it is answered first.
+    let (collaboration, neither) = collaboration_granting(
+        &router,
+        REGION,
+        "export-neither-setup",
+        &[],
+        json!([]),
+    )
+    .await;
+    let model = seed(
+        &engine,
+        trained_model(&collaboration, &neither, REGION, "neither-setup"),
+    );
+    let answer = start_export(
+        &router,
+        REGION,
+        &neither,
+        &model,
+        json!({
+            "name": "export-neither-setup",
+            "outputConfiguration": { "members": [{ "accountId": ACCOUNT }] },
+        }),
+    )
+    .await;
+    let expected = ability_refusal(ACCOUNT, &neither);
+    let message = message_of(&answer);
+    assert_eq!(
+        message, expected,
+        "the grant is answered first: expected {expected:?}, got {message:?}"
+    );
+}
+
 /// A trained model the request names that does not resolve to one of the membership's
-/// collaboration in the endpoint's own region is refused `AccessDeniedException` (403),
-/// stating the resource type, the ARN the request carried and that collaboration — the one
-/// wording every unresolved collaboration-scoped reference of this service is refused with
-/// — and nothing is persisted.
+/// collaboration in the endpoint's own region names no model to export: the start is refused
+/// the modelled `ResourceNotFoundException` (404), stating the kind that was looked for and
+/// the ARN the request carried, and nothing is persisted.
 ///
 /// The rows differ along why the reference does not resolve: the endpoint holds no such
 /// model, it holds one but in another collaboration, it holds one of this collaboration in
@@ -1370,6 +1647,7 @@ async fn a_start_is_refused_for_a_trained_model_the_collaboration_does_not_hold(
         json!([]),
     )
     .await;
+    configure_ml(&router, REGION, &membership).await;
 
     let never_minted = trained_model_arn(&membership, "never-trained", REGION);
     let in_another_collaboration = seed(
@@ -1416,17 +1694,17 @@ async fn a_start_is_refused_for_a_trained_model_the_collaboration_does_not_hold(
         }
         let answer = start_export(&router, REGION, &membership, model, request).await;
         assert_eq!(
-            answer.status, 403,
-            "case {case:?}: expected HTTP 403, got {} with {:?}",
+            answer.status, 404,
+            "case {case:?}: expected HTTP 404, got {} with {:?}",
             answer.status, answer.body
         );
         assert_eq!(
             answer.error_code(),
-            "AccessDeniedException",
-            "case {case:?}: expected AccessDeniedException, got {:?}",
+            "ResourceNotFoundException",
+            "case {case:?}: expected ResourceNotFoundException, got {:?}",
             answer.body
         );
-        let expected = reference_refusal(model, &collaboration);
+        let expected = reference_refusal(model);
         let message = message_of(&answer);
         assert_eq!(
             message, expected,
@@ -1462,8 +1740,8 @@ async fn a_start_is_refused_for_a_trained_model_the_collaboration_does_not_hold(
         accepted.status, accepted.body
     );
 
-    // And when BOTH questions would refuse — the collaboration grants nobody the ability
-    // AND holds no such model — the grant is what the refusal is decided from, because that
+    // And when BOTH questions would refuse — the collaboration grants the caller nothing AND
+    // holds no such model — the grant is what the refusal is decided from, because that
     // question turns on resolving nothing and is answered first.
     let (_ungranted, ungranted_membership) =
         collaboration_granting(&router, REGION, "export-neither", &[], json!([])).await;
@@ -1480,16 +1758,16 @@ async fn a_start_is_refused_for_a_trained_model_the_collaboration_does_not_hold(
     )
     .await;
     assert_eq!(
-        answer.status, 403,
-        "a start that fails both questions is still HTTP 403, got {} with {:?}",
+        answer.status, 400,
+        "a start that fails both questions is refused on the grant, got {} with {:?}",
         answer.status, answer.body
     );
-    let expected = grant_refusal();
+    let expected = ability_refusal(ACCOUNT, &ungranted_membership);
     let message = message_of(&answer);
     assert_eq!(
         message, expected,
-        "the grant is answered first, so the refusal discloses nothing: expected \
-         {expected:?}, got {message:?}"
+        "the grant is answered first, so the refusal names it: expected {expected:?}, got \
+         {message:?}"
     );
 }
 
@@ -1569,6 +1847,7 @@ async fn a_repeated_start_leaves_the_one_job_it_started() {
         json!([]),
     )
     .await;
+    configure_ml(&router, REGION, &membership).await;
     let version = uuid(95);
     let mut record = trained_model(&collaboration, &membership, REGION, "idempotent");
     record.version_identifier = Some(version.clone());
@@ -1647,6 +1926,7 @@ async fn the_collaboration_list_pages_and_filters_the_export_jobs_of_one_model()
         json!([]),
     )
     .await;
+    configure_ml(&router, REGION, &membership).await;
     let version = uuid(96);
     let mut record = trained_model(&collaboration, &membership, REGION, "paged");
     record.version_identifier = Some(version.clone());

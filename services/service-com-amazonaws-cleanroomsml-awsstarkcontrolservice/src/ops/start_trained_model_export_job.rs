@@ -7,27 +7,32 @@
 //! [`crate::state::EXPORT_JOB_EXPORTING`] from this call on, with the clock owing it
 //! `ACTIVE` once [`crate::state::EXPORT_JOB_EXPORTING_SPAN`] has passed.
 //!
-//! Two things are decided before anything is written, and both are read from the
-//! collaboration the membership in the path belongs to
-//! ([`crate::state::membership_collaboration`], the membership being a Clean Rooms resource
-//! rather than one of this service's), in this order:
+//! Three things are decided before anything is written, in this order:
 //!
-//! * whether the collaboration grants each member the request would hand the artifacts to
-//!   the ML ability that admits receiving them
-//!   ([`crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT`]) — a question about the grant
-//!   alone, which turns on resolving nothing, so it is answered first, and answered without
-//!   disclosing anything about the collaboration's grants to a member it has granted nothing:
-//!   the refusal carries the sentence the modelled error states about itself
-//!   ([`crate::state::resource_authorization::INSUFFICIENT_ACCESS`]);
+//! * whether the collaboration the membership in the path belongs to
+//!   ([`crate::state::membership_collaboration`], the membership being a Clean Rooms resource
+//!   rather than one of this service's) grants the CALLER — the member whose membership the
+//!   request addresses, which is the member receiving the artifacts — the ML ability that
+//!   admits receiving them ([`crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT`]): a question
+//!   about the grant alone, which turns on resolving nothing, so it is answered first. A grant
+//!   the collaboration never made is a condition of that collaboration rather than of the
+//!   caller's credentials, so it is the modelled `ValidationException` (400), naming the
+//!   account, the membership it called under and the ability
+//!   ([`crate::state::ml_ability_not_granted_message`]) — what the caller has to have granted
+//!   to act on;
+//! * whether that membership has an ML configuration of its own — the ML output location
+//!   `PutMLConfiguration` assigns, which is where the artifacts would be handed. A membership
+//!   that has assigned none is not set up to receive them, which is a condition of the
+//!   membership and so the modelled `ValidationException` (400) too, worded in the one
+//!   sentence both refusals about the caller's own membership are stated in
+//!   ([`crate::state::ml_configuration_not_set_up_message`]);
 //! * whether the `trainedModelArn` the request supplied resolves to a model of that
 //!   collaboration which this regional endpoint holds, at the version the request named — a
-//!   reference the CALLER supplied, so the refusal states it: the resource type, the ARN the
-//!   request carried and that collaboration
-//!   ([`crate::state::resource_authorization::not_found_in_collaboration_message`]), closed
-//!   by the clause every refusal of that class ends in.
+//!   reference that reaches none of them names no trained model to export, which is the
+//!   modelled `ResourceNotFoundException` (404), stating the kind that was looked for and the
+//!   ARN the request carried ([`crate::state::resource_not_found`]).
 //!
-//! Either answered no is the modelled `AccessDeniedException` (403), and nothing is
-//! persisted.
+//! Any of them answered no leaves nothing persisted.
 //!
 //! The operation is modelled `@idempotent`, so a repeat — the same job name under the same
 //! trained model and version — leaves the job the first call started exactly as it was,
@@ -236,35 +241,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // The ability first: handing a model's artifacts to a member is what the
-        // collaboration's model-output ML ability admits, and that question is answered from
-        // the grant alone — it does not turn on resolving any resource — so a request naming
-        // a member the collaboration has not granted it, an account it holds no grant for
-        // included, is refused here. The refusal discloses nothing about the collaboration's
-        // grants: it carries the sentence the modelled error states about itself.
-        for member in &input.output_configuration.members {
-            if !crate::state::member_holds_ml_ability(
-                &*self.engine,
-                &collaboration_identifier,
-                &member.account_id,
-                crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT,
-            ) {
-                return Err(StartTrainedModelExportJobErrorModeled::AccessDeniedException(
-                    AccessDeniedException {
-                        message: crate::state::resource_authorization::INSUFFICIENT_ACCESS
-                            .to_string(),
-                    },
-                )
-                .into());
-            }
+        // The ability first: the membership in the path is the one of the member RECEIVING
+        // the artifacts (`StartTrainedModelExportJobRequest$membershipIdentifier`), and
+        // receiving a trained model's artifacts is what the collaboration's model-output ML
+        // ability admits — so the grant that decides the call is the CALLER's own, read for
+        // the account this emulator authenticates every caller as. The question turns on the
+        // grant alone, resolving no resource, so it is answered before the trained model the
+        // request named is looked for. A grant the collaboration never made is a condition of
+        // that collaboration rather than of the caller's credentials, so the refusal is the
+        // modelled `ValidationException` and it names what has to be granted to whom.
+        let caller_account_id = ::engine::emulator_account_id().to_string();
+        if !crate::state::member_holds_ml_ability(
+            &*self.engine,
+            &collaboration_identifier,
+            &caller_account_id,
+            crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT,
+        ) {
+            return Err(StartTrainedModelExportJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::ml_ability_not_granted_message(
+                        &caller_account_id,
+                        &input.membership_identifier,
+                        crate::state::ML_ABILITY_CAN_RECEIVE_MODEL_OUTPUT,
+                    ),
+                },
+            )
+            .into());
         }
 
-        // Then the reference the request supplied, stated as every refusal this service words
-        // about a job start's referenced resource states one: the model has to be one this
-        // regional endpoint holds in that collaboration, and the version has to be the
-        // version it holds — a version the model does not carry names no artifacts to hand
-        // over. The store is read and released here, so only one service's store is ever held
-        // at a time.
+        // Then the membership's own ML configuration: an export hands the artifacts to the
+        // ML output location the receiving membership assigned with `PutMLConfiguration`, so
+        // a membership that has assigned none is not set up to receive them. That is a
+        // condition of the membership rather than of the model the request named, so it is
+        // the modelled `ValidationException` too, worded in the one sentence both refusals
+        // about the caller's own membership are stated in, and it is answered before the
+        // model is resolved. The store is read and released here, so only one store is ever
+        // held at a time.
+        let configured = {
+            let store = state.lock();
+            store
+                .ml_configuration(&input.membership_identifier, &region)
+                .is_some()
+        };
+        if !configured {
+            return Err(StartTrainedModelExportJobErrorModeled::ValidationException(
+                ValidationException {
+                    message: crate::state::ml_configuration_not_set_up_message(
+                        &caller_account_id,
+                        &input.membership_identifier,
+                    ),
+                },
+            )
+            .into());
+        }
+
+        // Then the reference the request supplied: the model has to be one this regional
+        // endpoint holds in that collaboration, and the version has to be the version it
+        // holds — a version the model does not carry names no artifacts to hand over. A
+        // reference that reaches none of them names no trained model this call may export,
+        // which is the modelled `ResourceNotFoundException`, stating the kind that was looked
+        // for and the ARN the request carried ([`crate::state::resource_not_found`]) — the
+        // collaboration it was looked for in is the caller's own and is not disclosed. The
+        // store is read and released here, so only one service's store is ever held at a
+        // time.
         let resolved = {
             let store = state.lock();
             store
@@ -281,14 +320,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .is_some()
         };
         if !resolved {
-            return Err(denied(
-                &crate::state::resource_authorization::not_found_in_collaboration_message(
-                    crate::state::resource_authorization::TYPE_TOKEN_TRAINED_MODEL,
-                    &input.trained_model_arn,
-                    &collaboration_identifier,
-                ),
-                Self::NAME,
-            ));
+            return Err(
+                StartTrainedModelExportJobErrorModeled::ResourceNotFoundException(
+                    crate::state::resource_not_found(
+                        crate::state::KIND_TRAINED_MODEL,
+                        &input.trained_model_arn,
+                    ),
+                )
+                .into(),
+            );
         }
 
         let mut store = state.lock();
@@ -354,22 +394,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(StartTrainedModelExportJobOutput)
     }
-}
-
-/// The modelled `AccessDeniedException` (403) for a call the collaboration does not admit,
-/// carrying `stated` closed by the one clause every authorization refusal of this service ends
-/// in — so a refusal this handler words and one the pre-validation gate beside it words cannot
-/// disagree about why a call was not allowed. `operation` is the operation the refused call
-/// asked for, which is the IAM action that clause names.
-fn denied(stated: &str, operation: &str) -> StartTrainedModelExportJobError {
-    StartTrainedModelExportJobErrorModeled::AccessDeniedException(AccessDeniedException {
-        message: crate::state::resource_authorization::denied_by_no_resource_based_policy(
-            stated,
-            &crate::state::resource_authorization::iam_action(
-                crate::state::ARN_SERVICE,
-                operation,
-            ),
-        ),
-    })
-    .into()
 }

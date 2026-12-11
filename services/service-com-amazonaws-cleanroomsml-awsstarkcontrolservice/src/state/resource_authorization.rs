@@ -126,20 +126,13 @@ pub fn not_found_in_collaboration_message(
 /// model documents it ("You do not have sufficient access to perform this action.",
 /// `smithy_query(query="shape",shape="AccessDeniedException")`).
 ///
-/// It is what a refusal that discloses NOTHING about the resource or the grant it was decided
-/// from carries: a member a collaboration has not granted an ability is told only that the
-/// call is not allowed, never which ability a collaboration it is not party to grants to whom.
-/// The refusals that DO state a reference are the ones about a resource the caller supplied
-/// itself.
+/// It is what a refusal that discloses NOTHING about the resource it was decided from
+/// carries: a call that names no action at all is told only that it is not allowed. The
+/// refusals that DO state a reference are the ones about a resource the caller supplied
+/// itself, and a refusal decided from a collaboration's ML member abilities states the grant
+/// that is missing instead ([`super::ml_ability_not_granted_message`]), because the caller
+/// has to have it granted to act.
 pub const INSUFFICIENT_ACCESS: &str = "You do not have sufficient access to perform this action.";
-
-/// The token a collaboration-scoped lookup names a trained model by, in the same upper-snake
-/// vocabulary as [`TYPE_TOKEN_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION`].
-///
-/// It is the type of the reference supplied at
-/// `StartTrainedModelExportJobRequest$trainedModelArn`, which targets `TrainedModelArn`
-/// (`smithy_query(query="operation",operation="StartTrainedModelExportJob")`).
-pub const TYPE_TOKEN_TRAINED_MODEL: &str = "TRAINED_MODEL";
 
 #[cfg(test)]
 mod tests {
@@ -335,54 +328,13 @@ mod tests {
         }
     }
 
-    /// A trained model the request supplied and the collaboration does not hold is stated in
-    /// the same vocabulary as its sibling reference, with the trained model's own type token.
-    /// The rows span the partition, region, account and resource segments an ARN varies along,
-    /// and two collaborations.
+    /// A refusal that was decided from no reference the caller supplied states only that the
+    /// call is not allowed: the sentence the modelled error states about itself, with no
+    /// reference, no ability and no collaboration in it, and none of the policy-denial clause
+    /// a refusal about a supplied reference ends in. It is spelled out here rather than taken
+    /// from the constant under test, so a changed sentence fails.
     #[test]
-    fn a_refusal_states_the_collaboration_a_supplied_trained_model_was_looked_for_in() {
-        for (arn, collaboration, expected) in [
-            (
-                "arn:aws:cleanrooms-ml:us-west-2:000000000000:membership/\
-                 0668a917-ae3e-435d-8bdf-dc7d8d9926b7/trained-model/absent",
-                "469ea049-e720-4832-bad8-47b933d087c6",
-                "TRAINED_MODEL: arn:aws:cleanrooms-ml:us-west-2:000000000000:membership/\
-                 0668a917-ae3e-435d-8bdf-dc7d8d9926b7/trained-model/absent not found in the \
-                 collaboration: 469ea049-e720-4832-bad8-47b933d087c6. Please ensure the arn \
-                 is correct and that it exists in the collaboration. because no \
-                 resource-based policy allows the cleanrooms-ml:StartTrainedModelExportJob \
-                 action",
-            ),
-            (
-                "arn:aws-cn:cleanrooms-ml:cn-north-1:210987654321:membership/\
-                 00000000-0000-4000-8000-000000000001/trained-model/team_a/model.v2-final",
-                "11111111-2222-4333-8444-555555555555",
-                "TRAINED_MODEL: arn:aws-cn:cleanrooms-ml:cn-north-1:210987654321:membership/\
-                 00000000-0000-4000-8000-000000000001/trained-model/team_a/model.v2-final \
-                 not found in the collaboration: 11111111-2222-4333-8444-555555555555. \
-                 Please ensure the arn is correct and that it exists in the collaboration. \
-                 because no resource-based policy allows the \
-                 cleanrooms-ml:StartTrainedModelExportJob action",
-            ),
-        ] {
-            let stated = denied_by_no_resource_based_policy(
-                &not_found_in_collaboration_message(TYPE_TOKEN_TRAINED_MODEL, arn, collaboration),
-                &iam_action(super::super::ARN_SERVICE, "StartTrainedModelExportJob"),
-            );
-            assert_eq!(
-                stated, expected,
-                "case {arn:?} in {collaboration:?}: expected {expected:?}, got {stated:?}"
-            );
-        }
-    }
-
-    /// A member the collaboration has not granted the ability the call needs is told only
-    /// that the call is not allowed: the sentence the modelled error states about itself,
-    /// with no reference, no ability and no collaboration in it, and none of the
-    /// policy-denial clause a refusal about a supplied reference ends in. It is spelled out
-    /// here rather than taken from the constant under test, so a changed sentence fails.
-    #[test]
-    fn a_refusal_about_a_grant_discloses_nothing_about_it() {
+    fn a_refusal_that_states_no_reference_discloses_nothing() {
         assert_eq!(
             INSUFFICIENT_ACCESS, "You do not have sufficient access to perform this action.",
             "the refusal states the sentence the model documents for the error, got {:?}",

@@ -162,6 +162,12 @@ fn creation_time(summary: &Value) -> f64 {
         .unwrap_or_else(|| panic!("expected a CreationTime timestamp in {summary}"))
 }
 
+/// How far a reported instant may sit from the stored one and still BE it: an epoch-seconds
+/// timestamp carries the instant to the millisecond, so the sub-millisecond remainder of a
+/// stored instant is not on the wire at all — two milliseconds is one granule of the wire
+/// plus the rounding of the comparison, and anything further apart is a different instant.
+const WIRE_INSTANT_GRANULARITY: f64 = 0.002;
+
 /// RULE: `ListPartnerApps` reports one `PartnerAppSummary` per stored app, carrying that
 /// app's ARN, name, type, status and creation time as stored — for every documented
 /// `PartnerAppType` and `PartnerAppStatus`.
@@ -234,7 +240,7 @@ async fn every_stored_app_is_summarised_with_the_arn_name_type_and_status_it_hol
                 let reported = creation_time(&page[0]);
                 let stored = epoch_seconds(created_at);
                 assert!(
-                    (reported - stored).abs() < 0.001,
+                    (reported - stored).abs() < WIRE_INSTANT_GRANULARITY,
                     "case {case}: CreationTime must be the stored instant {stored}, got \
                      {reported}"
                 );
@@ -317,7 +323,7 @@ async fn an_app_moves_from_creating_to_available_only_once_the_clock_owes_it() {
             "case {case}: CreationTime must not move across reads, got {reported:?}"
         );
         assert!(
-            (reported[0] - created).abs() < 0.001,
+            (reported[0] - created).abs() < WIRE_INSTANT_GRANULARITY,
             "case {case}: CreationTime must be the stored instant {created}, got {:?}",
             reported[0]
         );

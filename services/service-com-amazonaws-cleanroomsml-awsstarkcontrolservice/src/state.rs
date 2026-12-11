@@ -2022,6 +2022,57 @@ pub fn member_holds_ml_ability<Eng: Send + Sync + 'static>(
         })
 }
 
+/// The sentence Clean Rooms ML words for a call the CALLER's own membership is not set
+/// up for: the account that asked, the membership it asked under, and what that
+/// membership does not have.
+///
+/// Such a condition is one of the COLLABORATION or of the membership rather than of the
+/// caller's credentials — the collaboration's creator grants an ability, the member
+/// itself configures its ML configuration — so an operation that needs one refuses with
+/// the modelled `ValidationException` (HTTP 400) and NAMES what is missing and whose it
+/// is, rather than withholding the reason. The one sentence both refusals are stated in
+/// lives here, so two of them cannot be worded differently.
+fn membership_lacks_message(
+    account_id: &str,
+    membership_identifier: &str,
+    missing: &str,
+) -> String {
+    format!(
+        "Account {account_id} with membership ID {membership_identifier} does not have \
+         {missing}."
+    )
+}
+
+/// The refusal for a caller whose collaboration grant does not carry the
+/// `CustomMLMemberAbility` the call needs ([`membership_lacks_message`]).
+#[must_use]
+pub fn ml_ability_not_granted_message(
+    account_id: &str,
+    membership_identifier: &str,
+    ability: &str,
+) -> String {
+    membership_lacks_message(
+        account_id,
+        membership_identifier,
+        &format!("{ability} member ability"),
+    )
+}
+
+/// The refusal for a caller whose membership has no ML configuration
+/// ([`membership_lacks_message`]): the ML output location every ML result of a membership
+/// is handed to is the one `PutMLConfiguration` assigned, so a membership that has
+/// assigned none is not set up for a call that would hand it one.
+#[must_use]
+pub fn ml_configuration_not_set_up_message(
+    account_id: &str,
+    membership_identifier: &str,
+) -> String {
+    membership_lacks_message(account_id, membership_identifier, ML_CONFIGURATION_SETUP)
+}
+
+/// What a membership with no ML configuration does not have, as the refusal names it.
+const ML_CONFIGURATION_SETUP: &str = "a valid ML Configuration setup";
+
 /// The name Clean Rooms ML gives each kind of resource in the refusal
 /// [`resource_not_found`] builds: the service's own display name for the kind,
 /// as its model names the shape the identifier belongs to.
@@ -2115,10 +2166,11 @@ enum NotFoundSentence {
 /// algorithm itself and on a create that references one — its ASSOCIATION answers that same
 /// sentence on the read of one the endpoint no longer holds, the trained model inference job
 /// answers `<kind>: <identifier> does not exist.`, which is the colon of the one kind with
-/// the closing clause of the other, and the ML configuration of a membership answers
-/// `<kind> not found for membership ID: <identifier>.` on both the read and the delete
-/// that resolve one.
-const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 4] = [
+/// the closing clause of the other, the TRAINED MODEL answers `<kind>: <identifier> not
+/// found.` for an ARN that names none of the ones a call may reach, and the ML configuration
+/// of a membership answers `<kind> not found for membership ID: <identifier>.` on both the
+/// read and the delete that resolve one.
+const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 5] = [
     (
         KIND_CONFIGURED_MODEL_ALGORITHM,
         NotFoundSentence::KindBeforeIdentifier {
@@ -2128,6 +2180,13 @@ const NOT_FOUND_SENTENCES: [(&str, NotFoundSentence); 4] = [
     ),
     (
         KIND_CONFIGURED_MODEL_ALGORITHM_ASSOCIATION,
+        NotFoundSentence::KindBeforeIdentifier {
+            colon_after_kind: true,
+            closing: CLOSING_NOT_FOUND,
+        },
+    ),
+    (
+        KIND_TRAINED_MODEL,
         NotFoundSentence::KindBeforeIdentifier {
             colon_after_kind: true,
             closing: CLOSING_NOT_FOUND,

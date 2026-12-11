@@ -68,9 +68,8 @@ use crate::state::resource_authorization::{
 pub(super) const ACCESS_DENIED_CODE: &str = "AccessDeniedException";
 pub(super) const ACCESS_DENIED_STATUS: u16 = 403;
 
-/// The sentence the modelled error states about itself, answered for a refusal decided from a
-/// grant rather than from a reference the caller supplied, and in the unreachable case where a
-/// denial is reached for a request whose refusal cannot be read out of it any more.
+/// The sentence the modelled error states about itself, answered in the unreachable case where
+/// a denial is reached for a request whose refusal cannot be read out of it any more.
 ///
 /// Held once in [`crate::state::resource_authorization`], so the pre-validation gates here and
 /// the handlers that refuse the same class state it identically.
