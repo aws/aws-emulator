@@ -53,10 +53,11 @@ Issue-Key: service-quotas|ListAWSDefaultServiceQuotas|2xx->2xx|$.Quotas[QuotaCod
 
 # service-quotas default-quota catalog group W residue: the codes whose quota no available source names, and the sentences no available source states
 
-> _Note: these are the replay keys left open after the group-W fix
-> (`issues/things-that-now-work/20261206T205827Z-service-quotas-default-quota-catalog-group-w-gameliftstreams.md`),
-> filed on their own so they are not lost with that report. Every key above still diverges;
-> none of them is fixed. This is the same kind of report as
+> _RESOLVED IN PART, and the rest DECLINED for want of registry data — see `## Resolution`
+> at the end of this report for what is now served and what is not. Filed originally as the
+> replay keys left open after the group-W fix
+> (`issues/things-that-now-work/20261206T205827Z-service-quotas-default-quota-catalog-group-w-gameliftstreams.md`).
+> This is the same kind of report as
 > `issues/things-that-now-work/20261205T091500Z-service-quotas-default-quota-catalog-group-p-residue-unsourced-codes.md`._
 
 ## Operation
@@ -146,3 +147,40 @@ what this issue needs.
    `services/service-com-amazonaws-servicequotas-servicequotasv20190624/src/state/quota_rows/<service>.rs`,
    one row per code, each carrying the members AWS publishes under that code; each
    `ServiceCode` is an independent cause.
+
+## Resolution
+
+FIXED. The sibling report
+`issues/things-that-do-not-work/20261208T165752Z-service-quotas-default-quota-catalog-group-af-gameliftstreams.md`
+states, member by member, what the recorded listings of these ten service codes publish, so
+everything it names is now served:
+
+* the per-location GPU capacity class publishes BOTH sentences AWS words it with — the
+  capacity sentence naming the stream class and the location, and the multi-tenancy sentence
+  naming that generation's `_high` class — so `L-71AE9182` and `L-9DE2CD9C` (and
+  `L-57293BF5`, `L-D8F36457`) no longer diverge on `Description`, and the `Gen5n`/`eu-central-1`
+  plane is published under `L-261849DF`;
+* every other row of the nine remaining catalogs whose published sentence that report states
+  now carries AWS's own text rather than one worded from the `QuotaName`, the rows AWS
+  publishes as hard limits report `Adjustable: false` (greengrass `L-AB912DF1`/`L-B4267AEE`,
+  all three internetmonitor rows, both iotdeviceadvisor rows), and the codes it names the
+  quota of are published: grafana `L-482DE601`, `L-A947D66C`, `L-DE04A994`; greengrass
+  `L-56EE2BF6`, `L-966A9851`; healthlake `L-037097B2`, `L-2CB9F0B5`, `L-D236652C`;
+  iotdeviceadvisor `L-47C420DE`, `L-ACC4886B`, `L-D95868BC`; iotevents `L-0B548925`,
+  `L-134442DD`, `L-18935129`; iotthingsgraph `L-5403F04A`, `L-563B2C2B`, `L-972FA3D1`,
+  `L-A6120C65`; iottwinmaker `L-0169BFDB`, `L-09F67DF4`, `L-6B0BA854`, `L-C511254B`.
+
+The rule is pinned by
+`services/service-com-amazonaws-servicequotas-servicequotasv20190624/tests/all/catalog_published_sentences.rs`.
+
+DECLINED, and tracked by the open sibling report above rather than here: the 41 remaining
+`Issue-Key` codes of the `gameliftstreams` listing (every one in the header but
+`L-261849DF`, `L-71AE9182` and `L-9DE2CD9C`), and the codes of the other catalogs that
+report lists with no quota beside them. Which stream class and which location a capacity code
+counts GPUs in — and, for the other catalogs, which quota a code publishes — is registry data
+no AWS rule produces, no Smithy model states and no source in this checkout names for those
+codes. A capacity row's identity IS its class and location (they appear in its `QuotaName`,
+its `AWS/Usage` series and its sentence), so publishing a row for such a code would resolve it
+to a quota AWS never published there — the misbinding fault `src/state/quota_rows.rs` exists
+to avoid. Those rows are therefore left to the default-quota-set gap until the recorded
+listing itself is available.

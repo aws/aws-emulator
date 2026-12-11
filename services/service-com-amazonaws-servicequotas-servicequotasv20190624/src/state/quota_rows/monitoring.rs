@@ -16,9 +16,9 @@ const CLOUDWATCH_USAGE_SERVICE: &str = "CloudWatch";
 /// such a row that the CLASS fixes are the same across it: the `QuotaName` names the
 /// operation the rate is of, the window is one second, the usage metric is that
 /// operation's `AWS/Usage` `CallCount` ([`call_count_metric`]) under the `CloudWatch`
-/// service dimension, and the `Description` is the sentence the class is published with,
-/// with the throttled operation named in it. Those are what one constructor fills, so two
-/// rows of the class cannot drift apart.
+/// service dimension, and the `Description` is the sentence the class is published with
+/// ([`commas_request_rate_description`]), with the throttled operation named in it. Those are
+/// what one constructor fills, so two rows of the class cannot drift apart.
 ///
 /// The requests per second and the adjustability are NOT class members: AWS publishes
 /// them per quota, so every call site states the rate of the row it builds and the row
@@ -28,7 +28,8 @@ const CLOUDWATCH_USAGE_SERVICE: &str = "CloudWatch";
 /// module header requires.
 ///
 /// SOURCE: the recorded default-quota listing of `monitoring` for the class's name form,
-/// its one-second window, the call-count metric each row carries and the sentence above.
+/// its one-second window, the call-count metric each row carries and the sentence
+/// [`commas_request_rate_description`] words for it.
 fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow {
     quota(
         format!("Rate of {api_name} requests"),
@@ -36,10 +37,7 @@ fn cloudwatch_request_rate(api_name: &str, requests_per_second: f64) -> QuotaRow
     )
     .period(1, "SECOND")
     .metric(call_count_metric(CLOUDWATCH_USAGE_SERVICE, api_name))
-    .describe(&format!(
-        "The maximum number of {api_name} requests that you can make, per second, in this \
-         account in the current region."
-    ))
+    .describe(&commas_request_rate_description(api_name))
 }
 
 /// Amazon CloudWatch's published quota catalog.

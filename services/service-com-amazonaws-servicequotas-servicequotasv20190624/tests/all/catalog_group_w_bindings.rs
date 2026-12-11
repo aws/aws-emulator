@@ -23,11 +23,9 @@
 //! `QuotaCode` names which quota, the name AWS words it with, its limit, the unit it is
 //! measured in, its adjustability and the window it publishes, as
 //! `src/state/quota_rows/{gameliftstreams,grafana,greengrass,healthlake,inspector,internetmonitor,iotdeviceadvisor,iotevents,iotthingsgraph,iottwinmaker}.rs`
-//! carry them. A member no source available here states is a choice of this catalog rather
-//! than a published fact: every row's `Description` is pinned only to the modelled length,
-//! except the per-location capacity class, whose sentence names the stream class and the
-//! location the way the recorded row opens it — so what is pinned there is that one rule,
-//! over four locations rather than one.
+//! carry them. Every row's `Description` is pinned here only to the modelled length: the
+//! sentence each of these codes publishes is pinned, verbatim, by
+//! `catalog_published_sentences.rs`, which owns that rule and its text.
 //!
 //! The table spans the class rather than one recording's row: ten services; counted
 //! resource planes beside a plane measured in MEGABYTES and one measured in SECONDS; rows
@@ -60,10 +58,6 @@ struct Row {
     /// The `Resource` dimension of the `AWS/Usage` series a METERED row's usage is read
     /// from, with the `Service` dimension it is published under.
     metric: Option<(&'static str, &'static str)>,
-    /// The sentence this suite pins, for a row whose published wording a source available
-    /// here states. A row whose sentence is this catalog's own wording leaves this `None`
-    /// and is asserted only to publish a sentence within the modelled length.
-    description: Option<&'static str>,
 }
 
 /// A counted, per-Region row with no window and no usage metric: the shape most of these
@@ -83,7 +77,6 @@ fn counted(
         adjustable: true,
         period: None,
         metric: None,
-        description: None,
     }
 }
 
@@ -98,18 +91,13 @@ const RESOURCE_COUNT_WINDOW: (i32, &str) = (5, "MINUTE");
 fn rows() -> Vec<Row> {
     vec![
         // gameliftstreams — the per-location GPU capacity of a stream class: a capacity
-        // that starts at none, metered by THAT location's own `AWS/Usage` resource count,
-        // published over the window those counts are reported on and described with the
-        // class and the location named in it. Four rows of one class, so the location's
-        // published casing in the metric series and the sentence are asserted over four
-        // different locations rather than one.
+        // that starts at none, metered by THAT location's own `AWS/Usage` resource count
+        // and published over the window those counts are reported on. Four rows of one
+        // class, so the location's published casing in the metric series is asserted over
+        // four different locations rather than one.
         Row {
             period: Some(RESOURCE_COUNT_WINDOW),
             metric: Some((GAMELIFTSTREAMS_USAGE, "Gen6nGPU-AP-Northeast-2")),
-            description: Some(
-                "The maximum number of Gen6n GPUs you can configure for streaming in the \
-                 ap-northeast-2 location.",
-            ),
             ..counted(
                 "gameliftstreams",
                 "L-57293BF5",
@@ -120,10 +108,6 @@ fn rows() -> Vec<Row> {
         Row {
             period: Some(RESOURCE_COUNT_WINDOW),
             metric: Some((GAMELIFTSTREAMS_USAGE, "Gen6nGPU-AP-South-1")),
-            description: Some(
-                "The maximum number of Gen6n GPUs you can configure for streaming in the \
-                 ap-south-1 location.",
-            ),
             ..counted(
                 "gameliftstreams",
                 "L-71AE9182",
@@ -134,10 +118,6 @@ fn rows() -> Vec<Row> {
         Row {
             period: Some(RESOURCE_COUNT_WINDOW),
             metric: Some((GAMELIFTSTREAMS_USAGE, "Gen5nGPU-EU-West-1")),
-            description: Some(
-                "The maximum number of Gen5n GPUs you can configure for streaming in the \
-                 eu-west-1 location.",
-            ),
             ..counted(
                 "gameliftstreams",
                 "L-9DE2CD9C",
@@ -148,10 +128,6 @@ fn rows() -> Vec<Row> {
         Row {
             period: Some(RESOURCE_COUNT_WINDOW),
             metric: Some((GAMELIFTSTREAMS_USAGE, "Gen6eGPU-US-East-1")),
-            description: Some(
-                "The maximum number of Gen6e GPUs you can configure for streaming in the \
-                 us-east-1 location.",
-            ),
             ..counted(
                 "gameliftstreams",
                 "L-D8F36457",
@@ -180,14 +156,18 @@ fn rows() -> Vec<Row> {
             adjustable: false,
             ..counted("greengrass", "L-4676BC3D", "Components", 5000.0)
         },
-        counted(
-            "greengrass",
-            "L-AB912DF1",
-            "Core device thing name length",
-            124.0,
-        ),
+        Row {
+            adjustable: false,
+            ..counted(
+                "greengrass",
+                "L-AB912DF1",
+                "Core device thing name length",
+                124.0,
+            )
+        },
         Row {
             unit: "Megabytes",
+            adjustable: false,
             ..counted(
                 "greengrass",
                 "L-B4267AEE",
@@ -221,29 +201,34 @@ fn rows() -> Vec<Row> {
         counted("inspector", "L-7A3AEC10", "Assessment Templates", 500.0),
         counted("inspector", "L-E1AFB5F4", "Assessment Targets", 50.0),
         // internetmonitor — a RETENTION counted in days beside the monitor plane of the
-        // account and the resources of one monitor.
-        counted(
-            "internetmonitor",
-            "L-4C7E946E",
-            "Days that health events are retained",
-            400.0,
-        ),
-        counted(
-            "internetmonitor",
-            "L-99A570F6",
-            "Monitors per account per AWS Region",
-            50.0,
-        ),
-        counted(
-            "internetmonitor",
-            "L-D43DFC35",
-            "Resources per monitor",
-            50.0,
-        ),
+        // account and the resources of one monitor, every one of them a hard limit.
+        Row {
+            adjustable: false,
+            ..counted(
+                "internetmonitor",
+                "L-4C7E946E",
+                "Days that health events are retained",
+                400.0,
+            )
+        },
+        Row {
+            adjustable: false,
+            ..counted(
+                "internetmonitor",
+                "L-99A570F6",
+                "Monitors per account per AWS Region",
+                50.0,
+            )
+        },
+        Row {
+            adjustable: false,
+            ..counted("internetmonitor", "L-D43DFC35", "Resources per monitor", 50.0)
+        },
         // iotdeviceadvisor — an execution TIME this service publishes measured in seconds,
-        // beside the connection plane of one client id.
+        // beside the connection plane of one client id: both hard limits.
         Row {
             unit: "Seconds",
+            adjustable: false,
             ..counted(
                 "iotdeviceadvisor",
                 "L-3F694CF6",
@@ -251,12 +236,15 @@ fn rows() -> Vec<Row> {
                 10_800.0,
             )
         },
-        counted(
-            "iotdeviceadvisor",
-            "L-A93693EE",
-            "MQTT CONNECT requests per client ID",
-            1.0,
-        ),
+        Row {
+            adjustable: false,
+            ..counted(
+                "iotdeviceadvisor",
+                "L-A93693EE",
+                "MQTT CONNECT requests per client ID",
+                1.0,
+            )
+        },
         // iotevents — the detector-model plane of the account, and the recipients one
         // alarm-model notification action may name.
         counted("iotevents", "L-279A67DA", "Detector models", 50.0),
@@ -307,8 +295,8 @@ fn covered_services() -> BTreeSet<&'static str> {
 
 /// The members of `quota` this suite pins, as one comparable value: the ones the row names
 /// a published fact for.
-fn published_facts(quota: &Value, row: &Row) -> Value {
-    let mut facts = json!({
+fn published_facts(quota: &Value) -> Value {
+    json!({
         "QuotaName": quota["QuotaName"],
         "Value": quota["Value"],
         "Unit": quota["Unit"],
@@ -316,16 +304,12 @@ fn published_facts(quota: &Value, row: &Row) -> Value {
         "GlobalQuota": quota["GlobalQuota"],
         "Period": quota.get("Period").cloned().unwrap_or(Value::Null),
         "UsageMetric": quota.get("UsageMetric").cloned().unwrap_or(Value::Null),
-    });
-    if row.description.is_some() {
-        facts["Description"] = quota.get("Description").cloned().unwrap_or(Value::Null);
-    }
-    facts
+    })
 }
 
 /// What the pinned members of `row` must read.
 fn expected_facts(row: &Row) -> Value {
-    let mut facts = json!({
+    json!({
         "QuotaName": row.quota_name,
         "Value": row.value,
         "Unit": row.unit,
@@ -349,11 +333,7 @@ fn expected_facts(row: &Row) -> Value {
             },
             "MetricStatisticRecommendation": "Maximum",
         })),
-    });
-    if let Some(description) = row.description {
-        facts["Description"] = json!(description);
-    }
-    facts
+    })
 }
 
 /// Every catalog this suite covers, each indexed by its rows' `QuotaCode`.
@@ -393,7 +373,7 @@ async fn a_published_code_resolves_to_its_own_quota_in_the_listing() {
 
             let wanted = expected_facts(row);
             assert_eq!(
-                published_facts(quota, row),
+                published_facts(quota),
                 wanted,
                 "case {case}: expected the quota published under this code, got {quota}"
             );
@@ -446,7 +426,7 @@ async fn the_single_and_applied_reads_resolve_the_same_code() {
 
         let default = caller.ok("GetAWSDefaultServiceQuota", pair.clone()).await["Quota"].clone();
         assert_eq!(
-            published_facts(&default, row),
+            published_facts(&default),
             expected_facts(row),
             "case {case}: the single read returns the quota published under the code, got \
              {default}"

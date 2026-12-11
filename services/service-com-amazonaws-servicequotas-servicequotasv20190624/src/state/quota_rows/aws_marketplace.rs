@@ -13,10 +13,11 @@ use super::*;
 /// sentence this service publishes for the class, which names the operation and states
 /// the per-second per-account plane the calls are counted on. One constructor fills that
 /// so two rows of the class cannot drift apart. The sentence is the one the recorded
-/// listing states for this plane's `GetOffer` row; only the operation and the value
-/// differ between the rows. The window and the usage metric are not among the data
-/// available here, so these rows publish neither rather than members of this catalog's
-/// own.
+/// listing states for this plane's `GetOffer` row ([`per_plane_rate_description`], the
+/// wording this service shares with the other services that word a rate by the plane it is
+/// counted on); only the operation and the value differ between the rows. The window and
+/// the usage metric are not among the data available here, so these rows publish neither
+/// rather than members of this catalog's own.
 fn marketplace_discovery_throttle(code: &str, api_name: &str, calls: f64) -> QuotaRow {
     quota(
         format!("[AWS Marketplace Discovery] {api_name} throttle quota"),
@@ -24,10 +25,7 @@ fn marketplace_discovery_throttle(code: &str, api_name: &str, calls: f64) -> Quo
     )
     .code(code)
     .fixed()
-    .describe(&format!(
-        "The maximum number of {api_name} requests that you can make per second per \
-         account."
-    ))
+    .describe(&per_plane_rate_description(api_name, "account"))
 }
 
 /// AWS Marketplace's published default-quota catalog.

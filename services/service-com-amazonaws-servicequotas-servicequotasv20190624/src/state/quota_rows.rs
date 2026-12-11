@@ -1174,6 +1174,41 @@ fn api_rate_description(api_name: &str) -> String {
     format!("The maximum number of {api_name} API requests per second.")
 }
 
+/// The `Description` the services whose recorded rows set the per-second allowance off BY
+/// COMMAS publish for a per-API REQUEST-RATE quota, with the operation it throttles named in
+/// it and the plane worded as this account in the current region, in lower case.
+///
+/// SOURCE: the recorded default-quota listings of `monitoring` and of `grafana`, which carry
+/// this exact sentence for the rate rows of their own operations. It is the wording of the
+/// class BOTH of those services publish their rates in, so one constructor fills it for both
+/// and no second copy of the sentence exists. It is NOT the sentence other services word the
+/// same fact with ([`request_rate_description`], [`api_rate_description`]): pick the one the
+/// service's own recorded rows carry.
+fn commas_request_rate_description(api_name: &str) -> String {
+    format!(
+        "The maximum number of {api_name} requests that you can make, per second, in this \
+         account in the current region."
+    )
+}
+
+/// The `Description` the services that word a rate by the PLANE it is counted on publish for a
+/// per-API REQUEST-RATE quota: the operation it throttles, and the plane the calls are counted
+/// against (`account`, `data store`).
+///
+/// SOURCE: the recorded default-quota listings of `aws-marketplace`, whose discovery rows word
+/// the per-account plane this way, and of `healthlake`, whose rate rows word the per-account
+/// and the per-data-store planes this way. It is the wording of the class both publish, so one
+/// constructor fills it and no second copy of the sentence exists. It is NOT the sentence other
+/// services word the same fact with ([`commas_request_rate_description`],
+/// [`request_rate_description`], [`api_rate_description`]): pick the one the service's own
+/// recorded rows carry.
+fn per_plane_rate_description(api_name: &str, counted_plane: &str) -> String {
+    format!(
+        "The maximum number of {api_name} requests that you can make per second per \
+         {counted_plane}."
+    )
+}
+
 /// The `Description` Service Quotas publishes for the BURST allowance beside such a rate:
 /// how many of that operation's requests may arrive AT ONCE rather than the steady rate
 /// they may keep up.

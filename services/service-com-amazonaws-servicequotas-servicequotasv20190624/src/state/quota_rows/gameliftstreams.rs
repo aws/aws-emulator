@@ -68,19 +68,20 @@ fn gpu_capacity(code: &str, stream_class: &str, location: &str, gpus: f64) -> Qu
 
 /// The `Description` this service publishes for a per-location GPU capacity plane: the
 /// stream class whose GPUs are counted and the location they are configured for streaming
-/// in.
+/// in, followed by what a MULTI-TENANT class of that generation does with one GPU.
 ///
-/// SOURCE: the recorded default-quota listing of this service code, whose sentence for the
-/// `Gen6n` capacity of the `ap-south-1` location names the stream class and the location in
-/// exactly this form. The rest of what that sentence says about the class is not among the
-/// data available here, so this is the wording of the CLASS as that row opens it — a choice
-/// of this catalog rather than the published sentence in full, replaced the moment the
-/// sentence can be sourced whole — and it is built once here so two rows of the class cannot
-/// word the same fact two ways.
+/// SOURCE: the recorded default-quota listing of this service code, whose sentence for a
+/// per-location capacity row is these TWO sentences — the capacity sentence, which names the
+/// stream class and the location and says the GPUs are counted across all of the account's
+/// stream groups, and the multi-tenancy sentence, which names that generation's `_high`
+/// class. Both are fixed text around the stream class and the location, so they are built
+/// once here and two rows of the class cannot word the same fact two ways.
 fn gpu_capacity_description(stream_class: &str, location: &str) -> String {
     format!(
         "The maximum number of {stream_class} GPUs you can configure for streaming in the \
-         {location} location."
+         {location} location across all stream groups in this account. Multi-tenant stream \
+         classes, such as \"{stream_class}_high\", support streaming more than one session \
+         per GPU."
     )
 }
 
@@ -96,15 +97,17 @@ fn gpu_capacity_description(stream_class: &str, location: &str) -> String {
 /// location no source available here states are left to the default-quota-set gap rather
 /// than published under a guessed fact, the way [`super::access_analyzer_quotas`] leaves the
 /// rest of that service's catalog: a code identifies ONE quota, and a capacity row names the
-/// location it is counted in, so a row this catalog cannot cite is not published at all.
+/// location it is counted in — in its `QuotaName`, in its usage series and in its sentence —
+/// so a row this catalog cannot cite is not published at all.
 pub(in crate::state) fn gameliftstreams_quotas() -> Vec<QuotaRow> {
     vec![
         // The capacity planes whose stream class and location a source available here
-        // states, in code order: the `Gen6n` GPUs of `ap-northeast-2` and the `Gen6e` GPUs
-        // of `us-east-1` beside the two this catalog already published. Every one of them
-        // is published at the GPU count this service publishes a location's capacity at
-        // before any increase is granted, which is the figure the recorded listing states
-        // for the cited rows alike.
+        // states, in code order: the `Gen5n` GPUs of `eu-central-1`, the `Gen6n` GPUs of
+        // `ap-northeast-2` and the `Gen6e` GPUs of `us-east-1` beside the two this catalog
+        // already published. Every one of them is published at the GPU count this service
+        // publishes a location's capacity at before any increase is granted, which is the
+        // figure the recorded listing states for the cited rows alike.
+        gpu_capacity("L-261849DF", "Gen5n", "eu-central-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-57293BF5", "Gen6n", "ap-northeast-2", NEW_LOCATION_GPUS),
         gpu_capacity("L-71AE9182", "Gen6n", "ap-south-1", NEW_LOCATION_GPUS),
         gpu_capacity("L-9DE2CD9C", "Gen5n", "eu-west-1", NEW_LOCATION_GPUS),
