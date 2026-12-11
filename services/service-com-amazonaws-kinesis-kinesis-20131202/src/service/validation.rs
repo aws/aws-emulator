@@ -276,16 +276,20 @@ fn input_schemas() -> Vec<&'static Schema> {
 /// strategy is withheld at the update that sets it alone, while the create that names one at
 /// stream creation echoes the value it carried — the same name, the same target shape and the
 /// same constraint class, stated differently because they are two members. A channel's name, a
-/// channel's ARN, a channel listing's stream filter, a destination's expected bucket owner and
+/// channel's ARN, a channel listing's stream filter, a destination's expected bucket owner, a
+/// destination's table bucket ARN and
 /// a delivery destination's error output prefix
 /// are withheld wherever they appear: a refusal of a `ChannelName` or a `ChannelARN` outside
 /// its expression — or past its length — of a `StreamFilter` outside its length, and of an
-/// `ExpectedBucketOwner` or an `ErrorOutputPrefix` outside its length or its expression names
-/// the member and the
+/// `ExpectedBucketOwner`, a `TableBucketARN` or an `ErrorOutputPrefix` outside its length or
+/// its expression names the member and the
 /// requirement alone. The expected owner is "the Amazon Web Services account ID of the expected
 /// owner of the destination bucket" (`S3StorageConfiguration$ExpectedBucketOwner`), and an
 /// account identifier is a value this service keeps out of its error text, whichever
-/// configuration of whichever operation carried it. Every other member, the `ConsumerARN` of a
+/// configuration of whichever operation carried it — which the ARN of a table bucket
+/// (`^arn:aws[-a-z0-9]*:s3tables:[-a-z0-9]+:\d{12}:bucket/[a-z0-9_-]{3,63}$`,
+/// `S3TablesConfiguration$TableBucketARN`) carries in its account segment. Every other member,
+/// the `ConsumerARN` of a
 /// consumer operation, the resource ARN a tagging call carries, every other enumerated member
 /// (a stream mode, an iterator type, a commitment status) and the metric list an
 /// enhanced-monitoring change carries included, is quoted back with the value that was
@@ -305,6 +309,7 @@ const WITHHELD_VALUE_MEMBERS: &[(Option<&str>, &str)] = &[
     (None, "errorOutputPrefix"),
     (None, "expectedBucketOwner"),
     (None, "streamFilter"),
+    (None, "tableBucketARN"),
     (
         Some("UpdateStreamRecordDistributionStrategyInput"),
         "recordDistributionStrategy",

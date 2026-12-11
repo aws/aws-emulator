@@ -2064,6 +2064,15 @@ impl ComAmazonawsKinesisKinesis20131202State {
         name: Option<&str>,
         arn: Option<&str>,
     ) -> Result<&Stream, StreamLookupFailure> {
+        // The identifier the request addressed a stream by is judged BEFORE anything is looked
+        // up under it: `StreamARN`'s modelled `@pattern` admits strings that address no stream
+        // — its `\S+` tail carries further `/` separators and names of any length — so a value
+        // that is no stream ARN is a malformed identifier rather than a lookup miss
+        // ([`stream_arn_format_refusal`]), and the two are different answers to a client: only
+        // a well-formed ARN naming nothing becomes a stream once that stream is created.
+        if let Some(stated) = arn.and_then(stream_arn_format_refusal) {
+            return Err(StreamLookupFailure::MalformedArn(stated));
+        }
         match (name, arn) {
             (None, None) => Err(StreamLookupFailure::Unspecified),
             (Some(name), None) => self
@@ -2657,6 +2666,11 @@ pub enum RecordPlacementFailure {
 pub enum StreamLookupFailure {
     /// The request named neither member, so it names no stream at all.
     Unspecified,
+    /// The request named a `StreamARN` that is no ARN of a stream at all
+    /// ([`stream_arn_format_refusal`]), so it addresses nothing this service could hold. The
+    /// sentence the format refusal states travels with the failure, so the one grammar states
+    /// it once for every operation that addresses a stream.
+    MalformedArn(String),
     /// The request named both, and the name it gave disagrees with the one its ARN carries.
     /// Both halves travel with the failure, since the refusal names them
     /// ([`stream_identifier_mismatch_message`]).
@@ -3560,19 +3574,26 @@ pub fn channel_not_active_message(channel_name: &str, status: &str) -> String {
     )
 }
 
+/// The `UpdateChannel` input member that updates a general purpose bucket destination, as the
+/// model names it — which is how a refusal about that member names it.
+pub const S3_DESTINATION_MEMBER: &str = "S3DestinationConfiguration";
+
+/// The `UpdateChannel` input member that updates a streaming table destination, as the model
+/// names it.
+pub const S3_TABLES_DESTINATION_MEMBER: &str = "S3TablesDestinationConfiguration";
+
 /// How an update refuses a request naming the destination the channel does NOT deliver to:
 /// "You cannot change the destination, source stream, record format, schema, encryption
-/// configuration, or service execution role of an existing channel" (`UpdateChannel`). Built
-/// FROM the request and the stored record, so the channel and the destination it delivers to
-/// name it.
-pub fn channel_destination_not_updatable_message(
-    identifier: &str,
-    destination_type: &str,
-) -> String {
-    format!(
-        "channel {identifier} delivers to the {destination_type} destination; you cannot \
-         change the destination of an existing channel"
-    )
+/// configuration, or service execution role of an existing channel" (`UpdateChannel`), so a
+/// destination member that does not apply to the channel it was sent for updates nothing.
+///
+/// The ONE variable part is the input member at fault, which is the whole of what the sentence
+/// reports: the channel is not named, and neither is the destination it does deliver to, since
+/// the fault is that this member does not belong in this request. Carried by the error the
+/// service answers for an input it validates before it applies anything, the same class a
+/// member whose value it cannot take travels in.
+pub fn destination_member_not_applicable_message(member: &str) -> String {
+    format!("{member} is not applicable for this channel's destination type.")
 }
 
 /// How an update refuses a request that names nothing to update: an update "Updates the data
@@ -4216,6 +4237,29 @@ pub fn put_records_data_path(position: usize) -> String {
         path::element(position),
         path::member("Data"),
     ])
+}
+
+/// How an operation that searched the shard map of a stream it RESOLVED states that the map
+/// carries no shard under the `ShardId` the request named: "Could not find shard `<shardId>`
+/// in stream `<streamName>` under account `<account>`."
+///
+/// The fixed text is `Could not find shard ` / ` in stream ` / ` under account ` / `.`, and its
+/// variable parts are taken from the request and from the emulator's own state: the shard id
+/// asked for, the NAME of the stream the request resolved (whichever identifier addressed it),
+/// and the account the caller speaks for.
+///
+/// ONE sentence for that condition, whichever READER of a shard asked it: the pull reader
+/// handing out an iterator into the shard (`GetShardIterator`) and the push reader
+/// establishing a subscription to it (`SubscribeToShard`) both searched a resolved stream's map
+/// and came up empty, so both state the search. [`shard_not_found_message`] words the OTHER
+/// conditions of the class — a shard of a stream this account and region hold nothing for at
+/// all, a shard a resharding operation cannot work on, and a shard that goes away under a
+/// reader already reading it.
+pub fn could_not_find_shard_message(shard_id: &str, stream_name: &str) -> String {
+    format!(
+        "Could not find shard {shard_id} in stream {stream_name} under account {}.",
+        ::engine::emulator_account_id()
+    )
 }
 
 /// How a read states that the shard the request named is no shard of the stream it

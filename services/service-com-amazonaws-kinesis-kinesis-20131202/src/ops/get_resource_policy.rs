@@ -152,6 +152,16 @@ fn not_found(message: String) -> GetResourcePolicyError {
     .into()
 }
 
+/// Refuse the request with the error this operation models for a parameter that "exceeds its
+/// restrictions, is not supported, or can't be used" — the identifier it addresses a resource
+/// by being no ARN of one.
+fn invalid_argument(message: String) -> GetResourcePolicyError {
+    GetResourcePolicyErrorModeled::InvalidArgumentException(InvalidArgumentException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The modelled refusal for a resource that is not available for this operation: "The
 /// resource is not available for this operation. For successful operation, the resource must
 /// be in the ACTIVE state" (`ResourceInUseException`).
@@ -211,6 +221,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         let now = ::std::time::SystemTime::now();
+        // An identifier that is no ARN of any resource this service holds is refused by its
+        // FORMAT, ahead of every lookup ([`crate::state::resource_arn_format_refusal`]): the
+        // member is modelled `^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel|queue)/\S+$`,
+        // which admits strings that address no resource at all, and the caller having built a
+        // bad ARN is a different answer from "no such resource" — only a well-formed ARN names
+        // a resource once that resource is created.
+        if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str())
+        {
+            return Err(invalid_argument(stated));
+        }
+
         // The resource's own state gates the read, ahead of any policy lookup: a resource
         // this operation is not available for is refused for THAT reason, rather than
         // reported as a resource carrying no policy.

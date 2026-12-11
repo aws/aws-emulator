@@ -113,7 +113,11 @@
 //!   with the member each of them reads ([`crate::state::requested_shard_position`]).
 //! * `StreamId` (StreamId, len 1..24, pattern `^[a-z0-9]{20}-[a-z0-9]{3}$`) — "Not
 //!   Implemented. Reserved for future use", so no stream carries one.
-//! * `DryRun` (BooleanObject) — "Checks if your request will succeed."
+//! * `DryRun` (BooleanObject) — "Checks if your request will succeed." A request carrying it
+//!   is answered with `DryRunOperationException` once the consumer it subscribes is resolved
+//!   and able to read, and goes no further into the push: no shard is resolved and no record is
+//!   delivered, so neither the shard nor the position inside it is part of what a dry run
+//!   reports on.
 //!
 //! ## Output
 //!
@@ -136,7 +140,7 @@
 //! * `InvalidArgumentException` (HTTP 400) — the `StartingPosition` members name no position
 //!   in the shard.
 //! * `DryRunOperationException` (HTTP 400) — "The request was rejected because the DryRun
-//!   parameter was specified."
+//!   parameter was specified", answered ahead of the shard the request names.
 //! * `AccessDeniedException`, `LimitExceededException` (HTTP 400) — this operation's
 //!   remaining modelled errors; no condition of this store raises them.
 //! * `InternalFailureException` (HTTP 500) — widened in from the service's own error set: the
@@ -429,6 +433,25 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
             )));
         }
 
+        // "Checks if your request will succeed. DryRun is an optional parameter"
+        // (`SubscribeToShardInput$DryRun`): the dry run reports on the REQUEST and on the
+        // consumer it subscribes — the resource this operation addresses and authorizes
+        // against — so once that consumer is registered and able to read, the call is refused
+        // with the error the model declares for it, stating that it WOULD have succeeded. It
+        // goes no further into the push itself: no shard is resolved, no position in one is
+        // read, nothing is recorded on the consumer and no record is delivered, which is why a
+        // dry run naming a shard the stream does not hold is answered as a dry run rather than
+        // as a missing shard.
+        if input.dry_run.unwrap_or(false) {
+            return Err(SubscribeToShardErrorModeled::DryRunOperationException(
+                DryRunOperationException {
+                    message: Some(crate::state::dry_run_succeeded_message(
+                        "SubscribeToShard",
+                    )),
+                },
+            ));
+        }
+
         // "If you call SubscribeToShard again with the same ConsumerARN and ShardId within 5
         // seconds of a successful call, you'll get a ResourceInUseException": a subscription
         // established while another one of this consumer to this shard is still being read
@@ -439,8 +462,8 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
         //
         // Read here, where the whole request is judged, and acted on once the request is
         // known to be servable at all: a subscription naming a shard this stream does not
-        // hold, a starting position the shard does not admit, or a dry run is answered with
-        // the error the model declares for it whether or not another subscription is live.
+        // hold, or a starting position the shard does not admit, is answered with the error
+        // the model declares for it whether or not another subscription is live.
         let contends = consumer.holds_subscription(&input.shard_id, now);
         let consumer_name = consumer.name.clone();
 
@@ -449,9 +472,12 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
             .iter()
             .find(|shard| shard.shard_id == input.shard_id)
             .ok_or_else(|| {
-                // A shard of another stream, and a shard id nothing laid down, are the same
-                // thing to this stream: a shard it does not hold.
-                not_found(crate::state::shard_not_found_message(
+                // The stream IS resolved, so what came up empty is the search of ITS shard
+                // map: a shard of another stream, and a shard id nothing laid down, are the
+                // same thing to this stream — a shard this map does not carry — and the
+                // sentence is the one the pull reader states for the same search
+                // ([`crate::state::could_not_find_shard_message`]).
+                not_found(crate::state::could_not_find_shard_message(
                     &input.shard_id,
                     &stream.name,
                 ))
@@ -469,20 +495,6 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
             &reading,
         )
         .map_err(invalid_argument)?;
-
-        // "Checks if your request will succeed. DryRun is an optional parameter"
-        // (`SubscribeToShardInput$DryRun`): the request is judged in full above and then
-        // refused with the error the model declares for it, stating that it WOULD have
-        // succeeded, so a dry run establishes no subscription and reads no record.
-        if input.dry_run.unwrap_or(false) {
-            return Err(SubscribeToShardErrorModeled::DryRunOperationException(
-                DryRunOperationException {
-                    message: Some(crate::state::dry_run_succeeded_message(
-                        "SubscribeToShard",
-                    )),
-                },
-            ));
-        }
 
         // A subscription that contends with one this consumer is still reading reads no
         // record of its own and holds no shard: both it and the one it contests are about to

@@ -63,17 +63,44 @@ fn arn_format_invalid_message(resource_type: &str) -> String {
     format!("The format of the {resource_type} ARN is invalid.")
 }
 
+/// Whether `arn` is a well-formed ARN of a resource of this service whose resource segment is
+/// the single segment `<resource type>/<name>` — the shape every kind but a consumer is
+/// addressed by.
+///
+/// The one reading of that grammar, so the kinds that share it cannot drift apart: the five
+/// segments ahead of the resource ([`kinesis_arn_resource`]), the resource type the member's
+/// own model fixes, and a name inside the charset and the length the resource's own name member
+/// is modelled with ([`is_resource_name`]).
+fn names_single_segment_resource(arn: &str, resource_type: &str) -> bool {
+    kinesis_arn_resource(arn).is_some_and(|resource| {
+        resource
+            .split_once('/')
+            .is_some_and(|(segment_type, name)| {
+                segment_type == resource_type && is_resource_name(name)
+            })
+    })
+}
+
 /// The sentence a `ChannelARN` is refused with when it is no channel ARN, or `None` when it
 /// is one this service resolves a channel by.
 pub fn channel_arn_format_refusal(arn: &str) -> Option<String> {
-    let well_formed = kinesis_arn_resource(arn).is_some_and(|resource| {
-        resource
-            .split_once('/')
-            .is_some_and(|(resource_type, name)| {
-                resource_type == CHANNEL_RESOURCE_TYPE && is_resource_name(name)
-            })
-    });
+    let well_formed = names_single_segment_resource(arn, CHANNEL_RESOURCE_TYPE);
     (!well_formed).then(|| arn_format_invalid_message(CHANNEL_RESOURCE_TYPE))
+}
+
+/// The sentence a `StreamARN` is refused with when it is no stream ARN, or `None` when it is
+/// one this service resolves a stream by.
+///
+/// `StreamARN` fixes the resource KIND it addresses — it is modelled
+/// `^arn:aws.*:kinesis:.*:\d{12}:stream/\S+$` — so the grammar admitted here is a stream's own
+/// resource segment, `stream/<stream name>`, with the name inside the charset and the length
+/// `StreamName` is modelled with. A value that passes the member's own `@length` and
+/// `@pattern` and still addresses no stream — a name longer than a stream name may be, an
+/// extra path segment, a name carrying a separator — is a malformed identifier rather than a
+/// lookup miss.
+pub fn stream_arn_format_refusal(arn: &str) -> Option<String> {
+    let well_formed = names_single_segment_resource(arn, STREAM_RESOURCE_TYPE);
+    (!well_formed).then(|| arn_format_invalid_message(STREAM_RESOURCE_TYPE))
 }
 
 /// The sentence a `ConsumerARN` is refused with when it is no consumer ARN, or `None` when it
@@ -97,20 +124,14 @@ pub fn consumer_arn_format_refusal(arn: &str) -> Option<String> {
 /// by its FORMAT ahead of every lookup: a client branches on that difference, since only a
 /// well-formed ARN naming nothing becomes a resource once that resource is created.
 pub fn resource_arn_format_refusal(arn: &str) -> Option<String> {
-    let well_formed = kinesis_arn_resource(arn).is_some_and(|resource| {
-        consumer_resource_is_well_formed(resource)
-            || resource
-                .split_once('/')
-                .is_some_and(|(resource_type, name)| {
-                    [
-                        STREAM_RESOURCE_TYPE,
-                        CHANNEL_RESOURCE_TYPE,
-                        QUEUE_RESOURCE_TYPE,
-                    ]
-                    .contains(&resource_type)
-                        && is_resource_name(name)
-                })
-    });
+    let well_formed = [
+        STREAM_RESOURCE_TYPE,
+        CHANNEL_RESOURCE_TYPE,
+        QUEUE_RESOURCE_TYPE,
+    ]
+    .iter()
+    .any(|resource_type| names_single_segment_resource(arn, resource_type))
+        || kinesis_arn_resource(arn).is_some_and(consumer_resource_is_well_formed);
     (!well_formed).then(|| arn_format_invalid_message(ANY_RESOURCE_TYPE))
 }
 
@@ -305,6 +326,58 @@ mod tests {
             let refusal = consumer_arn_format_refusal(&arn);
             let expected =
                 (!resolves).then(|| "The format of the consumer ARN is invalid.".to_string());
+            assert_eq!(
+                refusal, expected,
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+    }
+
+    /// A `StreamARN` resolves a stream only when it is a well-formed ARN of a STREAM, and is
+    /// refused by its FORMAT otherwise — whatever the member's own `@length` of 1..2048 and its
+    /// `^arn:aws.*:kinesis:.*:\d{12}:stream/\S+$` admit.
+    #[test]
+    fn only_a_well_formed_stream_arn_resolves_a_stream() {
+        let held = super::super::stream_arn("us-west-2", "a-stream");
+        // The rows differ along which part of the grammar the identifier breaks: the name's
+        // length, its charset, the resource path, the resource type, and each fixed segment
+        // ahead of them — and the first row is the ARN this service itself builds.
+        let cases: [(&str, String, bool); 13] = [
+            ("the ARN this service builds", held.clone(), true),
+            ("another partition", held.replacen("arn:aws:", "arn:aws-cn:", 1), true),
+            ("another account", held.replacen("000000000000", "123456789012", 1), true),
+            (
+                "a name at the modelled maximum",
+                super::super::stream_arn("us-west-2", &"s".repeat(128)),
+                true,
+            ),
+            (
+                "a name one past the modelled maximum",
+                super::super::stream_arn("us-west-2", &"s".repeat(129)),
+                false,
+            ),
+            (
+                // The recorded case: an ARN padded out to the member's own `@length` of 2048.
+                "a name padded to the member's own maximum",
+                super::super::stream_arn("us-west-2", &"s".repeat(2048)),
+                false,
+            ),
+            ("an extra path segment", format!("{held}/x"), false),
+            ("an empty name", held.replacen("a-stream", "", 1), false),
+            ("a name carrying a separator", held.replacen("a-stream", "a stream", 1), false),
+            (
+                "a consumer of the stream",
+                format!("{held}/consumer/a-consumer:1700000000"),
+                false,
+            ),
+            ("a channel resource", super::super::channel_arn("us-west-2", "a-channel"), false),
+            ("another service", held.replacen(":kinesis:", ":firehose:", 1), false),
+            ("no ARN at all", "a-stream".to_string(), false),
+        ];
+        for (case, arn, resolves) in cases {
+            let refusal = stream_arn_format_refusal(&arn);
+            let expected =
+                (!resolves).then(|| "The format of the stream ARN is invalid.".to_string());
             assert_eq!(
                 refusal, expected,
                 "case {case:?}: expected {expected:?}, got {refusal:?}"

@@ -729,21 +729,19 @@ async fn a_change_the_operation_cannot_make_is_refused_and_arms_nothing() {
             update: json!({
                 "S3TablesDestinationConfiguration": { "DataFreshnessInSeconds": 400 },
             }),
-            code: "InvalidArgumentException",
-            says: format!(
-                "channel {bucket_arn_value} delivers to the S3 destination; you cannot change \
-                 the destination"
-            ),
+            code: "ValidationException",
+            says: "S3TablesDestinationConfiguration is not applicable for this channel's \
+                   destination type."
+                .to_string(),
         },
         RefusalRow {
             case: "bucket-update-on-a-streaming-tables-channel",
             arn: tables_arn_value.clone(),
             update: json!({ "S3DestinationConfiguration": { "DataFreshnessInSeconds": 400 } }),
-            code: "InvalidArgumentException",
-            says: format!(
-                "channel {tables_arn_value} delivers to the S3_TABLES destination; you cannot \
-                 change the destination"
-            ),
+            code: "ValidationException",
+            says: "S3DestinationConfiguration is not applicable for this channel's destination \
+                   type."
+                .to_string(),
         },
         RefusalRow {
             case: "no-such-channel",

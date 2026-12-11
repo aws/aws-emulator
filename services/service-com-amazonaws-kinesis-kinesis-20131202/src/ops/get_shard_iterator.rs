@@ -214,25 +214,11 @@ fn not_found(message: String) -> GetShardIteratorError {
 }
 
 /// How this operation states that the stream it resolved holds no shard under the `ShardId`
-/// the request named: "Could not find shard `<shardId>` in stream `<streamName>` under
-/// account `<account>`."
-///
-/// The fixed text is `Could not find shard ` / ` in stream ` / ` under account ` / `.`, and
-/// its variable parts are taken from the request and from the emulator's own state: the shard
-/// id asked for, the NAME of the stream the request resolved (whichever identifier addressed
-/// it), and the account the caller speaks for.
-///
-/// A sentence of this operation's own, which is why it lives beside its handler rather than in
-/// `crate::state`: the shard LOOKUP of a stream this service holds is worded here at the
-/// search that came up empty, while the stream lookup that precedes it
-/// ([`lookup_refusal`]) states the class this service words at the shard everywhere else
-/// ([`crate::state::shard_not_found_message`]).
-pub fn could_not_find_shard_message(shard_id: &str, stream_name: &str) -> String {
-    format!(
-        "Could not find shard {shard_id} in stream {stream_name} under account {}.",
-        ::engine::emulator_account_id()
-    )
-}
+/// the request named: the sentence this service words the SEARCH of a resolved stream's shard
+/// map with, shared with the push reader that searches the same map
+/// ([`crate::state::could_not_find_shard_message`]), and re-exported here because this
+/// operation's own refusals are read through its module.
+pub use crate::state::could_not_find_shard_message;
 
 /// The modelled refusal for a request whose `StreamName` / `StreamARN` pair names no stream
 /// of this account and region: the rule the operation's own doc publishes for a request that
@@ -246,6 +232,10 @@ fn lookup_refusal(
     input: &GetShardIteratorInput,
 ) -> GetShardIteratorError {
     match failure {
+        // The identifier is no stream ARN at all, which is the request's own fault rather than
+        // a lookup miss: the sentence the one ARN grammar of this service states travels with
+        // the failure.
+        crate::state::StreamLookupFailure::MalformedArn(stated) => invalid_argument(stated),
         crate::state::StreamLookupFailure::Unspecified => {
             invalid_argument(crate::state::STREAM_IDENTIFIER_REQUIRED_MESSAGE.to_string())
         }

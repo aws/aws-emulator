@@ -174,6 +174,10 @@ fn lookup_refusal(
     identifier: &str,
 ) -> EnableEnhancedMonitoringError {
     match failure {
+        // The identifier is no stream ARN at all, which is the request's own fault rather than
+        // a lookup miss: the sentence the one ARN grammar of this service states travels with
+        // the failure.
+        crate::state::StreamLookupFailure::MalformedArn(stated) => invalid_argument(stated),
         crate::state::StreamLookupFailure::Unspecified => {
             invalid_argument(crate::state::STREAM_IDENTIFIER_REQUIRED_MESSAGE.to_string())
         }

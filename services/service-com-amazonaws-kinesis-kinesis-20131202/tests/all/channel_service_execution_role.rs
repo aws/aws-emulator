@@ -489,11 +489,13 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
     }
 }
 
-/// The role is resolved BEFORE anything the request says about its source streams: a create
-/// whose role this service cannot assume is refused for the role whether the stream it names
-/// has reached `ACTIVE` or is one this account holds at all.
+/// The role is resolved before the STATE the source streams are in: a create whose role this
+/// service cannot assume is refused for the role where the stream it names is one this account
+/// holds but has not finished creating. What comes ahead of the role is the EXISTENCE of that
+/// stream: a create naming a stream this account and region hold nothing for is refused for
+/// that missing resource, because only a role is an authority over a resource that is there.
 #[tokio::test]
-async fn the_role_is_resolved_before_the_source_streams_are() {
+async fn the_role_is_resolved_before_the_state_of_the_source_streams() {
     let emulator = Emulator::new();
     let role = role_arn_of("channel-role-before-streams");
     // The stream this create names has only just been created, so its `CREATING` -> `ACTIVE`
@@ -503,28 +505,39 @@ async fn the_role_is_resolved_before_the_source_streams_are() {
         .await;
     let absent = stream_arn(REGION, "channel-role-no-such-source");
 
-    for (case, source) in [
-        ("source-stream-still-creating", creating),
-        ("source-stream-nothing-holds", absent),
-    ] {
-        let (status, response) = emulator
-            .call("CreateChannel", &create_body(case, &role, &source))
-            .await;
-        assert_eq!(
-            (status, error_code(&response).as_str()),
-            (400, "ValidationException"),
-            "case {case}: expected the role refusal ahead of any refusal about the source \
-             stream, got {status} with body {response}"
-        );
-        assert_eq!(
-            error_message(&response),
-            UNASSUMABLE_ROLE_SENTENCE,
-            "case {case}: expected the role sentence rather than one about the stream, got {}",
-            error_message(&response)
-        );
-    }
+    // A stream that IS held, in a state the create would otherwise refuse: the role is what
+    // the create is refused for.
+    let case = "source-stream-still-creating";
+    let (status, response) = emulator
+        .call("CreateChannel", &create_body(case, &role, &creating))
+        .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, "ValidationException"),
+        "case {case}: expected the role refusal ahead of the stream's state, got {status} with \
+         body {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        UNASSUMABLE_ROLE_SENTENCE,
+        "case {case}: expected the role sentence rather than one about the stream's state, got {}",
+        error_message(&response)
+    );
 
-    // The complement, with the role IAM holds and trusts: the stream nothing holds is then
+    // A stream this account and region hold NOTHING for: the missing resource is what the
+    // create is refused for, whatever IAM says about the role.
+    let case = "source-stream-nothing-holds";
+    let (status, response) = emulator
+        .call("CreateChannel", &create_body(case, &role, &absent))
+        .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, "ResourceNotFoundException"),
+        "case {case}: expected the missing source stream ahead of the role, got {status} with \
+         body {response}"
+    );
+
+    // The complement, with the role IAM holds and trusts: the stream nothing holds is still
     // what refuses the identical create.
     let trusted = emulator
         .role(

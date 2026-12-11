@@ -188,6 +188,14 @@ fn lookup_refusal(
     input: &AddTagsToStreamInput,
 ) -> AddTagsToStreamError {
     match failure {
+        // The identifier is no stream ARN at all, which is the request's own fault rather than
+        // a lookup miss: the sentence the one ARN grammar of this service states travels with
+        // the failure.
+        crate::state::StreamLookupFailure::MalformedArn(stated) => {
+            AddTagsToStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(stated),
+            })
+        }
         crate::state::StreamLookupFailure::Unspecified => {
             AddTagsToStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
                 message: Some(crate::state::STREAM_IDENTIFIER_REQUIRED_MESSAGE.to_string()),

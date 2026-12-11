@@ -4,13 +4,14 @@
 //! refused.
 //!
 //! A tag key opening with `aws:` belongs to AWS rather than to the account: such a key is
-//! applied by a service, never by a caller, so a request that asks to create or change one is
-//! refused and the resource's tag set is left exactly as it was. The rule is a property of
-//! the KEY, not of the operation, so it holds on every way into a tag set this service
-//! publishes — the two writes of a stored tag set (`AddTagsToStream`, `TagResource`) and the
-//! creates that carry a `Tags` map of their own (`CreateStream`, `CreateChannel`,
-//! `RegisterStreamConsumer`) alike — and it is taken BEFORE anything is stored, so a refused
-//! request writes nothing.
+//! applied by a service, never by a caller, so a request that asks to create, change or REMOVE
+//! one is refused and the resource's tag set is left exactly as it was — taking a system tag
+//! off is as much a change to it as writing it. The rule is a property of the KEY, not of the
+//! operation, so it holds on every way into a tag set this service publishes — the writes of a
+//! stored tag set (`AddTagsToStream`, `TagResource`), the removals from one
+//! (`RemoveTagsFromStream`, `UntagResource`) and the creates that carry a `Tags` map of their
+//! own (`CreateStream`, `CreateChannel`, `RegisterStreamConsumer`) alike — and it is taken
+//! BEFORE anything is stored, so a refused request writes nothing.
 //!
 //! The refusal is the modelled `InvalidArgumentException` ("A specified parameter exceeds its
 //! restrictions, is not supported, or can't be used"), which every one of those operations

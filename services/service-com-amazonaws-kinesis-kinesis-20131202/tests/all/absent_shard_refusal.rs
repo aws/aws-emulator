@@ -5,10 +5,11 @@
 //!
 //! THE RULE: a request naming a shard that is no shard of the stream it addresses is refused
 //! with the modelled `ResourceNotFoundException` (HTTP 400) and the sentence this service
-//! words that condition with for the operation addressed: `Shard <shardId> in stream
-//! <streamName> under account <accountId> does not exist` for the reshards and the
-//! subscription, and `Could not find shard <shardId> in stream <streamName> under account
-//! <accountId>.` where `GetShardIterator` searched the resolved stream's shard map. Either
+//! words that condition with: `Could not find shard <shardId> in stream <streamName> under
+//! account <accountId>.` where a READER searched the resolved stream's shard map
+//! (`GetShardIterator`, `SubscribeToShard`), and `Shard <shardId> in stream <streamName> under
+//! account <accountId> does not exist` for the reshards and for a stream this account and
+//! region hold nothing for. Either
 //! sentence is fixed text whose variable parts come from the request and from the emulator's
 //! own state — the shard id the request named, the name of the stream the request resolved,
 //! and the account the caller speaks for. The request asked for a SHARD, so that is what the
@@ -30,9 +31,9 @@
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_kinesis_kinesis_20131202::ops::get_shard_iterator::could_not_find_shard_message;
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    shard_not_found_message, SHARD_ITERATOR_TYPE_TRIM_HORIZON, STREAM_ACTIVE,
+    could_not_find_shard_message, shard_not_found_message, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+    STREAM_ACTIVE,
 };
 
 use crate::stream_tags::{error_code, error_message, stream_arn, Emulator, REGION};
@@ -187,8 +188,8 @@ fn assert_refused(case: &str, answer: &(u16, Value), stream: &str, shard: &str) 
     );
 }
 
-/// Assert `GetShardIterator` refused `shard` of the stream it RESOLVED with its own
-/// sentence: the search of that stream's shard map that came up empty.
+/// Assert the operation that searched the RESOLVED stream's shard map refused `shard` with its
+/// own sentence: the search that came up empty.
 fn assert_shard_search_failed(case: &str, answer: &(u16, Value), stream: &str, shard: &str) {
     let expected = format!(
         "Could not find shard {shard} in stream {stream} under account {}.",
@@ -293,7 +294,7 @@ async fn every_operation_addressed_by_a_shard_id_states_one_sentence() {
         ("the first shard id of a wider map", shard_id(7)),
     ];
     for (case, shard) in &shards {
-        for operation in ["SubscribeToShard", "SplitShard", "MergeShards"] {
+        for operation in ["SplitShard", "MergeShards"] {
             let answer = emulator
                 .call(operation, &request(operation, stream, &consumer_arn, shard))
                 .await;
@@ -305,21 +306,20 @@ async fn every_operation_addressed_by_a_shard_id_states_one_sentence() {
             );
         }
 
-        // `GetShardIterator` words the SAME condition as the search of the resolved
-        // stream's shard map that came up empty, which is the sentence the recorded
-        // contract carries for it.
-        let answer = emulator
-            .call(
-                "GetShardIterator",
-                &request("GetShardIterator", stream, &consumer_arn, shard),
-            )
-            .await;
-        assert_shard_search_failed(
-            &format!("{case} through GetShardIterator"),
-            &answer,
-            stream,
-            shard,
-        );
+        // The two READERS of a shard word the SAME condition as the search of the resolved
+        // stream's shard map that came up empty, which is the sentence the recorded contract
+        // carries for them.
+        for operation in ["GetShardIterator", "SubscribeToShard"] {
+            let answer = emulator
+                .call(operation, &request(operation, stream, &consumer_arn, shard))
+                .await;
+            assert_shard_search_failed(
+                &format!("{case} through {operation}"),
+                &answer,
+                stream,
+                shard,
+            );
+        }
     }
 
     // And the shard the stream DOES hold is still served through the same operation, so the

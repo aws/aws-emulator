@@ -191,6 +191,20 @@ fn unassign_tags(
     now: ::std::time::SystemTime,
     input: &UntagResourceInput,
 ) -> Result<(), UntagResourceError> {
+    // A key in the namespace AWS keeps for itself is no caller's to MODIFY
+    // ([`crate::state::reserved_tag_keys`]) — a system tag is applied by a service and taking
+    // one off is as much a change to it as writing it — so the refusal is taken before the
+    // resource is even resolved and the stored tag set is left exactly as it was, with the
+    // sentence every other way into a tag set of this service states it with.
+    if crate::state::names_reserved_tag_key(input.tag_keys.iter().map(String::as_str)) {
+        return Err(
+            UntagResourceErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(crate::state::RESERVED_TAG_KEYS_MESSAGE.to_string()),
+            })
+            .into(),
+        );
+    }
+
     // An identifier that is no ARN of any resource this service holds is refused by its
     // FORMAT, ahead of the lookup ([`crate::state::resource_arn_format_refusal`]): the caller
     // built a bad ARN, which is a different answer from "no such resource" — only a

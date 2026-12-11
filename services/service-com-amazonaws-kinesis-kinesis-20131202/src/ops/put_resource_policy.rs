@@ -311,6 +311,16 @@ fn apply_attachment(
     now: ::std::time::SystemTime,
     input: &PutResourcePolicyInput,
 ) -> Result<(), PutResourcePolicyError> {
+    // An identifier that is no ARN of any resource this service holds is refused by its
+    // FORMAT, ahead of every lookup ([`crate::state::resource_arn_format_refusal`]): the member
+    // is modelled `^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel|queue)/\S+$`, which admits
+    // strings that address no resource at all, and the caller having built a bad ARN is a
+    // different answer from "no such resource" — only a well-formed ARN names a resource once
+    // that resource is created.
+    if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str()) {
+        return Err(invalid_argument(stated));
+    }
+
     // The resource has to be AVAILABLE for the attach before anything is written: a resource
     // held in a state this operation is not available in is refused rather than policed, so
     // the store a refused call leaves behind is the store it found.

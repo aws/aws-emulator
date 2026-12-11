@@ -37,21 +37,27 @@
 //! `PartitionSpec`), so a streaming table configuration naming no partitioning specification
 //! describes no table this service can create and is refused with the modelled
 //! `ValidationException` ([`crate::state::PARTITION_SPEC_REQUIRED_MESSAGE`]), before any
-//! channel is stored and any table provisioned. A destination of EITHER kind also delivers on
+//! channel is stored and any table provisioned — and AFTER the source streams the channel is
+//! asked to read have been resolved, so a create that also names a stream this account and
+//! region do not hold is refused for that missing resource instead. A destination of EITHER
+//! kind also delivers on
 //! the data-freshness window the service documents for `DataFreshnessInSeconds` — the member
 //! both destination configurations carry — so a window outside that one is refused the same
 //! way, with the sentence naming the window's bounds
 //! ([`crate::state::data_freshness_refusal`]), before any channel is stored. That window is
 //! read FIRST of the faults a destination can carry, so a destination that is wrong in more
-//! than one way is reported on its window before its object key template or its partitioning
-//! specification; AWS states no order between them, and one order stated here is what keeps
-//! the refusal a given request earns the same on every call.
+//! than one way is reported on its window before its object key template; AWS states no order
+//! between them, and one order stated here is what keeps the refusal a given request earns the
+//! same on every call.
 //!
 //! The `ServiceExecutionRoleARN` is resolved against this account's IAM records
-//! SYNCHRONOUSLY, before any channel state is written and before anything the request says
-//! about the streams it names is judged: a channel delivers AS that role, so a role this
+//! SYNCHRONOUSLY, before any channel state is written and before the STATE the streams the
+//! request names are in is judged: a channel delivers AS that role, so a role this
 //! service cannot assume ([`crate::state::service_execution_role_is_unassumable`]) is
-//! refused with the modelled `ValidationException` leaving no channel behind.
+//! refused with the modelled `ValidationException` leaving no channel behind. What comes ahead
+//! of it is the EXISTENCE of those streams ([`missing_source_stream`]): a create naming a
+//! stream this account and region hold nothing for is refused for that missing resource, since
+//! only a role is an authority over a resource that is there.
 //!
 //! The `EncryptionConfiguration` is judged SYNCHRONOUSLY, before any channel state is
 //! written: a channel delivers under its `ServiceExecutionRoleARN`, so the key policy KMS
@@ -430,17 +436,6 @@ fn destination(input: &CreateChannelInput) -> Result<Destination, CreateChannelE
             {
                 return Err(validation(crate::state::one_table_configuration_message()));
             }
-            // A streaming table destination is a table this service CREATES, partitioned the
-            // way the configuration asks for ("Specifies how the destination table is
-            // partitioned", `PartitionSpec`), so a configuration naming no partitioning
-            // specification is refused here — before any channel is stored and before any
-            // table is provisioned — with the sentence the service states for it
-            // ([`crate::state::PARTITION_SPEC_REQUIRED_MESSAGE`]).
-            if crate::state::partition_spec_missing(&tables.s3_tables_configuration_list) {
-                return Err(validation(
-                    crate::state::PARTITION_SPEC_REQUIRED_MESSAGE.to_string(),
-                ));
-            }
             Ok(Destination {
                 kind: crate::state::CHANNEL_DESTINATION_S3_TABLES,
                 s3: None,
@@ -608,6 +603,26 @@ fn channel_streams(
     Ok(streams)
 }
 
+/// The source stream `input` names that this account and region hold NOTHING for, if any.
+///
+/// The EXISTENCE half of what a create says about its sources, asked on its own because it is
+/// decided before the authorities of the role the channel would deliver under, while the STATE
+/// those streams are in is decided after ([`channel_streams`], which resolves them again for
+/// the write and states the same refusal for a stream nothing holds).
+fn missing_source_stream(
+    store: &crate::state::ComAmazonawsKinesisKinesis20131202State,
+    region: &str,
+    now: ::std::time::SystemTime,
+    input: &CreateChannelInput,
+) -> Option<String> {
+    input
+        .stream_configuration_list
+        .iter()
+        .map(|configuration| configuration.stream_arn.as_str())
+        .find(|arn| store.stream_by_arn(now, region, arn).is_none())
+        .map(str::to_string)
+}
+
 /// Insert the channel the request names, or answer the modelled refusal that stands in the
 /// way. The whole write lives here so the caller holds the store's lock for exactly this
 /// long, which is what serialises two overlapping creates of one name: exactly one of them
@@ -623,7 +638,9 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     // name and the room this store has, then what the request says ABOUT stored streams. So
     // a create that is wrong in two ways is refused for the request's own fault before the
     // store's, which keeps a refusal the same whatever the store happens to hold. AWS
-    // documents no precedence between them.
+    // documents no precedence between them. The ONE exception is the destination's
+    // required-member rule below, which the service itself takes after the source streams are
+    // resolved.
     let destination = destination(input)?;
     // A key in the namespace AWS keeps for itself is no caller's to write
     // ([`crate::state::reserved_tag_keys`]), so a create carrying one stores no channel, and a
@@ -674,6 +691,25 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     }
 
     let streams = channel_streams(store, region, now, input, destination.kind)?;
+
+    // The destination's own REQUIRED-MEMBER rule is applied once the SOURCE the channel is
+    // asked to read has been resolved: a create that names a stream this account and region do
+    // not hold is refused for that missing resource, whatever else its destination
+    // configuration leaves out, so the caller learns about the stream rather than being sent to
+    // fix a configuration that is not why the channel cannot be created. The rule itself is the
+    // one the create publishes for a streaming table destination — the table is created
+    // partitioned the way the configuration asks for ("Specifies how the destination table is
+    // partitioned", `PartitionSpec`), so a configuration naming no partitioning specification
+    // describes no table this service can create — stated in the sentence the service states it
+    // with ([`crate::state::PARTITION_SPEC_REQUIRED_MESSAGE`]), and taken before any channel is
+    // stored and before any table is provisioned.
+    if let Some(tables) = input.s3_tables_destination_configuration.as_ref() {
+        if crate::state::partition_spec_missing(&tables.s3_tables_configuration_list) {
+            return Err(validation(
+                crate::state::PARTITION_SPEC_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+    }
 
     // The destination half of provisioning: a streaming table destination promises a table
     // in S3 Tables ("Amazon Kinesis Data Streams creates this table in the specified table
@@ -792,10 +828,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refusal);
         }
 
+        // The SOURCE streams the channel is asked to read are resolved — for EXISTENCE —
+        // before the IAM and KMS authorities below: a create naming a stream this account and
+        // region do not hold is refused for that missing RESOURCE, whatever IAM says about the
+        // role and whatever KMS says about the key, while the STATE a stream it does hold is in
+        // is judged after those authorities (the write below). A list that does not name the
+        // cardinality the service admits is the request's own fault and is refused for that by
+        // the write, so the scan is made only for a list that does. The guard is taken and
+        // released here, because none is held across the awaits below.
+        let missing = {
+            let store = state.lock();
+            (input.stream_configuration_list.len() == crate::state::CHANNEL_LIST_CARDINALITY)
+                .then(|| missing_source_stream(&store, &region, now, &input))
+                .flatten()
+        };
+        if let Some(stream_arn) = missing {
+            audit(&akid, &region, "refused");
+            return Err(not_found(crate::state::stream_not_found_message(
+                &stream_arn,
+            )));
+        }
+
         // The IAM half of the create, judged before anything is written and outside the
         // store's lock (no guard is held across an await): a channel delivers AS its
         // `ServiceExecutionRoleARN`, so a role this service cannot assume is one it could
-        // never deliver under, whatever state the streams the request names happen to be in
+        // never deliver under, whatever STATE the streams the request names happen to be in
         // ([`crate::state::service_execution_role_is_unassumable`], which refuses only what
         // IAM ANSWERED).
         if crate::state::service_execution_role_is_unassumable(

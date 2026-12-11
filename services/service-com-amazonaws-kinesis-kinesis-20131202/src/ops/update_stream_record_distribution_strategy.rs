@@ -183,6 +183,10 @@ fn lookup_refusal(
         // `StreamARN` is this operation's ONLY stream identifier, and `StreamId` is
         // documented "Not Implemented. Reserved for future use", so it names nothing either.
         // A pair cannot disagree here, since there is no second identifier.
+        // The identifier is no stream ARN at all, which is the request's own fault rather than
+        // a lookup miss: the sentence the one ARN grammar of this service states travels with
+        // the failure.
+        crate::state::StreamLookupFailure::MalformedArn(stated) => invalid_argument(stated),
         crate::state::StreamLookupFailure::Unspecified
         | crate::state::StreamLookupFailure::Mismatch { .. } => {
             invalid_argument(crate::state::STREAM_ARN_REQUIRED_MESSAGE.to_string())

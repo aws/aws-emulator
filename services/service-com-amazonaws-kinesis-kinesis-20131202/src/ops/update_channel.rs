@@ -16,10 +16,11 @@
 //!
 //! Only what the update names changes: the data-freshness window of the destination the
 //! channel already delivers to, and the CloudWatch Logs settings. A request naming the
-//! destination the channel does not deliver to is refused, since "You cannot change the
-//! destination ... of an existing channel", and so is one moving a destination of either kind
-//! to a data-freshness window outside the one the service delivers on, with the sentence the
-//! create refuses that window with ([`crate::state::data_freshness_refusal`]).
+//! destination the channel does not deliver to is refused as an input member that does not
+//! apply to this channel, since "You cannot change the destination ... of an existing
+//! channel", and so is one moving a destination of either kind to a data-freshness window
+//! outside the one the service delivers on, with the sentence the create refuses that window
+//! with ([`crate::state::data_freshness_refusal`]).
 //!
 //! ## Shape of an operation
 //!
@@ -324,16 +325,23 @@ fn update_channel(
 
     // "You cannot change the destination ... of an existing channel" (`UpdateChannel`): a
     // request naming the destination kind the channel does not deliver to is asking for the
-    // one change this operation cannot make, and nothing is written for it.
-    let destination_type = channel.destination_type();
-    if (input.s3_destination_configuration.is_some() && channel.s3_destination.is_none())
-        || (input.s3_tables_destination_configuration.is_some()
-            && channel.s3_tables_destination.is_none())
+    // one change this operation cannot make, and nothing is written for it. The member that
+    // does not apply is what the refusal names, and it travels in the error the service
+    // answers for an input it validates before it applies anything — the same class every
+    // other inapplicable member of this input is refused in.
+    if input.s3_destination_configuration.is_some() && channel.s3_destination.is_none() {
+        return Err(validation(
+            crate::state::destination_member_not_applicable_message(
+                crate::state::S3_DESTINATION_MEMBER,
+            ),
+        ));
+    }
+    if input.s3_tables_destination_configuration.is_some()
+        && channel.s3_tables_destination.is_none()
     {
-        return Err(invalid_argument(
-            crate::state::channel_destination_not_updatable_message(
-                &identifier,
-                destination_type,
+        return Err(validation(
+            crate::state::destination_member_not_applicable_message(
+                crate::state::S3_TABLES_DESTINATION_MEMBER,
             ),
         ));
     }

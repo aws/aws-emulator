@@ -177,6 +177,14 @@ fn lookup_refusal(
     input: &RemoveTagsFromStreamInput,
 ) -> RemoveTagsFromStreamError {
     match failure {
+        // The identifier is no stream ARN at all, which is the request's own fault rather than
+        // a lookup miss: the sentence the one ARN grammar of this service states travels with
+        // the failure.
+        crate::state::StreamLookupFailure::MalformedArn(stated) => {
+            RemoveTagsFromStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+                message: Some(stated),
+            })
+        }
         crate::state::StreamLookupFailure::Unspecified => {
             RemoveTagsFromStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
                 message: Some(crate::state::STREAM_IDENTIFIER_REQUIRED_MESSAGE.to_string()),
@@ -198,6 +206,15 @@ fn lookup_refusal(
     .into()
 }
 
+/// Refuse the request with the error this operation models for a parameter that "exceeds its
+/// restrictions, is not supported, or can't be used".
+fn invalid_argument(message: String) -> RemoveTagsFromStreamError {
+    RemoveTagsFromStreamErrorModeled::InvalidArgumentException(InvalidArgumentException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The identifier the request addressed the stream by, which is what a refusal names.
 fn stream_identifier(input: &RemoveTagsFromStreamInput) -> &str {
     input
@@ -216,6 +233,17 @@ fn unassign_tags(
     now: ::std::time::SystemTime,
     input: &RemoveTagsFromStreamInput,
 ) -> Result<(), RemoveTagsFromStreamError> {
+    // A key in the namespace AWS keeps for itself is no caller's to MODIFY
+    // ([`crate::state::reserved_tag_keys`]) — a system tag is applied by a service and taking
+    // one off is as much a change to it as writing it — so the refusal is taken before the
+    // stream is even resolved and the stored tag set is left exactly as it was, with the
+    // sentence every other way into a tag set of this service states it with.
+    if crate::state::names_reserved_tag_key(input.tag_keys.iter().map(String::as_str)) {
+        return Err(invalid_argument(
+            crate::state::RESERVED_TAG_KEYS_MESSAGE.to_string(),
+        ));
+    }
+
     // `StreamId` is documented "Not Implemented. Reserved for future use", so no stream
     // carries one and a request naming only that member names no stream.
     let stream = store

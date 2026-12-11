@@ -176,6 +176,16 @@ fn not_found(message: String) -> DeleteResourcePolicyError {
     .into()
 }
 
+/// Refuse the request with the error this operation models for a parameter that "exceeds its
+/// restrictions, is not supported, or can't be used" — the identifier it addresses a resource
+/// by being no ARN of one.
+fn invalid_argument(message: String) -> DeleteResourcePolicyError {
+    DeleteResourcePolicyErrorModeled::InvalidArgumentException(InvalidArgumentException {
+        message: Some(message),
+    })
+    .into()
+}
+
 /// The modelled refusal for a resource that is not available for this operation: "The
 /// resource is not available for this operation. For successful operation, the resource must
 /// be in the ACTIVE state" (`ResourceInUseException`).
@@ -195,6 +205,16 @@ fn apply_detachment(
     now: ::std::time::SystemTime,
     input: &DeleteResourcePolicyInput,
 ) -> Result<(), DeleteResourcePolicyError> {
+    // An identifier that is no ARN of any resource this service holds is refused by its
+    // FORMAT, ahead of every lookup ([`crate::state::resource_arn_format_refusal`]): the member
+    // is modelled `^arn:aws.*:kinesis:.*:\d{12}:.*(stream|channel|queue)/\S+$`, which admits
+    // strings that address no resource at all, and the caller having built a bad ARN is a
+    // different answer from "no such resource" — an idempotent deleter treats a lookup miss as
+    // success and stops retrying, where a malformed identifier is its own fault to fix.
+    if let Some(stated) = crate::state::resource_arn_format_refusal(input.resource_arn.as_str()) {
+        return Err(invalid_argument(stated));
+    }
+
     // The resource has to be AVAILABLE for the removal before anything is written: a
     // resource held in a state this operation is not available in keeps the policy it
     // carries, so the store a refused call leaves behind is the store it found.
