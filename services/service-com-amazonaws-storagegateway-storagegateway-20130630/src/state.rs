@@ -21,16 +21,22 @@
 //! of these maps is consulted; that check and the refusal it states live in
 //! [`resource_arn`].
 //!
+//! A tag lives on the record of the resource it was created with, so the reading that
+//! resolves a `ResourceARN` of ANY of those kinds to the tags it carries, and the paging
+//! of those tags, live in [`tags`].
+//!
 //! Every projection the model asks for (`GatewayInfo`,
 //! `DescribeGatewayInformationOutput`, `FileShareInfo`, `NFSFileShareInfo`) is
 //! built here, from the stored record, so no handler invents a value.
 
 mod resource_arn;
 mod smb_ldaps;
+mod tags;
 mod tape_pools;
 
 pub use resource_arn::*;
 pub use smb_ldaps::*;
+pub use tags::*;
 pub use tape_pools::*;
 
 use std::collections::BTreeMap;
