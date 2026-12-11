@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeKeywords
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeKeywords`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeKeywords::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the keyword configurations the origination identity the request
+//! names holds ([`crate::state::PhoneNumberRecord::keywords`]), narrowed by `Keywords` and
+//! `Filters` and paged over the record's stable key order. A pure read: it writes nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -99,6 +94,12 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The prefix every `NextToken` this operation issues carries, and the one it requires a
+/// cursor to carry, so a cursor another paginated read issued is not one of this one's.
+/// The cursor itself is minted and parsed by [`crate::state::page_cursor`] /
+/// [`crate::state::page_start`].
+const NEXT_TOKEN_PREFIX: &str = "kwlist-";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -171,18 +172,130 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeKeywords` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeKeywordsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeKeywords"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeKeywordsErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        // A describe reports; it never writes. The guard is taken read-only.
+        let state = store.lock();
+
+        // Keywords are reported for ONE origination identity, which must name a resource
+        // this account holds: `OriginationIdentity` is a `PhoneOrPoolIdOrArn`, and the
+        // identities this slice of the service holds are leased phone numbers, which an
+        // identity names by id, by ARN or by the number itself.
+        let Some(owner) = state.find_phone_number(&input.origination_identity) else {
+            let named = crate::state::origination_identity_resource(&input.origination_identity);
+            return Err(DescribeKeywordsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        &named.resource_type,
+                        &named.resource_id,
+                    )),
+                    resource_type: Some(named.resource_type),
+                    resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+
+        // `Keywords` SELECTS: one entry is one reported configuration, in the order the
+        // request named them, and each one must name a keyword the identity holds — found
+        // however the request spells it, since a keyword's identity is case-insensitive.
+        // Absent (or empty), every keyword the identity holds is reported in the record's
+        // stable key order.
+        let selected: Vec<&crate::state::KeywordRecord> = match input.keywords {
+            Some(ref named) if !named.is_empty() => {
+                let mut records = Vec::with_capacity(named.len());
+                for keyword in named {
+                    let Some(record) = owner.keywords.get(&crate::state::keyword_key(keyword))
+                    else {
+                        return Err(DescribeKeywordsErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(crate::state::resource_not_found_message(
+                                    "keyword", keyword,
+                                )),
+                                resource_type: Some("keyword".to_string()),
+                                resource_id: Some(keyword.clone()),
+                            },
+                        )
+                        .into());
+                    };
+                    records.push(record);
+                }
+                records
+            }
+            _ => owner.keywords.values().collect(),
+        };
+
+        // Every filter must match (AND); within one filter any value matches (OR).
+        let filters = input.filters.unwrap_or_default();
+        let matching: Vec<&crate::state::KeywordRecord> = selected
+            .into_iter()
+            .filter(|record| {
+                filters.iter().all(|filter| {
+                    record.filterable(&filter.name).is_some_and(|actual| {
+                        actual.iter().any(|value| filter.values.contains(value))
+                    })
+                })
+            })
+            .collect();
+
+        // `NextToken` is this emulator's own cursor, minted and parsed by the one shared
+        // helper every paginated read of this service uses.
+        let start = match crate::state::page_start(
+            NEXT_TOKEN_PREFIX,
+            input.next_token.as_deref(),
+            matching.len(),
+        ) {
+            Ok(start) => start,
+            Err(rejection) => {
+                return Err(DescribeKeywordsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(rejection.message.to_string()),
+                        reason: Some(crate::state::INVALID_NEXT_TOKEN_REASON.to_string()),
+                        fields: Some(vec![ValidationExceptionField {
+                            name: crate::state::NEXT_TOKEN_FIELD.to_string(),
+                            message: rejection.field_message.to_string(),
+                        }]),
+                    },
+                )
+                .into())
+            }
+        };
+
+        // `MaxResults` caps one page; absent, the whole remainder is returned.
+        let end = crate::state::page_end(start, input.max_results, matching.len());
+        let page: Vec<KeywordInformation> = matching[start..end]
+            .iter()
+            .copied()
+            .map(keyword_information)
+            .collect();
+        let next_token =
+            (end < matching.len()).then(|| crate::state::page_cursor(NEXT_TOKEN_PREFIX, end));
+
+        Ok(DescribeKeywordsOutput {
+            origination_identity_arn: Some(owner.arn.clone()),
+            origination_identity: Some(owner.id.clone()),
+            // `KeywordInformationList` carries no minimum, so an identity holding no
+            // keyword at all is reported as an empty list rather than an absent one.
+            keywords: Some(page),
+            next_token,
+        })
+    }
+}
+
+/// One stored keyword configuration as the modelled `KeywordInformation`, every member read
+/// from the record.
+fn keyword_information(record: &crate::state::KeywordRecord) -> KeywordInformation {
+    KeywordInformation {
+        keyword: record.keyword.clone(),
+        keyword_message: record.keyword_message.clone(),
+        keyword_action: record.keyword_action.clone(),
     }
 }

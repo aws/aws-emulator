@@ -167,6 +167,8 @@ impl Emulator {
                 pool_id: None,
                 registration_id: None,
                 tags: Vec::new(),
+                // A lease holds no keyword configuration until one is put on it.
+                keywords: Default::default(),
                 created_timestamp: SystemTime::now(),
                 lease_sequence,
             },

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op PutKeyword
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `PutKeyword`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`PutKeyword::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: writes one keyword configuration onto the origination identity the request
+//! names — a stored phone number ([`crate::state::PhoneNumberRecord::keywords`]) — and
+//! answers from the record it just wrote, so every later read of that identity reports it.
+//! A keyword's identity is its text folded to upper case ([`crate::state::keyword_key`]),
+//! so a second put of the same keyword REPLACES the configuration the identity held rather
+//! than adding a second one.
 //!
 //! ## Shape of an operation
 //!
@@ -105,6 +103,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// The `ConflictExceptionReason` a put against a number that belongs to a pool carries:
+/// the keyword configurations of a pooled number are the pool's, so the number itself is
+/// not where one can be written.
+const POOLED_NUMBER_REASON: &str = "PHONE_NUMBER_ASSOCIATED_TO_POOL";
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -179,18 +182,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `PutKeyword` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(PutKeywordErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("PutKeyword"))
+        let _ = ctx;
+        let Some(store) = crate::state::service_state(&*self.engine) else {
+            return Err(PutKeywordErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the origination-identity store is unavailable".to_string()),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        let mut state = store.lock();
+
+        // A keyword is configured ON an origination identity, so the identity must name a
+        // resource this account holds. `OriginationIdentity` is a `PhoneOrPoolIdOrArn`, and
+        // the identities this slice of the service holds are leased phone numbers, which an
+        // identity names by id, by ARN or by the number itself.
+        let Some(record) = state.find_phone_number(&input.origination_identity) else {
+            let named = crate::state::origination_identity_resource(&input.origination_identity);
+            return Err(PutKeywordErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        &named.resource_type,
+                        &named.resource_id,
+                    )),
+                    resource_type: Some(named.resource_type),
+                    resource_id: Some(named.resource_id),
+                },
+            )
+            .into());
+        };
+
+        // A number that belongs to a pool is not where its keywords live: the pool holds the
+        // keywords of every number in it, so such a put has to name the pool.
+        if record.pool_id.is_some() {
+            let pooled = record.id.clone();
+            return Err(PutKeywordErrorModeled::ConflictException(ConflictException {
+                message: Some(crate::state::conflict_message(
+                    POOLED_NUMBER_REASON,
+                    "phone-number",
+                    &pooled,
+                )),
+                reason: Some(POOLED_NUMBER_REASON.to_string()),
+                resource_type: Some("phone-number".to_string()),
+                resource_id: Some(pooled),
+            })
+            .into());
+        }
+
+        // The identity reported back is the one the STORE holds, whichever form the request
+        // named it in.
+        let identity = record.id.clone();
+        let identity_arn = record.arn.clone();
+
+        // One keyword is held once per identity, however it is spelled, so a put under a key
+        // the identity already holds REPLACES that configuration and only a key it holds
+        // none for grows the record — which is what the per-identity quota bounds.
+        let key = crate::state::keyword_key(&input.keyword);
+        if !record.keywords.contains_key(&key)
+            && record.keywords.len() >= crate::state::MAX_KEYWORDS_PER_ORIGINATION_IDENTITY
+        {
+            return Err(PutKeywordErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(format!(
+                        "origination identity {identity} already holds {} keywords",
+                        crate::state::MAX_KEYWORDS_PER_ORIGINATION_IDENTITY
+                    )),
+                    reason: Some("KEYWORDS_PER_PHONE_NUMBER".to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The write: the configuration has to OUTLIVE this request, so every later read of
+        // the identity reports it. A put that names no action still carries the message the
+        // keyword answers with, which is what the default action does with it.
+        let stored = crate::state::KeywordRecord {
+            keyword: input.keyword,
+            keyword_message: input.keyword_message,
+            keyword_action: input
+                .keyword_action
+                .unwrap_or_else(|| crate::state::DEFAULT_KEYWORD_ACTION.to_string()),
+        };
+        let written = match state.phone_numbers.get_mut(&identity) {
+            Some(owner) => {
+                owner.keywords.insert(key.clone(), stored);
+                owner.keywords.get(&key).cloned()
+            }
+            None => None,
+        };
+
+        // Read the response back out of the record that was written: what the caller sees is
+        // what was persisted, not what was passed in.
+        let Some(written) = written else {
+            return Err(PutKeywordErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(format!(
+                        "the keyword could not be stored on origination identity {identity}"
+                    )),
+                    request_id: None,
+                },
+            )
+            .into());
+        };
+        Ok(PutKeywordOutput {
+            origination_identity_arn: Some(identity_arn),
+            origination_identity: Some(identity),
+            keyword: Some(written.keyword),
+            keyword_message: Some(written.keyword_message),
+            keyword_action: Some(written.keyword_action),
+        })
     }
 }

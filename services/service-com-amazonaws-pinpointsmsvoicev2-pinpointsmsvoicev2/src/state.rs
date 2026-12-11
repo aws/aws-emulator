@@ -149,6 +149,14 @@ pub const MAX_RESOURCE_POLICIES_PER_ACCOUNT: usize = 1_000;
 /// event destinations."
 pub const MAX_EVENT_DESTINATIONS_PER_CONFIGURATION_SET: usize = 5;
 
+/// The most keyword configurations one origination identity may hold. Reaching it is
+/// answered with `ServiceQuotaExceededException` / `reason = KEYWORDS_PER_PHONE_NUMBER`,
+/// the quota the model names for the keywords of a phone number, so a loop of puts cannot
+/// grow one number's record without limit. The number itself is this emulator's choice,
+/// for the same reason as [`MAX_CONFIGURATION_SETS_PER_ACCOUNT`]: AWS publishes an
+/// adjustable quota here, not a fixed one.
+pub const MAX_KEYWORDS_PER_ORIGINATION_IDENTITY: usize = 100;
+
 /// How many of the most recent sends the message log retains. The log is a diagnostic
 /// trail with no operation that reads or trims it, and each record holds caller-sized
 /// text, so it is a ring: the oldest record is dropped to make room for a new one.
@@ -469,6 +477,13 @@ pub const PROTECT_CONFIGURATION_RESOURCE: &str = "protect-configuration";
 /// The type prefix of a minted `PhoneNumberId`.
 pub const PHONE_NUMBER_ID_PREFIX: &str = "phone";
 
+/// The type prefix of a `PoolId`, which is also the ARN resource type of a pool.
+///
+/// No operation of this slice mints one yet (`CreatePool` is still a scaffold); the prefix
+/// is what lets a bare identifier be recognized as naming a POOL rather than a phone
+/// number, so a refusal names the kind the caller addressed.
+pub const POOL_ID_PREFIX: &str = "pool";
+
 /// The type prefix of a minted `RegistrationId`.
 pub const REGISTRATION_ID_PREFIX: &str = "registration";
 
@@ -614,6 +629,52 @@ impl ConfigurationSet {
     }
 }
 
+/// The `KeywordAction` a stored keyword carries when the put that wrote it named none.
+///
+/// `KeywordInformation$KeywordAction` is `@required`, so every stored keyword carries one;
+/// a put always carries the `KeywordMessage` that is sent back when the keyword is
+/// received, which is the action the model documents as "A message is sent to the
+/// recipient".
+pub const DEFAULT_KEYWORD_ACTION: &str = "AUTOMATIC_RESPONSE";
+
+/// The key a keyword configuration is held under on its origination identity: the keyword
+/// text folded to upper case.
+///
+/// A keyword names one configuration however the request spells it — an end user's message
+/// elicits the response whatever case it is written in — so the folded text is the
+/// keyword's identity, and a put, a read and a delete all address a stored keyword through
+/// this one function.
+pub fn keyword_key(keyword: &str) -> String {
+    keyword.to_uppercase()
+}
+
+/// A stored keyword configuration, held by the origination identity it was put on.
+#[derive(Debug, Clone)]
+pub struct KeywordRecord {
+    /// The keyword as the put that last wrote it spelled it: the keyword's IDENTITY is
+    /// case-insensitive ([`keyword_key`]), so the spelling is what is reported back rather
+    /// than what the record is found by.
+    pub keyword: String,
+    /// The `KeywordMessage` the keyword answers with.
+    pub keyword_message: String,
+    /// A `KeywordAction`; [`DEFAULT_KEYWORD_ACTION`] when the put named none.
+    pub keyword_action: String,
+}
+
+impl KeywordRecord {
+    /// The record's value for one `KeywordFilterName`, or `None` when the record carries no
+    /// value for that attribute (so no filter value can match it).
+    ///
+    /// The names are exactly the model's `KeywordFilterName` enum, re-exported as
+    /// [`crate::ops::types::KEYWORD_FILTER_NAME_VALUES`].
+    pub fn filterable(&self, name: &str) -> Option<Vec<String>> {
+        match name {
+            "keyword-action" => Some(vec![self.keyword_action.clone()]),
+            _ => None,
+        }
+    }
+}
+
 /// A stored origination phone number.
 #[derive(Debug, Clone)]
 pub struct PhoneNumberRecord {
@@ -637,6 +698,14 @@ pub struct PhoneNumberRecord {
     pub pool_id: Option<String>,
     pub registration_id: Option<String>,
     pub tags: Vec<Tag>,
+    /// The keyword configurations this number holds, keyed by [`keyword_key`] so one
+    /// keyword is held once however it is spelled, and a `BTreeMap` so a read walks them
+    /// in a stable order a page boundary can be taken in.
+    ///
+    /// A keyword belongs to the origination identity it was put on, so it is held ON the
+    /// record: releasing the number takes its keywords with it. Bounded by
+    /// [`MAX_KEYWORDS_PER_ORIGINATION_IDENTITY`], enforced by `PutKeyword`.
+    pub keywords: BTreeMap<String, KeywordRecord>,
     pub created_timestamp: SystemTime,
     /// Which lease this is, from the store's monotonic counter: the order the account
     /// leased its numbers in, which the minted `PhoneNumberId` deliberately says
@@ -929,6 +998,32 @@ pub fn addressed_resource(resource_arn: &str) -> Option<AddressedResource> {
     })
 }
 
+/// The `ResourceType`/id pair a `PhoneOrPoolIdOrArn` names, which is how a refusal names an
+/// origination identity this account holds no resource under.
+///
+/// An ARN says which kind of resource it addresses ([`addressed_resource`]), so an identity
+/// given in that form is named by the kind it spells. A bare identifier carries its kind in
+/// the segment before the first `-` ([`minted_id`]), so a `pool-…` identifier names a pool;
+/// every other form — a phone number's id, a sender id, an E.164 number — is named as the
+/// phone number this slice of the service holds.
+pub fn origination_identity_resource(identity: &str) -> AddressedResource {
+    if let Some(addressed) = addressed_resource(identity) {
+        return addressed;
+    }
+    let prefix = identity
+        .split_once('-')
+        .map_or(identity, |(prefix, _)| prefix);
+    let resource_type = if prefix == POOL_ID_PREFIX {
+        POOL_ID_PREFIX
+    } else {
+        "phone-number"
+    };
+    AddressedResource {
+        resource_type: resource_type.to_string(),
+        resource_id: identity.to_string(),
+    }
+}
+
 /// The most tags one resource of this service may carry.
 ///
 /// The model's own bound: `TagList` (what `ListTagsForResource` reports a resource's tags
@@ -1095,6 +1190,9 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
             pool_id: None,
             registration_id: None,
             tags: Vec::new(),
+            // A fresh lease holds no keyword configuration of its own: a keyword exists
+            // once a caller puts one on the number.
+            keywords: BTreeMap::new(),
             created_timestamp: SystemTime::now(),
             lease_sequence: sequence,
         };
