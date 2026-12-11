@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateQueueEnvironment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateQueueEnvironment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateQueueEnvironment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Patches the queue environment `queueEnvironmentId` names under its queue in this
+//! service's store.
 //!
 //! ## Shape of an operation
 //!
@@ -151,18 +144,213 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateQueueEnvironment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateQueueEnvironmentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateQueueEnvironment"))
+        // What the environment holds NOW, and what this request leaves it holding: the
+        // document is read OUTSIDE the store lock (parsing is the one step whose cost a
+        // caller controls, so it must not run while every other request of this service
+        // waits on that lock), so the stored template and its language are taken first and
+        // the store is released while the new document is read. Two calls patching the same
+        // environment at once are therefore last-writer-wins over the document, as they are
+        // over every other member: each applies what it was asked for to what it read.
+        let stored = {
+            let Some(state) = crate::state::service_state(&*self.engine) else {
+                return Err(
+                    UpdateQueueEnvironmentErrorModeled::InternalServerErrorException(
+                        crate::state::state_unavailable(),
+                    )
+                    .into(),
+                );
+            };
+            let store = state.lock();
+            // An environment is reached only through its own queue and farm, so each missing
+            // level of the path is a 404 naming that level and nothing is written.
+            if store.farm(&input.farm_id).is_none() {
+                return Err(
+                    UpdateQueueEnvironmentErrorModeled::ResourceNotFoundException(
+                        crate::state::not_found(
+                            crate::state::RESOURCE_TYPE_FARM,
+                            &input.farm_id,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+            if store.queue(&input.farm_id, &input.queue_id).is_none() {
+                return Err(
+                    UpdateQueueEnvironmentErrorModeled::ResourceNotFoundException(
+                        crate::state::not_found(
+                            crate::state::RESOURCE_TYPE_QUEUE,
+                            &input.queue_id,
+                        ),
+                    )
+                    .into(),
+                );
+            }
+            let Some(environment) = store.queue_environment(
+                &input.farm_id,
+                &input.queue_id,
+                &input.queue_environment_id,
+            ) else {
+                return Err(
+                    UpdateQueueEnvironmentErrorModeled::ResourceNotFoundException(
+                        crate::state::queue_environment_not_found(
+                            &input.queue_id,
+                            &input.queue_environment_id,
+                        ),
+                    )
+                    .into(),
+                );
+            };
+            (
+                environment.template.clone(),
+                environment.template_type.clone(),
+            )
+        };
+        let (stored_template, stored_template_type) = stored;
+
+        // A template and the language it is written in describe one document, so the document
+        // this request leaves stored is the template it carries (or the stored one, where it
+        // carries none) read in the type it carries (or the stored one). A request that
+        // carries NEITHER member leaves the stored document alone and is not a request about
+        // it: the document is read only where this update changes it, so the name the
+        // environment reports is re-read exactly when the document it is read out of moves.
+        let patches_the_template = input.template.is_some() || input.template_type.is_some();
+        let template = input.template.clone().unwrap_or(stored_template);
+        let template_type = input
+            .template_type
+            .clone()
+            .unwrap_or(stored_template_type);
+        // The name a read of the environment reports is READ OUT of the stored document —
+        // `GetQueueEnvironment`'s `name` is `@required` and no member of this request carries
+        // it — and `templateType` therefore follows the template actually stored. `None` is a
+        // request that leaves the document, and so the name, as they were.
+        let mut renamed = None;
+        if patches_the_template {
+            let declared = crate::state::declared_environment(&template, &template_type)
+                .map_err(|_| {
+                    UpdateQueueEnvironmentError::from(
+                        UpdateQueueEnvironmentErrorModeled::ValidationException(
+                            crate::state::environment_template_not_decodable(),
+                        ),
+                    )
+                })?;
+            // One refusal for every way the document is not a valid Open Job Description
+            // environment template: it is not the language it said it was, it declares no
+            // name for the environment (`EnvironmentName` is a name, so an empty one declares
+            // nothing), or it declares nothing for a session to apply.
+            let Some(name) = declared
+                .name
+                .filter(|name| !name.is_empty() && declared.applies_something)
+            else {
+                return Err(UpdateQueueEnvironmentErrorModeled::ValidationException(
+                    crate::state::environment_template_not_decodable(),
+                )
+                .into());
+            };
+            renamed = Some(name);
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateQueueEnvironmentErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // `clientToken` is `@idempotencyToken` — the token the server recognizes retries of
+        // the same request by. An update is addressed at ONE environment, so the token is
+        // scoped to the environment rather than to its queue.
+        let token = input.client_token.as_deref().map(|token| {
+            crate::state::idempotency_key(Self::NAME, &input.queue_environment_id, token)
+        });
+        let remembered = token
+            .as_deref()
+            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+        // A retry of an update already applied to this very environment answers as that
+        // update did and writes nothing again, so the environment keeps the `updatedAt` of
+        // the call the caller actually made.
+        if remembered.as_deref() == Some(input.queue_environment_id.as_str()) {
+            return Ok(UpdateQueueEnvironmentOutput {});
+        }
+
+        // The stored templates share one byte budget with the job templates, so a template
+        // this update replaces releases its bytes and the one it stores is charged for —
+        // checked against the budget before anything is applied, so a replacement that does
+        // not fit leaves the environment as it was.
+        let Some(environment) = store.queue_environment(
+            &input.farm_id,
+            &input.queue_id,
+            &input.queue_environment_id,
+        ) else {
+            return Err(
+                UpdateQueueEnvironmentErrorModeled::ResourceNotFoundException(
+                    crate::state::queue_environment_not_found(
+                        &input.queue_id,
+                        &input.queue_environment_id,
+                    ),
+                )
+                .into(),
+            );
+        };
+        let released = environment.template.len();
+        let charged = template.len();
+        if charged > released && !store.template_bytes_fit(charged - released) {
+            return Err(
+                UpdateQueueEnvironmentErrorModeled::ValidationException(
+                    crate::state::field_validation_failed(
+                        "template",
+                        "You exceeded the total template size this emulator stores. Delete \
+                         a queue environment or a job and try again.",
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        let Some(environment) = store.queue_environment_mut(
+            &input.farm_id,
+            &input.queue_id,
+            &input.queue_environment_id,
+        ) else {
+            return Err(
+                UpdateQueueEnvironmentErrorModeled::ResourceNotFoundException(
+                    crate::state::queue_environment_not_found(
+                        &input.queue_id,
+                        &input.queue_environment_id,
+                    ),
+                )
+                .into(),
+            );
+        };
+
+        // The operation is bound to `PATCH
+        // /2023-10-12/farms/{farmId}/queues/{queueId}/environments/{queueEnvironmentId}`:
+        // every member the request carries replaces what the environment held for it, and
+        // every member it leaves out keeps the environment's own value.
+        if let Some(priority) = input.priority {
+            environment.priority = priority;
+        }
+        // The name follows the stored document, so it moves exactly when that document does.
+        if let Some(name) = renamed {
+            environment.name = name;
+        }
+        environment.template = template;
+        environment.template_type = template_type;
+        // The change this call made is dated here and attributed to the principal that made
+        // it, which is what every later read of the environment reports as
+        // `updatedAt`/`updatedBy`.
+        environment.updated_at = Some(::std::time::SystemTime::now());
+        environment.updated_by = Some(updated_by);
+
+        store.release_template_bytes(released);
+        store.charge_template_bytes(charged);
+        if let Some(key) = token {
+            store.remember_resource(key, &input.queue_environment_id);
+        }
+
+        Ok(UpdateQueueEnvironmentOutput {})
     }
 }

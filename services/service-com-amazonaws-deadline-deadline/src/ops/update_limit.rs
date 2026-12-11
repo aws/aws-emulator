@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateLimit
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateLimit`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateLimit::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Patches the limit `limitId` names under its farm in this service's store.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +148,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateLimit` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateLimitErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateLimit"))
+        // `maxCount` carries a documented value the modeled `@range -1..2147483647` does not
+        // exclude — "The maxCount must not be 0" — so the boundary validator passes it and
+        // this is where it is refused, before the store is reached: nothing of a refused
+        // request is applied. The documented `-1` ("no restriction on the number of
+        // resources that can be acquired for this limit") is stored like any other value.
+        if input.max_count == Some(crate::state::FORBIDDEN_MAX_COUNT) {
+            return Err(UpdateLimitErrorModeled::ValidationException(
+                crate::state::max_count_not_permitted(crate::state::FORBIDDEN_MAX_COUNT),
+            )
+            .into());
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateLimitErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // A limit is reached only through its own farm, so each missing level of the path is
+        // a 404 naming that level and nothing is written.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(UpdateLimitErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        }
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        let Some(limit) = store.limit_mut(&input.farm_id, &input.limit_id) else {
+            return Err(UpdateLimitErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_LIMIT, &input.limit_id),
+            )
+            .into());
+        };
+
+        // The operation is bound to `PATCH /2023-10-12/farms/{farmId}/limits/{limitId}`:
+        // every member the request carries replaces what the limit held for it, and every
+        // member it leaves out keeps the limit's own value.
+        if let Some(display_name) = input.display_name {
+            limit.display_name = display_name;
+        }
+        if let Some(description) = input.description {
+            limit.description = description;
+        }
+        if let Some(max_count) = input.max_count {
+            limit.max_count = max_count;
+        }
+        // The change this call made is dated here and attributed to the principal that made
+        // it, which is what every later read of the limit reports as `updatedAt`/`updatedBy`.
+        limit.updated_at = Some(::std::time::SystemTime::now());
+        limit.updated_by = Some(updated_by);
+
+        Ok(UpdateLimitOutput {})
     }
 }

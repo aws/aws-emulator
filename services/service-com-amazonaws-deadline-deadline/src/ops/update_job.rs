@@ -170,14 +170,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
+        // The members this request patches the job with, as one patch: `BatchUpdateJob`
+        // carries the very same member set per item (its item shape is this request's
+        // without the client token), so the patch is applied in ONE place
+        // (`crate::state::JobPatch`) rather than once per operation.
+        let patch = crate::state::JobPatch {
+            name: input.name,
+            description: input.description,
+            priority: input.priority,
+            max_failed_tasks_count: input.max_failed_tasks_count,
+            max_retries_per_task: input.max_retries_per_task,
+            max_worker_count: input.max_worker_count,
+            target_task_run_status: input.target_task_run_status,
+            lifecycle_status: input.lifecycle_status,
+        };
         // A `maxWorkerCount` of 0 describes a job no worker may process, which the member
         // is documented not to accept: refused before the store is reached, so nothing of
-        // the request is applied (see `crate::state::zero_max_worker_count`).
-        if input.max_worker_count == Some(0) {
-            return Err(UpdateJobErrorModeled::ValidationException(
-                crate::state::zero_max_worker_count(),
-            )
-            .into());
+        // the request is applied (see `crate::state::JobPatch::refusal`).
+        if let Some(refusal) = patch.refusal() {
+            return Err(refused(refusal));
         }
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -199,33 +210,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let remembered = token
             .as_deref()
             .and_then(|key| store.remembered_resource(key).map(str::to_string));
-
-        // A job is reached only through its own queue and farm, so each missing level of
-        // the path is a 404 naming that level and nothing is written.
-        if store.farm(&input.farm_id).is_none() {
-            return Err(UpdateJobErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
-            )
-            .into());
-        }
-        if store.queue(&input.farm_id, &input.queue_id).is_none() {
-            return Err(UpdateJobErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(crate::state::RESOURCE_TYPE_QUEUE, &input.queue_id),
-            )
-            .into());
-        }
-        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
-        // The update patches the job as it stands NOW, so every move the clock already made
-        // due is materialised first — each was owed at this instant whether or not anybody
-        // called — and this request's patch is applied on top of the result.
-        store.settle_jobs(&input.farm_id, &input.queue_id);
-        let Some(job) = store.job_mut(&input.farm_id, &input.queue_id, &input.job_id) else {
-            return Err(UpdateJobErrorModeled::ResourceNotFoundException(
-                crate::state::not_found(crate::state::RESOURCE_TYPE_JOB, &input.job_id),
-            )
-            .into());
-        };
-
         // A retry of an update already applied to this very job answers as that update did
         // and writes nothing again, so the job keeps the `updatedAt` of the call the caller
         // actually made.
@@ -233,62 +217,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Ok(UpdateJobOutput {});
         }
 
-        // An archived job is at the end of its life — it can't be scheduled, can't be
-        // archived again and can't be recovered — so no later update of it is accepted and
-        // the refusal names the status it is in.
-        if job.archived() {
-            return Err(UpdateJobErrorModeled::ConflictException(
-                crate::state::job_archived(&input.job_id),
-            )
-            .into());
-        }
-
         // Every member the request carries replaces what the job held for it, and every
         // member it leaves out leaves the job's own value alone: the operation is bound to
         // `PATCH /2023-10-12/farms/{farmId}/queues/{queueId}/jobs/{jobId}`, so an update of
-        // one member is not an erasure of the others.
-        if let Some(name) = input.name {
-            job.name = name;
-        }
-        if let Some(description) = input.description {
-            // The request's `description` is `len 0..2048` while a read of a job reports
-            // `len 1..2048`, so the empty string is how an update takes the description off
-            // the job rather than a description it could report back — the same value a
-            // create stores no description for.
-            job.description = (!description.is_empty()).then_some(description);
-        }
-        if let Some(priority) = input.priority {
-            job.priority = priority;
-        }
-        if let Some(max_failed_tasks_count) = input.max_failed_tasks_count {
-            job.max_failed_tasks_count = max_failed_tasks_count;
-        }
-        if let Some(max_retries_per_task) = input.max_retries_per_task {
-            job.max_retries_per_task = max_retries_per_task;
-        }
-        if let Some(max_worker_count) = input.max_worker_count {
-            job.max_worker_count = Some(max_worker_count);
-        }
-        // The two members that ask the service to DO something to the job rather than to
-        // store a value for it are applied through the state's own moves: the asked-for task
-        // run status is worked through the job's tasks over the span the clock owes that
-        // update, and archiving ends the job's life at once.
-        if let Some(target_task_run_status) = input.target_task_run_status {
-            job.retarget(target_task_run_status, updated_by.clone());
-        }
-        // `UpdateJobLifecycleStatus` holds ARCHIVED and nothing else, so a request that
-        // carries the member at all is a request to archive the job. Applied last, so an
-        // update that both retargets and archives leaves the job archived.
-        if input.lifecycle_status.is_some() {
-            job.archive();
-        }
-        job.updated_at = Some(::std::time::SystemTime::now());
-        job.updated_by = Some(updated_by);
+        // one member is not an erasure of the others. Each missing level of the path, and the
+        // refusal of a job whose life has ended, are worded where the patch is applied — the
+        // same place `BatchUpdateJob` reads them from.
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        store
+            .apply_job_patch(
+                &input.farm_id,
+                &input.queue_id,
+                &input.job_id,
+                patch,
+                &updated_by,
+                // The single-job update is applied to the job at once: what it changed about
+                // the job's own values is what a read straight after it reports, and where
+                // the job is in its life is not moved by it.
+                false,
+            )
+            .map_err(refused)?;
 
         if let Some(key) = token {
             store.remember_resource(key, &input.job_id);
         }
 
         Ok(UpdateJobOutput {})
+    }
+}
+
+/// The modeled failure this operation answers a refused update with.
+///
+/// The refusals themselves are worded once, where the patch is applied
+/// (`crate::state::UpdateRefusal`), so this only lifts each of them into THIS operation's
+/// error channel — and `BatchUpdateJob` reports the same refusals as entries of its own
+/// `errors` list instead.
+fn refused(refusal: crate::state::UpdateRefusal) -> UpdateJobError {
+    match refusal {
+        crate::state::UpdateRefusal::NotFound(error) => {
+            UpdateJobErrorModeled::ResourceNotFoundException(*error).into()
+        }
+        crate::state::UpdateRefusal::Conflict(error) => {
+            UpdateJobErrorModeled::ConflictException(*error).into()
+        }
+        crate::state::UpdateRefusal::Validation(error) => {
+            UpdateJobErrorModeled::ValidationException(*error).into()
+        }
     }
 }

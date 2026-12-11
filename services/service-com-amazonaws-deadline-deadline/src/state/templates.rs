@@ -125,7 +125,49 @@ pub fn environment_template_name(
     template: &str,
     template_type: &str,
 ) -> Result<Option<String>, String> {
-    template_string(template, template_type, &["environment", "name"])
+    Ok(declared_environment(template, template_type)?.name)
+}
+
+/// What the environment an ENVIRONMENT template declares carries.
+///
+/// One read of the document answers both questions a caller has about it: the `name` the
+/// environment declares, and whether it declares anything to APPLY to the sessions that
+/// enter it. An Open Job Description environment applies either a `script` (the commands run
+/// when a session enters and leaves it) or `variables` (the environment variables it sets),
+/// so an environment declaring neither describes nothing for a session to enter.
+#[derive(Debug, Clone, Default)]
+pub struct DeclaredEnvironment {
+    /// The `name` the declared environment carries, or `None` where it declares none.
+    pub name: Option<String>,
+    /// Whether the declared environment carries a `script` or `variables`.
+    pub applies_something: bool,
+}
+
+/// Read the environment an ENVIRONMENT template declares, with the parser `template_type`
+/// names.
+///
+/// `Err` is a document that is not the language it said it was, which the caller answers as
+/// the modeled 400 for an unparseable payload; a document that parses but declares no
+/// environment at all is read as an environment that declares nothing.
+pub fn declared_environment(
+    template: &str,
+    template_type: &str,
+) -> Result<DeclaredEnvironment, String> {
+    let Some(document) = template_document(template, template_type)? else {
+        return Ok(DeclaredEnvironment::default());
+    };
+    let Some(environment) = document.get("environment") else {
+        return Ok(DeclaredEnvironment::default());
+    };
+    Ok(DeclaredEnvironment {
+        name: environment
+            .get("name")
+            .and_then(::serde_json::Value::as_str)
+            .map(str::to_string),
+        applies_something: ["script", "variables"]
+            .iter()
+            .any(|member| !environment.get(member).unwrap_or(&::serde_json::Value::Null).is_null()),
+    })
 }
 
 /// [`template_document`] for a YAML document: the FIRST document of the stream, which is

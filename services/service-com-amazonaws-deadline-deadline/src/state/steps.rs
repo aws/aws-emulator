@@ -117,6 +117,11 @@ impl Task {
     /// "the user or system that updated this resource").
     pub fn record_run_status(&mut self, status: &str, by: &str, at: SystemTime) {
         self.run_status = status.to_string();
+        // A task's run is over the moment it reaches a status it does not come back out of,
+        // so the change that takes it there is what dates its end (`endedAt`, "the date and
+        // time the resource ended running"); a change that leaves it in a status it can
+        // still run in leaves it with no end, as a re-queued run does.
+        self.ended_at = self.terminal().then_some(at);
         self.stamp_update(by, at);
     }
 
@@ -129,15 +134,15 @@ impl Task {
 
     /// Whether an update asking this task's run status to become `target` can move it.
     ///
-    /// A task whose run is over ([`Task::terminal`]) is not re-run, a task nothing can ever
-    /// run ([`super::TASK_RUN_STATUS_NOT_COMPATIBLE`]) cannot be moved into a run either,
-    /// and a task already carrying the asked-for status has nothing to move. Every other
-    /// task the update moves — and the ones it does not are what it reports as SKIPPED (see
-    /// [`Step::apply_task_run_status`]).
+    /// A task already carrying the asked-for status has nothing to move, and a task nothing
+    /// can ever run ([`super::TASK_RUN_STATUS_NOT_COMPATIBLE`]) cannot be moved into a run
+    /// either. Every other task the update moves, including one whose run is over: recorded
+    /// behavior, from a batch update that moved tasks a run had already ended for and reported
+    /// no error for any of them — a run that finished is re-queued by an update asking for a
+    /// status it can run in, and re-marked by one asking for another end. The tasks an update
+    /// does not move are what it reports as SKIPPED (see [`Step::apply_task_run_status`]).
     pub fn updatable_to(&self, target: &str) -> bool {
-        !self.terminal()
-            && self.run_status != super::TASK_RUN_STATUS_NOT_COMPATIBLE
-            && self.run_status != target
+        self.run_status != super::TASK_RUN_STATUS_NOT_COMPATIBLE && self.run_status != target
     }
 
     /// Whether this task is waiting for a worker.
@@ -176,6 +181,31 @@ pub struct TaskAddress<'a> {
     pub job_id: &'a str,
     pub step_id: &'a str,
     pub task_id: &'a str,
+}
+
+/// The four ids the model's paths reach one STEP by, carried as one addressing.
+///
+/// What [`TaskAddress`] is for a task, for the update addressed at a whole step
+/// (`UpdateStep`): the same nesting without the task's own id, since that update is about
+/// every task the step holds rather than one of them.
+#[derive(Debug, Clone, Copy)]
+pub struct StepAddress<'a> {
+    pub farm_id: &'a str,
+    pub queue_id: &'a str,
+    pub job_id: &'a str,
+    pub step_id: &'a str,
+}
+
+impl<'a> TaskAddress<'a> {
+    /// The step this task hangs off, as the addressing both updates of a step's tasks share.
+    fn step(&self) -> StepAddress<'a> {
+        StepAddress {
+            farm_id: self.farm_id,
+            queue_id: self.queue_id,
+            job_id: self.job_id,
+            step_id: self.step_id,
+        }
+    }
 }
 
 /// Why an update addressed at ONE task did not land.
@@ -312,10 +342,8 @@ impl Step {
         // lands, so a task the update did not move is one it skipped.
         let failed = 0usize;
         self.lifecycle_status = STEP_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
-        self.lifecycle_status_message = Some(format!(
-            "Tasks updated to {target}: {updated}. Tasks failed to update: {failed}. \
-             Tasks skipped: {skipped}."
-        ));
+        self.lifecycle_status_message =
+            Some(tasks_updated_message(target, updated, failed, skipped));
         self.stamp_update(by, at);
     }
 
@@ -356,6 +384,26 @@ impl Step {
         }
         self.tasks.iter().filter_map(|task| task.ended_at).max()
     }
+}
+
+/// What an update of a set of tasks to `target` did, as the resource it was applied to
+/// describes it.
+///
+/// The one wording of that transition in this crate: a step whose tasks an update moved
+/// reports it as its `lifecycleStatusMessage`, and so does the job whose tasks a
+/// `targetTaskRunStatus` update moved — the fixed text with the status asked for and the
+/// three tallies of the tasks (updated, failed to update, skipped) taken from the update and
+/// the resource's own state.
+pub fn tasks_updated_message(
+    target: &str,
+    updated: usize,
+    failed: usize,
+    skipped: usize,
+) -> String {
+    format!(
+        "Tasks updated to {target}: {updated}. Tasks failed to update: {failed}. \
+         Tasks skipped: {skipped}."
+    )
 }
 
 /// How many of `tasks` carry each run status, as `taskRunStatusCounts` reports it.
@@ -461,8 +509,67 @@ impl ComAmazonawsDeadlineDeadlineState {
         by: &str,
         at: SystemTime,
     ) -> Result<(), Box<TaskUpdateRefusal>> {
-        // A task is reached only through its own step, job, queue and farm, so each level
-        // this store does not hold refuses the update as that level and nothing is written.
+        self.update_step_tasks(address.step(), |step| {
+            let Some(task) = step
+                .tasks
+                .iter_mut()
+                .find(|task| task.task_id == address.task_id)
+            else {
+                return Err(TaskUpdateRefusal::missing(
+                    RESOURCE_TYPE_TASK,
+                    address.task_id,
+                ));
+            };
+            if task.run_status == target {
+                return Ok(false);
+            }
+            // The run of a task that has reached an end state is over, and a task asked back
+            // out of one is waiting again rather than finished: the rule
+            // [`Task::record_run_status`] applies to every move of a task's run status, here
+            // and where the store records what a worker did with one.
+            task.record_run_status(target, by, at);
+            step.stamp_update(by, at);
+            Ok(true)
+        })
+    }
+
+    /// Apply an update of EVERY task of one step, as `by` asked for it at `at`.
+    ///
+    /// `target` is a `StepTargetTaskRunStatus` — the status to update the step's tasks to —
+    /// so this is the sweep [`Step::apply_task_run_status`] makes over the tasks the step
+    /// holds: each task the update can move carries it and dates the change, the step records
+    /// what the update did to its tasks, and the ones it could not move are counted as
+    /// skipped. The addressing is refused exactly as an update of one of those tasks is.
+    pub fn update_step_task_run_statuses(
+        &mut self,
+        address: StepAddress<'_>,
+        target: &str,
+        by: &str,
+        at: SystemTime,
+    ) -> Result<(), Box<TaskUpdateRefusal>> {
+        self.update_step_tasks(address, |step| {
+            step.apply_task_run_status(target, by, at);
+            Ok(true)
+        })
+    }
+
+    /// Run `change` over the step `address` names, and re-settle the job it hangs off when
+    /// that change moved one of its tasks.
+    ///
+    /// The ONE path to a stored step that an update of the work under a job travels: a step is
+    /// reached only through its own job, queue and farm, so each level this store does not
+    /// hold refuses the update as that level and nothing is written, and an archived job — at
+    /// the end of its life, so it can't be scheduled and can't be recovered — accepts no
+    /// update of the work under it either. The job as it stands NOW is what the update
+    /// changes, so every move the clock already made due is materialised first; each was owed
+    /// at this instant whether or not anybody called. `change` answers whether it moved
+    /// anything, and a job whose tasks moved re-settles its own run status from them, so every
+    /// reader of the job reports the run its tasks are actually in.
+    fn update_step_tasks(
+        &mut self,
+        address: StepAddress<'_>,
+        change: impl FnOnce(&mut Step) -> Result<bool, Box<TaskUpdateRefusal>>,
+    ) -> Result<(), Box<TaskUpdateRefusal>> {
         if self.farm(address.farm_id).is_none() {
             return Err(TaskUpdateRefusal::missing(
                 super::RESOURCE_TYPE_FARM,
@@ -475,51 +582,23 @@ impl ComAmazonawsDeadlineDeadlineState {
                 address.queue_id,
             ));
         }
-        // The update changes the job as it stands NOW, so every move the clock already made
-        // due is materialised first — each was owed at this instant whether or not anybody
-        // called — and this update is applied on top of the result.
-        self.settle_jobs(address.farm_id, address.queue_id);
-        let Some(job) = self.job_mut(address.farm_id, address.queue_id, address.job_id) else {
+        let Some(job) = self.settled_job_mut(address.farm_id, address.queue_id, address.job_id)
+        else {
             return Err(TaskUpdateRefusal::missing(
                 super::RESOURCE_TYPE_JOB,
                 address.job_id,
             ));
         };
-        // An archived job is at the end of its life — it can't be scheduled and can't be
-        // recovered — so no update of the work under it is accepted either.
         if job.archived() {
             return Err(TaskUpdateRefusal::job_archived(address.job_id));
         }
-        let moved = {
-            let Some(step) = job.step_mut(address.step_id) else {
-                return Err(TaskUpdateRefusal::missing(
-                    super::RESOURCE_TYPE_STEP,
-                    address.step_id,
-                ));
-            };
-            let Some(task) = step
-                .tasks
-                .iter_mut()
-                .find(|task| task.task_id == address.task_id)
-            else {
-                return Err(TaskUpdateRefusal::missing(
-                    RESOURCE_TYPE_TASK,
-                    address.task_id,
-                ));
-            };
-            if task.run_status == target {
-                false
-            } else {
-                task.record_run_status(target, by, at);
-                // The run of a task that has reached an end state is over, and a task asked
-                // back out of one is waiting again rather than finished: the same rule the
-                // store applies when a worker reports what it did with a task.
-                task.ended_at = task.terminal().then_some(at);
-                step.stamp_update(by, at);
-                true
-            }
+        let Some(step) = job.step_mut(address.step_id) else {
+            return Err(TaskUpdateRefusal::missing(
+                super::RESOURCE_TYPE_STEP,
+                address.step_id,
+            ));
         };
-        if moved {
+        if change(step)? {
             job.settle_run_status_from_tasks();
         }
         Ok(())

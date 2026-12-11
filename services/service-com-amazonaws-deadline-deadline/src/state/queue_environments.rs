@@ -60,6 +60,18 @@ impl ComAmazonawsDeadlineDeadlineState {
             .environments
             .get(queue_environment_id)
     }
+
+    /// Mutable form of [`queue_environment`](Self::queue_environment).
+    pub fn queue_environment_mut(
+        &mut self,
+        farm_id: &str,
+        queue_id: &str,
+        queue_environment_id: &str,
+    ) -> Option<&mut QueueEnvironment> {
+        self.queue_mut(farm_id, queue_id)?
+            .environments
+            .get_mut(queue_environment_id)
+    }
 }
 
 /// The id this service reports for a queue environment.
@@ -102,5 +114,22 @@ pub fn environment_template_unnamed() -> crate::ops::types::ValidationException 
         "template",
         "The environment template doesn't name its environment: declare a name on the \
          template's environment.",
+    )
+}
+
+/// The 400 this service answers for an environment template it cannot decode.
+///
+/// Recorded behavior: the service answers ONE fixed sentence for a template that is not a
+/// valid Open Job Description environment template, naming neither what it read nor which
+/// part of the document was at fault, and classifies it as a payload it could not parse
+/// rather than as one member that failed validation. An environment template is decodable
+/// only if it is the language its `templateType` names, declares the environment's `name`
+/// (`GetQueueEnvironment` reports it as `@required` and no request member carries it) and
+/// declares something for a session to apply — a `script` or `variables`.
+pub fn environment_template_not_decodable() -> crate::ops::types::ValidationException {
+    super::cannot_parse(
+        "template",
+        "Could not decode environment template. Please ensure that it is a valid Open Job \
+         Description Environment Template.",
     )
 }

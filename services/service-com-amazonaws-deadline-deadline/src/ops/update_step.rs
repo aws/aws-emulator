@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateStep
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateStep`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateStep::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Moves the tasks of the step `stepId` names to the run status the request asks for.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +144,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateStep` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateStepErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateStep"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateStepErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // `targetTaskRunStatus` is the status to update the STEP's tasks to, which is the
+        // sweep `crate::state::update_step_task_run_statuses` makes over the tasks the step
+        // holds — the same one an update of a whole job's tasks makes, over this step's tasks
+        // alone, and addressed and refused exactly as an update of one of those tasks is.
+        // `clientToken` needs no record of its own: a retry asks the step's tasks for the
+        // status they now carry, which moves none of them, so the step keeps the `updatedAt`
+        // of the call that moved them.
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        store
+            .update_step_task_run_statuses(
+                crate::state::StepAddress {
+                    farm_id: &input.farm_id,
+                    queue_id: &input.queue_id,
+                    job_id: &input.job_id,
+                    step_id: &input.step_id,
+                },
+                &input.target_task_run_status,
+                &updated_by,
+                ::std::time::SystemTime::now(),
+            )
+            .map_err(|refusal| refused(&refusal))?;
+
+        Ok(UpdateStepOutput {})
+    }
+}
+
+/// The modeled failure this operation answers a refused update with.
+///
+/// The refusals themselves are worded once, where the move is applied
+/// (`crate::state::TaskUpdateRefusal`), so this only lifts each of them into THIS operation's
+/// error channel.
+fn refused(refusal: &crate::state::TaskUpdateRefusal) -> UpdateStepError {
+    match refusal {
+        crate::state::TaskUpdateRefusal::NotFound(error) => {
+            UpdateStepErrorModeled::ResourceNotFoundException(error.clone()).into()
+        }
+        crate::state::TaskUpdateRefusal::Conflict(error) => {
+            UpdateStepErrorModeled::ConflictException(error.clone()).into()
+        }
     }
 }

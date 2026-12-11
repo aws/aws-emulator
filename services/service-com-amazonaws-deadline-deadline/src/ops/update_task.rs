@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Moves the task `taskId` names to the run status the request asks for.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +145,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateTask"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateTaskErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+
+        // `targetRunStatus` is "the run status with which to start the task", so the move is
+        // applied to the one task the path names — the same move each entry of
+        // `BatchUpdateTask` makes (`crate::state::update_task_run_status`), which is where
+        // both operations' addressing refusals and their wording live. `clientToken` needs no
+        // record of its own: a retry asks the task for the status it now carries, which writes
+        // nothing, so the task keeps the `updatedAt` of the call that moved it.
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        store
+            .update_task_run_status(
+                crate::state::TaskAddress {
+                    farm_id: &input.farm_id,
+                    queue_id: &input.queue_id,
+                    job_id: &input.job_id,
+                    step_id: &input.step_id,
+                    task_id: &input.task_id,
+                },
+                &input.target_run_status,
+                &updated_by,
+                ::std::time::SystemTime::now(),
+            )
+            .map_err(|refusal| refused(&refusal))?;
+
+        Ok(UpdateTaskOutput {})
+    }
+}
+
+/// The modeled failure this operation answers a refused update with.
+///
+/// The refusals themselves are worded once, where the move is applied
+/// (`crate::state::TaskUpdateRefusal`), so this only lifts each of them into THIS operation's
+/// error channel — and each entry of `BatchUpdateTask` reports the same refusal in its own
+/// `errors` list instead.
+fn refused(refusal: &crate::state::TaskUpdateRefusal) -> UpdateTaskError {
+    match refusal {
+        crate::state::TaskUpdateRefusal::NotFound(error) => {
+            UpdateTaskErrorModeled::ResourceNotFoundException(error.clone()).into()
+        }
+        crate::state::TaskUpdateRefusal::Conflict(error) => {
+            UpdateTaskErrorModeled::ConflictException(error.clone()).into()
+        }
     }
 }

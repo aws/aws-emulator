@@ -300,9 +300,44 @@ pub(crate) fn error_code(body: &Value) -> String {
         .to_string()
 }
 
-/// Does `id` satisfy the modeled label pattern `^<prefix>-[0-9a-f]{32}$`?
+/// The message a step, or the job that holds it, reports for an update of `updated` of its
+/// tasks to `target`, with `skipped` of them left where they were.
 ///
-/// `pub(crate)` so every suite in this test target checks a minted id the same way.
+/// `pub(crate)` and the ONE such sentence of this test target: the text is AWS's own for that
+/// transition — the fixed parts, the status the update asked for, and the three tallies the
+/// update and the resource's own state give it. Nothing can fail to update, so the middle
+/// tally is always none.
+pub(crate) fn tasks_updated_message(target: &str, updated: i64, skipped: i64) -> String {
+    format!(
+        "Tasks updated to {target}: {updated}. Tasks failed to update: 0. Tasks \
+         skipped: {skipped}."
+    )
+}
+
+/// Assert that `document` dates an update and names `by` as the principal that made it.
+///
+/// `pub(crate)` and the ONE such assertion of this test target: `updatedAt` is "the date and
+/// time the resource was updated" and `updatedBy` "the user or system that updated this
+/// resource", so every suite that reads a resource an update touched checks them the same way
+/// — whoever made the change, a caller or this service itself.
+pub(crate) fn assert_update_recorded(case: &str, what: &str, document: &Value, by: &str) {
+    let updated_at = document.get("updatedAt").and_then(Value::as_str);
+    assert!(
+        // Modelled `@timestampFormat("date-time")`: an RFC 3339 string, never the
+        // protocol-default epoch number (`date_time_wire_form` owns that rule).
+        updated_at.is_some_and(|at| at.contains('T')),
+        "case {case:?}: expected {what} to date the update as an RFC 3339 string, got \
+         {document}"
+    );
+    assert_eq!(
+        document.get("updatedBy").and_then(Value::as_str),
+        Some(by),
+        "case {case:?}: expected {what} to name {by:?} as the principal that updated it, \
+         got {document}"
+    );
+}
+
+/// Does `id` satisfy the modeled label pattern `^<prefix>-[0-9a-f]{32}$`?
 pub(crate) fn is_resource_id(id: &str, prefix: &str) -> bool {
     let Some(suffix) = id.strip_prefix(&format!("{prefix}-")) else {
         return false;

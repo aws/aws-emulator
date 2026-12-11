@@ -61,6 +61,11 @@ pub use fleet_capabilities::*;
 mod job_entities;
 pub use job_entities::*;
 
+/// Applying an update to a stored resource: the patch a job or a task update carries, and
+/// why one was refused.
+mod updates;
+pub use updates::*;
+
 /// Which resource a `resourceArn` names, and the tags that resource carries.
 mod tags;
 pub use tags::*;
@@ -246,6 +251,14 @@ pub const JOB_LIFECYCLE_CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// `CREATE_IN_PROGRESS`, and nothing ever sleeps for it — the due instant is stored and
 /// compared on read.
 pub const JOB_CREATE_COMPLETE_AFTER: Duration = Duration::from_millis(500);
+
+/// What a job whose creation has converged says about its own lifecycle.
+///
+/// Recorded behavior: `lifecycleStatusMessage` is "a message that describes the job
+/// lifecycle" and is `@required` of every read of a job, and this is the sentence the service
+/// answers with once the create has completed — entirely fixed text, with nothing of the job
+/// interpolated into it.
+pub const JOB_CREATED_MESSAGE: &str = "Job creation completed successfully";
 
 /// `JobLifecycleStatus` a job reaches once the service has reconciled the created job
 /// against what its queue can schedule onto, and once it has worked an update through the
@@ -495,6 +508,15 @@ pub const MAX_QUEUE_ALLOWED_STORAGE_PROFILE_IDS: usize = 20;
 /// Same rule as [`MAX_QUEUE_ALLOWED_STORAGE_PROFILE_IDS`].
 pub const MAX_QUEUE_REQUIRED_FILE_SYSTEM_LOCATION_NAMES: usize = 20;
 
+/// How many file system locations one storage profile holds at once.
+///
+/// The model's own maximum for the stored shape: `FileSystemLocationsList` is `len 0..20`
+/// (`smithy_query(query="shape", shape="FileSystemLocationsList")`), which is what
+/// `CreateStorageProfile` stores and what `GetStorageProfile` reports, so a profile cannot
+/// hold more than this however the list was built. `UpdateStorageProfile` patches the list
+/// rather than replacing it, so the result of a patch is checked against this maximum too.
+pub const MAX_STORAGE_PROFILE_FILE_SYSTEM_LOCATIONS: usize = 20;
+
 /// The `maxCount` a limit may not carry.
 ///
 /// `smithy_query(query="doc", shape="CreateLimitRequest", member="maxCount")` states it:
@@ -503,6 +525,30 @@ pub const MAX_QUEUE_REQUIRED_FILE_SYSTEM_LOCATION_NAMES: usize = 20;
 /// `-1..2147483647`, which spans 0, so the boundary validator passes it and the handler is
 /// what refuses it.
 pub const FORBIDDEN_MAX_COUNT: i32 = 0;
+
+/// The largest `maxCount` a limit may carry: the modeled `@range` maximum of `MaxCount`
+/// (`range -1..2147483647`), which is what the refusal of a value outside what a limit may
+/// carry states as the top of the range it accepts.
+pub const MAX_LIMIT_MAX_COUNT: i32 = 2_147_483_647;
+
+/// The modeled 400 a limit request earns for a `maxCount` a limit may not carry.
+///
+/// Recorded behavior: the service states the value it was given and the values it does
+/// accept — the documented `-1` ("there is no restriction on the number of resources that
+/// can be acquired for this limit") or a count of at least one, up to the modeled maximum —
+/// and carries no trailing period. The one variable part beside the request's own value is
+/// that maximum, read from the model rather than written out again. The forbidden `0`
+/// satisfies the modeled `@range` on its own ([`FORBIDDEN_MAX_COUNT`]), so this is the
+/// handler's refusal wherever a limit's `maxCount` arrives.
+pub fn max_count_not_permitted(max_count: i32) -> crate::ops::types::ValidationException {
+    field_validation_failed(
+        "maxCount",
+        &format!(
+            "The maxCount {max_count} is not -1 or an integer between 1 and \
+             {MAX_LIMIT_MAX_COUNT}"
+        ),
+    )
+}
 
 /// How many bytes of caller-supplied templates this emulator stores at once.
 ///
@@ -1239,8 +1285,7 @@ impl Job {
         if let Some(due) = self.create_complete_due_at {
             if now >= due {
                 self.lifecycle_status = JOB_LIFECYCLE_CREATE_COMPLETE.to_string();
-                self.lifecycle_status_message =
-                    "The job was created and is ready to be scheduled.".to_string();
+                self.lifecycle_status_message = JOB_CREATED_MESSAGE.to_string();
                 // Creation has converged on the status the request asked the job to start
                 // in, so that is what the job's tasks now carry.
                 self.task_run_status = self.target_task_run_status.clone();
@@ -1288,8 +1333,6 @@ impl Job {
         if let Some(due) = self.update_due_at {
             if now >= due {
                 self.lifecycle_status = JOB_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
-                self.lifecycle_status_message = "The job was updated.".to_string();
-                let target = self.target_task_run_status.clone();
                 let at = SystemTime::now();
                 // Applied for the principal whose call asked for the status: the service
                 // works the update through the tasks after answering that call, but it is
@@ -1298,12 +1341,25 @@ impl Job {
                     .update_requested_by
                     .clone()
                     .unwrap_or_else(|| SERVICE_PRINCIPAL.to_string());
+                let target = self.target_task_run_status.clone();
+                // What the update does to the job's tasks, counted before it is applied, so
+                // the job's own message states the tallies of the move it made: a task the
+                // update can still move is one it updates, and one it cannot is one it skips
+                // (`Task::updatable_to`).
+                let updated = self
+                    .tasks()
+                    .filter(|task| task.updatable_to(&target))
+                    .count();
+                let skipped = self.tasks().count().saturating_sub(updated);
                 // `targetTaskRunStatus` is the status to update the JOB'S TASKS to, so each
                 // task the update can still move carries it, and each step records what the
                 // update did to its own tasks (`Step::apply_task_run_status`).
                 for step in &mut self.steps {
                     step.apply_task_run_status(&target, &by, at);
                 }
+                // Nothing can fail to update: a move this store makes to a task it holds
+                // always lands, so the job states the same three tallies its steps do.
+                self.lifecycle_status_message = tasks_updated_message(&target, updated, 0, skipped);
                 self.task_run_status = target;
                 self.update_requested_by = None;
                 // A job that holds tasks reports what they aggregate to, which is also what
@@ -1315,15 +1371,35 @@ impl Job {
         }
     }
 
+    /// Record that an update of this job's own values has been applied to it, and that the
+    /// job now describes itself as `message` where that update has a sentence of its own for
+    /// what it changed.
+    ///
+    /// Nothing is owed by the clock for such an update: there is no task to work it through,
+    /// so the job reports it as succeeded from the moment it is applied — which is what a
+    /// recorded read of a job a BATCH update moved reports, right after the call. A job whose
+    /// creation has not converged yet is left where it is: the move that creation still owes
+    /// is what decides where the job lands.
+    pub fn record_update_applied(&mut self, message: Option<String>) {
+        if self.create_complete_due_at.is_some() {
+            return;
+        }
+        self.lifecycle_status = JOB_LIFECYCLE_UPDATE_SUCCEEDED.to_string();
+        if let Some(message) = message {
+            self.lifecycle_status_message = message;
+        }
+    }
+
     /// Record that the service is working this job's tasks to `target`, as `UpdateJob`'s
     /// `targetTaskRunStatus` asks it to, for the calling principal `by`.
     ///
     /// The move itself is owed by the clock ([`JOB_UPDATE_SUCCEEDED_AFTER`]), so the job is
     /// left in [`JOB_LIFECYCLE_UPDATE_IN_PROGRESS`] with the asked-for status as the target
-    /// a read reports, and `by` is kept so the tasks and steps the move lands on name the
-    /// principal that asked for it. A job whose creation has not converged yet needs nothing
-    /// further owed: creation settles its tasks on the target the job carries, which is now
-    /// this one.
+    /// a read reports, `by` is kept so the tasks and steps the move lands on name the
+    /// principal that asked for it, and what the move did to the tasks is what the job
+    /// describes once it has landed (see [`Job::settle`]). A job whose creation has not
+    /// converged yet needs nothing further owed: creation settles its tasks on the target the
+    /// job carries, which is now this one.
     pub fn retarget(&mut self, target: String, by: String) {
         self.target_task_run_status = target;
         if self.create_complete_due_at.is_some() {
@@ -1331,6 +1407,8 @@ impl Job {
         }
         self.update_requested_by = Some(by);
         self.lifecycle_status = JOB_LIFECYCLE_UPDATE_IN_PROGRESS.to_string();
+        // What the update did to the tasks is not known until it lands, so until then the job
+        // describes itself as the update being worked through.
         self.lifecycle_status_message = "The job is being updated.".to_string();
         self.update_due_at = Some(Instant::now() + JOB_UPDATE_SUCCEEDED_AFTER);
     }
@@ -1524,6 +1602,11 @@ impl ComAmazonawsDeadlineDeadlineState {
         self.farms.get(farm_id)
     }
 
+    /// Mutable form of [`farm`](Self::farm).
+    pub fn farm_mut(&mut self, farm_id: &str) -> Option<&mut Farm> {
+        self.farms.get_mut(farm_id)
+    }
+
     /// The queue `queue_id` names UNDER `farm_id`: a queue of another farm is not found
     /// here, because the model reaches a queue only through its own farm's path.
     pub fn queue(&self, farm_id: &str, queue_id: &str) -> Option<&Queue> {
@@ -1636,15 +1719,47 @@ impl ComAmazonawsDeadlineDeadlineState {
             .get(storage_profile_id)
     }
 
+    /// Mutable form of [`storage_profile`](Self::storage_profile).
+    pub fn storage_profile_mut(
+        &mut self,
+        farm_id: &str,
+        storage_profile_id: &str,
+    ) -> Option<&mut StorageProfile> {
+        self.farms
+            .get_mut(farm_id)?
+            .storage_profiles
+            .get_mut(storage_profile_id)
+    }
+
     /// The limit `limit_id` names UNDER `farm_id`: a limit of another farm is not found
     /// here, because the model reaches a limit only through its own farm's path.
     pub fn limit(&self, farm_id: &str, limit_id: &str) -> Option<&Limit> {
         self.farms.get(farm_id)?.limits.get(limit_id)
     }
 
+    /// Mutable form of [`limit`](Self::limit).
+    pub fn limit_mut(&mut self, farm_id: &str, limit_id: &str) -> Option<&mut Limit> {
+        self.farms.get_mut(farm_id)?.limits.get_mut(limit_id)
+    }
+
     /// The job `job_id` names under `farm_id`/`queue_id`, with any clock-owed status move
     /// already materialised.
     pub fn settled_job(&mut self, farm_id: &str, queue_id: &str, job_id: &str) -> Option<&Job> {
+        self.settled_job_mut(farm_id, queue_id, job_id).map(|job| &*job)
+    }
+
+    /// Mutable form of [`settled_job`](Self::settled_job): the job as it stands NOW, which is
+    /// what a call that patches it patches.
+    ///
+    /// Settles THIS job alone rather than every job of its queue, so a batch addressed at a
+    /// hundred jobs of one queue costs one settle per job it names instead of one walk of the
+    /// whole queue per item.
+    pub fn settled_job_mut(
+        &mut self,
+        farm_id: &str,
+        queue_id: &str,
+        job_id: &str,
+    ) -> Option<&mut Job> {
         let queue = self.farms.get_mut(farm_id)?.queues.get_mut(queue_id)?;
         let schedules_jobs = queue.schedules_jobs();
         let job = queue.jobs.get_mut(job_id)?;

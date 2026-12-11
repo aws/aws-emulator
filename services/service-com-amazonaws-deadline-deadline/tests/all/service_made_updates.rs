@@ -29,7 +29,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use crate::farm_queue_job::{caller, string_at, Emulator};
+use crate::farm_queue_job::{
+    assert_update_recorded, caller, string_at, tasks_updated_message, Emulator,
+};
 use crate::fleet::create_fleet;
 use crate::worker::{create_fleet_with_max, create_worker_path, get_worker_path};
 
@@ -298,35 +300,6 @@ impl Fixture {
     }
 }
 
-/// The message a step reports for an update of `tasks_updated` of its tasks to `target`,
-/// with `skipped` of them left where they were.
-///
-/// The text is AWS's own for that transition: the fixed parts, the status the update asked
-/// for, and the three tallies the update and the step's state give it.
-fn update_message(target: &str, tasks_updated: i64, skipped: i64) -> String {
-    format!(
-        "Tasks updated to {target}: {tasks_updated}. Tasks failed to update: 0. Tasks \
-         skipped: {skipped}."
-    )
-}
-
-/// Assert that `document` dates an update and names `by` as the principal that made it.
-fn assert_update_recorded(case: &str, what: &str, document: &Value, by: &str) {
-    let updated_at = document.get("updatedAt").and_then(Value::as_str);
-    assert!(
-        // Modelled `@timestampFormat("date-time")`: an RFC 3339 string, never the
-        // protocol-default epoch number (`date_time_wire_form` owns that rule).
-        updated_at.is_some_and(|at| at.contains('T')),
-        "case {case:?}: expected {what} to date the update as an RFC 3339 string, got \
-         {document}"
-    );
-    assert_eq!(
-        document.get("updatedBy").and_then(Value::as_str),
-        Some(by),
-        "case {case:?}: expected {what} to name {by:?} as the principal that updated it, \
-         got {document}"
-    );
-}
 
 /// One row of the reconciliation table: the case, the `steps` its template declares, and
 /// the name and task count of each declared step, in declared order.
@@ -386,7 +359,7 @@ async fn the_services_own_reconciliation_is_recorded_on_the_steps_and_tasks_it_m
             // describes exactly that move.
             assert_eq!(
                 summary.get("lifecycleStatusMessage").and_then(Value::as_str),
-                Some(update_message("NOT_COMPATIBLE", *tasks, 0).as_str()),
+                Some(tasks_updated_message("NOT_COMPATIBLE", *tasks, 0).as_str()),
                 "case {case:?}: expected the update's message on {name:?}, got {summary}"
             );
             assert_update_recorded(case, "the step", summary, SERVICE_PRINCIPAL);
@@ -498,7 +471,7 @@ async fn an_update_a_call_asked_for_is_recorded_on_the_steps_it_lands_on() {
             .unwrap_or_else(|| panic!("case {case:?}: expected the declared step, got {steps:?}"));
         assert_eq!(
             summary.get("lifecycleStatusMessage").and_then(Value::as_str),
-            Some(update_message(target, *updated, *skipped).as_str()),
+            Some(tasks_updated_message(target, *updated, *skipped).as_str()),
             "case {case:?}: expected the update's own tallies in the message, got {summary}"
         );
         // The call asked for the status, so the call's principal is what the step and the

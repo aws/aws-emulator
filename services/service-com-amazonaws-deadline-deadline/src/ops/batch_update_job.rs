@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchUpdateJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchUpdateJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchUpdateJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Patches every job of the request's list, and reports the ones it could not patch.
 //!
 //! ## Shape of an operation
 //!
@@ -152,18 +144,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchUpdateJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchUpdateJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchUpdateJob"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(BatchUpdateJobErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let mut store = state.lock();
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+
+        // "The result of updating each job is reported individually in the response. Because
+        // the batch request can result in a combination of successful and unsuccessful
+        // actions, you should check for batch errors even when the call returns an HTTP
+        // status code of 200": every item is attempted, each failure becomes one entry of
+        // `errors` naming the job it is about and the modeled error code of the refusal, and
+        // an item that succeeded is reported by nothing.
+        let mut errors = Vec::new();
+        for item in input.jobs {
+            // "This is a batch version of the UpdateJob API", and the item carries that
+            // request's member set, so the patch and every refusal of it are the ones
+            // `UpdateJob` applies (`crate::state::JobPatch`).
+            let patch = crate::state::JobPatch {
+                name: item.name,
+                description: item.description,
+                priority: item.priority,
+                max_failed_tasks_count: item.max_failed_tasks_count,
+                max_retries_per_task: item.max_retries_per_task,
+                max_worker_count: item.max_worker_count,
+                target_task_run_status: item.target_task_run_status,
+                lifecycle_status: item.lifecycle_status,
+            };
+            // A `maxWorkerCount` of 0 describes a job no worker may process: the item is
+            // refused and nothing of it is applied, while the rest of the batch is attempted.
+            // Reported under the modeled code of the very refusal `UpdateJob` answers with.
+            if let Some(refusal) = patch.refusal() {
+                errors.push(BatchUpdateJobError2 {
+                    farm_id: item.farm_id,
+                    queue_id: item.queue_id,
+                    job_id: item.job_id,
+                    code: refusal.code(),
+                    message: refusal.message(),
+                });
+                continue;
+            }
+
+            // `clientToken` is `@idempotencyToken`, and what a retry must not apply twice is
+            // each ITEM's own update: the token is scoped per job, so a retry of the batch
+            // writes nothing again for an item already applied and re-attempts the ones that
+            // failed, which fail the same way and leave the answer the first call's.
+            let token = input
+                .client_token
+                .as_deref()
+                .map(|token| crate::state::idempotency_key(Self::NAME, &item.job_id, token));
+            let remembered = token
+                .as_deref()
+                .and_then(|key| store.remembered_resource(key).map(str::to_string));
+            if remembered.as_deref() == Some(item.job_id.as_str()) {
+                continue;
+            }
+
+            match store.apply_job_patch(
+                &item.farm_id,
+                &item.queue_id,
+                &item.job_id,
+                patch,
+                &updated_by,
+                // The batch update leaves the job REPORTING that it was updated — a recorded
+                // read of a job a batch update moved shows it in `UPDATE_SUCCEEDED` straight
+                // after the call, where the same change made through `UpdateJob` leaves the
+                // lifecycle where it was.
+                true,
+            ) {
+                Ok(()) => {
+                    if let Some(key) = token {
+                        store.remember_resource(key, &item.job_id);
+                    }
+                }
+                Err(refusal) => errors.push(BatchUpdateJobError2 {
+                    farm_id: item.farm_id,
+                    queue_id: item.queue_id,
+                    job_id: item.job_id,
+                    code: refusal.code(),
+                    message: refusal.message(),
+                }),
+            }
+        }
+
+        Ok(BatchUpdateJobOutput { errors })
     }
 }

@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateStorageProfile
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateStorageProfile`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateStorageProfile::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Patches the storage profile `storageProfileId` names under its farm in this service's
+//! store.
 //!
 //! ## Shape of an operation
 //!
@@ -154,18 +147,135 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateStorageProfile` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateStorageProfileErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateStorageProfile"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                UpdateStorageProfileErrorModeled::InternalServerErrorException(
+                    crate::state::state_unavailable(),
+                )
+                .into(),
+            );
+        };
+        let mut store = state.lock();
+
+        // `clientToken` is `@idempotencyToken` — the token the server recognizes retries of
+        // the same request by. An update is addressed at ONE profile, so the token is scoped
+        // to the profile rather than to its farm: the same token spent on two profiles of one
+        // farm is two updates, and a later retry of either is still recognized as the retry
+        // it is.
+        let token = input.client_token.as_deref().map(|token| {
+            crate::state::idempotency_key(Self::NAME, &input.storage_profile_id, token)
+        });
+        let remembered = token
+            .as_deref()
+            .and_then(|key| store.remembered_resource(key).map(str::to_string));
+
+        // A storage profile is reached only through its own farm, so each missing level of
+        // the path is a 404 naming that level and nothing is written.
+        if store.farm(&input.farm_id).is_none() {
+            return Err(UpdateStorageProfileErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        }
+        let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        let Some(profile) = store.storage_profile_mut(&input.farm_id, &input.storage_profile_id)
+        else {
+            return Err(UpdateStorageProfileErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(
+                    crate::state::RESOURCE_TYPE_STORAGE_PROFILE,
+                    &input.storage_profile_id,
+                ),
+            )
+            .into());
+        };
+
+        // A retry of an update already applied to this very profile answers as that update
+        // did and writes nothing again, so the profile keeps the `updatedAt` of the call the
+        // caller actually made.
+        if remembered.as_deref() == Some(input.storage_profile_id.as_str()) {
+            return Ok(UpdateStorageProfileOutput {});
+        }
+
+        // The list the patch would leave the profile holding is built — and checked against
+        // the model's own maximum for the stored shape — before any member is applied, so a
+        // patch that would leave the profile holding more locations than the shape allows is
+        // refused with the profile untouched.
+        let file_system_locations = patched_locations(
+            profile.file_system_locations.as_deref(),
+            input.file_system_locations_to_add.as_deref(),
+            input.file_system_locations_to_remove.as_deref(),
+        );
+        let held = file_system_locations.as_ref().map_or(0, Vec::len);
+        if held > crate::state::MAX_STORAGE_PROFILE_FILE_SYSTEM_LOCATIONS {
+            let maximum = crate::state::MAX_STORAGE_PROFILE_FILE_SYSTEM_LOCATIONS;
+            return Err(UpdateStorageProfileErrorModeled::ValidationException(
+                crate::state::field_validation_failed(
+                    "fileSystemLocationsToAdd",
+                    &format!(
+                        "A storage profile holds at most {maximum} file system locations, \
+                         and this update would leave it with {held}."
+                    ),
+                ),
+            )
+            .into());
+        }
+
+        // The operation is bound to
+        // `PATCH /2023-10-12/farms/{farmId}/storage-profiles/{storageProfileId}`: every
+        // member the request carries replaces what the profile held for it, and every member
+        // it leaves out keeps the profile's own value.
+        if let Some(display_name) = input.display_name {
+            profile.display_name = display_name;
+        }
+        if let Some(os_family) = input.os_family {
+            profile.os_family = os_family;
+        }
+        profile.file_system_locations = file_system_locations;
+        // The change this call made is dated here and attributed to the principal that made
+        // it, which is what every later read of the profile reports as
+        // `updatedAt`/`updatedBy`.
+        profile.updated_at = Some(::std::time::SystemTime::now());
+        profile.updated_by = Some(updated_by);
+
+        if let Some(key) = token {
+            store.remember_resource(key, &input.storage_profile_id);
+        }
+
+        Ok(UpdateStorageProfileOutput {})
     }
+}
+
+/// `stored` with the locations `to_remove` names taken out and those of `to_add` put in.
+///
+/// A file system location is identified by its `name`: that is the value a queue's
+/// `requiredFileSystemLocationNames` references one by, and what this operation's own
+/// members are documented to carry ("the file system location names to add" / "… to
+/// remove"). So a removal takes out the location of that name whatever path or type the
+/// request spelled for it, and an addition of a name the profile already holds REPLACES that
+/// location rather than storing the name twice — leaving a profile that cannot report two
+/// locations under one name. The order the profile already held is kept and a new location is
+/// appended, so a patch does not reorder what it did not touch; a member the create set stays
+/// set (as the empty list, once the patch takes its last location out) and one no create set
+/// is reported only once something is added to it. The caller checks the result against the
+/// maximum the model gives the stored shape.
+fn patched_locations(
+    stored: Option<&[FileSystemLocation]>,
+    to_add: Option<&[FileSystemLocation]>,
+    to_remove: Option<&[FileSystemLocation]>,
+) -> Option<Vec<FileSystemLocation>> {
+    let was_set = stored.is_some();
+    let mut locations = stored.unwrap_or_default().to_vec();
+    if let Some(to_remove) = to_remove {
+        locations.retain(|held| !to_remove.iter().any(|removed| removed.name == held.name));
+    }
+    for added in to_add.unwrap_or_default() {
+        match locations
+            .iter_mut()
+            .find(|held| held.name == added.name)
+        {
+            Some(held) => *held = added.clone(),
+            None => locations.push(added.clone()),
+        }
+    }
+    (was_set || !locations.is_empty()).then_some(locations)
 }

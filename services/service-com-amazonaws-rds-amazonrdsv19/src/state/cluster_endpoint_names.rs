@@ -105,7 +105,6 @@ pub fn served_cluster_endpoint_suffix(engine_domain: &str, zone: &str) -> String
 mod tests {
     use super::*;
 
-
     /// RULE: the two names composed here for one cluster differ only in the
     /// `cluster-`/`cluster-ro-` label, are derived from the cluster's own identifier, and
     /// share one suffix.

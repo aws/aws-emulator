@@ -168,12 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored for a refused request.
         if input.max_count == crate::state::FORBIDDEN_MAX_COUNT {
             return Err(CreateLimitErrorModeled::ValidationException(
-                crate::state::field_validation_failed(
-                    "maxCount",
-                    "The maxCount must not be 0. If the value is -1, there is no \
-                     restriction on the number of resources that can be acquired for this \
-                     limit.",
-                ),
+                crate::state::max_count_not_permitted(input.max_count),
             )
             .into());
         }
