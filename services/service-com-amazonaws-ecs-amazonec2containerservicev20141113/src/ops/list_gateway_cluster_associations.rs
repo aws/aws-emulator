@@ -178,23 +178,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The maximum number of results that the operation returns in a single page. The
-        // default is 100": the member documents a default and no range, so the only value that
-        // names no page size at all is one below a single result, refused by naming the bound it
-        // crossed as every bounded count of this API is
-        // ([`crate::state::below_minimum_message`]).
-        if input
+        // default is 100": one result is the smallest page this listing hands out and that
+        // default is the largest, so a value outside the range names no page it serves — the
+        // client action the gateway surface answers with the whole range
+        // ([`crate::state::gateway_page_size_violation`]).
+        if let Some(message) = input
             .max_results
-            .is_some_and(|max_results| max_results < crate::state::MIN_LIST_PAGE_SIZE)
+            .and_then(crate::state::gateway_page_size_violation)
         {
             return Err(
-                ListGatewayClusterAssociationsErrorModeled::InvalidParameterException(
-                    InvalidParameterException {
-                        message: Some(crate::state::below_minimum_message(
-                            &crate::state::member_subject("maxResults"),
-                            crate::state::MIN_LIST_PAGE_SIZE,
-                        )),
-                    },
-                )
+                ListGatewayClusterAssociationsErrorModeled::ClientException(ClientException {
+                    message: Some(message),
+                })
                 .into(),
             );
         }

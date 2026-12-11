@@ -24,7 +24,7 @@
 
 use serde_json::{json, Value};
 
-use crate::ecs_wire::{answered, ok, service, string, ACCOUNT, SIGNED_REGION};
+use crate::ecs_wire::{answered, gateway_arn_of, ok, service, string};
 use crate::express_gateway_services::infrastructure_role;
 
 /// The sentences this surface publishes, each the whole message it answers.
@@ -214,11 +214,11 @@ async fn naming_every_required_member_still_creates_and_reads_the_gateway_back()
         case,
     )
     .await;
-    let arn = format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}");
+    let arn = gateway_arn_of(&created, name, case);
     assert_eq!(
-        string(&created, "gatewayArn", case),
-        arn,
-        "case {case:?}: expected the gateway's own ARN, got {created}"
+        string(&created, "name", case),
+        name,
+        "case {case:?}: expected the name the create asked for, got {created}"
     );
 
     // The stored gateway, read back through the describe whose `gateway` member the rows above

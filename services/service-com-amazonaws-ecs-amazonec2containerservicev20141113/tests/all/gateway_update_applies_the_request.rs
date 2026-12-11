@@ -27,7 +27,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    ec2_element, ec2_form, emulator_with_ec2, ok, poll_until, string, ACCOUNT, SIGNED_REGION,
+    ec2_element, ec2_form, emulator_with_ec2, gateway_arn_of, ok, poll_until, string,
+    SIGNED_REGION,
 };
 use crate::express_gateway_services::infrastructure_role;
 
@@ -40,11 +41,6 @@ const UPDATE_IN_PROGRESS: &str = "UPDATE_IN_PROGRESS";
 
 /// The terminal `GatewayStatus` of an applied update, which a client polls for.
 const UPDATE_COMPLETE: &str = "UPDATE_COMPLETE";
-
-/// The ARN a gateway of `name` carries, as a client builds one to address it by.
-fn gateway_arn(name: &str) -> String {
-    format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}")
-}
 
 /// The gateway `reference` names, as `DescribeGateway` reports it.
 async fn described(router: &MultiServiceRouter, reference: &str, case: &str) -> Value {
@@ -194,7 +190,7 @@ async fn an_update_writes_what_it_names_and_settles_at_the_terminal_status() {
     for row in rows {
         let case = row.case;
         let router = emulator_with_ec2();
-        ok(
+        let created = ok(
             &router,
             "CreateGateway",
             json!({
@@ -206,6 +202,7 @@ async fn an_update_writes_what_it_names_and_settles_at_the_terminal_status() {
             case,
         )
         .await;
+        let arn = gateway_arn_of(&created, row.name, case);
 
         // What the create left, so what the update must not change is checked against the
         // gateway as it was rather than against a value written here.
@@ -220,7 +217,7 @@ async fn an_update_writes_what_it_names_and_settles_at_the_terminal_status() {
         // The update is accepted and reports the gateway as still being changed, whichever of
         // the two documented forms addresses it.
         let mut request = row.update.clone();
-        request["gateway"] = json!(gateway_arn(row.name));
+        request["gateway"] = json!(arn);
         let answered = ok(&router, "UpdateGateway", request, case).await;
         assert_eq!(
             (
@@ -229,7 +226,7 @@ async fn an_update_writes_what_it_names_and_settles_at_the_terminal_status() {
                 string(&answered, "status", case)
             ),
             (
-                gateway_arn(row.name),
+                arn.clone(),
                 row.name.to_string(),
                 UPDATE_IN_PROGRESS.to_string()
             ),

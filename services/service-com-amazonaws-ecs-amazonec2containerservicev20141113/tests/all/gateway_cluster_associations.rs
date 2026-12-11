@@ -35,7 +35,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::ecs_wire::{create_cluster, list, ok, refusal, service, string, ACCOUNT, SIGNED_REGION};
+use crate::ecs_wire::{
+    create_cluster, gateway_arn_of, list, ok, refusal, service, string, ACCOUNT, SIGNED_REGION,
+};
 use crate::express_gateway_services::infrastructure_role;
 
 /// The association statuses this surface reports —
@@ -66,21 +68,22 @@ const ASSOCIATION_NOT_FOUND: &str = "Gateway cluster association not found.";
 const GATEWAY_HAS_ASSOCIATIONS: &str =
     "Gateway has cluster associations. Disassociate all clusters first.";
 
-/// The sentences the listing's own members earn.
-const PAGE_SIZE_BELOW_ONE: &str = "Max results can not be lesser than 1";
+/// The sentences the listing's own members earn, and the errors they carry: a page size
+/// outside the range this listing serves and a status filter naming no status of an
+/// association are the CLIENT's action, while a cursor it never minted is a parameter it
+/// cannot act on.
+const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
 const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
-
-/// The ARN a gateway of `name` carries, as a client builds one to address it by.
-fn gateway_arn(name: &str) -> String {
-    format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}")
-}
+const CLIENT_EXCEPTION: &str = "ClientException";
+const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The ARN a cluster of `name` carries.
 fn cluster_arn(name: &str) -> String {
     format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:cluster/{name}")
 }
 
-/// Create one gateway named `name`, protected or not, and answer its ARN.
+/// Create one gateway named `name`, protected or not, and answer its ARN — asserted to be of
+/// the form this service hands one out in.
 async fn create_gateway(
     router: &MultiServiceRouter,
     name: &str,
@@ -99,7 +102,7 @@ async fn create_gateway(
         case,
     )
     .await;
-    string(&created, "gatewayArn", case)
+    gateway_arn_of(&created, name, case)
 }
 
 /// Associate `gateway` with `cluster` and answer the response.
@@ -181,7 +184,7 @@ async fn an_association_is_persisted_and_reported_through_the_listing() {
         let router = service();
         let gateway = "edge";
         let cluster = "payments";
-        create_gateway(&router, gateway, true, case).await;
+        let stored_gateway = create_gateway(&router, gateway, true, case).await;
         let stored_cluster = create_cluster(&router, cluster, case).await;
         assert_eq!(
             stored_cluster,
@@ -190,7 +193,7 @@ async fn an_association_is_persisted_and_reported_through_the_listing() {
         );
 
         let gateway_reference = match row.gateway_by_arn {
-            true => gateway_arn(gateway),
+            true => stored_gateway.clone(),
             false => gateway.to_string(),
         };
         let cluster_reference = match row.cluster_by_arn {
@@ -204,7 +207,7 @@ async fn an_association_is_persisted_and_reported_through_the_listing() {
                 string(&associated, "clusterArn", case),
                 string(&associated, "status", case),
             ),
-            (gateway_arn(gateway), cluster_arn(cluster), ACTIVE.to_string()),
+            (stored_gateway.clone(), cluster_arn(cluster), ACTIVE.to_string()),
             "case {case:?}: expected the pair's ARNs and a new association to be {ACTIVE}, got \
              {associated}"
         );
@@ -213,7 +216,7 @@ async fn an_association_is_persisted_and_reported_through_the_listing() {
         assert_eq!(
             associations(&router, json!({}), case).await,
             vec![(
-                gateway_arn(gateway),
+                stored_gateway.clone(),
                 cluster_arn(cluster),
                 ACTIVE.to_string()
             )],
@@ -306,14 +309,14 @@ async fn a_disassociation_removes_the_association_and_reports_the_removal() {
     let router = service();
     let gateway = "edge";
     let cluster = "payments";
-    create_gateway(&router, gateway, true, case).await;
+    let stored_gateway = create_gateway(&router, gateway, true, case).await;
     create_cluster(&router, cluster, case).await;
     associate(&router, gateway, cluster, case).await;
 
     let disassociated = ok(
         &router,
         "DisassociateGatewayFromCluster",
-        json!({ "gateway": gateway_arn(gateway), "cluster": cluster_arn(cluster) }),
+        json!({ "gateway": stored_gateway.clone(), "cluster": cluster_arn(cluster) }),
         case,
     )
     .await;
@@ -324,7 +327,7 @@ async fn a_disassociation_removes_the_association_and_reports_the_removal() {
             string(&disassociated, "status", case),
         ),
         (
-            gateway_arn(gateway),
+            stored_gateway.clone(),
             cluster_arn(cluster),
             INACTIVE.to_string()
         ),
@@ -366,7 +369,7 @@ async fn a_disassociation_removes_the_association_and_reports_the_removal() {
     assert_eq!(
         associations(&router, json!({}), case).await,
         vec![(
-            gateway_arn(gateway),
+            stored_gateway.clone(),
             cluster_arn(cluster),
             ACTIVE.to_string()
         )],
@@ -497,9 +500,19 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
     let router = service();
     let gateways = ["edge", "inner"];
     let clusters = ["orders", "payments"];
+    // The ARN each gateway carries, read off its own create, so the listing is compared against
+    // the gateways the store holds rather than against ARNs this suite built.
+    let mut gateway_arns: Vec<(&str, String)> = Vec::new();
     for name in gateways {
-        create_gateway(&router, name, true, case).await;
+        gateway_arns.push((name, create_gateway(&router, name, true, case).await));
     }
+    let arn_of = |name: &str| -> String {
+        gateway_arns
+            .iter()
+            .find(|(held, _)| *held == name)
+            .map(|(_, arn)| arn.clone())
+            .unwrap_or_else(|| panic!("case {case:?}: no gateway named {name:?} was created"))
+    };
     for name in clusters {
         create_cluster(&router, name, case).await;
     }
@@ -515,11 +528,7 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         .iter()
         .flat_map(|gateway| {
             clusters.iter().map(move |cluster| {
-                (
-                    gateway_arn(gateway),
-                    cluster_arn(cluster),
-                    ACTIVE.to_string(),
-                )
+                (arn_of(gateway), cluster_arn(cluster), ACTIVE.to_string())
             })
         })
         .collect();
@@ -536,16 +545,16 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
             json!({ "gateway": "edge" }),
             every
                 .iter()
-                .filter(|(gateway, _, _)| *gateway == gateway_arn("edge"))
+                .filter(|(gateway, _, _)| *gateway == arn_of("edge"))
                 .cloned()
                 .collect::<Vec<_>>(),
         ),
         (
             "by gateway ARN",
-            json!({ "gateway": gateway_arn("inner") }),
+            json!({ "gateway": arn_of("inner") }),
             every
                 .iter()
-                .filter(|(gateway, _, _)| *gateway == gateway_arn("inner"))
+                .filter(|(gateway, _, _)| *gateway == arn_of("inner"))
                 .cloned()
                 .collect::<Vec<_>>(),
         ),
@@ -571,7 +580,7 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
             "by both",
             json!({ "gateway": "inner", "cluster": "orders" }),
             vec![(
-                gateway_arn("inner"),
+                arn_of("inner"),
                 cluster_arn("orders"),
                 ACTIVE.to_string(),
             )],
@@ -633,21 +642,42 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         "case {case:?}: expected the pages together to be the whole set, once each"
     );
 
-    // The listing's own members: a page size below a single result, and a token this listing
-    // never minted, are refused.
-    for (refusal_case, request, message) in [
+    // The listing's own members: a page size outside the range it serves, a status filter
+    // naming no status an association is ever in, and a token this listing never minted are
+    // each refused with the error and the sentence their own condition earns.
+    for (refusal_case, request, code, message) in [
         (
             "a page size below a single result",
             json!({ "maxResults": 0 }),
-            PAGE_SIZE_BELOW_ONE,
+            CLIENT_EXCEPTION,
+            PAGE_SIZE_OUT_OF_RANGE,
+        ),
+        (
+            "a page size one past the largest page it serves",
+            json!({ "maxResults": 101 }),
+            CLIENT_EXCEPTION,
+            PAGE_SIZE_OUT_OF_RANGE,
+        ),
+        (
+            "a lower-case status filter",
+            json!({ "status": ["active"] }),
+            CLIENT_EXCEPTION,
+            "Invalid status filter value: active",
+        ),
+        (
+            "a status filter naming no association status at all",
+            json!({ "status": ["RETIRED"] }),
+            CLIENT_EXCEPTION,
+            "Invalid status filter value: RETIRED",
         ),
         (
             "a token this listing never minted",
             json!({ "nextToken": "not-a-token" }),
+            INVALID_PARAMETER,
             INVALID_NEXT_TOKEN,
         ),
     ] {
-        let (code, answered) = refusal(
+        let (answered_code, answered) = refusal(
             &router,
             "ListGatewayClusterAssociations",
             request,
@@ -655,10 +685,27 @@ async fn the_listing_reports_the_stored_associations_filtered_and_paged() {
         )
         .await;
         assert_eq!(
-            (code.as_str(), answered.as_str()),
-            ("InvalidParameterException", message),
-            "case {refusal_case:?}: expected the refusal {message:?}, got {code} with \
+            (answered_code.as_str(), answered.as_str()),
+            (code, message),
+            "case {refusal_case:?}: expected the refusal {message:?}, got {answered_code} with \
              {answered:?}"
+        );
+    }
+
+    // Both ends of the range it DOES serve are answered, so the rows above are refused for
+    // leaving the range and not for naming the member.
+    for (accepted_case, max_results) in [("the smallest page", 1), ("the largest page", 100)] {
+        let body = ok(
+            &router,
+            "ListGatewayClusterAssociations",
+            json!({ "maxResults": max_results }),
+            accepted_case,
+        )
+        .await;
+        assert!(
+            !list(&body, "gatewayClusterAssociations", accepted_case).is_empty(),
+            "case {accepted_case:?}: expected a page at a served bound to be answered, got \
+             {body}"
         );
     }
 }
@@ -670,7 +717,7 @@ async fn a_gateway_that_still_holds_cluster_associations_cannot_be_deleted() {
     let gateway = "edge";
     let cluster = "payments";
     // Deletion protection off, so the association is the only thing in the delete's way.
-    create_gateway(&router, gateway, false, case).await;
+    let stored_gateway = create_gateway(&router, gateway, false, case).await;
     create_cluster(&router, cluster, case).await;
     associate(&router, gateway, cluster, case).await;
 
@@ -691,7 +738,7 @@ async fn a_gateway_that_still_holds_cluster_associations_cannot_be_deleted() {
     let read = ok(&router, "DescribeGateway", json!({ "gateway": gateway }), case).await;
     assert_eq!(
         string(&read["gateway"], "gatewayArn", case),
-        gateway_arn(gateway),
+        stored_gateway,
         "case {case:?}: expected the refused delete to have left the gateway, got {read}"
     );
 

@@ -29,8 +29,9 @@
 //!
 //! WHICH refusal a token this listing never minted earns stays the OPERATION's own: the
 //! class and the sentence each paginated read answers with are properties of that operation
-//! (see [`super::INVALID_NEXT_TOKEN_MESSAGE`]), and this module only answers whether the
-//! value names a position.
+//! (see [`super::INVALID_NEXT_TOKEN_MESSAGE`]), and this module only answers WHAT the value
+//! names — the position to carry on from, a token of this same listing minted under other
+//! filter parameters, or no position at all ([`PresentedPageToken`]).
 
 use super::*;
 
@@ -77,10 +78,66 @@ pub fn encode_page_token(key: &PageTokenKey, scope: &str, cursor: &str) -> Strin
 /// another operation or another listing scope.
 #[must_use]
 pub fn decode_page_token(key: &PageTokenKey, scope: &str, token: &str) -> Option<String> {
-    let bytes = ::hex::decode(token).ok()?;
-    let minted = key.cursor_of(&bytes)?;
-    let (minted_scope, cursor) = minted.split_once(CURSOR_SEPARATOR)?;
-    (minted_scope == scope).then(|| cursor.to_string())
+    match presented_page_token(key, scope, token) {
+        PresentedPageToken::Resumes(cursor) => Some(cursor),
+        PresentedPageToken::FilterChanged | PresentedPageToken::Unminted => None,
+    }
+}
+
+/// What a `nextToken` a paginated read was handed NAMES for that read.
+///
+/// Three answers, because they are three different things to tell a paginating client: the
+/// position to carry on from, a token of THIS listing minted while the request's filter
+/// parameters were other than they are now, and a value this store named no position with at
+/// all. The last two are opposite instructions — re-issue the walk with the parameters the
+/// token was minted under, against start the walk again because the cursor is not one of ours
+/// — so the operation answers them with sentences of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresentedPageToken {
+    /// The cursor the next page resumes from.
+    Resumes(String),
+    /// A token this store minted for the same OPERATION under another scope: it names a
+    /// position in a set some other filter selected, so the request's filter parameters are
+    /// not the ones the walk was started with.
+    FilterChanged,
+    /// A value this store named no position with: not the hexadecimal of a minted token, one
+    /// whose authenticator does not match the cursor it travels with, or one minted by another
+    /// store or for another operation.
+    Unminted,
+}
+
+/// What `token` names for a listing in `scope` — see [`PresentedPageToken`].
+#[must_use]
+pub fn presented_page_token(
+    key: &PageTokenKey,
+    scope: &str,
+    token: &str,
+) -> PresentedPageToken {
+    let minted = ::hex::decode(token)
+        .ok()
+        .and_then(|bytes| key.cursor_of(&bytes));
+    let Some(minted) = minted else {
+        return PresentedPageToken::Unminted;
+    };
+    let Some((minted_scope, cursor)) = minted.split_once(CURSOR_SEPARATOR) else {
+        return PresentedPageToken::Unminted;
+    };
+    if minted_scope == scope {
+        return PresentedPageToken::Resumes(cursor.to_string());
+    }
+    // A scope names the OPERATION first and the parts of the request that decide which set is
+    // walked after it ([`listing_scope`]), so a token whose scope agrees on the operation and
+    // on nothing else is this listing's own token under another filter.
+    if scope_operation(minted_scope) == scope_operation(scope) {
+        PresentedPageToken::FilterChanged
+    } else {
+        PresentedPageToken::Unminted
+    }
+}
+
+/// The operation part of a listing scope: everything before the first scope separator.
+fn scope_operation(scope: &str) -> &str {
+    scope.split(SCOPE_SEPARATOR).next().unwrap_or(scope)
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
@@ -96,6 +153,91 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A presented token is read as ONE of three things: the position it names, this
+    /// listing's own token under other filter parameters, or no position at all.
+    ///
+    /// The rows span what the presented value differs from the minted one along: WHICH part
+    /// of the scope differs (none, one filter part's value, a part added, a part dropped,
+    /// the operation itself), the key it was minted under, and the values a caller can
+    /// assemble instead of a token.
+    #[test]
+    fn a_presented_token_is_read_as_a_position_a_changed_filter_or_nothing() {
+        let key = PageTokenKey::new();
+        let another_store = PageTokenKey::new();
+        let cursor = "arn:aws:ecs:us-east-1:000000000000:service/production/web";
+        let minted_for = listing_scope("ListServicesByNamespace", &["production"]);
+        let token = encode_page_token(&key, &minted_for, cursor);
+
+        let rows: [(&str, PageTokenKey, String, String, PresentedPageToken); 7] = [
+            (
+                "the scope that minted it",
+                key,
+                minted_for.clone(),
+                token.clone(),
+                PresentedPageToken::Resumes(cursor.to_string()),
+            ),
+            (
+                "the same listing filtered by another value",
+                key,
+                listing_scope("ListServicesByNamespace", &["staging"]),
+                token.clone(),
+                PresentedPageToken::FilterChanged,
+            ),
+            (
+                "the same listing with no filter at all",
+                key,
+                listing_scope("ListServicesByNamespace", &[]),
+                token.clone(),
+                PresentedPageToken::FilterChanged,
+            ),
+            (
+                "the same listing with a filter part added",
+                key,
+                listing_scope("ListServicesByNamespace", &["production", "web"]),
+                token.clone(),
+                PresentedPageToken::FilterChanged,
+            ),
+            (
+                "another operation over the same filter",
+                key,
+                listing_scope("ListServices", &["production"]),
+                token.clone(),
+                PresentedPageToken::Unminted,
+            ),
+            (
+                "another store's key",
+                another_store,
+                minted_for.clone(),
+                token.clone(),
+                PresentedPageToken::Unminted,
+            ),
+            (
+                "a value a caller assembled",
+                key,
+                minted_for.clone(),
+                "not a token".to_string(),
+                PresentedPageToken::Unminted,
+            ),
+        ];
+
+        for (case, key, scope, presented, expected) in rows {
+            let read = presented_page_token(&key, &scope, &presented);
+            assert_eq!(
+                read, expected,
+                "case {case:?}: expected {expected:?}, got {read:?}"
+            );
+            // And the position a listing resumes from is exactly the token that reads as one.
+            assert_eq!(
+                decode_page_token(&key, &scope, &presented),
+                match &expected {
+                    PresentedPageToken::Resumes(cursor) => Some(cursor.clone()),
+                    _ => None,
+                },
+                "case {case:?}: expected only a resumable token to name a position"
+            );
+        }
+    }
 
     /// A cursor round-trips under the key and the scope that minted it, and under nothing
     /// else: another store's key, another operation, another listing scope, and any value a

@@ -6,6 +6,13 @@
 //! request names, in one total order, cut into pages of `maxResults` ARNs whose `nextToken`
 //! resumes the walk where the page stopped.
 //!
+//! The token is bound to the namespace it was minted for, so the two ways a presented cursor
+//! can fail are told apart: one this listing minted while the request named ANOTHER namespace
+//! is a changed FILTER ([`crate::state::pagination_filter_changed_message`]), while a value
+//! this store named no position with is an unusable cursor
+//! ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) — opposite instructions to a paginating
+//! client.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -301,17 +308,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let page_scope = crate::state::listing_scope(Self::NAME, &[&wanted.to_string()]);
         let start = match input.next_token.as_deref() {
             Some(token) => {
-                let Some(cursor) =
-                    crate::state::decode_page_token(&token_key, &page_scope, token)
-                else {
-                    return Err(ListServicesByNamespaceErrorModeled::InvalidParameterException(
-                        InvalidParameterException {
-                            message: Some(crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()),
-                        },
-                    )
-                    .into());
-                };
-                matching.partition_point(|arn| *arn < cursor)
+                // What the value NAMES: the position to carry on from, a token of this listing
+                // minted while the request named another namespace — which is a changed FILTER
+                // rather than an unusable cursor, and is answered as such — or no position at
+                // all ([`crate::state::PresentedPageToken`]).
+                match crate::state::presented_page_token(&token_key, &page_scope, token) {
+                    crate::state::PresentedPageToken::Resumes(cursor) => {
+                        matching.partition_point(|arn| *arn < cursor)
+                    }
+                    crate::state::PresentedPageToken::FilterChanged => {
+                        return Err(
+                            ListServicesByNamespaceErrorModeled::InvalidParameterException(
+                                InvalidParameterException {
+                                    message: Some(
+                                        crate::state::pagination_filter_changed_message(
+                                            crate::state::LIST_SERVICES_INTERNAL_OPERATION,
+                                        ),
+                                    ),
+                                },
+                            )
+                            .into(),
+                        )
+                    }
+                    crate::state::PresentedPageToken::Unminted => {
+                        return Err(
+                            ListServicesByNamespaceErrorModeled::InvalidParameterException(
+                                InvalidParameterException {
+                                    message: Some(
+                                        crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
+                                    ),
+                                },
+                            )
+                            .into(),
+                        )
+                    }
+                }
             }
             None => 0,
         };

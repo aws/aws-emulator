@@ -31,7 +31,9 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::ecs_wire::{answered, list, ok, refusal, service, string, ACCOUNT, SIGNED_REGION};
+use crate::ecs_wire::{
+    answered, gateway_arn_of, list, ok, refusal, service, string, ACCOUNT, SIGNED_REGION,
+};
 use crate::express_gateway_services::infrastructure_role;
 
 /// `GatewayStatus` of a gateway a create left — `CreateGateway`: "the gateway is returned with
@@ -84,18 +86,14 @@ const DELETION_PROTECTED: &str = "Gateway has deletion protection enabled. Disab
 /// within your account and can be up to 255 characters."
 const MAX_NAME_LENGTH: usize = 255;
 
-/// The ARN a gateway of `name` carries, as a client builds one to address it by.
-fn gateway_arn(name: &str) -> String {
-    format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}")
-}
-
-/// Create one gateway of `name`, stating `deletion_protection` when the row names one.
+/// Create one gateway of `name`, stating `deletion_protection` when the row names one, and
+/// hand back the ARN the create answered — the gateway's own, name and minted id both.
 async fn create_gateway(
     router: &MultiServiceRouter,
     name: &str,
     deletion_protection: Option<bool>,
     case: &str,
-) {
+) -> String {
     let mut request = json!({
         "name": name,
         "infrastructureRoleArn": infrastructure_role(),
@@ -104,7 +102,8 @@ async fn create_gateway(
     if let Some(protection) = deletion_protection {
         request["deletionProtection"] = json!(protection);
     }
-    ok(router, "CreateGateway", request, case).await;
+    let created = ok(router, "CreateGateway", request, case).await;
+    gateway_arn_of(&created, name, case)
 }
 
 /// Every gateway name `request` selects, in the order the listing reported them.
@@ -162,13 +161,9 @@ async fn a_delete_removes_the_gateway_it_names_in_the_call_that_answers() {
         let router = service();
         // A second gateway, so the delete below is shown to act on the one it names alone.
         const BYSTANDER: &str = "left-alone";
-        create_gateway(&router, &name, Some(false), case).await;
+        let arn = create_gateway(&router, &name, Some(false), case).await;
         create_gateway(&router, BYSTANDER, Some(false), case).await;
-        let reference = if by_arn {
-            gateway_arn(&name)
-        } else {
-            name.clone()
-        };
+        let reference = if by_arn { arn.clone() } else { name.clone() };
 
         let deleted = ok(
             &router,
@@ -179,7 +174,7 @@ async fn a_delete_removes_the_gateway_it_names_in_the_call_that_answers() {
         .await;
         assert_eq!(
             string(&deleted, "gatewayArn", case),
-            gateway_arn(&name),
+            arn,
             "case {case:?}: expected the deleted gateway's own ARN, got {deleted}"
         );
         assert_eq!(
@@ -195,7 +190,7 @@ async fn a_delete_removes_the_gateway_it_names_in_the_call_that_answers() {
 
         // "After you delete a gateway, subsequent requests for it return a
         // GatewayNotFoundException" — whichever of the two forms names it, and however often.
-        for reference in [name.clone(), gateway_arn(&name)] {
+        for reference in [name.clone(), arn.clone()] {
             assert_eq!(
                 described_status(&router, &reference, case).await,
                 None,
@@ -257,12 +252,16 @@ async fn a_delete_removes_the_gateway_it_names_in_the_call_that_answers() {
     }
 }
 
+/// How a row spells the `gateway` member it addresses: from the NAME of the gateway the row
+/// created and the ARN the create answered for it, so a row can address either form.
+type Reference = Box<dyn Fn(&str, &str) -> String>;
+
 /// One row of the refusal table: what the request names, the error code and the sentence it
 /// earns, and whether the gateway the case created is protected.
 struct RefusalRow {
     case: &'static str,
-    /// What the `gateway` member carries, built from the name of the gateway the row created.
-    reference: Box<dyn Fn(&str) -> String>,
+    /// What the `gateway` member carries ([`Reference`]).
+    reference: Reference,
     deletion_protection: Option<bool>,
     code: &'static str,
     message: &'static str,
@@ -278,44 +277,42 @@ async fn a_delete_the_service_will_not_carry_out_removes_nothing() {
     let rows = [
         RefusalRow {
             case: "deletion protection left to its documented default",
-            reference: Box::new(|name| name.to_string()),
+            reference: Box::new(|name, _| name.to_string()),
             deletion_protection: None,
             code: CLIENT_EXCEPTION,
             message: DELETION_PROTECTED,
         },
         RefusalRow {
             case: "deletion protection asked for explicitly",
-            reference: Box::new(|name| name.to_string()),
+            reference: Box::new(|name, _| name.to_string()),
             deletion_protection: Some(true),
             code: CLIENT_EXCEPTION,
             message: DELETION_PROTECTED,
         },
         RefusalRow {
             case: "a protected gateway named by its ARN",
-            reference: Box::new(gateway_arn),
+            reference: Box::new(|_, arn| arn.to_string()),
             deletion_protection: Some(true),
             code: CLIENT_EXCEPTION,
             message: DELETION_PROTECTED,
         },
         RefusalRow {
             case: "a name this account holds no gateway under",
-            reference: Box::new(|_| "nothing-holds-this".to_string()),
+            reference: Box::new(|_, _| "nothing-holds-this".to_string()),
             deletion_protection: Some(false),
             code: ACCESS_DENIED_CODE,
             message: REFERENCE_DENIED,
         },
         RefusalRow {
             case: "an ARN naming another Region's gateway",
-            reference: Box::new(|name| format!("arn:aws:ecs:eu-west-1:{ACCOUNT}:gateway/{name}")),
+            reference: Box::new(|_, arn| arn.replace(SIGNED_REGION, "eu-west-1")),
             deletion_protection: Some(false),
             code: INVALID_PARAMETER,
             message: "Invalid Region in ARN",
         },
         RefusalRow {
             case: "an ARN naming another account's gateway",
-            reference: Box::new(|name| {
-                format!("arn:aws:ecs:{SIGNED_REGION}:210987654321:gateway/{name}")
-            }),
+            reference: Box::new(|_, arn| arn.replacen(ACCOUNT, "210987654321", 1)),
             deletion_protection: Some(false),
             code: INVALID_PARAMETER,
             message: "AccountIDs mismatch",
@@ -325,12 +322,12 @@ async fn a_delete_the_service_will_not_carry_out_removes_nothing() {
     for row in rows {
         let case = row.case;
         let router = service();
-        create_gateway(&router, NAME, row.deletion_protection, case).await;
+        let arn = create_gateway(&router, NAME, row.deletion_protection, case).await;
 
         let (code, message) = refusal(
             &router,
             "DeleteGateway",
-            json!({ "gateway": (row.reference)(NAME) }),
+            json!({ "gateway": (row.reference)(NAME, &arn) }),
             case,
         )
         .await;

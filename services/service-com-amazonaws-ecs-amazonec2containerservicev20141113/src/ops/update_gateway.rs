@@ -220,6 +220,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The ceiling the update would leave the gateway managing its load balancers under: a
+        // ceiling of none is no ceiling a gateway can run under, whichever call names it
+        // ([`crate::state::gateway_max_alb_count_violation`]).
+        if let Some(message) = crate::state::gateway_max_alb_count_violation(
+            input
+                .configuration
+                .as_ref()
+                .and_then(crate::state::updated_gateway_max_alb_count),
+        ) {
+            return Err(
+                UpdateGatewayErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         // Only the transitions the clock already made due, which were owed at this instant

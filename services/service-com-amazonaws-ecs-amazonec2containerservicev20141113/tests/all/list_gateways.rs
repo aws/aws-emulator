@@ -29,8 +29,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    assert_millisecond_resolution, create_cluster, list, ok, refusal, service, string, ACCOUNT,
-    SIGNED_REGION,
+    assert_millisecond_resolution, create_cluster, gateway_arn_of, list, ok, refusal, service,
+    string,
 };
 use crate::express_gateway_services::infrastructure_role;
 
@@ -57,16 +57,8 @@ const MAX_NAMES: usize = 10;
 /// The sentence a `names` filter longer than that is refused with.
 const TOO_MANY_NAMES: &str = "gateway names can have at most 10 items.";
 
-/// The sentence a `maxResults` below a single result is refused with.
-const PAGE_SIZE_BELOW_ONE: &str = "Max results can not be lesser than 1";
-
 /// The sentence a `nextToken` this listing never minted is refused with.
 const INVALID_NEXT_TOKEN: &str = "Invalid nextToken.";
-
-/// The ARN a gateway of `name` carries, as a client builds one to compare against.
-fn gateway_arn(name: &str) -> String {
-    format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}")
-}
 
 /// Create one gateway, with the smallest request `CreateGateway` accepts.
 async fn create_gateway(router: &MultiServiceRouter, name: &str, case: &str) {
@@ -178,12 +170,7 @@ async fn every_stored_gateway_is_reported_through_its_own_record() {
         let case = &format!("{case}/{name}");
         let gateway = describe_gateway(&router, &name, case).await;
         assert_eq!(
-            string(summary, "gatewayArn", case),
-            gateway_arn(&name),
-            "case {case:?}: expected the gateway's own ARN, got {summary}"
-        );
-        assert_eq!(
-            string(summary, "gatewayArn", case),
+            gateway_arn_of(summary, &name, case),
             string(&gateway, "gatewayArn", case),
             "case {case:?}: expected the ARN the describe reports, got {summary}"
         );
@@ -421,11 +408,19 @@ async fn a_walk_reports_every_gateway_once_whatever_the_page_size() {
     );
 }
 
-/// One row of the refusal table: the request, and the sentence it earns.
+/// The sentence a `maxResults` outside the page-size range this listing serves is refused
+/// with, and the error that refusal carries: a page size outside the range is the CLIENT's
+/// action, and the sentence states the whole range.
+const PAGE_SIZE_OUT_OF_RANGE: &str = "maxResults must be between 1 and 100";
+const CLIENT_EXCEPTION: &str = "ClientException";
+const INVALID_PARAMETER: &str = "InvalidParameterException";
+
+/// One row of the refusal table: the request, and the error and sentence it earns.
 #[derive(Debug)]
 struct RefusalCase {
     case: &'static str,
     request: Value,
+    code: &'static str,
     message: String,
 }
 
@@ -456,42 +451,68 @@ async fn a_request_the_listing_cannot_serve_is_refused_and_changes_nothing() {
             request: json!({
                 "names": (0..=MAX_NAMES).map(|index| format!("gw-{index}")).collect::<Vec<_>>(),
             }),
+            code: INVALID_PARAMETER,
             message: TOO_MANY_NAMES.to_string(),
         },
         RefusalCase {
             case: "a page of no results",
             request: json!({ "maxResults": 0 }),
-            message: PAGE_SIZE_BELOW_ONE.to_string(),
+            code: CLIENT_EXCEPTION,
+            message: PAGE_SIZE_OUT_OF_RANGE.to_string(),
         },
         RefusalCase {
             case: "a page size far below one result",
             request: json!({ "maxResults": -37 }),
-            message: PAGE_SIZE_BELOW_ONE.to_string(),
+            code: CLIENT_EXCEPTION,
+            message: PAGE_SIZE_OUT_OF_RANGE.to_string(),
+        },
+        RefusalCase {
+            case: "a page size one past the largest page this listing serves",
+            request: json!({ "maxResults": 101 }),
+            code: CLIENT_EXCEPTION,
+            message: PAGE_SIZE_OUT_OF_RANGE.to_string(),
+        },
+        RefusalCase {
+            case: "a page size far past it",
+            request: json!({ "maxResults": 4096 }),
+            code: CLIENT_EXCEPTION,
+            message: PAGE_SIZE_OUT_OF_RANGE.to_string(),
         },
         RefusalCase {
             case: "a nextToken that is not a token at all",
             request: json!({ "nextToken": "not-a-token" }),
+            code: INVALID_PARAMETER,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a nextToken that spells nothing",
             request: json!({ "nextToken": "" }),
+            code: INVALID_PARAMETER,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a nextToken spelled as the gateway name a page could resume at",
             request: json!({ "nextToken": "alpha" }),
+            code: INVALID_PARAMETER,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a nextToken another listing of this store minted",
             request: json!({ "nextToken": other_listing_token }),
+            code: INVALID_PARAMETER,
             message: INVALID_NEXT_TOKEN.to_string(),
         },
         RefusalCase {
             case: "a minted nextToken with its last byte dropped",
             request: json!({ "nextToken": minted[..minted.len() - 2].to_string() }),
+            code: INVALID_PARAMETER,
             message: INVALID_NEXT_TOKEN.to_string(),
+        },
+        RefusalCase {
+            case: "a status filter naming no status a gateway is ever in",
+            request: json!({ "status": ["active"] }),
+            code: CLIENT_EXCEPTION,
+            message: "Invalid status filter value: active".to_string(),
         },
     ];
 
@@ -499,8 +520,9 @@ async fn a_request_the_listing_cannot_serve_is_refused_and_changes_nothing() {
         let case = row.case;
         let (code, message) = refusal(&router, "ListGateways", row.request.clone(), case).await;
         assert_eq!(
-            code, "InvalidParameterException",
-            "case {case:?}: expected an InvalidParameterException, got {code} with {message:?}"
+            code, row.code,
+            "case {case:?}: expected a {}, got {code} with {message:?}",
+            row.code
         );
         assert_eq!(
             message, row.message,

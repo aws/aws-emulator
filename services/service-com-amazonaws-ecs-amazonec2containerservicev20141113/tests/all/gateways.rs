@@ -30,8 +30,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    assert_millisecond_resolution, count, list, ok, refusal, service, string, ACCOUNT,
-    SIGNED_REGION,
+    assert_millisecond_resolution, count, gateway_arn_of, list, ok, refusal, service, string,
+    ACCOUNT, SIGNED_REGION,
 };
 use crate::express_gateway_services::infrastructure_role;
 
@@ -64,6 +64,10 @@ const LISTENER_PROTOCOL: &str = "HTTPS";
 /// states it.
 const LISTENER_REFUSAL: &str = "The gateway supports only HTTPS at port 443.";
 
+/// The sentence a `maxAlbCount` of none is refused with: a gateway manages its load balancers
+/// under that ceiling, so a ceiling of none is no ceiling it can run under.
+const ALB_CEILING_REFUSAL: &str = "maxAlbCount must be greater than 0";
+
 /// The sentence a `name` that spells nothing is refused with.
 const NAME_REQUIRED: &str = "GatewayName must be provided.";
 
@@ -90,11 +94,6 @@ const MAX_NAME_LENGTH: usize = 255;
 /// service is spelled in earns: the rule, then the value the request spelled.
 fn name_pattern_refusal(name: &str) -> String {
     format!(r"Name must match ^[a-zA-Z0-9\-_]{{1,255}}$, but was {name}")
-}
-
-/// The ARN a gateway of `name` carries, as a client builds one to address it by.
-fn gateway_arn(name: &str) -> String {
-    format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}")
 }
 
 /// A `CreateGateway` request naming `name` and the `hostSharedAlb` configuration
@@ -273,11 +272,9 @@ async fn a_created_gateway_is_stored_with_the_documented_defaults() {
         }
 
         let created = ok(&router, "CreateGateway", request, case).await;
-        assert_eq!(
-            string(&created, "gatewayArn", case),
-            gateway_arn(&row.name),
-            "case {case:?}: expected the gateway's own ARN, got {created}"
-        );
+        // The ARN the create answers is the gateway's own: its name and the id Amazon ECS
+        // minted for it.
+        let arn = gateway_arn_of(&created, &row.name, case);
         assert_eq!(
             string(&created, "name", case),
             row.name,
@@ -291,12 +288,12 @@ async fn a_created_gateway_is_stored_with_the_documented_defaults() {
 
         // The same record, read back through the describe, by NAME and by ARN: the two
         // documented forms of the `gateway` member name one gateway.
-        for reference in [row.name.clone(), gateway_arn(&row.name)] {
+        for reference in [row.name.clone(), arn.clone()] {
             let gateway = describe_gateway(&router, &reference, case).await;
             let case = &format!("{case}/{reference}");
             assert_eq!(
                 string(&gateway, "gatewayArn", case),
-                gateway_arn(&row.name),
+                arn,
                 "case {case:?}: expected the gateway's own ARN, got {gateway}"
             );
             assert_eq!(
@@ -502,6 +499,20 @@ async fn a_gateway_request_the_service_cannot_serve_is_refused_and_stores_nothin
             message: LISTENER_REFUSAL.to_string(),
         },
         RefusalCase {
+            case: "a load balancer ceiling of none",
+            operation: "CreateGateway",
+            request: create_request("edge", json!({ "maxAlbCount": 0 })),
+            code: "InvalidParameterException",
+            message: ALB_CEILING_REFUSAL.to_string(),
+        },
+        RefusalCase {
+            case: "a negative load balancer ceiling",
+            operation: "CreateGateway",
+            request: create_request("edge", json!({ "maxAlbCount": -4 })),
+            code: "InvalidParameterException",
+            message: ALB_CEILING_REFUSAL.to_string(),
+        },
+        RefusalCase {
             case: "a tag key in the namespace reserved for Amazon Web Services",
             operation: "CreateGateway",
             request: {
@@ -581,11 +592,7 @@ async fn a_repeat_under_one_client_token_is_the_same_create() {
     let mut first = create_request(name, json!({ "maxAlbCount": 3 }));
     first["clientToken"] = json!(token);
     let created = ok(&router, "CreateGateway", first, case).await;
-    assert_eq!(
-        string(&created, "gatewayArn", case),
-        gateway_arn(name),
-        "case {case:?}: expected the gateway's own ARN, got {created}"
-    );
+    let arn = gateway_arn_of(&created, name, case);
 
     // "If this token matches a previous request, the service ignores the request, but does
     // not return an error" — so the repeat is answered with the stored gateway even though it
@@ -629,7 +636,7 @@ async fn a_repeat_under_one_client_token_is_the_same_create() {
         );
     }
 
-    let gateway = describe_gateway(&router, &gateway_arn(name), case).await;
+    let gateway = describe_gateway(&router, &arn, case).await;
     assert_eq!(
         count(&host_shared_alb(&gateway, case), "maxAlbCount", case),
         3,

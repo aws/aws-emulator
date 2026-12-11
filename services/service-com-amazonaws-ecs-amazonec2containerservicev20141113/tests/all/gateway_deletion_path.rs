@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::ecs_wire::{
-    answered, list, ok, poll_until, refusal, service, string, ACCOUNT, SIGNED_REGION,
+    answered, gateway_arn_of, list, ok, poll_until, refusal, service, string,
 };
 use crate::express_gateway_services::infrastructure_role;
 
@@ -77,18 +77,14 @@ const REFERENCE_DENIED: &str = "You are not authorized to perform this operation
 /// within your account and can be up to 255 characters."
 const MAX_NAME_LENGTH: usize = 255;
 
-/// The ARN a gateway of `name` carries, as a client builds one to address it by.
-fn gateway_arn(name: &str) -> String {
-    format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}")
-}
-
-/// Create one gateway of `name`, stating `deletion_protection` when the row names one.
+/// Create one gateway of `name`, stating `deletion_protection` when the row names one, and
+/// hand back the ARN the create answered — the gateway's own name and minted id both.
 async fn create_gateway(
     router: &MultiServiceRouter,
     name: &str,
     deletion_protection: Option<bool>,
     case: &str,
-) {
+) -> String {
     let mut request = json!({
         "name": name,
         "infrastructureRoleArn": infrastructure_role(),
@@ -97,7 +93,8 @@ async fn create_gateway(
     if let Some(protection) = deletion_protection {
         request["deletionProtection"] = json!(protection);
     }
-    ok(router, "CreateGateway", request, case).await;
+    let created = ok(router, "CreateGateway", request, case).await;
+    gateway_arn_of(&created, name, case)
 }
 
 /// The stored gateway as `DescribeGateway` reports it, and `None` when the read is refused
@@ -218,7 +215,7 @@ async fn deletion_protection_refuses_the_delete_and_the_gateway_survives() {
     for row in rows {
         let case = row.case;
         let router = service();
-        create_gateway(&router, row.name, row.created_with, case).await;
+        let arn = create_gateway(&router, row.name, row.created_with, case).await;
         if row.protected_by_update {
             update_deletion_protection(&router, row.name, true, case).await;
             let settled = poll_update_complete(&router, row.name, case).await;
@@ -229,7 +226,7 @@ async fn deletion_protection_refuses_the_delete_and_the_gateway_survives() {
             );
         }
         let reference = if row.by_arn {
-            gateway_arn(row.name)
+            arn
         } else {
             row.name.to_string()
         };
@@ -290,8 +287,8 @@ async fn clearing_deletion_protection_lets_the_same_delete_through() {
 
     for (case, name, by_arn) in rows {
         let router = service();
-        create_gateway(&router, &name, Some(true), case).await;
-        let reference = if by_arn { gateway_arn(&name) } else { name.clone() };
+        let arn = create_gateway(&router, &name, Some(true), case).await;
+        let reference = if by_arn { arn.clone() } else { name.clone() };
 
         // Protected: the delete is refused and the gateway stands.
         let (code, _) = refusal(
@@ -317,7 +314,7 @@ async fn clearing_deletion_protection_lets_the_same_delete_through() {
         );
         assert_eq!(
             string(&settled, "gatewayArn", case),
-            gateway_arn(&name),
+            arn,
             "case {case:?}: expected the update to have left the gateway's own ARN, got {settled}"
         );
 
@@ -335,7 +332,7 @@ async fn clearing_deletion_protection_lets_the_same_delete_through() {
                 string(&deleted, "name", case),
                 string(&deleted, "status", case)
             ),
-            (gateway_arn(&name), name.clone(), DELETED.to_string()),
+            (arn.clone(), name.clone(), DELETED.to_string()),
             "case {case:?}: expected the delete to report the gateway it removed in {DELETED}, \
              got {deleted}"
         );
@@ -353,17 +350,21 @@ struct ProvenanceRow {
     /// The gateway name the row creates and deletes first, `None` when the row names a gateway
     /// this account never held.
     held: Option<&'static str>,
-    /// What the second delete's `gateway` member carries.
-    addressed: String,
+    /// What the second delete's `gateway` member carries, built from the ARN of the row's own
+    /// gateway — the one it deleted, or, for a row that held none, the gateway beside it, so an
+    /// ARN of the FORM this service hands out can still name a gateway this account never held.
+    addressed: Box<dyn Fn(&str) -> String>,
     code: &'static str,
     /// The sentence the refusal states, built from what the request addressed.
-    message: String,
+    message: Box<dyn Fn(&str) -> String>,
 }
 
 #[tokio::test]
 async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
     const UNHELD: &str = "nothing-holds-this";
-    let over_long = "g".repeat(MAX_NAME_LENGTH);
+    // The gateway every row holds beside the one it addresses, so a row that names a gateway
+    // this account never held is still asking an account that HOLDS gateways.
+    const BESIDE: &str = "left-alone";
     // The rows differ along the PROVENANCE of the identifier (a gateway this account deleted, a
     // name it never held) and along the form and shape of the identifier itself — so the
     // variable part of the not-found sentence is shown to be the identifier the REQUEST carried
@@ -372,51 +373,51 @@ async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
         ProvenanceRow {
             case: "a gateway this account deleted, addressed by its name",
             held: Some("edge"),
-            addressed: "edge".to_string(),
+            addressed: Box::new(|_| "edge".to_string()),
             code: GATEWAY_NOT_FOUND_CODE,
-            message: "Gateway not found: edge".to_string(),
+            message: Box::new(|_| "Gateway not found: edge".to_string()),
         },
         ProvenanceRow {
             case: "the same deleted gateway, addressed by its ARN",
             held: Some("edge"),
-            addressed: gateway_arn("edge"),
+            addressed: Box::new(|arn| arn.to_string()),
             code: GATEWAY_NOT_FOUND_CODE,
-            message: format!("Gateway not found: {}", gateway_arn("edge")),
+            message: Box::new(|arn| format!("Gateway not found: {arn}")),
         },
         ProvenanceRow {
             case: "a deleted gateway whose name carries the characters the name rule admits",
             held: Some("store_front-1"),
-            addressed: "store_front-1".to_string(),
+            addressed: Box::new(|_| "store_front-1".to_string()),
             code: GATEWAY_NOT_FOUND_CODE,
-            message: "Gateway not found: store_front-1".to_string(),
+            message: Box::new(|_| "Gateway not found: store_front-1".to_string()),
         },
         ProvenanceRow {
             case: "a name this account never held",
             held: None,
-            addressed: UNHELD.to_string(),
+            addressed: Box::new(|_| UNHELD.to_string()),
             code: ACCESS_DENIED_CODE,
-            message: REFERENCE_DENIED.to_string(),
+            message: Box::new(|_| REFERENCE_DENIED.to_string()),
         },
         ProvenanceRow {
             case: "an ARN of this account and Region whose name it never held",
             held: None,
-            addressed: gateway_arn(UNHELD),
+            addressed: Box::new(|arn| arn.replacen(BESIDE, UNHELD, 1)),
             code: ACCESS_DENIED_CODE,
-            message: REFERENCE_DENIED.to_string(),
+            message: Box::new(|_| REFERENCE_DENIED.to_string()),
         },
         ProvenanceRow {
             case: "a name at the published length bound this account never held",
             held: None,
-            addressed: over_long.clone(),
+            addressed: Box::new(move |_| "g".repeat(MAX_NAME_LENGTH)),
             code: ACCESS_DENIED_CODE,
-            message: REFERENCE_DENIED.to_string(),
+            message: Box::new(|_| REFERENCE_DENIED.to_string()),
         },
         ProvenanceRow {
             case: "a name of digits alone this account never held",
             held: None,
-            addressed: "20261201".to_string(),
+            addressed: Box::new(|_| "20261201".to_string()),
             code: ACCESS_DENIED_CODE,
-            message: REFERENCE_DENIED.to_string(),
+            message: Box::new(|_| REFERENCE_DENIED.to_string()),
         },
     ];
 
@@ -425,9 +426,10 @@ async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
         let router = service();
         // A gateway beside the one each row addresses, so a row that names a gateway this
         // account never held is still asking an account that HOLDS gateways.
-        create_gateway(&router, "left-alone", Some(false), case).await;
+        let beside = create_gateway(&router, BESIDE, Some(false), case).await;
+        let mut of_the_row = beside;
         if let Some(name) = row.held {
-            create_gateway(&router, name, Some(false), case).await;
+            of_the_row = create_gateway(&router, name, Some(false), case).await;
             ok(
                 &router,
                 "DeleteGateway",
@@ -436,24 +438,25 @@ async fn a_delete_of_a_gateway_that_is_not_there_is_refused_by_provenance() {
             )
             .await;
         }
+        let addressed = (row.addressed)(&of_the_row);
+        let expected = (row.message)(&of_the_row);
 
         let (code, message) = refusal(
             &router,
             "DeleteGateway",
-            json!({ "gateway": row.addressed.clone() }),
+            json!({ "gateway": addressed.clone() }),
             case,
         )
         .await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            (row.code, row.message.as_str()),
-            "case {case:?}: expected {} with {:?}, got {code} with {message:?}",
-            row.code,
-            row.message
+            (row.code, expected.as_str()),
+            "case {case:?}: expected {} with {expected:?}, got {code} with {message:?}",
+            row.code
         );
 
         // The gateway the row did not address is untouched by any of it.
-        let standing = described(&router, "left-alone", case).await;
+        let standing = described(&router, BESIDE, case).await;
         assert_eq!(
             standing.as_ref().map(|gateway| string(gateway, "status", case)),
             Some(ACTIVE.to_string()),

@@ -3212,6 +3212,29 @@ impl TaskDefinitionRefusal {
 /// `invalid_next_token_message`).
 pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "Invalid nextToken.";
 
+/// `InvalidParameterException$message` for a `nextToken` this store minted for the SAME
+/// listing while the request's filter parameters were other than they are now
+/// ([`PresentedPageToken::FilterChanged`]).
+///
+/// A changed filter and an unusable cursor are opposite instructions to a paginating client —
+/// re-issue the walk with the parameters the token was minted under, against start the walk
+/// again because the cursor names nothing — so the condition has a sentence of its own rather
+/// than taking [`INVALID_NEXT_TOKEN_MESSAGE`]. RECORDED wording: the whole of it fixed text,
+/// naming neither the member nor the filter, with the operation Amazon ECS carries the listing
+/// out as inside it.
+pub fn pagination_filter_changed_message(operation: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': filter parameters changed in \
+         the request"
+    )
+}
+
+/// The operation Amazon ECS carries a listing of this account's SERVICES out as, as its own
+/// pagination refusals name it ([`pagination_filter_changed_message`]) — an internal name of
+/// the service rather than the name of a modelled operation, which is why it is stated here
+/// and not taken from `Operation::NAME`.
+pub const LIST_SERVICES_INTERNAL_OPERATION: &str = "ListEcsServices";
+
 /// `InvalidParameterException$message` for a caller-supplied list that names more entries
 /// than one request may carry: Amazon ECS states the list by the noun the member's own doc
 /// uses for its entries, and the bound, in one sentence — "<entries> can have at most <N>
@@ -4573,6 +4596,11 @@ pub struct ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// Monotonic source of the names Amazon ECS generates for an Express service whose
     /// request named none, so every generated name is distinct.
     next_express_gateway_seq: u64,
+    /// Monotonic source of gateway ids, so every gateway this account creates carries an id
+    /// of its own and no two gateway ARNs are the same — including two gateways created under
+    /// one name, the second after the first was deleted
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::next_gateway_id`]).
+    next_gateway_seq: u64,
     /// The task state changes this store has observed and not published to EventBridge
     /// yet, oldest first — see [`task_events`].
     pending_task_events: VecDeque<TaskStateChange>,

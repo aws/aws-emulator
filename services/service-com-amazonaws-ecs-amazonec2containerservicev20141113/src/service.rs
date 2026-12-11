@@ -97,6 +97,11 @@ pub fn absent_member<T: DeserializableStruct>(
 /// besides it.
 const INVALID_PARAMETER_EXCEPTION: &str = "InvalidParameterException";
 
+/// The error a client action this service will not carry out is answered with, which the
+/// gateway surface answers a `status` filter naming no status of its resource with
+/// ([`refusal_answer`]). Declared by every gateway operation that takes a filter.
+const CLIENT_EXCEPTION: &str = "ClientException";
+
 /// The member a describe names the optional fields it wants back in.
 const INCLUDE_MEMBER: &str = "include";
 
@@ -200,7 +205,10 @@ const CAPACITY_PROVIDER_STRATEGY_SUFFIX: &str = "capacityproviderstrategy";
 /// ([`crate::state::enum_value_message`]), the sentence the corpus records for
 /// `assignPublicIp`; when more than one value is outside its set, the sentence names the
 /// FIRST of them, which is the one member the caller has to change first, as every other
-/// refusal this service derives from a request does. Every other one keeps the
+/// refusal this service derives from a request does. The GATEWAY operations word that one
+/// condition differently — the member as the model spells it with the value quoted
+/// ([`crate::state::gateway_enum_value_message`]) — so a member of that surface takes their
+/// sentence. Every other one keeps the
 /// framework's clause, which states the value, the position and the requirement it
 /// failed, falling back to [`INVALID_PARAMETER_MESSAGE`] when there is no clause to
 /// state.
@@ -215,14 +223,57 @@ fn refusal_message(violations: &[Violation]) -> String {
         return message;
     }
     let outside_an_enum = violations.iter().find_map(|violation| match &violation.kind {
-        ViolationKind::EnumValue(accepted) => Some((&violation.path, accepted)),
+        ViolationKind::EnumValue(accepted) => {
+            Some((&violation.path, accepted, violation.value.as_deref()))
+        }
         _ => None,
     });
-    if let Some((path, accepted)) = outside_an_enum {
+    if let Some((path, accepted, value)) = outside_an_enum {
+        // The GATEWAY surface words that condition from the REQUEST instead, naming the member
+        // as the model spells it and quoting the value it was given
+        // ([`crate::state::gateway_enum_value_message`]).
+        if let Some(message) = value
+            .and_then(|value| crate::state::gateway_enum_value_message(path, value, accepted))
+        {
+            return message;
+        }
         return crate::state::enum_value_message(path, accepted);
     }
     ::aws_smithy_schema_server::envelope(violations)
         .unwrap_or_else(|| INVALID_PARAMETER_MESSAGE.to_string())
+}
+
+/// Whether `violation` is a gateway listing's `status` filter carrying a value its own enum
+/// does not publish, and the sentence that surface answers it with
+/// ([`crate::state::gateway_status_filter_message`]).
+fn gateway_status_filter(violation: &Violation) -> Option<String> {
+    let ViolationKind::EnumValue(accepted) = &violation.kind else {
+        return None;
+    };
+    let value = violation.value.as_deref()?;
+    crate::state::gateway_status_filter_message(&violation.path, value, accepted)
+}
+
+/// The error CODE and the sentence this service answers a request the framework refused
+/// before any handler ran with.
+///
+/// Amazon ECS answers such a refusal with an error it MODELS: a client branches on the error
+/// type, and this service declares no validation error shape at all. Which modelled error it
+/// is, is the condition's own: a gateway listing's `status` FILTER naming no status of its
+/// resource is the client action the gateway surface answers as a `ClientException`, and every
+/// other condition is the `InvalidParameterException` every operation of this service that
+/// takes parameters declares. The wording comes from [`refusal_message`].
+fn refusal_answer(violations: &[Violation]) -> Refused {
+    if let Some(message) = violations.iter().find_map(gateway_status_filter) {
+        return Refused {
+            code: CLIENT_EXCEPTION.to_string(),
+            message,
+        };
+    }
+    Refused {
+        code: INVALID_PARAMETER_EXCEPTION.to_string(),
+        message: refusal_message(violations),
+    }
 }
 
 /// The `com-amazonaws-ecs-amazonec2containerservicev20141113` emulated service: the generated [`ServiceDefinition`] plus
@@ -301,17 +352,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // Amazon ECS answers such a refusal with an error it MODELS: a client
         // branches on the error type, and this service declares no validation
-        // error shape at all, so the code is the modeled
-        // `InvalidParameterException` (HTTP 400) rather than a shape no operation
-        // of this service can return. The wording comes from [`refusal_message`].
+        // error shape at all, so the code and the wording are the condition's own
+        // ([`refusal_answer`]) rather than a shape no operation of this service can
+        // return.
         //
         // An authentication refusal keeps the framework's wording: it is not a
         // request-parameter failure.
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: INVALID_PARAMETER_EXCEPTION.to_string(),
-                message: refusal_message(violations),
-            }),
+            Refusal::Invalid(violations) => Some(refusal_answer(violations)),
             _ => None,
         }
     }

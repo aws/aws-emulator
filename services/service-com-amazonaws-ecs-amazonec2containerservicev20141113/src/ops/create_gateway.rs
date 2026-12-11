@@ -215,6 +215,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The ceiling the gateway would manage its load balancers under: a ceiling of none is
+        // no ceiling a gateway can run under
+        // ([`crate::state::gateway_max_alb_count_violation`]).
+        if let Some(message) = crate::state::gateway_max_alb_count_violation(
+            crate::state::requested_gateway_max_alb_count(&input.configuration),
+        ) {
+            return Err(
+                CreateGatewayErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // A caller-supplied tag may not write into the namespace Amazon Web Services keeps
         // for its own tags, whichever operation carries the `tags` list.
         if let Some(message) =
@@ -289,8 +303,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or(crate::state::DEFAULT_GATEWAY_SCHEME),
         );
         let created_at = crate::state::reported_instant(now);
+        // The gateway's own id, which its ARN ends with: the name is what the caller asked
+        // for, the id is what Amazon ECS mints per gateway.
+        let id = guard.next_gateway_id();
         let record = crate::state::GatewayRecord {
-            arn: crate::state::gateway_arn(&region, &input.name),
+            arn: crate::state::gateway_arn(&region, &input.name, &id),
+            id,
             name: input.name.clone(),
             // "CreateGateway is a synchronous operation and the gateway is returned with a
             // status of ACTIVE" — nothing about this create is owed to the clock.

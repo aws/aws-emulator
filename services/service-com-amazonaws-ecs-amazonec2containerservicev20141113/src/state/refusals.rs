@@ -975,13 +975,14 @@ pub fn setting_member_required_message(required: &str, present: &str) -> String 
 /// member reads through that pair to the collection member holding it.
 pub(super) const COLLECTION_PATH_STEP: &str = "member";
 
-/// The words Amazon ECS names a member by in a refusal it builds from the request: the
-/// member's own name split at its camelCase boundaries, lower-cased
-/// (`assignPublicIp` -> `assign public ip`). A dotted validation path is named by its LAST
-/// segment that names a member — a nested member by its own name, an element or an entry
-/// of a collection by the collection member that holds it, never by the position or the
-/// key the caller put it at.
-pub fn member_words(member_path: &str) -> String {
+/// The MEMBER a dotted validation path names: its last segment that names a member — a
+/// nested member by its own name, an element or an entry of a collection by the collection
+/// member that holds it, never by the position or the key the caller put it at.
+///
+/// Stated once, so every refusal built from a validation path names the same member of it —
+/// whether it states that member in Amazon ECS's own words ([`member_words`]) or as the model
+/// spells it ([`crate::state::gateway_enum_value_message`]).
+pub fn member_named(member_path: &str) -> &str {
     let mut segments: Vec<&str> = member_path.split('.').collect();
     // A collection step is always preceded by the position or the key it stepped through,
     // so the pair is dropped together, one pair per level of nesting. The leading segment
@@ -989,7 +990,17 @@ pub fn member_words(member_path: &str) -> String {
     while segments.len() > 2 && segments.last() == Some(&COLLECTION_PATH_STEP) {
         segments.truncate(segments.len() - 2);
     }
-    let member = segments.last().copied().unwrap_or(member_path);
+    segments.last().copied().unwrap_or(member_path)
+}
+
+/// The words Amazon ECS names a member by in a refusal it builds from the request: the
+/// member's own name split at its camelCase boundaries, lower-cased
+/// (`assignPublicIp` -> `assign public ip`). A dotted validation path is named by its LAST
+/// segment that names a member — a nested member by its own name, an element or an entry
+/// of a collection by the collection member that holds it, never by the position or the
+/// key the caller put it at.
+pub fn member_words(member_path: &str) -> String {
+    let member = member_named(member_path);
     let mut words = String::with_capacity(member.len() + 4);
     for letter in member.chars() {
         if letter.is_uppercase() && !words.is_empty() {

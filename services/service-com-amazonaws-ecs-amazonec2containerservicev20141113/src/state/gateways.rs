@@ -34,7 +34,7 @@ use crate::ops::types::{
 };
 
 use super::{
-    member_name_pattern_violation, reported_instant,
+    member_name_pattern_violation, reported_instant, uuid_from_sequence,
     ComAmazonawsEcsAmazonec2containerservicev20141113State, GatewayElbPlacement, ARN_NAMESPACE,
 };
 
@@ -49,6 +49,93 @@ pub const GATEWAY_RESOURCE_TYPE: &str = "gateway";
 /// The member a request names the gateway it creates by, as the refusals of that name report
 /// it (`CreateGatewayRequest$name`).
 pub const GATEWAY_NAME_MEMBER: &str = "name";
+
+/// The member a gateway listing asks for a page size through.
+pub const GATEWAY_PAGE_SIZE_MEMBER: &str = "maxResults";
+
+/// The inclusive range a gateway listing's page size lies in — every gateway listing's
+/// `maxResults`: "The maximum number of results that the operation returns in a single page.
+/// The default is 100", so one result is the smallest page and the documented default is the
+/// largest.
+pub const MIN_GATEWAY_PAGE_SIZE: i32 = 1;
+pub const MAX_GATEWAY_PAGE_SIZE: i32 = 100;
+
+/// The refusal a gateway listing's `maxResults` outside that range earns, or `None` for one
+/// inside it.
+///
+/// RECORDED wording of this surface: the member as the MODEL spells it and both bounds in one
+/// sentence, at either end — against the two sentences the long-standing listings of this API
+/// name the bound they crossed in ([`super::page_size_bound_violation`]). The gateway listings
+/// answer it as the `ClientException` it is, which is why the sentence lives beside the rest of
+/// this surface's refusals rather than with theirs.
+pub fn gateway_page_size_violation(max_results: i32) -> Option<String> {
+    (!(MIN_GATEWAY_PAGE_SIZE..=MAX_GATEWAY_PAGE_SIZE).contains(&max_results)).then(|| {
+        format!(
+            "{GATEWAY_PAGE_SIZE_MEMBER} must be between {MIN_GATEWAY_PAGE_SIZE} and \
+             {MAX_GATEWAY_PAGE_SIZE}"
+        )
+    })
+}
+
+/// The member every gateway listing filters by status through.
+const GATEWAY_STATUS_FILTER_MEMBER: &str = "status";
+
+/// The value sets the `status` filter of a gateway listing holds its entries to, as the model
+/// publishes them (`smithy_query(query="shape",shape="GatewayStatus,GatewayClusterAssociationStatus,GatewayRouteStatus")`)
+/// — the statuses of a gateway, of a gateway's association with a cluster, and of a gateway
+/// route.
+///
+/// What tells such a filter from the `status` of another resource of this API, whose own
+/// listing words that refusal in its own way.
+const GATEWAY_STATUS_FILTER_SETS: [&[&str]; 3] = [
+    &[
+        GATEWAY_ACTIVE,
+        GATEWAY_UPDATE_IN_PROGRESS,
+        GATEWAY_UPDATE_COMPLETE,
+        "UPDATE_FAILED",
+        GATEWAY_DELETED,
+    ],
+    &["ACTIVE", "DISASSOCIATING", "INACTIVE"],
+    &[
+        "ACTIVE",
+        "CREATE_IN_PROGRESS",
+        "CREATE_FAILED",
+        "UPDATE_IN_PROGRESS",
+        "UPDATE_FAILED",
+        "DELETE_IN_PROGRESS",
+        "DELETE_FAILED",
+    ],
+];
+
+/// `ClientException$message` for a gateway listing's `status` filter carrying a value its own
+/// enum does not publish, and `None` for any other member outside an enum's set.
+///
+/// RECORDED wording: the fixed words and the value the request carried, naming neither the
+/// member nor the values it does accept — a FILTER that names no status selects nothing, which
+/// is the client's own doing rather than a parameter this service can act on, so this surface
+/// answers it as a `ClientException`.
+pub fn gateway_status_filter_message(
+    member_path: &str,
+    value: &str,
+    accepted: &[String],
+) -> Option<String> {
+    if super::member_named(member_path) != GATEWAY_STATUS_FILTER_MEMBER {
+        return None;
+    }
+    let of_this_surface = GATEWAY_STATUS_FILTER_SETS
+        .iter()
+        .any(|published| publishes_exactly(published, accepted));
+    of_this_surface.then(|| format!("Invalid status filter value: {value}"))
+}
+
+/// Whether `accepted` is exactly the set `published` names, in whatever order the model
+/// declares them.
+fn publishes_exactly(published: &[&str], accepted: &[String]) -> bool {
+    published.len() == accepted.len()
+        && published
+            .iter()
+            .all(|value| accepted.iter().any(|named| named == value))
+}
 
 /// How many gateways this emulator holds. EMULATOR-CHOSEN, so a caller cannot grow the
 /// in-memory store without limit — the figure [`super::MAX_CLUSTERS`] is chosen for.
@@ -130,6 +217,51 @@ pub const DEFAULT_GATEWAY_HTTP_DESYNC: &str = "defensive";
 /// How many load balancers a gateway that names no `maxAlbCount` manages at most —
 /// `HostSharedAlbConfiguration$maxAlbCount`: "The default is 10."
 pub const DEFAULT_GATEWAY_MAX_ALB_COUNT: i32 = 10;
+
+/// The member that ceiling is carried in, as this surface names a member in its refusals: the
+/// way the model spells it.
+pub const GATEWAY_MAX_ALB_COUNT_MEMBER: &str = "maxAlbCount";
+
+/// The smallest ceiling a gateway can run under.
+///
+/// `maxAlbCount` is "the maximum number of Application Load Balancers that the gateway
+/// manages", and the infrastructure a gateway manages is what it serves traffic through
+/// ("The load balancers and other infrastructure that a gateway manages aren't created until a
+/// service in an associated cluster begins using the gateway") — so a ceiling of none is no
+/// ceiling a gateway can run under, and a request naming one asks for a gateway Amazon ECS
+/// does not serve.
+pub const MIN_GATEWAY_MAX_ALB_COUNT: i32 = 1;
+
+/// The refusal a requested `maxAlbCount` below that earns, or `None` for a ceiling a gateway
+/// can run under — including the `None` of a request that names none, which takes the
+/// documented default.
+///
+/// One sentence for the create and the update alike, naming the member as the model spells it,
+/// as this surface names a member it refuses the value of.
+pub fn gateway_max_alb_count_violation(max_alb_count: Option<i32>) -> Option<String> {
+    max_alb_count
+        .filter(|ceiling| *ceiling < MIN_GATEWAY_MAX_ALB_COUNT)
+        .map(|_| {
+            format!(
+                "{GATEWAY_MAX_ALB_COUNT_MEMBER} must be greater than {}",
+                MIN_GATEWAY_MAX_ALB_COUNT - 1
+            )
+        })
+}
+
+/// The `maxAlbCount` a gateway CREATE asks for, and `None` for one that names none.
+pub fn requested_gateway_max_alb_count(configuration: &GatewayConfiguration) -> Option<i32> {
+    let GatewayConfiguration::hostSharedAlb(requested) = configuration;
+    requested.max_alb_count
+}
+
+/// The `maxAlbCount` a gateway UPDATE asks for, and `None` for one that names none — which
+/// leaves the ceiling the gateway already runs under ("If you don't specify a value, the
+/// gateway's existing setting is unchanged").
+pub fn updated_gateway_max_alb_count(configuration: &UpdateGatewayConfiguration) -> Option<i32> {
+    let UpdateGatewayConfiguration::hostSharedAlb(requested) = configuration;
+    requested.max_alb_count
+}
 
 /// The ONE port a gateway's load balancer listener uses, and the ONE protocol it speaks —
 /// `HostSharedAlbConfiguration$port`: "The port that the load balancer listener uses is 443.
@@ -214,27 +346,85 @@ pub const GATEWAY_CREATION_NOT_IDEMPOTENT_MESSAGE: &str = "Creation of gateway w
 pub const GATEWAY_DELETION_PROTECTED_MESSAGE: &str =
     "Gateway has deletion protection enabled. Disable it before deleting.";
 
+/// The member a gateway create and a gateway update carry their type-specific configuration
+/// in: the ONE variant `GatewayConfiguration` and `UpdateGatewayConfiguration` declare, and so
+/// the segment the validation path of every configuration member of a gateway goes through.
+pub const GATEWAY_CONFIGURATION_VARIANT: &str = "hostSharedAlb";
 
-/// The ARN of a gateway: `arn:aws:ecs:<region>:<account>:gateway/<name>`.
-pub fn gateway_arn(region: &str, name: &str) -> String {
+/// The values `PropagateGatewayTags` publishes
+/// (`smithy_query(query="shape",shape="PropagateGatewayTags")` -> NONE, GATEWAY).
+///
+/// It is the one enum a gateway request carries OUTSIDE its configuration, and the set is one
+/// no other enum of this API publishes — which is what tells the `propagateTags` of a GATEWAY
+/// from the `propagateTags` of a service or a task, whose own enum publishes another set.
+pub const PROPAGATE_GATEWAY_TAGS: [&str; 2] = ["NONE", "GATEWAY"];
+
+/// `InvalidParameterException$message` for a request member of the GATEWAY surface whose value
+/// is not one its modelled enum publishes, and `None` for a member of any other surface.
+///
+/// This surface words that refusal from the REQUEST — RECORDED as "Invalid propagateTags
+/// 'SERVICE'. Valid values are: [GATEWAY, NONE]": the fixed words, the member as the model
+/// spells it, the value the request carried quoted, and the values the member's own enum
+/// publishes between brackets, ascending. The older operations of this API state the same
+/// condition in their own words ([`super::enum_value_message`]), so this sentence is answered
+/// only for the members of this one: those a gateway's configuration holds
+/// ([`GATEWAY_CONFIGURATION_VARIANT`]) and the gateway's own `propagateTags`
+/// ([`PROPAGATE_GATEWAY_TAGS`]).
+pub fn gateway_enum_value_message(
+    member_path: &str,
+    value: &str,
+    accepted: &[String],
+) -> Option<String> {
+    let in_a_gateway_configuration = member_path
+        .split('.')
+        .any(|segment| segment == GATEWAY_CONFIGURATION_VARIANT);
+    let gateway_tag_propagation = publishes_exactly(&PROPAGATE_GATEWAY_TAGS, accepted);
+    if !in_a_gateway_configuration && !gateway_tag_propagation {
+        return None;
+    }
+    let mut ascending: Vec<&str> = accepted.iter().map(String::as_str).collect();
+    ascending.sort_unstable();
+    Some(format!(
+        "Invalid {} '{value}'. Valid values are: [{}]",
+        super::member_named(member_path),
+        ascending.join(", ")
+    ))
+}
+
+
+/// The ARN of a gateway: `arn:aws:ecs:<region>:<account>:gateway/<name>/<id>`.
+///
+/// The resource segment carries BOTH the name the create asked for and the id this service
+/// minted for that gateway ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::next_gateway_id`]),
+/// because the name alone is not what identifies the gateway: a name this account freed by
+/// deleting its gateway takes another gateway, and the two are different resources. RECORDED
+/// behaviour of this surface — the model puts no pattern on `gatewayArn` — and every segment of
+/// it is a value of the request or of this store rather than fixed text.
+pub fn gateway_arn(region: &str, name: &str, id: &str) -> String {
     ::engine::emulator_arn(
         ARN_NAMESPACE,
         region,
-        &format!("{GATEWAY_RESOURCE_TYPE}/{name}"),
+        &format!("{GATEWAY_RESOURCE_TYPE}/{name}/{id}"),
     )
 }
 
 /// The segment a gateway ARN carries before the gateway's own name.
 const GATEWAY_ARN_SEGMENT: &str = ":gateway/";
 
-/// The gateway NAME a `gateway` member refers to: the name as given, or the trailing segment
-/// of a gateway ARN. `DescribeGateway$gateway`: "The name or Amazon Resource Name (ARN) of the
+/// The gateway NAME a `gateway` member refers to: the name as given, or the name segment of a
+/// gateway ARN. `DescribeGateway$gateway`: "The name or Amazon Resource Name (ARN) of the
 /// gateway", and every other gateway member documents the same two forms — so naming one
 /// gateway either way names the same gateway.
+///
+/// A gateway ARN's resource part is `gateway/<name>/<id>` ([`gateway_arn`]), so the name is the
+/// FIRST segment after the resource type and the id that follows it is not part of it.
 pub fn gateway_name_from_reference(reference: &str) -> &str {
     let reference = reference.trim();
     match reference.rsplit_once(GATEWAY_ARN_SEGMENT) {
-        Some((_, name)) => name,
+        Some((_, resource)) => match resource.split_once('/') {
+            Some((name, _id)) => name,
+            None => resource,
+        },
         None => reference,
     }
 }
@@ -370,6 +560,10 @@ pub fn resolved_gateway_configuration(
 #[derive(Debug, Clone)]
 pub struct GatewayRecord {
     pub arn: String,
+    /// The id this service minted for THIS gateway, which its [`Self::arn`] ends with: the
+    /// gateway's own identifier, distinct from the name a later create can take over
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::next_gateway_id`]).
+    pub id: String,
     pub name: String,
     /// `Gateway$status`, which a created gateway is always [`GATEWAY_ACTIVE`] in.
     pub status: String,
@@ -482,6 +676,18 @@ pub enum GatewayDeleteRefusal {
 }
 
 impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
+    /// Mint the id of ONE gateway: the value that gateway's ARN ends with, spelled as the
+    /// hyphenated 36-character identifier Amazon ECS spells an id of this kind in
+    /// ([`uuid_from_sequence`]).
+    ///
+    /// The counter is what makes every gateway of this store carry a distinct id, so two
+    /// gateways created under one name — one after the other's delete — are told apart by their
+    /// ARNs.
+    pub fn next_gateway_id(&mut self) -> String {
+        self.next_gateway_seq += 1;
+        uuid_from_sequence(self.next_gateway_seq)
+    }
+
     /// The gateway a `gateway` reference names, and `None` for one this account holds none
     /// under — whichever of the two documented forms the reference is spelled in
     /// ([`gateway_name_from_reference`]).

@@ -604,6 +604,33 @@ pub(crate) fn is_deployment_id(id: &str) -> bool {
     id.len() == DEPLOYMENT_ID_WIDTH && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+/// How many characters the id Amazon ECS mints for a GATEWAY carries: the hyphenated form an
+/// identifier of that kind is spelled in, which a gateway's ARN ends with.
+pub(crate) const GATEWAY_ID_WIDTH: usize = 36;
+
+/// The ARN of the gateway named `name`, asserting it is of the form this service hands one out
+/// in — `arn:<partition>:ecs:<region>:<account>:gateway/<name>/<id>`, whose last segment is the
+/// [`GATEWAY_ID_WIDTH`]-character id Amazon ECS minted for that gateway — and handing back the
+/// whole ARN so a case compares against the value the service reported rather than one it
+/// built.
+///
+/// The ONE reader of that form for this binary's suites: a suite asserting a gateway's identity
+/// shares this rather than keeping a copy of the form that could come to disagree with it.
+pub(crate) fn gateway_arn_of(reported: &Value, name: &str, case: &str) -> String {
+    let arn = string(reported, "gatewayArn", case);
+    let prefix = format!("arn:aws:ecs:{SIGNED_REGION}:{ACCOUNT}:gateway/{name}/");
+    let id = arn.strip_prefix(&prefix).unwrap_or_default();
+    assert!(
+        id.len() == GATEWAY_ID_WIDTH
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() || byte == b'-'),
+        "case {case:?}: expected a gateway ARN of the form {prefix}<{GATEWAY_ID_WIDTH}-character \
+         id>, got {arn:?}"
+    );
+    arn
+}
+
 /// An EC2 instance identity document, as the agent reads it from
 /// `http://169.254.169.254/latest/dynamic/instance-identity/document/`. It carries the
 /// `accountId` and the `instanceId` a registration must supply.

@@ -337,6 +337,115 @@ async fn a_page_is_at_most_max_results_and_its_token_resumes_the_walk() {
 }
 
 #[tokio::test]
+async fn a_token_presented_with_another_namespace_is_refused_as_a_changed_filter() {
+    let router = fixture().await;
+
+    // The token this listing minted for the namespace two clusters share, taken from a page
+    // that stopped with services left to report.
+    let case = "a token of the shared namespace";
+    let (_, minted) = page(
+        &router,
+        json!({ "namespace": NAMESPACE, "maxResults": 1 }),
+        case,
+    )
+    .await;
+    let minted = minted
+        .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken while services remain"));
+
+    // It resumes the walk it was minted for — the control row — and nothing else.
+    let (resumed, _) = page(
+        &router,
+        json!({ "namespace": NAMESPACE, "maxResults": 1, "nextToken": minted.clone() }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        resumed,
+        vec![service_arn(BETA, "shared-two")],
+        "case {case:?}: expected the token to resume where its page stopped, got {resumed:?}"
+    );
+
+    // A cursor this listing minted under ANOTHER namespace is a changed FILTER rather than an
+    // unusable cursor: the rows differ along the namespace it is replayed with — another
+    // namespace holding a service, one spelled by the id of a namespace a service stored as an
+    // ARN, and the namespace a cluster holds as its default.
+    const FILTER_CHANGED: &str = "Pagination token exception in operation 'ListEcsServices': \
+                                  filter parameters changed in the request";
+    for (case, namespace) in [
+        ("another namespace holding a service", OTHER_NAMESPACE),
+        ("a namespace named by its Cloud Map id", ARN_NAMESPACE_ID),
+        ("the namespace a cluster defaults to", DEFAULT_NAMESPACE),
+    ] {
+        let (code, message) = refusal(
+            &router,
+            "ListServicesByNamespace",
+            json!({ "namespace": namespace, "nextToken": minted.clone() }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("InvalidParameterException", FILTER_CHANGED),
+            "case {case:?}: expected the changed-filter refusal, got {code} with {message:?}"
+        );
+    }
+
+    // A value this listing minted no position with is the OTHER refusal: the rows span what a
+    // caller can send instead of a token — a word, a hexadecimal blob of the right shape, a
+    // minted token with a byte dropped, a service ARN, and no characters at all.
+    const INVALID_TOKEN: &str = "Invalid nextToken.";
+    for (case, token) in [
+        ("a word", "not-a-token".to_string()),
+        ("a hexadecimal blob", "00".repeat(40)),
+        (
+            "a minted token with its last byte dropped",
+            minted[..minted.len() - 2].to_string(),
+        ),
+        ("a service ARN", service_arn(ALPHA, "shared-one")),
+        ("no characters at all", String::new()),
+    ] {
+        let (code, message) = refusal(
+            &router,
+            "ListServicesByNamespace",
+            json!({ "namespace": NAMESPACE, "nextToken": token }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("InvalidParameterException", INVALID_TOKEN),
+            "case {case:?}: expected the unusable-cursor refusal, got {code} with {message:?}"
+        );
+    }
+
+    // A token ANOTHER store minted names no position either, whichever namespace it is
+    // presented with: the cursor travels under a secret each store draws for itself.
+    let other_store = fixture().await;
+    let case = "a token another store minted";
+    let (_, elsewhere) = page(
+        &other_store,
+        json!({ "namespace": NAMESPACE, "maxResults": 1 }),
+        case,
+    )
+    .await;
+    let elsewhere = elsewhere
+        .unwrap_or_else(|| panic!("case {case:?}: expected a nextToken while services remain"));
+    let (code, message) = refusal(
+        &router,
+        "ListServicesByNamespace",
+        json!({ "namespace": NAMESPACE, "nextToken": elsewhere }),
+        case,
+    )
+    .await;
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("InvalidParameterException", INVALID_TOKEN),
+        "case {case:?}: expected another store's token to name no position, got {code} with \
+         {message:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_namespace_outside_the_pattern_is_refused_for_its_form() {
     let router = fixture().await;
 

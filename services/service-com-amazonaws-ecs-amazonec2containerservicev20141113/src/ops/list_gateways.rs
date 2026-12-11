@@ -181,23 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // `maxResults` is "the maximum number of gateway results that ListGateways returns in
-        // a single page", and the member documents a DEFAULT and no range — so the only value
-        // that names no page size at all is one below a single result, refused by naming the
-        // bound it crossed as every bounded count of this API is
-        // ([`crate::state::below_minimum_message`]). A page size above it is honoured whatever
-        // it is: with no documented cap, a larger one only means fewer pages.
-        if input
+        // a single page", and the member documents a DEFAULT of 100 — the largest page this
+        // listing hands out, as one result is the smallest. A value outside that range names no
+        // page this listing serves, and the gateway surface answers it as the client action it
+        // is, stating the whole range ([`crate::state::gateway_page_size_violation`]).
+        if let Some(message) = input
             .max_results
-            .is_some_and(|max_results| max_results < crate::state::MIN_LIST_PAGE_SIZE)
+            .and_then(crate::state::gateway_page_size_violation)
         {
-            return Err(ListGatewaysErrorModeled::InvalidParameterException(
-                InvalidParameterException {
-                    message: Some(crate::state::below_minimum_message(
-                        &crate::state::member_subject("maxResults"),
-                        crate::state::MIN_LIST_PAGE_SIZE,
-                    )),
-                },
-            )
+            return Err(ListGatewaysErrorModeled::ClientException(ClientException {
+                message: Some(message),
+            })
             .into());
         }
 
