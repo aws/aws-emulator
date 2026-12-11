@@ -47,7 +47,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at, emulator_served_at_with_engine, given_layer,
     ok, published_repository_prefix, registry_get, REGION, REGISTRY_ID,
 };
@@ -111,20 +111,18 @@ fn assert_published(
     published: &str,
 ) -> String {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
-    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
+    let (authority, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository's own name \
+        "case {case:?}: expected the path of {uri:?} to be the repository's own name \
          {name:?}, got {path:?}"
     );
-    let prefix = format!("{authority}/{namespace}");
     assert_eq!(
-        prefix, published,
-        "case {case:?}: expected {uri:?} to be published under the address serving the registry \
-         holding it and that registry's own identity, {published:?}, got {prefix:?}"
+        authority, published,
+        "case {case:?}: expected {uri:?} to be published at the address serving the registry \
+         holding it, {published:?}, got {authority:?}"
     );
     assert_published_registry_authority(case, &authority);
-    assert_published_registry_namespace(case, &namespace);
 
     // The registry that HOLDS the repository, reported beside the address off the same record.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));
@@ -141,7 +139,7 @@ fn assert_published(
         "case {case:?}: expected the ARN of the repository this address names, {expected_arn:?}, \
          got {arn:?}"
     );
-    prefix
+    authority
 }
 
 /// RULE: every response shape that carries a `Repository` publishes it at the address serving

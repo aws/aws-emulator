@@ -38,9 +38,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_with_engine, ok_in_region,
-    published_registry_authority, published_registry_namespace, registry_get, registry_host_in,
+    published_registry_authority, registry_get, registry_host_in,
     REGISTRY_ID,
 };
 
@@ -188,25 +188,23 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
         .await;
         let uri = reported_uri(case, &described);
         let expected = format!(
-            "{}/{}/{repository}",
-            published_registry_authority(&engine, mirror.region),
-            published_registry_namespace(mirror.region)
+            "{}/{repository}",
+            published_registry_authority(&engine, mirror.region)
         );
         assert_eq!(
             uri, expected,
             "case {case:?}: expected the mirror to be published at {expected:?}, got {uri:?}"
         );
 
-        // The parts a container client splits the value into: the authority it dials, the
-        // registry it reads, and the rest of the path, which is exactly the repository's own
-        // name — the rule's prefix and the cached path, however many segments each carries.
-        let (authority, namespace, path) = dialled_repository_reference(case, &uri);
+        // The parts a container client splits the value into: the authority it dials, and the
+        // rest of the path, which is exactly the repository's own name — the rule's prefix and
+        // the cached path, however many segments each carries.
+        let (authority, path) = dialled_repository_reference(case, &uri);
         assert_eq!(
             path, repository,
-            "case {case:?}: expected the path of {uri:?} to end in the repository name \
+            "case {case:?}: expected the path of {uri:?} to be the repository name \
              {repository:?}, got {path:?}"
         );
-        assert_published_registry_namespace(case, &namespace);
 
         // The registry that HOLDS the mirror is what the response reports BESIDE the address
         // as well, off the stored record.
@@ -251,7 +249,7 @@ async fn a_cached_repositorys_published_uri_names_the_registry_that_minted_it() 
         let (status, served) = registry_get(
             &router,
             &authority,
-            &format!("/v2/{namespace}/{path}/manifests/{}", mirror.tag),
+            &format!("/v2/{path}/manifests/{}", mirror.tag),
             &token,
             None,
         )
@@ -364,9 +362,8 @@ async fn a_cached_repositorys_published_uri_does_not_move_with_the_endpoint_that
                 describe_at(&router, &case, endpoint.host, mirror.region, &repository).await;
             let uri = reported_uri(&case, &described);
             let expected = format!(
-                "{}/{}/{repository}",
-                published_registry_authority(&engine, mirror.region),
-                published_registry_namespace(mirror.region)
+                "{}/{repository}",
+                published_registry_authority(&engine, mirror.region)
             );
             assert_eq!(
                 uri, expected,

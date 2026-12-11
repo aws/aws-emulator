@@ -41,9 +41,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
-    ok_in_region, published_registry_authority, published_registry_namespace,
+    ok_in_region, published_registry_authority,
     published_repository_prefix, registry_get, REGISTRY_ID,
 };
 
@@ -145,7 +145,7 @@ fn assert_published_at_the_registrys_address(
     uri: &str,
     name: &str,
 ) {
-    let (authority, namespace, path) = dialled_repository_reference(case, uri);
+    let (authority, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         authority,
         published_registry_authority(engine, region),
@@ -153,17 +153,11 @@ fn assert_published_at_the_registrys_address(
          registry holding it, got {authority:?}"
     );
     assert_eq!(
-        namespace,
-        published_registry_namespace(region),
-        "case {case:?}: expected {uri:?} to name the registry holding it, got {namespace:?}"
-    );
-    assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository name {name:?}, got \
+        "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
     assert_published_registry_authority(case, &authority);
-    assert_published_registry_namespace(case, &namespace);
 }
 
 #[tokio::test]
@@ -184,7 +178,7 @@ async fn every_operation_publishes_a_repository_at_its_registrys_address() {
                 .await;
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
                 // The address the core bound for this Region's registry, which the create has
-                // just opened, that registry's own identity, and the repository's own name.
+                // just opened, and the repository's own name.
                 let expected = format!("{}/{name}", published_repository_prefix(&engine, region));
                 assert_eq!(
                     created_uri, expected,

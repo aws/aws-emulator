@@ -116,15 +116,21 @@ fn assert_configuration_member(case: &str, summary: &Value, method: &str, status
              arm, got {summary}"
         ),
         "DNS" => {
-            // The arm carries no record while the challenge ACM minted for the name has
-            // not landed on this configuration yet, which is what every row here holds
-            // out; the CNAME is reported from the moment it is minted on the
-            // certificate's own `DomainValidationOptions[*].ResourceRecord`.
+            // The arm carries the CNAME minted for the name, which is the record a client
+            // publishes and the one the certificate's own
+            // `DomainValidationOptions[*].ResourceRecord` reports.
+            let record = &challenge["DnsValidationChallenge"]["ResourceRecord"];
             assert_eq!(
-                challenge["DnsValidationChallenge"],
-                json!({}),
+                record["Type"].as_str(),
+                Some("CNAME"),
                 "case {case}: a DNS-validated domain carries the DnsValidationChallenge arm \
-                 and nothing inside it, got {summary}"
+                 with the CNAME it is proved by, got {summary}"
+            );
+            let name = record["Name"].as_str().unwrap_or_default();
+            let value = record["Value"].as_str().unwrap_or_default();
+            assert!(
+                name.starts_with('_') && !value.is_empty(),
+                "case {case}: both halves of the CNAME to publish are reported, got {summary}"
             );
         }
         "HTTP" => assert!(

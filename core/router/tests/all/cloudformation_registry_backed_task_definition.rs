@@ -335,18 +335,16 @@ pub(crate) fn announced_repository_path(uri: &str) -> Option<&str> {
 /// The repository's OWN NAME inside the URI Amazon ECR announced for it
 /// ([`announced_repository_path`]), and `None` for a value of any other form.
 ///
-/// The path of a published URI carries the registry's own documented labels ahead of the
-/// repository's name — the owning account's registry id, the fixed `dkr` and `ecr` labels and
-/// the Region — because the authority is an ADDRESS this emulator answers on and no such
-/// address can carry them. A consumer therefore reads which registry holds the repository off
-/// the first segment and the repository's own name off the rest.
+/// The path of a published URI is EXACTLY the repository's own name — AWS's own
+/// `<registry>/<repositoryName>` layout, with an address this emulator answers on in place of
+/// the registry's DNS name — so a consumer reads the repository's name off the path and
+/// resolves which registry holds it from the address ahead of it, which serves that one
+/// registry.
 ///
 /// `pub(crate)` for the same reason [`announced_repository_path`] is: the sibling suites read
 /// the same rule, so it is stated once.
 pub(crate) fn announced_repository_name(uri: &str) -> Option<&str> {
-    let path = announced_repository_path(uri)?;
-    let (named, name) = path.split_once('/')?;
-    (named.contains(".dkr.ecr.") && !name.is_empty()).then_some(name)
+    announced_repository_path(uri)
 }
 
 /// The registry host AWS publishes for this account and Region, followed by `repository`:

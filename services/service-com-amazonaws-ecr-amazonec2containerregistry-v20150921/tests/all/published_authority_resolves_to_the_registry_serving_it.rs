@@ -55,9 +55,9 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_with_engine, given_layer_in_region, ok_in_region,
-    published_registry_authority, published_registry_namespace, registry_connect_and_get,
+    published_registry_authority, registry_connect_and_get,
     registry_get,
 };
 
@@ -138,9 +138,9 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// Assert that `reported` publishes `row`'s repository under the name of the registry holding
-/// it and reports that registry's identity beside the value, and answer the authority — so a
-/// caller then uses the very value the assertions were made on.
+/// Assert that `reported` publishes `row`'s repository at the address this emulator answers the
+/// registry holding it at and reports that registry's identity beside the value, and answer the
+/// authority — so a caller then uses the very value the assertions were made on.
 ///
 /// `reported` is the response that carried the URI: the account and the Region are read off that
 /// same response (`registryId`, and the Region its ARN names), because that is where the
@@ -148,20 +148,13 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 /// documented registry layout (`crate::wire::assert_published_registry_authority`).
 fn assert_published_address(case: &str, row: &Row, reported: &Value, pointer: &str) -> String {
     let uri = text(case, reported, &format!("{pointer}/repositoryUri"));
-    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
+    let (authority, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, row.repository,
-        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, got \
+        "case {case:?}: expected the repository's own name as the path of {uri:?}, got \
          {path:?}"
     );
     assert_published_registry_authority(case, &authority);
-    assert_published_registry_namespace(case, &namespace);
-    assert_eq!(
-        namespace,
-        published_registry_namespace(row.region),
-        "case {case:?}: expected {uri:?} to name the registry holding the repository, got \
-         {namespace:?}"
-    );
 
     // WHICH registry holds the repository, off the response that carried the address: the
     // owning account, and the Region the record is held in.

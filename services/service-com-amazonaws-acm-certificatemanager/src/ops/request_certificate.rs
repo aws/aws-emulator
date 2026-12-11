@@ -550,7 +550,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     name,
                     &validation_method,
                     validation_domains.get(name.as_str()).map(String::as_str),
-                    now,
                 )
             })
             .collect();

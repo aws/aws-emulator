@@ -48,7 +48,7 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_namespace, at, dialled_repository_reference,
+    at, dialled_repository_reference,
     emulator_served_at_with_engine, given_layer_in_region, ok_in_region, registry_connect_and_get,
     registry_region_served_at, REGISTRY_ID,
 };
@@ -147,20 +147,18 @@ fn addressable_out_of_this_process(host: &str) -> bool {
 }
 
 /// Assert that `uri` — a `Repository$repositoryUri` — is an address a client can dial followed by
-/// the registry's own identity and the repository `name`, and answer the authority a client would
-/// dial.
+/// the repository `name`, and answer the authority a client would dial.
 fn assert_dialable(case: &str, uri: &str, name: &str) -> String {
     assert!(
         !uri.contains("://"),
         "case {case:?}: a container reference carries no scheme, got {uri:?}"
     );
-    let (authority, namespace, path) = dialled_repository_reference(case, uri);
+    let (authority, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, \
+        "case {case:?}: expected the repository's own name as the path of {uri:?}, \
          got {path:?}"
     );
-    assert_published_registry_namespace(case, &namespace);
     let lowered = authority.to_ascii_lowercase();
     assert!(
         !AWS_ENDPOINT_DNS_SUFFIXES

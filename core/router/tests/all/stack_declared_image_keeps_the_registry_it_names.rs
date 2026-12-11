@@ -505,23 +505,10 @@ async fn a_deployed_revisions_image_names_the_registry_its_declaration_asked_for
                         row.case
                     )
                 });
-                let (named, name) = path.split_once('/').unwrap_or_else(|| {
-                    panic!(
-                        "case {:?}: expected the published URI to name the registry holding the \
-                         repository and then the repository, got {published_uri:?}",
-                        row.case
-                    )
-                });
-                assert!(
-                    named.contains(".dkr.ecr."),
-                    "case {:?}: expected the published URI to name the registry holding \
-                     {repository:?}, got {named:?}",
-                    row.case
-                );
                 assert_eq!(
-                    name, *repository,
-                    "case {:?}: expected the published URI to end in the declared repository, \
-                     got {published_uri:?}",
+                    path, *repository,
+                    "case {:?}: expected the published URI to carry the declared repository as \
+                     its whole path, got {published_uri:?}",
                     row.case
                 );
                 // An address a client can open a connection to as it stands: that is what the

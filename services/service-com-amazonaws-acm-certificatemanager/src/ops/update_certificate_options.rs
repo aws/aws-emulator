@@ -356,10 +356,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         &record.domain_name,
                         &method,
                         record.requested_validation_domain.as_deref(),
-                        // The migration is the call that mints this challenge, so the
-                        // instant it lands on the domain's validation configuration is
-                        // measured from here.
-                        now,
                     );
                     *record = crate::state::DomainValidationRecord {
                         validation_status: record.validation_status.clone(),

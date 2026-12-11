@@ -45,9 +45,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at, call_in_region,
+    assert_published_registry_authority, at, call_in_region,
     dialled_repository_reference, emulator_with_engine, ok_in_region,
-    published_registry_namespace, published_repository_uri, REGISTRY_ID,
+    published_repository_uri, REGISTRY_ID,
 };
 
 /// The error a create for a name the ADDRESSED registry already holds is refused with
@@ -122,20 +122,13 @@ fn assert_identifies_its_registry(
     region: &str,
     name: &str,
 ) {
-    let (authority, namespace, path) = dialled_repository_reference(case, uri);
+    let (authority, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository's own name \
+        "case {case:?}: expected the path of {uri:?} to be the repository's own name \
          {name:?}, got {path:?}"
     );
     assert_published_registry_authority(case, &authority);
-    assert_published_registry_namespace(case, &namespace);
-    assert_eq!(
-        namespace,
-        published_registry_namespace(region),
-        "case {case:?}: expected {uri:?} to name the registry of {region:?} holding it, got \
-         {namespace:?}"
-    );
     let served = ecr::state::registry_region_served_at(&**engine, &authority);
     assert_eq!(
         served.as_deref(),

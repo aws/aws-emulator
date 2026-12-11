@@ -45,9 +45,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     emulator_served_at, emulator_unserved, given_layer_in_region, ok_in_region,
-    published_registry_namespace, registry_get, REGISTRY_ID,
+    registry_get, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are the sibling suite's list, imported rather
@@ -172,15 +172,12 @@ async fn one_credential_is_honoured_at_the_login_url_and_at_every_repository_uri
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
                 let (authority, path) = split_published(&case, &created_uri);
                 assert_eq!(
-                    path,
-                    format!("{}/{name}", published_registry_namespace(region)),
-                    "case {case:?}: expected the path of {created_uri:?} to name the registry \
-                     holding it and then the repository name {name:?}, got {path:?}"
+                    path, name,
+                    "case {case:?}: expected the path of {created_uri:?} to be the repository \
+                     name {name:?}, got {path:?}"
                 );
-                // The authority is the address serving the registry holding the repository, and
-                // the segment after it names that registry.
+                // The authority is the address serving the registry holding the repository.
                 assert_published_registry_authority(&case, &authority);
-                assert_published_registry_namespace(&case, &published_registry_namespace(region));
 
                 // The registry that HOLDS the repository is reported BESIDE the address, off
                 // the stored record: the owning account and the Region.

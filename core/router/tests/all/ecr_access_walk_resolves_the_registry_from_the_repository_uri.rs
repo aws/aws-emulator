@@ -456,10 +456,9 @@ struct Resolved {
 ///
 /// Every structural requirement of the value is asserted here: an authority that is an ADDRESS
 /// of the interface this emulator binds its listeners on, with the port that address answers on,
-/// and never a name in a zone AWS publishes its own endpoints in; then the registry's own
-/// documented labels — the 12-digit registry id, the two fixed labels and the Region — which no
-/// address this emulator answers on can carry and which therefore travel in the path; then the
-/// repository's own name.
+/// and never a name in a zone AWS publishes its own endpoints in; then the repository's own
+/// name as the WHOLE of the path, which is AWS's own layout, with the account and the Region
+/// read off the members the response reports beside the value.
 fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
     let (authority, path) = uri
         .split_once('/')
@@ -491,37 +490,15 @@ fn resolved(case: &str, uri: &str, account: &str, region: &str) -> Resolved {
         "case {case:?}: expected an address of the interface this emulator binds its listeners \
          on, with the port it answers on, got {authority:?} in {uri:?}"
     );
-    // The labels a consumer reads the registry off, which travel in the path: the registry id,
-    // the two fixed labels and the Region.
-    let (registry_named, repository) = registry_qualified(path).unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected the registry's own labels and then the repository name \
-             behind the authority of {uri:?}, got {path:?}"
-        )
-    });
-    let labels: Vec<&str> = registry_named.split('.').collect();
-    let [registry_label, dkr, ecr, region_label] = labels.as_slice() else {
-        panic!(
-            "case {case:?}: expected the registry id, {:?}, {:?} and the Region in \
-             {registry_named:?}",
-            REGISTRY_HOST_LABELS[0], REGISTRY_HOST_LABELS[1]
-        )
-    };
-    assert_eq!(
-        [*dkr, *ecr],
-        REGISTRY_HOST_LABELS,
-        "case {case:?}: expected the fixed registry labels in {registry_named:?}, got {:?}",
-        [*dkr, *ecr]
-    );
-    assert_eq!(
-        *registry_label, account,
-        "case {case:?}: expected the registry id reported beside {uri:?} ({account:?}) as the \
-         first label of {registry_named:?}, got {registry_label:?}"
-    );
-    assert_eq!(
-        *region_label, region,
-        "case {case:?}: expected the Region holding the repository ({region:?}) in \
-         {registry_named:?}, got {region_label:?}"
+    // The path is EXACTLY the repository's own name — AWS's own `<registry>/<repositoryName>`
+    // layout — so a consumer reads the repository there and resolves WHICH registry holds it
+    // from the address ahead of it, which serves that one registry; the account and the Region
+    // are reported beside the value, and are what this holds the walk against.
+    let repository = path;
+    assert!(
+        registry_qualified(path).is_none(),
+        "case {case:?}: expected nothing between the authority and the repository name in \
+         {uri:?}, got {path:?}"
     );
     assert!(
         account.len() == ACCOUNT_ID_DIGITS && account.chars().all(|digit| digit.is_ascii_digit()),

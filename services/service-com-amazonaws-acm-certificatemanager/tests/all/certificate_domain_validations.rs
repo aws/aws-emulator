@@ -205,16 +205,14 @@ pub(crate) fn assert_summary_matches_record(
     let challenge = &requested["ValidationChallenge"];
     match method {
         // `DnsValidationChallenge` says the domain is proved by publishing a CNAME, and
-        // carries no record while the challenge ACM minted for the name has not landed on
-        // this configuration yet. The CNAME itself is reported from the moment it is
-        // minted by `DescribeCertificate`, on
-        // `DomainValidationOptions[*].ResourceRecord`.
+        // carries that CNAME: the same record `DescribeCertificate` reports for the name on
+        // `DomainValidationOptions[*].ResourceRecord`, from the moment it is minted.
         "DNS" => {
             assert_eq!(
                 challenge["DnsValidationChallenge"],
-                json!({}),
-                "case {case}: a DNS-validated domain carries the DnsValidationChallenge arm and \
-                 no record inside it, got {summary}"
+                json!({ "ResourceRecord": described["ResourceRecord"] }),
+                "case {case}: a DNS-validated domain carries the DnsValidationChallenge arm with \
+                 the record it is proved by, got {summary}"
             );
             assert_resource_record(case, &described["ResourceRecord"], &summary["DomainName"]);
         }

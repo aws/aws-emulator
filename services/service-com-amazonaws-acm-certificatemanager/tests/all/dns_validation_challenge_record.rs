@@ -5,14 +5,12 @@
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
 //! RULE under test: a domain validation summary's `ValidationChallenge` carries the
-//! evidence ACM has published for the domain's current validation method — the `DNS` arm is
-//! reported for a DNS-validated name and carries no `ResourceRecord` until the challenge
-//! ACM mints for that name has landed on the configuration, exactly as the recorded
-//! summaries of a just-requested certificate do. Whatever the challenge carries, the record
-//! is also the certificate's own to report, on
+//! evidence the domain's current validation method asks for — the `DNS` arm is reported for
+//! a DNS-validated name and carries the `ResourceRecord` minted for that name, which is the
+//! certificate's own to report as well, on
 //! `CertificateDetail$DomainValidationOptions[*].ResourceRecord`: a fully populated
 //! `ResourceRecord{Name, Type: CNAME, Value}` per covered name, from the moment it is
-//! minted. What the challenge carries once it HAS landed is
+//! minted. What the configuration carries over the rows of a whole certificate is
 //! [`crate::dns_validation_challenge_publication`].
 //!
 //! The tables span what the rule generalises over: the form of each covered name (apex,
@@ -75,10 +73,10 @@ async fn paged_summaries(
     }
 }
 
-/// Assert the summary for `domain` reports the DNS challenge arm and nothing inside it,
-/// which is what it carries while the challenge ACM minted for the name has not landed on
-/// the configuration yet (every caller holds that publication out).
-fn assert_dns_challenge_is_bare(case: &str, list: &[Value], domain: &str) {
+/// Assert the summary for `domain` reports the DNS challenge arm carrying `record` — the
+/// CNAME the certificate's own detail reports for the same name, which is what the
+/// configuration publishes from the moment the validation exists.
+fn assert_dns_challenge_carries(case: &str, list: &[Value], domain: &str, record: &Value) {
     let summary = list
         .iter()
         .find(|summary| {
@@ -90,9 +88,9 @@ fn assert_dns_challenge_is_bare(case: &str, list: &[Value], domain: &str) {
     let configuration = &summary["RequestedValidationConfiguration"];
     assert_eq!(
         configuration["ValidationChallenge"]["DnsValidationChallenge"],
-        json!({}),
-        "case {case}: a DNS-validated name carries the DNS challenge arm and nothing inside \
-         it, got {configuration}"
+        json!({ "ResourceRecord": record }),
+        "case {case}: a DNS-validated name carries the DNS challenge arm with the record it \
+         is proved by, got {configuration}"
     );
 }
 
@@ -204,10 +202,10 @@ async fn a_dns_challenge_is_bare_and_the_detail_carries_the_cname() {
         let mut records: BTreeSet<String> = BTreeSet::new();
         for name in *names {
             let row = format!("{case}/{name}");
-            assert_dns_challenge_is_bare(&row, &whole, name);
-            assert_dns_challenge_is_bare(&format!("{row}/paged"), &paged, name);
-
             let record = detail_record(&row, &described, name);
+            assert_dns_challenge_carries(&row, &whole, name, &record);
+            assert_dns_challenge_carries(&format!("{row}/paged"), &paged, name, &record);
+
             let entry = described
                 .get(*name)
                 .unwrap_or_else(|| panic!("case {row}: {name} is not a described validation"));
@@ -297,15 +295,12 @@ async fn a_domain_migrated_onto_dns_reports_the_dns_arm_and_a_new_cname() {
         }
 
         migrate_to(&router, case, &arn, "DNS").await;
-        // The migration minted this certificate's DNS challenges, so their publication is
-        // held out the same way the request's own transitions were.
-        hold_pending_validations(&engine);
         let (migrated, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         let described = described_validations(&router, &arn).await;
         for name in *names {
             let row = format!("{case}/{name}/migrated onto DNS");
-            assert_dns_challenge_is_bare(&row, &migrated, name);
-            detail_record(&row, &described, name);
+            let record = detail_record(&row, &described, name);
+            assert_dns_challenge_carries(&row, &migrated, name, &record);
         }
 
         // Migrated back onto a method whose challenge describes other evidence, the
@@ -353,8 +348,6 @@ async fn two_certificates_for_one_name_are_handed_different_records() {
 
     let (first_list, _next) = summaries(&router, &json!({ "CertificateArn": first })).await;
     let (second_list, _next) = summaries(&router, &json!({ "CertificateArn": second })).await;
-    assert_dns_challenge_is_bare("two certificates/first", &first_list, domain);
-    assert_dns_challenge_is_bare("two certificates/second", &second_list, domain);
 
     let first_record = detail_record(
         "two certificates/first",
@@ -365,6 +358,13 @@ async fn two_certificates_for_one_name_are_handed_different_records() {
         "two certificates/second",
         &described_validations(&router, &second).await,
         domain,
+    );
+    assert_dns_challenge_carries("two certificates/first", &first_list, domain, &first_record);
+    assert_dns_challenge_carries(
+        "two certificates/second",
+        &second_list,
+        domain,
+        &second_record,
     );
     assert_ne!(
         first_record, second_record,

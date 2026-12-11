@@ -49,9 +49,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
-    published_registry_authority, published_registry_namespace, registry_get, REGISTRY_ID,
+    published_registry_authority, registry_get, REGISTRY_ID,
 };
 
 // The zones AWS publishes its own endpoints in are a sibling suite's list, imported rather
@@ -236,8 +236,7 @@ fn text(case: &str, body: &Value, pointer: &str) -> String {
 ///
 /// * it is `<authority>/<name>`, so a client that splits it on the first `/` dials the
 ///   authority and asks it for the repository the path names;
-/// * the authority is the one serving the registry the RECORD is held in — that registry's own
-///   name over the `host:port` of
+/// * the authority is the one serving the registry the RECORD is held in — the `host:port` of
 ///   the socket the core opened for that registry — never anything taken from the account, the
 ///   Region or the zone of the host the caller happened to address;
 /// * a client on this machine can reach it: its zone leads back to the interface this
@@ -253,7 +252,7 @@ fn assert_repository_address(
     region: &str,
     name: &str,
 ) -> String {
-    let (authority, namespace, path) = dialled_repository_reference(case, uri);
+    let (authority, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         path, name,
         "case {case:?}: expected the path of {uri:?} to end in the repository name {name:?}, got \
@@ -268,13 +267,6 @@ fn assert_repository_address(
         pairing.reached
     );
     assert_published_registry_authority(case, &authority);
-    assert_eq!(
-        namespace,
-        published_registry_namespace(region),
-        "case {case:?}: expected {uri:?} to name the registry this account owns in {region:?}, \
-         got {namespace:?}"
-    );
-    assert_published_registry_namespace(case, &namespace);
     // WHICH registry holds the repository is reported BESIDE the address as well
     // ([`crate::repository_registry_uri`] reads that identity back), so there is
     // nothing of the arrival host left in the value: the authority asserted above is the one

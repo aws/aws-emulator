@@ -284,9 +284,9 @@ async fn seed_registry(router: &MultiServiceRouter, case: &str) -> String {
             )
         });
     assert!(
-        prefix.contains(".dkr.ecr."),
-        "case {case:?}: expected the published prefix to name the registry holding the \
-         repository, got {uri:?}"
+        !prefix.is_empty() && !prefix.contains('/'),
+        "case {case:?}: expected the published value to be the address serving the registry \
+         followed by the repository's own name, got {uri:?}"
     );
     prefix.to_string()
 }

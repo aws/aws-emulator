@@ -630,21 +630,10 @@ async fn a_read_back_job_definition_names_the_registry_address_amazon_ecr_publis
         let uri = string_at(case, &created, "/repository/repositoryUri");
         let published = assert_dialable_authority(case, row.served_base, row.region, &uri);
         let (_authority, path) = authority_and_path(case, &uri);
-        let (named, name) = path.split_once('/').unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected the registry's own labels and then the repository name \
-                 in the path of {uri:?}, got {path:?}"
-            )
-        });
-        assert!(
-            named.contains(".dkr.ecr."),
-            "case {case:?}: expected the registry holding the repository to be named in the path \
-             of {uri:?}, got {named:?}"
-        );
         assert_eq!(
-            name, row.repository,
-            "case {case:?}: expected the repository's own name at the end of the path of \
-             {uri:?}, got {name:?}"
+            path, row.repository,
+            "case {case:?}: expected the repository's own name as the path of \
+             {uri:?}, got {path:?}"
         );
 
         // The reference the registration writes on that address, and the revision a read
@@ -671,11 +660,7 @@ async fn a_read_back_job_definition_names_the_registry_address_amazon_ecr_publis
              the repository ({published:?}), got {image:?}"
         );
         let (_authority, repository_path) = authority_and_path(case, image);
-        let expected_path = format!(
-            "{named}/{}{}",
-            row.repository,
-            row.addressed.suffix(&digest)
-        );
+        let expected_path = format!("{}{}", row.repository, row.addressed.suffix(&digest));
         assert_eq!(
             repository_path, expected_path,
             "case {case:?}: expected the image to address {expected_path:?} at \
@@ -791,21 +776,10 @@ async fn a_pull_at_the_image_a_job_definition_names_reaches_this_registry() {
                 .rsplit_once(':')
                 .unwrap_or_else(|| panic!("case {case:?}: {image:?} names no tag")),
         };
-        let (named, addressed_name) = repository_path.split_once('/').unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected the registry's own labels and then the repository name \
-                 in {image:?}, got {repository_path:?}"
-            )
-        });
-        assert!(
-            named.contains(".dkr.ecr."),
-            "case {case:?}: expected the registry holding the repository to be named in \
-             {image:?}, got {named:?}"
-        );
         assert_eq!(
-            addressed_name, repository,
+            repository_path, repository,
             "case {case:?}: expected the image to name the repository it was registered \
-             against, got {addressed_name:?}"
+             against, got {repository_path:?}"
         );
 
         let issued = emulator.ecr(case, "GetAuthorizationToken", &json!({})).await;

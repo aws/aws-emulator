@@ -32,7 +32,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_namespace, at, call_in_region, dialled_repository_reference,
+    at, call_in_region, dialled_repository_reference,
     emulator, ok_in_region, REGISTRY_ID,
 };
 
@@ -97,7 +97,7 @@ fn reported_address(case: &str, body: &Value, pointer: &str) -> Reported {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a repositoryUri, got {body}"))
         .to_string();
-    let (authority, namespace, repository) = dialled_repository_reference(case, &uri);
+    let (authority, repository) = dialled_repository_reference(case, &uri);
 
     let registry_id = at(body, &format!("{pointer}/registryId"));
     let registry_id = registry_id
@@ -112,12 +112,9 @@ fn reported_address(case: &str, body: &Value, pointer: &str) -> Reported {
     assert_eq!(
         Value::from(repository.as_str()),
         name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository's own name, got \
+        "case {case:?}: expected the path of {uri:?} to be the repository's own name, got \
          {name:?}"
     );
-    // The registry's own labels travel in the path ahead of that name, which is what a client
-    // reads the owning account and the Region back out of.
-    assert_published_registry_namespace(case, &namespace);
     Reported {
         registry_id,
         region: arn_region(case, arn),

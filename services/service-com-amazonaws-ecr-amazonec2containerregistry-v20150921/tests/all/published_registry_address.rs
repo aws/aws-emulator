@@ -59,9 +59,9 @@ use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921::EmulatedServ
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, endpoint_host, given_layer, given_layer_in_region, ok,
-    ok_in_region, published_registry_authority, published_registry_namespace,
+    ok_in_region, published_registry_authority,
     published_repository_uri, registry_get, registry_host_in, ANNOUNCED_REGISTRY_ENDPOINT, REGION,
     REGISTRY_ID,
 };
@@ -328,10 +328,9 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
                  {created_uri:?}"
             );
 
-            // The parts a reader splits the value into: the address it dials, the registry
-            // identity it reads, and the repository path it composes a tag, a digest or a
-            // registry v2 path on.
-            let (authority, namespace, path) = dialled_repository_reference(&case, &created_uri);
+            // The parts a reader splits the value into: the address it dials, and the
+            // repository path it composes a tag, a digest or a registry v2 path on.
+            let (authority, path) = dialled_repository_reference(&case, &created_uri);
             assert_eq!(
                 authority,
                 published_registry_authority(&engine, REGION),
@@ -345,10 +344,9 @@ async fn every_reported_repository_uri_names_the_registry_this_emulator_answers_
                 "case {case:?}: {created_uri:?} names the host AWS publishes for this \
                  registry, which nothing here answers on"
             );
-            assert_published_registry_namespace(&case, &namespace);
             assert_eq!(
                 path, name,
-                "case {case:?}: expected the path of {created_uri:?} to end in the repository \
+                "case {case:?}: expected the path of {created_uri:?} to be the repository \
                  name {name:?}, got {path:?}"
             );
 
@@ -669,7 +667,7 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                 )
                 .await;
                 let created_uri = text(&case, &created, "/repository/repositoryUri");
-                // The name this emulator publishes THAT Region's registry under, recorded by
+                // The address this emulator publishes THAT Region's registry at, recorded by
                 // the create above, plus the repository's own name.
                 let expected = published_repository_uri(&engine, region, name);
                 assert_eq!(
@@ -677,11 +675,10 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                     "case {case:?}: expected CreateRepository to publish {expected:?}, got \
                      {created_uri:?}"
                 );
-                let (authority, namespace, path) =
-                    dialled_repository_reference(&case, &created_uri);
+                let (authority, path) = dialled_repository_reference(&case, &created_uri);
                 assert_eq!(
                     path, name,
-                    "case {case:?}: expected the path of {created_uri:?} to end in the \
+                    "case {case:?}: expected the path of {created_uri:?} to be the \
                      repository name {name:?}, got {path:?}"
                 );
                 assert_eq!(
@@ -691,13 +688,6 @@ async fn the_published_address_names_the_registry_that_holds_the_repository() {
                      repository, got {authority:?}"
                 );
                 assert_published_registry_authority(&case, &authority);
-                assert_eq!(
-                    namespace,
-                    published_registry_namespace(region),
-                    "case {case:?}: expected {created_uri:?} to name the registry holding the \
-                     repository, got {namespace:?}"
-                );
-                assert_published_registry_namespace(&case, &namespace);
 
                 // The registry that HOLDS the repository is recoverable from the address
                 // itself, and reported BESIDE it off the stored record too: the owning
@@ -845,7 +835,7 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
             );
             // The two published values address one process: the login URL carries the
             // endpoint this emulator answers that caller at, and the repository's own URI
-            // names its registry in the zone that endpoint announces, so a client that logs
+            // carries the address serving the registry holding it, so a client that logs
             // in where the token says and pushes where the repository URI says stays inside
             // this emulator.
             assert_eq!(
@@ -860,10 +850,9 @@ async fn each_registrys_published_address_is_dialled_with_that_registrys_credent
                  answers this caller at, got {dialled:?}"
             );
             assert_eq!(
-                path,
-                format!("{}/{name}", published_registry_namespace(region)),
-                "case {case:?}: expected the registry's own identity and the repository name as \
-                 the path of {created_uri:?}, got {path:?}"
+                path, name,
+                "case {case:?}: expected the repository name as the path of {created_uri:?}, \
+                 got {path:?}"
             );
 
             let token = text(&case, &issued, "/authorizationData/0/authorizationToken");

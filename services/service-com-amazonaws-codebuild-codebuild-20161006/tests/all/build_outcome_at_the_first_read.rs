@@ -257,8 +257,8 @@ pub(crate) async fn created_repository(router: &MultiServiceRouter, name: &str) 
 }
 
 /// The registry host a `repositoryUri` names: the published address is
-/// `<registry host>/<registry identity>/<repositoryName>`, and the login a transfer presents
-/// addresses the registry rather than one repository of it.
+/// `<registry host>/<repositoryName>`, and the login a transfer presents addresses the registry
+/// rather than one repository of it.
 pub(crate) fn registry_host_of(repository_uri: &str) -> &str {
     repository_uri
         .split_once('/')

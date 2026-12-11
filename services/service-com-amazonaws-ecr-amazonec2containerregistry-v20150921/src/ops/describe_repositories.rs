@@ -217,13 +217,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(fault_error)?;
 
         let region = crate::state::request_region(ctx.parts());
-        // Every repository of a registry is published under the ADDRESS this emulator serves
-        // that registry at, with that registry's own labels after it
-        // (`crate::state::registry_socket`), which is the prefix its `repositoryUri` carries
-        // ahead of its name — the same prefix the create reported, so a read and the create
-        // cannot disagree.
-        let announced_prefix =
-            crate::state::published_repository_prefix(&*self.engine, &state, ctx, &region).await;
+        // Every repository of a registry is published at the ADDRESS this emulator serves
+        // that registry at (`crate::state::registry_socket`), which is the authority its
+        // `repositoryUri` carries ahead of its own name — the same authority the create
+        // reported, so a read and the create cannot disagree.
+        let announced_authority =
+            crate::state::published_registry_authority(&*self.engine, &state, ctx, &region).await;
         let store = state.lock();
 
         // A read that ENUMERATES the repositories to report PROJECTS that list onto the
@@ -244,7 +243,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|name| {
                     store
                         .repository(&region, name)
-                        .map(|repo| repo.to_repository(&announced_prefix))
+                        .map(|repo| repo.to_repository(&announced_authority))
                 })
                 .collect::<Result<Vec<Repository>, _>>()
                 .map_err(fault_error)?;
@@ -266,7 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|repo| {
                 (
                     repo.creation_order_key(),
-                    repo.to_repository(&announced_prefix),
+                    repo.to_repository(&announced_authority),
                 )
             })
             .collect();

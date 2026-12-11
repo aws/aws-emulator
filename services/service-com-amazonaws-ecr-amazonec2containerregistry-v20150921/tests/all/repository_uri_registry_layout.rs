@@ -44,9 +44,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_with_engine, given_layer_in_region, ok_in_region,
-    published_registry_authority, published_registry_namespace, registry_get,
+    published_registry_authority, registry_get,
 };
 
 /// How many digits an account id — and so `Repository$registryId` — carries, as its pattern
@@ -111,17 +111,16 @@ fn assert_published_address(
     let region = arn_region(case, &text(case, body, &format!("{pointer}/repositoryArn")));
 
     // A client reads the value by splitting it on the FIRST `/`: what is ahead of it is the
-    // address it dials, what follows it names the registry, and the rest is the repository it
-    // asks for.
-    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
+    // address it dials, and the rest is the repository it asks for.
+    let (authority, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository name {name:?}, got \
+        "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
     // The authority is the address this emulator answers the registry of that Region at, which
-    // is what a client connects to, and the segment after it is that registry's own identity,
-    // which is what a client reads the account and the Region off.
+    // is what a client connects to, and the registry holding the repository is the one it
+    // serves.
     let expected = published_registry_authority(engine, &region);
     assert_eq!(
         authority, expected,
@@ -129,13 +128,6 @@ fn assert_published_address(
          holding it, {expected:?}, got {authority:?}"
     );
     assert_published_registry_authority(case, &authority);
-    let expected_namespace = published_registry_namespace(&region);
-    assert_eq!(
-        namespace, expected_namespace,
-        "case {case:?}: expected {uri:?} to name the registry holding it, \
-         {expected_namespace:?}, got {namespace:?}"
-    );
-    assert_published_registry_namespace(case, &namespace);
 
     // WHICH registry holds the repository is reported BESIDE the address, off the same
     // record: the owning account, and the Region the ARN names.
@@ -287,16 +279,12 @@ async fn a_pull_at_the_published_registry_authority_reaches_the_image() {
             ok_in_region(&router, &case, region, "GetAuthorizationToken", &json!({})).await;
         let token = text(&case, &issued, "/authorizationData/0/authorizationToken");
 
-        // The path a client composes on the value it was handed: the registry identity it read
-        // and the repository name after it, which is exactly what follows the authority in the
-        // published URI.
+        // The path a client composes on the value it was handed: the repository name, which is
+        // exactly what follows the authority in the published URI.
         let (status, served) = registry_get(
             &router,
             &authority,
-            &format!(
-                "/v2/{}/{name}/manifests/v1",
-                published_registry_namespace(region)
-            ),
+            &format!("/v2/{name}/manifests/v1"),
             &token,
             Some(DOCKER_V2_MANIFEST),
         )

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The two things `Repository$repositoryUri` has to be AT ONCE: an address a client reaches
-//! this registry at, and a value that names the registry holding the repository.
+//! this registry at, and a value that resolves to the registry holding the repository.
 //!
 //! The rule under test: **a URI this service publishes for a client to dial is addressed at an
 //! address this emulator ANSWERS ON — the `host:port` of the socket serving that registry, whose
-//! host names no registry and no zone at all — and the identity a client reads off the value,
-//! which no address can carry, travels in the PATH: the owning account's registry id, the fixed
-//! `dkr` and `ecr` labels and the registry's Region as the first path segment, with the
-//! repository's own name after them.**
+//! host names no registry and no zone at all — followed by EXACTLY the repository's own name,
+//! which is AWS's own `<registry>/<repositoryName>` layout; the registry holding the repository
+//! is the one that address SERVES, one socket per registry.**
 //!
 //! ```text
 //! smithy_query(query="doc",shape="Repository",member="repositoryUri",model_path="services/service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/com-amazonaws-ecr-amazonec2containerregistry-v20150921.json")
@@ -19,19 +18,18 @@
 //! OPENS A CONNECTION to what is ahead of that `/` and asks it for the path. So the authority has
 //! to be an address something answers at — a NAME this emulator composed out of a registry's
 //! labels resolves to nothing on the machine the client runs on, whatever zone is written after
-//! them, and a name in a zone AWS serves resolves at genuine Amazon ECR — while the labels a
-//! consumer recovers the owning account and the Region from (an ECS task definition's `image`, a
-//! Lambda `ImageUri`, a buildspec push target, a cross-account check) still have to be in the
-//! value.
+//! them, and a name in a zone AWS serves resolves at genuine Amazon ECR — while the path stays
+//! exactly the repository's own name, because that is what a client appending a tag, a digest or
+//! a `/v2` route to the value sends.
 //!
 //! What this suite adds to its siblings, which read the member off every response shape
-//! (`crate::repository_uri_on_every_repository_shaped_response`), walk its labels
-//! (`crate::repository_uri_is_its_registrys_dns_name`) and dial it
+//! (`crate::repository_uri_on_every_repository_shaped_response`), hold the whole layout
+//! (`crate::published_repository_uri_is_an_address_and_a_name`) and dial it
 //! (`crate::published_repository_address_is_dialable`), is the PAIR held together on one value:
 //! the authority is asserted to name no registry and no zone — the form of the host, not only
-//! that something answers there — while the identity is recovered from the path by this
-//! service's own reading of it, and the row then dials the authority and pulls what the push
-//! stored through the whole published value.
+//! that something answers there — while the registry holding the repository is recovered from
+//! that address by this service's own reading of it, and the row then dials the authority and
+//! pulls what the push stored through the whole published value.
 //!
 //! The rows differ along what the rule generalises over: the Region — and so the partition —
 //! whose registry holds the repository, the repository-name forms `RepositoryName`'s pattern
@@ -46,9 +44,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_ecr_amazonec2containerregistry_v20150921 as ecr;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, given_layer_in_region,
-    ok_in_region, published_repository_uri, registry_connect_and_get, REGISTRY_ID,
+    ok_in_region, published_repository_uri, registry_connect_and_get,
 };
 
 /// The media type a Docker v2 manifest is pushed and served under.
@@ -121,10 +119,10 @@ async fn given_image(
 }
 
 /// RULE: the authority a repository is published at is an address this emulator answers on and
-/// names no registry, while the registry's own labels are carried in the path — both halves on
-/// one value, whatever address the emulator itself is served at.
+/// names no registry, while the path is exactly the repository's own name — one value a client
+/// dials and asks, whatever address the emulator itself is served at.
 #[tokio::test]
-async fn a_published_uri_is_dialed_as_an_address_and_names_its_registry_in_its_path() {
+async fn a_published_uri_is_dialed_as_an_address_and_asked_for_the_repository_name() {
     for (served_case, served_base) in SERVED_BASES {
         for region in HOLDING_REGIONS {
             let (router, engine) = emulator_served_at_with_engine(served_base);
@@ -144,15 +142,14 @@ async fn a_published_uri_is_dialed_as_an_address_and_names_its_registry_in_its_p
                     uri,
                     published_repository_uri(&engine, region, name),
                     "case {case:?}: expected the value composed from the address the core bound \
-                     for that registry and the registry's own identity, got {uri:?}"
+                     for that registry and the repository's own name, got {uri:?}"
                 );
 
-                let (authority, namespace, path) = dialled_repository_reference(&case, &uri);
+                let (authority, path) = dialled_repository_reference(&case, &uri);
                 assert_published_registry_authority(&case, &authority);
-                assert_published_registry_namespace(&case, &namespace);
                 assert_eq!(
                     path, name,
-                    "case {case:?}: expected the repository's own name at the end of the path of \
+                    "case {case:?}: expected the repository's own name as the path of \
                      {uri:?}, got {path:?}"
                 );
 
@@ -177,25 +174,14 @@ async fn a_published_uri_is_dialed_as_an_address_and_names_its_registry_in_its_p
                      listeners on, which needs no name resolved at all, got {host:?}"
                 );
 
-                // The IDENTITY is in the path, and this service's own reading of it recovers the
-                // owning account and the Region a consumer builds a reference on.
-                let published_path = format!("{namespace}/{path}");
-                let recovered = ecr::state::registry_qualified_path(&published_path)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "case {case:?}: expected the path of {uri:?} to name the registry \
-                             holding the repository"
-                        )
-                    });
+                // The IDENTITY of the registry holding the repository is the registry this
+                // address SERVES, which this service's own reading of the question recovers.
+                let served = ecr::state::registry_region_served_at(&*engine, &authority);
                 assert_eq!(
-                    (
-                        recovered.0.registry_id,
-                        recovered.0.region.to_ascii_lowercase().as_str(),
-                        recovered.1
-                    ),
-                    (REGISTRY_ID, region, name),
-                    "case {case:?}: expected {uri:?} to name this account's registry in \
-                     {region:?} holding {name:?}, got {recovered:?}"
+                    served.as_deref(),
+                    Some(region),
+                    "case {case:?}: expected the authority of {uri:?} to serve this account's \
+                     registry in {region:?}, got {served:?}"
                 );
 
                 // What the pair is FOR: a client holding nothing but the value opens a
@@ -208,7 +194,7 @@ async fn a_published_uri_is_dialed_as_an_address_and_names_its_registry_in_its_p
                     &engine,
                     &case,
                     &authority,
-                    &format!("/v2/{namespace}/{path}/manifests/{TAG}"),
+                    &format!("/v2/{path}/manifests/{TAG}"),
                     &token,
                     Some(DOCKER_V2_MANIFEST),
                 )

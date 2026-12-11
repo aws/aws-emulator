@@ -404,21 +404,10 @@ fn served_authority() -> &'static str {
 /// `repository`, as the rule this suite states reads it, and answer that address's authority.
 fn assert_published_registry_uri(case: &str, uri: &str, repository: &str) -> String {
     let (authority, path) = authority_and_path(case, uri);
-    let (named, name) = path.split_once('/').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected the registry's own labels and then the repository name in \
-             the path of {uri:?}, got {path:?}"
-        )
-    });
-    assert!(
-        named.contains(".dkr.ecr."),
-        "case {case:?}: expected the registry holding {repository:?} to be named in the path of \
-         {uri:?}, got {named:?}"
-    );
     assert_eq!(
-        name, repository,
-        "case {case:?}: expected the repository's whole name at the end of the path of {uri:?}, \
-         got {name:?}"
+        path, repository,
+        "case {case:?}: expected the repository's whole name as the path of {uri:?}, \
+         got {path:?}"
     );
     assert!(
         !uri.contains("://") && !uri.ends_with('/'),

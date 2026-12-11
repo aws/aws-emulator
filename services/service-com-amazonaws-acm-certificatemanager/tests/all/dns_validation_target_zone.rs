@@ -364,7 +364,7 @@ async fn an_acme_prevalidation_publishes_its_target_in_the_validation_zone() {
 /// certificate's own detail.
 #[tokio::test]
 async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
-    let (router, engine) = router_with_engine();
+    let (router, _engine) = router_with_engine();
     let names = row_names(ADDRESSES.len());
     let arn = request_certificate(
         &router,
@@ -375,9 +375,6 @@ async fn a_listed_challenge_carries_the_same_target_as_the_detail() {
         }),
     )
     .await;
-    // The challenge lands on the validation configuration a span after the request minted
-    // it; move that stored instant into the past rather than waiting it out.
-    crate::certificate_lifecycle::publish_validation_challenges_now(&engine);
 
     let (status, listed) = call(
         &router,

@@ -54,9 +54,9 @@
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at, call_in_region,
+    assert_published_registry_authority, at, call_in_region,
     cross_account_refusal, dialled_repository_reference, emulator_with_engine, ok_in_region,
-    published_registry_namespace, registry_connect_and_get, registry_region_served_at,
+    registry_connect_and_get, registry_region_served_at,
     ACCESS_DENIED, COMMON_ERROR_DETAIL, REGISTRY_ID,
 };
 
@@ -122,7 +122,7 @@ fn assert_recovers_its_registry(
     name: &str,
 ) -> Recovered {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
-    let (authority, namespace, repository) = dialled_repository_reference(case, &uri);
+    let (authority, repository) = dialled_repository_reference(case, &uri);
 
     let reported_id = text(case, body, &format!("{pointer}/registryId"));
     assert!(
@@ -143,16 +143,8 @@ fn assert_recovers_its_registry(
     );
     assert_eq!(
         repository, name,
-        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, got \
+        "case {case:?}: expected the repository's own name as the path of {uri:?}, got \
          {repository:?}"
-    );
-    // The identity the member is READ for: the registry's own labels, which name the account
-    // reported beside the value and the Region that address serves.
-    assert_published_registry_namespace(case, &namespace);
-    assert_eq!(
-        namespace,
-        published_registry_namespace(region),
-        "case {case:?}: expected {uri:?} to name the registry holding {name:?}, got {namespace:?}"
     );
     // The form of a published authority: an address this emulator answers at, and never one in a
     // zone AWS serves its own registries in.

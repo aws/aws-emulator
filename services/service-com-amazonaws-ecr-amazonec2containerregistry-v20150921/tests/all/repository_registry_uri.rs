@@ -55,9 +55,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at, call_in_region,
+    assert_published_registry_authority, at, call_in_region,
     dialled_repository_reference, emulator_with_engine, given_layer_in_region, ok_in_region,
-    published_registry_authority, published_registry_namespace, published_repository_uri,
+    published_registry_authority, published_repository_uri,
     registry_get, registry_host_in, REGISTRY_ID,
 };
 
@@ -102,9 +102,9 @@ fn reported_uri(case: &str, body: &Value, pointer: &str) -> String {
 }
 
 /// Assert `uri` is the value this emulator publishes the repository `name` of `region`'s
-/// registry at, with that registry's own identity and the repository's name as its path: the
-/// address serving that registry — and never the host AWS serves that Region's registry at,
-/// because no listener here answers for a name AWS serves.
+/// registry at, with the repository's own name as its whole path: the address serving that
+/// registry — and never the host AWS serves that Region's registry at, because no listener here
+/// answers for a name AWS serves.
 fn assert_published_address(
     case: &str,
     engine: &Arc<engine::InMemoryEngine>,
@@ -112,7 +112,7 @@ fn assert_published_address(
     region: &str,
     name: &str,
 ) {
-    let (authority, namespace, path) = dialled_repository_reference(case, uri);
+    let (authority, path) = dialled_repository_reference(case, uri);
     assert_eq!(
         authority,
         published_registry_authority(engine, region),
@@ -121,15 +121,8 @@ fn assert_published_address(
     );
     assert_published_registry_authority(case, &authority);
     assert_eq!(
-        namespace,
-        published_registry_namespace(region),
-        "case {case:?}: expected {uri:?} to name the registry of {region:?} holding it, got \
-         {namespace:?}"
-    );
-    assert_published_registry_namespace(case, &namespace);
-    assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository name {name:?}, got \
+        "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
     assert_ne!(
@@ -1128,16 +1121,9 @@ async fn the_reported_uri_is_the_reference_a_client_pulls_the_image_by() {
             .unwrap_or_else(|| panic!("case {case:?}: {reference:?} names no tag"));
         assert_eq!(
             (path, tag),
-            (
-                format!(
-                    "{}/{repository}",
-                    published_registry_namespace(row.region)
-                )
-                .as_str(),
-                row.tag
-            ),
-            "case {case:?}: expected the reference to name {repository:?} in its own registry at \
-             {:?}, got {reference:?}",
+            (repository.as_str(), row.tag),
+            "case {case:?}: expected the reference to name {repository:?} at the address its own \
+             registry is published at, tagged {:?}, got {reference:?}",
             row.tag
         );
 

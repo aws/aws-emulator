@@ -432,24 +432,13 @@ fn assert_registry_uri(case: &str, row: &Row, uri: &str, repository: &str) {
         "case {case:?}: expected a name this emulator answers in, got {authority:?}, which \
          resolves at genuine AWS infrastructure"
     );
-    // The registry holding the repository is NAMED in the first segment of the path, because no
-    // address this emulator answers on can carry a registry's documented labels; the
-    // repository's own name ends the path.
-    let (named, name) = path.split_once('/').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected the registry's own labels and then the repository name in \
-             the path of {uri:?}, got {path:?}"
-        )
-    });
-    assert!(
-        named.contains(".dkr.ecr."),
-        "case {case:?}: expected the registry holding {repository:?} to be named in the path of \
-         {uri:?}, got {named:?}"
-    );
+    // The repository's own name is the WHOLE of the path — AWS's own
+    // `<registry>/<repositoryName>` layout — and the registry holding it is the one that
+    // address serves, which is what the identity members beside the value report.
     assert_eq!(
-        name, repository,
-        "case {case:?}: expected the repository's own name at the end of the path of {uri:?}, \
-         got {name:?}"
+        path, repository,
+        "case {case:?}: expected the repository's own name as the path of {uri:?}, \
+         got {path:?}"
     );
 }
 

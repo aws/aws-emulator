@@ -1093,13 +1093,10 @@ fn announced_repository_path(value: &str) -> Option<&str> {
 }
 
 /// Whether `value` is the URI Amazon ECR announced for the repository `name`
-/// ([`announced_repository_path`]): the repository's own name ENDS the path, after the
-/// identity of the registry holding it.
+/// ([`announced_repository_path`]): the path is the repository's own name, which is what
+/// follows the address serving the registry holding it.
 fn is_repository_uri(value: &str, name: &str) -> bool {
-    announced_repository_path(value).is_some_and(|path| {
-        path.strip_suffix(name)
-            .is_some_and(|ahead| ahead.ends_with('/') && ahead.contains(".dkr.ecr."))
-    })
+    announced_repository_path(value).is_some_and(|path| path == name)
 }
 
 /// The DNS suffixes AWS publishes its own endpoints under, spelled out here rather than
@@ -1400,12 +1397,10 @@ fn cases() -> Vec<Case> {
                 // case letters"), a task definition's as its family.
                 form(
                     "RepositoryUri",
-                    "<the registry labels this emulator publishes it under>/warehouse-registry-<id>",
+                    "<the address this emulator publishes the registry at>/warehouse-registry-<id>",
                     |value| {
                         announced_repository_path(value)
-                            .and_then(|path| path.rsplit_once('/'))
-                            .filter(|(ahead, _name)| ahead.contains(".dkr.ecr."))
-                            .and_then(|(_ahead, name)| name.strip_prefix("warehouse-registry-"))
+                            .and_then(|path| path.strip_prefix("warehouse-registry-"))
                             .is_some_and(|id| {
                                 !id.is_empty() && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
                             })

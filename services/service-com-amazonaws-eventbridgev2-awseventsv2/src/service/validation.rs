@@ -45,27 +45,19 @@
 //! so a request breaking an expression the walk applies and one it skips is a single counted
 //! refusal.
 //!
-//! # The one requirement here that no shape declares
+//! # The model's rules, and nothing else
 //!
-//! Beside the model's own rules this door states ONE requirement of its own, and it is the
-//! only thing here that is not read off a shape: a call whose input declares the idempotency
-//! token (`ClientToken`, `@idempotencyToken`) is refused when the request states no value
-//! that member could carry. The model leaves the member optional — its documentation says
-//! "The SDK generates one automatically when the field is omitted", which is why every
-//! code-generated client fills it in — but the service this emulates answers a request that
-//! reaches it without one in the same modelled `InvalidInputException` every other refusal
-//! here is stated in, naming the member ([`idempotency_token_required`]). It is decided from
-//! the REQUEST alone, so it stands ahead of any resource the request goes on to name: a
-//! create that states no token and names an event bus that does not exist is answered about
-//! the token, not about the bus.
+//! This door states the MODEL's own rules and adds none of its own. In particular a call
+//! whose input declares the idempotency token (`ClientToken`, `@idempotencyToken`) is SERVED
+//! when the request states no value for it: the member is optional and its documentation says
+//! "The SDK generates one automatically when the field is omitted", so a request that reaches
+//! this service without one is a request the service answers — it is simply idempotent on
+//! nothing, and the handler behind this door reads the member as the one absent value it is
+//! ([`crate::state::idempotency_token_of`]).
 //!
 //! A value the member cannot carry — one of zero length, or one outside its `@length` 1..64
 //! or its `@pattern` — is excluded by the member's OWN constraints, so it is refused in the
-//! constraint envelope every other bad value is stated in; either way the call is refused
-//! before a handler runs, and a handler therefore only ever sees a call it can be idempotent
-//! on ([`crate::state::idempotency_token_of`]). WHICH calls take the member is a property of
-//! their input shapes and of nothing else, so the requirement is registered for each of them
-//! and for no other operation ([`refusal_table`]).
+//! constraint envelope every other bad value is stated in.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::Violation;
@@ -74,7 +66,7 @@ use service_common::unstated_members::{stating_every_absence, unstated_members, 
 use service_common::validation::{refusing_violations, MAX_VIOLATIONS};
 use service_common::validation_message::aws_validation_refusal_withholding;
 use smithy_server_runtime::{
-    BoxFuture, DeserializableStruct, ErasedOperation, ErasedServiceDefinition, Operation,
+    BoxFuture, ErasedOperation, ErasedServiceDefinition, Operation,
     OperationContext, Refusal, ServerHttpProtocol, Service,
 };
 use std::collections::HashMap;
@@ -170,25 +162,6 @@ fn one_variant_required(member: &str) -> String {
     format!("Exactly one {member} sub-field must be provided")
 }
 
-/// The whole `Message` of a refusal of a call whose request states no value its idempotency
-/// token member could carry.
-///
-/// FIXED text of that error class, with the member name its one variable part: the model is
-/// where that name comes from ([`crate::state::CLIENT_TOKEN_MEMBER`]), and nothing of the
-/// request or of this service's state appears in it — the message states which member the
-/// call was refused for, and a request that states none of it has no value to echo.
-fn idempotency_token_required() -> String {
-    format!("{} is required", crate::state::CLIENT_TOKEN_MEMBER)
-}
-
-/// How a request states the idempotency token of one operation: the operation's OWN input
-/// shape member, read off the built input.
-///
-/// Carried per registered operation rather than read from a member path, so the member an
-/// operation is held to is the one its input shape declares and the compiler is what says
-/// the shape declares it.
-type StatedToken<Op> = fn(&<Op as Operation>::Input) -> Option<&str>;
-
 /// One modelled operation, wrapped so a request refused before its handler runs is
 /// stated in this service's own `InvalidInputException` rather than in the framework's
 /// synthetic envelope.
@@ -207,10 +180,6 @@ struct ModelledInputRefusal<Op: Operation> {
     /// ([`ErasedOperation::auth_schemes`]), so standing in front of an operation
     /// cannot change what authentication its requests are held to.
     auth_schemes: Option<&'static [&'static str]>,
-    /// How this operation's request states its idempotency token, for an operation whose
-    /// input shape declares that member — and `None` for one that declares none, which is
-    /// then held to the model's rules alone.
-    stated_token: Option<StatedToken<Op>>,
 }
 
 impl<Op: Operation> ModelledInputRefusal<Op> {
@@ -223,74 +192,22 @@ impl<Op: Operation> ModelledInputRefusal<Op> {
                 .routing_table()
                 .get(Op::NAME)
                 .and_then(ErasedOperation::auth_schemes),
-            stated_token: None,
         }
-    }
-
-    /// [`Self::new`] for an operation whose input shape declares the idempotency token,
-    /// carrying the reader of that member: its request is held to the one requirement this
-    /// door adds to the model's ([`Self::states_no_idempotency_token`]).
-    fn requiring_idempotency_token(
-        served: &dyn ErasedServiceDefinition,
-        stated_token: StatedToken<Op>,
-    ) -> Self {
-        Self {
-            stated_token: Some(stated_token),
-            ..Self::new(served)
-        }
-    }
-
-    /// Whether the request states NO value this operation's idempotency token member could
-    /// carry: the member left out, or carrying a value of zero length
-    /// ([`crate::state::idempotency_token_of`], the ONE reading of that member, so the door
-    /// and the handlers behind it cannot disagree about which call is idempotent on a token).
-    ///
-    /// `false` — add no requirement — for an operation whose input declares no such member,
-    /// and for a request this cannot read: a body the codec cannot open, or one missing a
-    /// member the shape requires, is a refusal the model's own rules already state, so
-    /// nothing is added to it here.
-    fn states_no_idempotency_token(
-        &self,
-        protocol: &dyn ServerHttpProtocol,
-        req: &WireRequest,
-    ) -> bool {
-        let Some(stated_token) = self.stated_token else {
-            return false;
-        };
-        let Ok(mut deserializer) = protocol.deserialize_input(req, Op::INPUT_SCHEMA) else {
-            return false;
-        };
-        let Ok(input) = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer)
-        else {
-            return false;
-        };
-        crate::state::idempotency_token_of(stated_token(&input)).is_none()
     }
 
     /// This service's refusal of the request `Op` cannot be served from, or `None` when
     /// it has nothing to say — in which case the request goes on to the generated
     /// operation and the framework answers as it always did.
     ///
-    /// Two things decide it, in this order: the MODEL's own rules
-    /// ([`Self::modelled_refusal`]), and then the one requirement this door adds to them
-    /// ([`Self::states_no_idempotency_token`]). So a request breaking a rule the model
-    /// states is answered in the words that rule has, and the added requirement is reached
-    /// only by a request the model itself accepts.
+    /// The MODEL's own rules decide it ([`Self::modelled_refusal`]) and nothing else, so a
+    /// request breaking a rule the model states is answered in the words that rule has and
+    /// every request the model accepts reaches its handler.
     async fn refusal(
         &self,
         protocol: &dyn ServerHttpProtocol,
         req: &WireRequest,
     ) -> Option<InvalidInputException> {
-        // The model's own rules first, since they answer most refusals on their own and
-        // every one of them is a property of the input shape the request was read into.
-        if let Some(refused) = self.modelled_refusal(protocol, req).await {
-            return Some(refused);
-        }
-        // The model accepted the request, so the one requirement of this door's own is what
-        // is left: a call that takes an idempotency token and states none is refused for
-        // that member, from the request alone and so ahead of any resource it names.
-        self.states_no_idempotency_token(protocol, req)
-            .then(|| invalid_input(idempotency_token_required()))
+        self.modelled_refusal(protocol, req).await
     }
 
     /// This service's refusal of a request that breaks the MODEL's own rules, or `None` for
@@ -431,14 +348,6 @@ impl<Op: Operation> ErasedOperation for ModelledInputRefusal<Op> {
 /// `every_wrapped_operation_reports_the_auth_schemes_of_the_operation_it_fronts` in the
 /// same suite holds each wrapper's reported schemes to the generated operation's.
 ///
-/// The operations registered with [`ModelledInputRefusal::requiring_idempotency_token`] are
-/// exactly the ones whose input shape declares that member, and each hands the reader of its
-/// OWN member, so the requirement cannot be stated for an operation that takes no token or
-/// read off a member another shape happens to spell the same way;
-/// `the_calls_that_take_the_member_are_the_ones_the_model_declares_it_on` in
-/// `tests/all/a_call_states_its_idempotency_token.rs` reads that set off the input schemas of
-/// every operation the model binds, and the suite beside it drives each of them.
-///
 /// `served` is this service's own generated definition, whose routing table holds the
 /// one instance of each operation: every wrapper is built from it, so each reports the
 /// auth schemes of the operation it fronts.
@@ -458,36 +367,15 @@ pub(super) fn refusal_table<Eng: Send + Sync + 'static>(
             })+
         };
     }
-    /// The same, for an operation whose input shape declares the idempotency token: it is
-    /// registered with the reader of that member on its own input type, which is what holds
-    /// its requests to the one requirement this door adds to the model's.
-    macro_rules! register_taking_an_idempotency_token {
-        ($($module:ident :: $operation:ident),+ $(,)?) => {
-            $({
-                refusals.insert(
-                    <crate::ops::$module::$operation<Eng> as Operation>::NAME,
-                    Box::new(ModelledInputRefusal::<crate::ops::$module::$operation<Eng>>::
-                        requiring_idempotency_token(
-                            served,
-                            |input| input.client_token.as_deref(),
-                        ),
-                    ) as Box<dyn ErasedOperation>,
-                );
-            })+
-        };
-    }
-    // Every call whose input shape declares `ClientToken` (`smithy_query(query="shape",
-    // shape="CreateEventBusRequest,CreateEventSourceRequest,CreateSubscriberRequest,\
-    // RotateWebhookCredentialsRequest")`): the creates of an event bus, an EventSource and a
-    // subscriber, and the rotation of a webhook credential.
-    register_taking_an_idempotency_token!(
+    // Every operation the model declares, each served through the same front door — the
+    // creates that take an idempotency token (`CreateEventBus`, `CreateEventSource`,
+    // `CreateSubscriber`) and the rotation that takes one included, since that member's own
+    // constraints are the only rule it is held to.
+    register!(
         create_event_bus::CreateEventBus,
         create_event_source::CreateEventSource,
         create_subscriber::CreateSubscriber,
         rotate_webhook_credentials::RotateWebhookCredentials,
-    );
-    // Every other operation the model declares, each served through the same front door.
-    register!(
         delete_event_bus::DeleteEventBus,
         delete_event_source::DeleteEventSource,
         delete_resource_policy::DeleteResourcePolicy,

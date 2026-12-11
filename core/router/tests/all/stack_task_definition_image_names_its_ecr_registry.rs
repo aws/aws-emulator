@@ -411,36 +411,23 @@ async fn described_image(
 }
 
 /// What a consumer reads out of a container image reference, splitting it on the first `/`
-/// exactly as a container client does: the ADDRESS ahead of that `/`, the registry's own labels
-/// in the first segment behind it, and the repository with the tag after them.
+/// exactly as a container client does: the ADDRESS ahead of that `/`, and the repository with
+/// the tag behind it.
 struct ReadImage<'image> {
     authority: &'image str,
-    /// The registry's own documented labels, which travel in the path because no address this
-    /// emulator answers on can carry them.
-    named: &'image str,
     path: &'image str,
 }
 
 /// Read `image` as a container client reads it, and answer what it recovered.
 fn read_image<'image>(case: &str, image: &'image str) -> ReadImage<'image> {
-    let (authority, behind) = image.split_once('/').unwrap_or_else(|| {
+    let (authority, path) = image.split_once('/').unwrap_or_else(|| {
         panic!("case {case:?}: expected <registry>/<repository>:<tag>, got {image:?}")
     });
-    let (named, path) = behind.split_once('/').unwrap_or_else(|| {
-        panic!(
-            "case {case:?}: expected <address>/<registry name>/<repository>:<tag>, got {image:?}"
-        )
-    });
     assert!(
-        named.contains(".dkr.ecr."),
-        "case {case:?}: expected the registry holding the repository to be named behind the \
-         address of {image:?}, got {named:?}"
+        !path.is_empty(),
+        "case {case:?}: expected the repository behind the address of {image:?}"
     );
-    ReadImage {
-        authority,
-        named,
-        path,
-    }
+    ReadImage { authority, path }
 }
 
 /// Assert that `authority` is the ADDRESS this emulator serves the registry of `region` at: a
@@ -528,7 +515,7 @@ async fn a_stack_derived_task_definition_image_names_the_registry_that_holds_the
         // stack derived carries no address of its own.
         assert_eq!(
             held["repositoryUri"].as_str(),
-            Some(format!("{}/{}/{repository}", read.authority, read.named).as_str()),
+            Some(format!("{}/{repository}", read.authority).as_str()),
             "case {case:?}: expected Amazon ECR to publish the repository at the authority the \
              image names, got {held}"
         );
@@ -592,7 +579,7 @@ async fn a_pull_at_the_described_images_registry_serves_the_repositorys_manifest
     let (status, served) = registry_get(
         &router,
         read.authority,
-        &format!("/v2/{}/{repository_path}/manifests/{tag}", read.named),
+        &format!("/v2/{repository_path}/manifests/{tag}"),
         &token,
         DOCKER_V2_MANIFEST,
     )

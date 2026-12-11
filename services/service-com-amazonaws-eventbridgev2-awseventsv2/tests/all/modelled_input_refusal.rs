@@ -76,14 +76,6 @@ const ACCOUNT: &str = "000000000000";
 /// or not valid, and the `__type` a refusal of one carries.
 pub(crate) const INVALID_INPUT_EXCEPTION: &str = "InvalidInputException";
 
-/// The whole `Message` of the refusal of a call whose input declares the idempotency token
-/// and whose request states that member not at all.
-///
-/// FIXED text of that error class: its one variable part is the member name the model
-/// declares, and nothing of the request or of the store appears in it
-/// (`crate::a_call_states_its_idempotency_token`).
-pub(crate) const IDEMPOTENCY_TOKEN_REQUIRED: &str = "ClientToken is required";
-
 /// The error shape a read of a resource that is not there answers with.
 pub(crate) const RESOURCE_NOT_FOUND_EXCEPTION: &str = "ResourceNotFoundException";
 

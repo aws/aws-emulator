@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHEN a per-domain validation configuration starts carrying the CNAME a DNS-validated
-//! name is proved by, end to end over the wire (`POST /`,
+//! WHEN a per-domain validation configuration carries the CNAME a DNS-validated name is
+//! proved by, end to end over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: a validation configuration's challenge carries the evidence ACM has
-//! PUBLISHED for that domain's method, so the `DNS` arm carries nothing while the challenge
-//! ACM minted for the name is still to land on the configuration and carries that same
-//! minted `ResourceRecord{Name, Type: CNAME, Value}` from the instant it lands — the record
+//! RULE under test: a validation configuration's challenge carries the evidence the domain's
+//! method asks for, so the `DNS` arm carries the `ResourceRecord{Name, Type: CNAME, Value}`
+//! minted for that name from the moment the validation holding it exists — the record
 //! `ListCertificateDomainValidations` documents the results are read "to retrieve the CNAME
 //! records required for DNS validation", and the one the certificate's own
-//! `DomainValidationOptions[*].ResourceRecord` reports for the same name. The instant is
-//! stored when the challenge is minted and never slept on, so a client that lists the
-//! validations straight after requesting the certificate observes the arm before the record
-//! landed, and one that polls reads the record.
+//! `DomainValidationOptions[*].ResourceRecord` reports for the same name. A client cannot
+//! publish evidence it was never handed, so there is no span in which the arm is reported
+//! empty: the first call that lists a just-requested certificate's validations already
+//! carries the record.
 //!
 //! The rows span what the rule generalises over: the form of each covered name (apex,
 //! subdomain, deep label, wildcard), how many names one certificate covers, how the method
@@ -24,25 +23,19 @@
 //!
 //! Every record is read back twice, and cross-checked against the one
 //! `DescribeCertificate` reports, so no value here can pass on something a reporting call
-//! minted; [`crate::dns_validation_challenge_record`] holds the same rows before the
-//! publication lands.
+//! minted; [`crate::dns_validation_challenge_record`] holds the same rows against the
+//! certificate's own detail.
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_acm_certificatemanager::state::{
-    ComAmazonawsAcmCertificatemanagerState, OWED_TRANSITION_SPAN,
-    VALIDATION_CHALLENGE_PUBLICATION_DELAY,
-};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_domain_validations::{
     assert_resource_record, described_validations, summaries, PRIVATE_CA_ARN,
 };
 use crate::certificate_lifecycle::{
-    call, hold_pending_validations, publish_validation_challenges_now, request_certificate,
-    router_with_engine, validation_zone,
+    call, request_certificate, router_with_engine, validation_zone,
 };
 use crate::certificate_validation_state_machine::make_validation_due_now;
 use crate::dns_validation_record_sharing::distinct_validation_records;
@@ -50,14 +43,6 @@ use crate::dns_validation_record_sharing::distinct_validation_records;
 /// One row: what it is, the `RequestCertificate` body, and the names the certificate
 /// covers.
 type PublicationCase<'a> = (&'a str, Value, &'a [&'a str]);
-
-/// How long a poll on the REAL clock waits for the challenge to land before the test
-/// fails. Generous: it stands for "this does land", not for how fast the host runs.
-const POLL_DEADLINE: Duration = Duration::from_secs(60);
-
-/// How long the poll below waits between looks. Short, so the loop asks again rather than
-/// standing in for the span it is waiting out.
-const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
 /// The `DnsValidationChallenge` of the summary `domain` falls on, from a whole list.
 fn dns_challenge(case: &str, list: &[Value], domain: &str) -> Value {
@@ -184,33 +169,18 @@ fn publication_cases() -> Vec<PublicationCase<'static>> {
     ]
 }
 
-/// RULE: once the challenge has landed, every DNS-validated name's summary carries the
-/// CNAME minted for that name, on every page, and it is the record the certificate's detail
+/// RULE: every DNS-validated name's summary carries the CNAME minted for that name as soon
+/// as the certificate exists, on every page, and it is the record the certificate's detail
 /// reports.
 #[tokio::test]
-async fn a_landed_dns_challenge_carries_the_minted_cname() {
+async fn a_dns_challenge_carries_the_minted_cname_from_the_first_read() {
     for (case, body, names) in publication_cases() {
         // A fresh store per row, so one row's certificate cannot explain another's.
-        let (router, engine) = router_with_engine();
+        let (router, _engine) = router_with_engine();
         let arn = request_certificate(&router, &body).await;
-        // Held first: the row asserts both sides of one stored instant, so neither side
-        // races the clock.
-        hold_pending_validations(&engine);
-        for name in names {
-            assert_eq!(
-                dns_challenge(
-                    &format!("{case}/{name}/before"),
-                    &summaries(&router, &json!({ "CertificateArn": arn })).await.0,
-                    name,
-                ),
-                json!({}),
-                "case {case}/{name}: a challenge still to land carries no record"
-            );
-        }
 
-        // The stored instant passes, so the challenge has landed whether or not anybody
-        // polled, and the arm carries the record from then on.
-        publish_validation_challenges_now(&engine);
+        // The FIRST read of the validations — nothing held, nothing waited out — already
+        // carries the record a client has to publish.
         let (whole, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         let paged = paged_summaries(&router, &arn, 1).await;
         let described = described_validations(&router, &arn).await;
@@ -251,56 +221,11 @@ async fn a_landed_dns_challenge_carries_the_minted_cname() {
     }
 }
 
-/// RULE, on the stored instant itself: the challenge of every minted validation lands a
-/// span after the call that minted it — the request, and a later migration onto DNS — and
-/// that span outlasts a client's own call sequence.
-#[tokio::test]
-async fn the_publication_instant_is_stored_a_span_after_the_mint() {
-    assert_eq!(
-        VALIDATION_CHALLENGE_PUBLICATION_DELAY, OWED_TRANSITION_SPAN,
-        "the challenge publication stays owed for the span this service gives an owed \
-         transition, got {VALIDATION_CHALLENGE_PUBLICATION_DELAY:?}"
-    );
-
-    for (case, body, names) in publication_cases() {
-        let (router, engine) = router_with_engine();
-        let arn = request_certificate(&router, &body).await;
-
-        // The instant the service itself stored, measured from the instant it stamped the
-        // certificate with: both are the mint's own, so no wall-clock reading enters.
-        let store = engine.state::<ComAmazonawsAcmCertificatemanagerState>();
-        let store = store.lock();
-        let certificate = store
-            .certificates
-            .get(&arn)
-            .unwrap_or_else(|| panic!("case {case}: {arn} has no stored certificate"));
-        assert_eq!(
-            certificate.domain_validations.len(),
-            names.len(),
-            "case {case}: one validation per covered name is stored, got {:?}",
-            certificate.domain_validations.len()
-        );
-        for validation in &certificate.domain_validations {
-            let owed = validation
-                .challenge_published_at
-                .duration_since(certificate.created_at)
-                .unwrap_or(Duration::ZERO);
-            assert_eq!(
-                owed, VALIDATION_CHALLENGE_PUBLICATION_DELAY,
-                "case {case}/{}: the challenge lands \
-                 {VALIDATION_CHALLENGE_PUBLICATION_DELAY:?} after the request minted it, \
-                 got {owed:?}",
-                validation.domain_name
-            );
-        }
-    }
-}
-
 /// RULE, on the other call that mints a challenge: a certificate MIGRATED onto DNS has its
-/// challenges minted by that migration, so each one lands a span after the migration rather
-/// than after the request — and the summary carries no record until it does.
+/// challenges minted by that migration, so the summary carries the migration's own record
+/// from the first read after it — the same record the detail then reports.
 #[tokio::test]
-async fn a_migration_onto_dns_mints_a_challenge_that_lands_after_it() {
+async fn a_migration_onto_dns_publishes_the_challenge_it_minted() {
     let case = "a private certificate authority migrated onto DNS";
     let names = ["migrated.example.com", "alt.migrated.example.com"];
     let (router, engine) = router_with_engine();
@@ -319,40 +244,7 @@ async fn a_migration_onto_dns_mints_a_challenge_that_lands_after_it() {
     make_validation_due_now(&engine);
     migrate_to(&router, case, &arn, "DNS").await;
 
-    // Straight after the migration the challenge it minted has not landed, so the arm
-    // carries nothing.
     let (migrated, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
-    let store = engine.state::<ComAmazonawsAcmCertificatemanagerState>();
-    {
-        let store = store.lock();
-        let certificate = store
-            .certificates
-            .get(&arn)
-            .unwrap_or_else(|| panic!("case {case}: {arn} has no stored certificate"));
-        for validation in &certificate.domain_validations {
-            let owed = validation
-                .challenge_published_at
-                .duration_since(certificate.created_at)
-                .unwrap_or(Duration::ZERO);
-            assert!(
-                owed > VALIDATION_CHALLENGE_PUBLICATION_DELAY,
-                "case {case}/{}: a challenge the migration minted lands later than one the \
-                 request would have, got {owed:?}",
-                validation.domain_name
-            );
-            assert_eq!(
-                dns_challenge(case, &migrated, &validation.domain_name),
-                json!({}),
-                "case {case}/{}: the migration's challenge has not landed yet",
-                validation.domain_name
-            );
-        }
-    }
-
-    // Once it has landed, the migration's own record is what the summary and the detail
-    // both report.
-    publish_validation_challenges_now(&engine);
-    let (landed, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
     let described = described_validations(&router, &arn).await;
     for name in names {
         let entry = described
@@ -360,67 +252,24 @@ async fn a_migration_onto_dns_mints_a_challenge_that_lands_after_it() {
             .unwrap_or_else(|| panic!("case {case}: {name} is not a described validation"));
         assert_published_record(
             &format!("{case}/{name}"),
-            &dns_challenge(case, &landed, name),
+            &dns_challenge(case, &migrated, name),
             entry,
             name,
         );
     }
 }
 
-/// RULE, on the real clock: a client that polls this operation for the record to publish —
-/// which is what its own documentation says the results are for — reads it, with nothing
-/// touching the stored instant.
+/// RULE, on the methods whose challenge carries no CNAME: an email-validated name's
+/// challenge carries its mailbox list and validation domain alone, and an HTTP-validated
+/// one carries no challenge at all, the union modelling no member for it.
 #[tokio::test]
-async fn a_poller_reads_the_record_once_the_challenge_lands() {
-    let domain = "poller.probe-domain.com";
-    let (router, _engine) = router_with_engine();
-    let arn = request_certificate(
-        &router,
-        &json!({ "DomainName": domain, "ValidationMethod": "DNS" }),
-    )
-    .await;
-
-    // Look again until the record is there, exactly as a client waiting for the challenge
-    // does; the deadline is the test's own patience, not the span under test.
-    let deadline = tokio::time::Instant::now() + POLL_DEADLINE;
-    let landed = loop {
-        let (list, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
-        let challenge = dns_challenge("poller", &list, domain);
-        if challenge["ResourceRecord"].is_object() {
-            break challenge;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "case poller: the challenge for {domain} must land, and after \
-             {POLL_DEADLINE:?} the arm still read {challenge}"
-        );
-        tokio::time::sleep(POLL_INTERVAL).await;
-    };
-
-    let described = described_validations(&router, &arn).await;
-    let entry = described
-        .get(domain)
-        .unwrap_or_else(|| panic!("case poller: {domain} is not a described validation"));
-    assert_published_record("poller", &landed, entry, domain);
-    assert_eq!(
-        entry["ValidationStatus"].as_str(),
-        Some("PENDING_VALIDATION"),
-        "case poller: the name is still awaiting the published record, got {entry}"
-    );
-}
-
-/// RULE, on the methods whose challenge carries no CNAME: the publication instant changes
-/// nothing for them — an email-validated name's challenge carries its mailbox list and
-/// validation domain alone, and an HTTP-validated one carries no challenge at all, the
-/// union modelling no member for it.
-#[tokio::test]
-async fn a_landed_publication_adds_no_record_to_the_other_challenges() {
+async fn the_other_challenges_carry_no_record() {
     let cases: &[(&str, &str)] = &[
         ("EMAIL", "EmailValidationChallenge"),
         ("HTTP", "DnsValidationChallenge"),
     ];
     for (method, arm) in cases {
-        let (router, engine) = router_with_engine();
+        let (router, _engine) = router_with_engine();
         let lowered = method.to_lowercase();
         let arn = request_certificate(
             &router,
@@ -431,7 +280,6 @@ async fn a_landed_publication_adds_no_record_to_the_other_challenges() {
             }),
         )
         .await;
-        publish_validation_challenges_now(&engine);
 
         let (list, _next) = summaries(&router, &json!({ "CertificateArn": arn })).await;
         assert_eq!(

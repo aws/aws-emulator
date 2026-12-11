@@ -406,10 +406,6 @@ pub fn certificate_verification_record(owner_id: &str, domain_name: &str) -> Opt
         domain_name,
         certificate_service::VALIDATION_METHOD_DNS,
         None,
-        // The instant decides when that service publishes the challenge into its own
-        // validation configuration, which nothing here reads: the record this takes is the
-        // challenge itself.
-        ::std::time::SystemTime::now(),
     );
     let record = minted.resource_record?;
     Some(format!("{} {} {}", record.name, record.r#type, record.value))

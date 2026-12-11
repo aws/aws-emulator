@@ -43,8 +43,8 @@ pub const SERVED_URL_BASE: &str = "https://127.0.0.1:9297";
 /// endpoint no registry client can use, so the address reported to them is the one this
 /// emulator is served at ([`SERVED_URL_BASE`]) — host and port, without the scheme. A
 /// repository's own URI carries the authority its own registry is published at instead
-/// ([`published_registry_authority`]), which is another port of this same interface, with that
-/// registry's own identity in the path after it ([`published_registry_namespace`]).
+/// ([`published_registry_authority`]), which is another port of this same interface, followed by
+/// the repository's own name and nothing else.
 pub const ANNOUNCED_REGISTRY_ENDPOINT: &str = "127.0.0.1:9297";
 
 /// The registry URL a `docker login` of a call made through this harness is pointed at
@@ -57,7 +57,6 @@ pub fn announced_registry_url() -> String {
 /// The account id every generated emulator vends, spelled out here rather than imported
 /// so a wrong registry id in the implementation fails these tests.
 pub const REGISTRY_ID: &str = "000000000000";
-
 /// The host of the registry this account owns in `region`, in the spelling AWS PUBLISHES
 /// (`AuthorizationData$proxyEndpoint`: "The Amazon ECR registry URL format is
 /// `https://aws_account_id.dkr.ecr.region.amazonaws.com`"), with the DNS suffix `region`'s
@@ -68,9 +67,8 @@ pub const REGISTRY_ID: &str = "000000000000";
 /// It is the host every repository of that registry is addressed under ON AWS, so it is the
 /// spelling a client's own reference may be written in, which a pull reads back — and never
 /// the authority this registry PUBLISHES for a repository
-/// ([`published_registry_authority`]), which carries those same labels over the zone and the
-/// port of an address this emulator answers on, because no listener of this emulator answers
-/// for a name AWS serves.
+/// ([`published_registry_authority`]), which is an address this emulator answers that registry
+/// at, because no listener of this emulator answers for a name AWS serves.
 pub fn registry_host_in(region: &str) -> String {
     let suffix = match region {
         region if region.starts_with("cn-") => "amazonaws.com.cn",
@@ -84,12 +82,6 @@ pub fn registry_host_in(region: &str) -> String {
     format!("{REGISTRY_ID}.dkr.ecr.{region}.{suffix}")
 }
 
-/// The two fixed labels every Amazon ECR registry host carries between the owning account's id
-/// and the Region, as the registry URL format `AuthorizationData$proxyEndpoint` documents it
-/// (`https://aws_account_id.dkr.ecr.region.amazonaws.com`). Spelled out here rather than
-/// imported, so a reading that drops them fails every suite that reads a published authority.
-pub const REGISTRY_HOST_LABELS: [&str; 2] = ["dkr", "ecr"];
-
 /// The authority this registry publishes a repository of the registry this account owns in
 /// `region` at: the ADDRESS of the socket the core opened for that registry, read out of the
 /// engine's own record of it.
@@ -99,10 +91,11 @@ pub const REGISTRY_HOST_LABELS: [&str; 2] = ["dkr", "ecr"];
 /// address this emulator answers on ([`assert_published_registry_authority`]), never the registry
 /// host AWS serves ([`registry_host_in`], which resolves at Amazon ECR rather than anywhere near
 /// this process) and never another name no resolver on this machine answers. WHICH registry
-/// holds the repository is carried in the first segment of the PATH instead
-/// ([`published_registry_namespace`]), which is what a client READS the account and the Region
-/// back out of. The URL a `docker login` is pointed at is a different value, the address this
-/// emulator answered the caller at ([`announced_registry_url`]).
+/// holds the repository is the registry that ADDRESS serves — one socket per registry, which
+/// [`registry_region_served_at`] reads back — and is reported beside the value by
+/// `Repository$registryId` and `Repository$repositoryArn`. The URL a `docker login` is pointed
+/// at is a different value, the address this emulator answered the caller at
+/// ([`announced_registry_url`]).
 ///
 /// Read from the store rather than composed, because the port is the core's to assign; a
 /// registry this emulator has published nothing for panics, since every repository of these
@@ -119,21 +112,6 @@ pub fn published_registry_authority(
         .registry_authority(region)
         .map(str::to_string)
         .unwrap_or_else(|| panic!("the registry of {region} must be published at an authority"))
-}
-
-/// The registry-identity segment every repository of the registry this account owns in `region`
-/// is published under, ahead of its own name: the owning account's registry id, the two fixed
-/// labels and the Region, spelled out here rather than imported so a wrong layout in the
-/// implementation fails these tests.
-///
-/// It carries what the authority cannot: no host this emulator answers on can carry a registry's
-/// documented labels, so the labels a client reads the owning account and the Region back out of
-/// travel in the path, ahead of the repository's own name
-/// ([`assert_published_registry_namespace`]). No zone follows the Region, because nothing is
-/// resolved at a path segment — the authority ahead of it is what a client dials.
-pub fn published_registry_namespace(region: &str) -> String {
-    let [dkr, ecr] = REGISTRY_HOST_LABELS;
-    format!("{REGISTRY_ID}.{dkr}.{ecr}.{region}")
 }
 
 /// The Region of the registry this emulator serves at `authority`, and `None` for an address
@@ -159,8 +137,8 @@ pub fn registry_region_served_at(
 /// AWS serves its own endpoints in nor any other name a client would have to resolve.
 ///
 /// Asserted here, once, because every suite that reads a published repository URI reads the
-/// same authority out of it. WHICH registry holds the repository travels in the segment after it
-/// ([`assert_published_registry_namespace`]), and is reported beside the value by the members
+/// same authority out of it. WHICH registry holds the repository is the registry that address
+/// SERVES ([`registry_region_served_at`]), and is reported beside the value by the members
 /// modelled for that identity as well — `Repository$registryId` and `Repository$repositoryArn` —
 /// which is what the suites reading those assert.
 pub fn assert_published_registry_authority(case: &str, authority: &str) {
@@ -190,49 +168,6 @@ pub fn assert_published_registry_authority(case: &str, authority: &str) {
     );
 }
 
-/// RULE: the segment a repository is published under, after the address and ahead of the
-/// repository's own name, NAMES the registry holding it: the owning account's 12-digit registry
-/// id, then `dkr`, then `ecr`, then the registry's Region ([`REGISTRY_HOST_LABELS`],
-/// [`published_registry_namespace`]) — the labels the registry URL format
-/// `AuthorizationData$proxyEndpoint` documents, and no zone, since nothing is resolved at a path
-/// segment.
-///
-/// Asserted here, once, for every suite that reads a published repository URI: it is the half of
-/// the value a client READS, as the authority is the half it DIALS
-/// ([`assert_published_registry_authority`]).
-pub fn assert_published_registry_namespace(case: &str, segment: &str) {
-    for suffix in service_common::data_plane_addressing::AWS_ENDPOINT_DNS_SUFFIXES {
-        assert!(
-            !segment.ends_with(suffix),
-            "case {case:?}: a published registry identity names no zone AWS serves, got \
-             {segment:?}"
-        );
-    }
-    let labels: Vec<&str> = segment.split('.').collect();
-    let [registry_id, dkr, ecr, region] = labels.as_slice() else {
-        panic!(
-            "case {case:?}: a published registry identity is the registry id, {:?}, {:?} and the \
-             Region — got {segment:?}",
-            REGISTRY_HOST_LABELS[0], REGISTRY_HOST_LABELS[1]
-        )
-    };
-    assert_eq!(
-        *registry_id, REGISTRY_ID,
-        "case {case:?}: expected the registry id as the first label of {segment:?}, got \
-         {registry_id:?}"
-    );
-    assert_eq!(
-        [*dkr, *ecr],
-        REGISTRY_HOST_LABELS,
-        "case {case:?}: expected the fixed registry labels in {segment:?}, got {:?}",
-        [*dkr, *ecr]
-    );
-    assert!(
-        !region.is_empty(),
-        "case {case:?}: expected a Region label in {segment:?}"
-    );
-}
-
 /// Read a reported `repositoryUri` the way a container client does: split it at the FIRST `/`
 /// into the authority it DIALS and the repository it then asks for, or panic naming the case and
 /// a value carrying no path at all.
@@ -251,29 +186,21 @@ pub fn dialled_repository_uri(case: &str, uri: &str) -> (String, String) {
 }
 
 /// Read a reported `repositoryUri` the way a container client composing a reference on it does:
-/// the authority it DIALS, the registry-identity segment it READS the owning account and the
-/// Region out of, and the repository that registry is then asked for — or panic naming the case
-/// and a value carrying no registry-qualified path at all.
+/// the authority it DIALS and the repository that registry is then asked for — the WHOLE of the
+/// path, since a published value carries nothing between the two — or panic naming the case and
+/// a value carrying no path at all.
 ///
 /// One reading for every suite that follows the value past its authority, so two suites cannot
 /// disagree on how a client splits it.
-pub fn dialled_repository_reference(case: &str, uri: &str) -> (String, String, String) {
-    let (authority, path) = dialled_repository_uri(case, uri);
-    let (namespace, repository) = path.split_once('/').unwrap_or_else(|| {
-        panic!("case {case:?}: expected <authority>/<registry identity>/<repository>, got {uri:?}")
-    });
-    assert!(
-        !namespace.is_empty() && !repository.is_empty(),
-        "case {case:?}: expected a registry identity and a repository name in {uri:?}"
-    );
-    (authority, namespace.to_string(), repository.to_string())
+pub fn dialled_repository_reference(case: &str, uri: &str) -> (String, String) {
+    dialled_repository_uri(case, uri)
 }
 
 /// The URI Amazon ECR reports for the repository `name` held by the registry this account owns
 /// in `region` (`Repository$repositoryUri`: "The URI for the repository. You can use this URI
 /// for container image `push` and `pull` operations"): the authority that registry is published
-/// at ([`published_registry_authority`]), that registry's own identity
-/// ([`published_registry_namespace`]) and then the repository's own name.
+/// at ([`published_registry_authority`]) followed by the repository's own name, and nothing
+/// else — the layout AWS publishes the member in.
 pub fn published_repository_uri(
     engine: &Arc<engine::InMemoryEngine>,
     region: &str,
@@ -283,14 +210,10 @@ pub fn published_repository_uri(
 }
 
 /// The prefix every repository of the registry this account owns in `region` is published
-/// under: the authority that registry is published at and that registry's own identity
-/// ([`published_registry_authority`], [`published_registry_namespace`]).
+/// under: the authority that registry is published at, and nothing after it
+/// ([`published_registry_authority`]).
 pub fn published_repository_prefix(engine: &Arc<engine::InMemoryEngine>, region: &str) -> String {
-    format!(
-        "{}/{}",
-        published_registry_authority(engine, region),
-        published_registry_namespace(region)
-    )
+    published_registry_authority(engine, region)
 }
 
 /// [`published_repository_uri`] for the Region every call made through this harness is signed

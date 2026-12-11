@@ -212,17 +212,18 @@ async fn the_dns_challenge_names_the_method_and_the_detail_carries_the_cname() {
             let row = format!("{case}/{name}");
             let configuration = configuration(&router, &row, &arn, name).await;
             let challenge = &configuration["ValidationChallenge"]["DnsValidationChallenge"];
-            assert_eq!(
-                challenge,
-                &json!({}),
-                "case {row}: a DNS-validated name whose challenge has not landed yet carries \
-                 the DNS challenge arm and nothing inside it, got {configuration}"
-            );
 
             // The record is a real CNAME under the name being proven, reported by the
-            // certificate's own detail.
+            // certificate's own detail — and carried by the challenge, which is where a
+            // client reads the record it has to publish.
             let entry = described(&row, &detail, name);
             let record = &entry["ResourceRecord"];
+            assert_eq!(
+                challenge,
+                &json!({ "ResourceRecord": record }),
+                "case {row}: a DNS-validated name carries the DNS challenge arm with the \
+                 record the detail reports, got {configuration}"
+            );
             assert_eq!(
                 record["Type"].as_str(),
                 Some("CNAME"),

@@ -2323,28 +2323,26 @@ impl Repo {
     /// The `Repository` every operation that reports this repository returns.
     ///
     /// `repositoryUri` is composed here rather than stored on the record, from
-    /// `published_prefix` — the prefix this emulator publishes this repository's own REGISTRY
-    /// under ([`registry_socket::published_repository_prefix`]) — and this record's
+    /// `published_authority` — the authority this emulator publishes this repository's own
+    /// REGISTRY at ([`registry_socket::published_registry_authority`]) — and this record's
     /// name: a container client splits the value on the first `/`, DIALS what is ahead of that
     /// `/` as the registry and asks it for the repository the path names, so the authority is
-    /// an ADDRESS this emulator answers that registry at, the first segment of the path carries
-    /// that registry's own documented labels — the owning account's registry id, the fixed `dkr`
-    /// and `ecr` labels and the Region — and the name after them is exactly the repository's own
-    /// (see [`registry_address`](crate::state::registry_address)). So the labels a client reads
-    /// the registry's account and Region back out of and the address it dials are one value, and
-    /// this registry's `/v2` plane answers a request that arrives there for that very registry
-    /// ([`dialled_registry_region`],
-    /// [`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
+    /// an ADDRESS this emulator answers that registry at and the path after it is EXACTLY the
+    /// repository's own name, which is the layout AWS publishes the member in
+    /// (see [`registry_address`](crate::state::registry_address)). So a client appending a tag
+    /// or a digest to the value reaches the repository it names, and this registry's `/v2` plane
+    /// answers a request that arrives at that address for that very registry
+    /// ([`ComAmazonawsEcrAmazonec2containerregistryV20150921State::region_served_at`]).
     ///
     /// Which registry HOLDS the repository is reported BESIDE it by the members that carry
     /// that identity, read off this same record and moved by no reader: `registryId`, and the
     /// ARN, which names the Region — so the published value and those members cannot disagree.
-    pub fn to_repository(&self, published_prefix: &str) -> Repository {
+    pub fn to_repository(&self, published_authority: &str) -> Repository {
         Repository {
             repository_arn: Some(self.arn.clone()),
             registry_id: Some(self.registry_id.clone()),
             repository_name: Some(self.name.clone()),
-            repository_uri: Some(repository_uri(published_prefix, &self.name)),
+            repository_uri: Some(repository_uri(published_authority, &self.name)),
             created_at: Some(reported_instant(self.created_at)),
             image_tag_mutability: Some(self.image_tag_mutability.clone()),
             image_tag_mutability_exclusion_filters: if self

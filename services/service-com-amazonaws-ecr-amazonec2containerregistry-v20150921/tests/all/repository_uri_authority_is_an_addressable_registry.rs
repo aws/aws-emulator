@@ -49,9 +49,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::wire::{
-    assert_published_registry_authority, assert_published_registry_namespace, at,
+    assert_published_registry_authority, at,
     dialled_repository_reference, emulator_served_at_with_engine, ok_in_region,
-    published_registry_authority, published_registry_namespace, REGISTRY_ID,
+    published_registry_authority, REGISTRY_ID,
 };
 
 /// How many digits `Repository$registryId` carries, as its pattern `^[0-9]{12}$` states.
@@ -132,18 +132,16 @@ fn published_identity(
     served_base: &str,
 ) -> (String, Recovered) {
     let uri = text(case, body, &format!("{pointer}/repositoryUri"));
-    // A consumer splits the value on the FIRST `/`: the address it dials ahead of it, the
-    // registry it reads and the repository it asks for after it.
-    let (authority, namespace, path) = dialled_repository_reference(case, &uri);
+    // A consumer splits the value on the FIRST `/`: the address it dials ahead of it, and the
+    // repository it asks for after it.
+    let (authority, path) = dialled_repository_reference(case, &uri);
     assert_eq!(
         path, name,
-        "case {case:?}: expected the path of {uri:?} to end in the repository name {name:?}, got \
+        "case {case:?}: expected the path of {uri:?} to be the repository name {name:?}, got \
          {path:?}"
     );
-    // The address the registry holding it is published at, which a client can dial, and that
-    // registry's own labels after it.
+    // The address the registry holding it is published at, which a client can dial.
     assert_published_registry_authority(case, &authority);
-    assert_published_registry_namespace(case, &namespace);
 
     // The registry identity, read where a consumer reads it: off the response's own members.
     let registry_id = text(case, body, &format!("{pointer}/registryId"));
@@ -155,18 +153,13 @@ fn published_identity(
     );
     let region = arn_region(case, &text(case, body, &format!("{pointer}/repositoryArn")));
 
-    // The authority is that registry's OWN name — the one the engine recorded for it — and so
-    // never the address the emulator's API answered this call on.
+    // The authority is the address of the registry HOLDING the repository — the one the engine
+    // recorded for it — and so never the address the emulator's API answered this call on.
     assert_eq!(
         authority,
         published_registry_authority(engine, &region),
         "case {case:?}: expected {uri:?} to be published at the address of the registry of \
          {region:?}, got {authority:?}"
-    );
-    assert_eq!(
-        namespace,
-        published_registry_namespace(&region),
-        "case {case:?}: expected {uri:?} to name the registry of {region:?}, got {namespace:?}"
     );
     assert_ne!(
         authority,
@@ -262,10 +255,7 @@ async fn the_registry_a_published_authority_names_answers_for_the_repository() {
                 let answered_uri = text(&case, &addressed, "/repositories/0/repositoryUri");
                 assert_eq!(
                     answered_uri,
-                    format!(
-                        "{authority}/{}/{name}",
-                        published_registry_namespace(&recovered.region)
-                    ),
+                    format!("{authority}/{name}"),
                     "case {case:?}: expected the read addressed to {} in {} to publish the URI \
                      the identity was recovered from",
                     recovered.registry_id,
