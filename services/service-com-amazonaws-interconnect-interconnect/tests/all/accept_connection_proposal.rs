@@ -56,10 +56,6 @@ const ACCEPTED_STATES: [&str; 2] = [ACCEPTED_STATE, "available"];
 /// The terminal `ConnectionState` a completed `DeleteConnection` settles into.
 const DELETED_STATE: &str = "deleted";
 
-/// Long enough to cover a connection's tear-down span, so a record a row deleted has
-/// reached its terminal state.
-const SETTLE_WAIT: std::time::Duration = std::time::Duration::from_millis(700);
-
 /// One row: the proposal to create, and the acceptance to make on it.
 #[derive(Debug, Clone)]
 struct AcceptCase {
@@ -725,8 +721,9 @@ async fn an_attach_point_that_resolves_to_nothing_is_refused_and_accepts_nothing
 /// RULE: a proposal is accepted once. The same acceptance repeated reports the same
 /// connection and changes nothing — the operation is `@idempotent` — while one asking
 /// for anything that connection does not hold is refused as this service's own client
-/// fault, and a proposal whose connection has been deleted can no longer be accepted
-/// at all. No refusal echoes the `@sensitive` key.
+/// fault, and a proposal whose connection has had a `DeleteConnection` made on it names
+/// no proposal left to accept at all, which is the operation's modelled absent-resource
+/// error. No refusal echoes the `@sensitive` key.
 #[tokio::test]
 async fn an_accepted_proposal_is_accepted_again_only_as_the_same_acceptance() {
     let emulator = Emulator::new();
@@ -832,8 +829,12 @@ async fn an_accepted_proposal_is_accepted_again_only_as_the_same_acceptance() {
             );
         }
 
-        // A proposal whose connection is gone has no acceptance left to make: the
-        // refusal names the terminal state the connection reached.
+        // A proposal whose connection a `DeleteConnection` has been made on has no
+        // connectivity left for an acceptance to bring up, so the key names no proposal
+        // at all: the acceptance is answered with the modelled absent-resource error,
+        // worded the way every unresolvable key is — which is also the answer the key
+        // gets once the record has left the store, so the answer does not turn on how
+        // long the caller took.
         emulator
             .ic_ok_in(
                 case.region,
@@ -841,24 +842,33 @@ async fn an_accepted_proposal_is_accepted_again_only_as_the_same_acceptance() {
                 json!({ "identifier": identifier }),
             )
             .await;
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // The harness's own poll for a state the clock owes: the tear-down is waited
+        // for by its condition, never by a span.
+        emulator
+            .connection_in_state(case.region, &identifier, DELETED_STATE)
+            .await;
         let (status, answered) = emulator
             .ic_in(case.region, "AcceptConnectionProposal", request)
             .await;
         assert_eq!(
             status, 400,
-            "case {label:?}: expected a deleted connection's proposal to be unacceptable, got {status} with {answered:?}"
+            "case {label:?}: expected a deleted connection's proposal to resolve to nothing, got {status} with {answered:?}"
         );
         assert!(
-            code(&answered).contains("InterconnectClientException"),
-            "case {label:?}: expected InterconnectClientException, got {:?}",
+            code(&answered).contains("ResourceNotFoundException"),
+            "case {label:?}: expected ResourceNotFoundException, got {:?}",
             code(&answered)
         );
+        assert_eq!(
+            message(&answered),
+            proposal_not_retrievable_message(),
+            "case {label:?}: expected the unresolvable-key wording, got {:?}",
+            message(&answered)
+        );
         assert!(
-            message(&answered).contains(&identifier)
-                && message(&answered).contains(DELETED_STATE)
+            !message(&answered).contains(&identifier)
                 && !message(&answered).contains(&activation_key),
-            "case {label:?}: expected the refusal to name the connection and its state, got {:?}",
+            "case {label:?}: expected the refusal to name neither the connection nor the sensitive key, got {:?}",
             message(&answered)
         );
     }
@@ -877,7 +887,8 @@ async fn an_accepted_proposal_is_accepted_again_only_as_the_same_acceptance() {
 // resource holds.
 
 use service_com_amazonaws_interconnect_interconnect::state::{
-    proposal_already_accepted_message, tag_write_violation, MAX_TAGS_PER_RESOURCE,
+    proposal_already_accepted_message, proposal_not_retrievable_message, tag_write_violation,
+    MAX_TAGS_PER_RESOURCE,
 };
 
 /// One row: the acceptance to make, and what the two sibling tag writers leave on the

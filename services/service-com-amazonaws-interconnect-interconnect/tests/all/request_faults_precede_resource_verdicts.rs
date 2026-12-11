@@ -33,9 +33,8 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_interconnect_interconnect::state::{
     client_token_reused_message, cursor_not_issued_message, environment_not_found_message,
     not_a_connection_arn_message, not_a_gateway_identifier_message,
-    proposal_already_accepted_message, proposal_not_acceptable_message,
-    proposal_not_retrievable_message, MAX_TAGS_PER_RESOURCE, REFUSAL_ENVELOPE,
-    REMOTE_IDENTIFIER_LENGTH, RESERVED_TAG_KEY_PREFIX, TAG_KEY_LENGTH,
+    proposal_already_accepted_message, proposal_not_retrievable_message, MAX_TAGS_PER_RESOURCE,
+    REFUSAL_ENVELOPE, REMOTE_IDENTIFIER_LENGTH, RESERVED_TAG_KEY_PREFIX, TAG_KEY_LENGTH,
 };
 
 use crate::emulator::{
@@ -339,7 +338,7 @@ async fn connection_count(emulator: &Emulator, region: &str) -> usize {
 }
 
 /// Delete `identifier` and poll until `region`'s endpoint reports it in the terminal
-/// deleted state, which is the state a connection no acceptance can be made on reports.
+/// deleted state, which is the state from which its activation key names no proposal.
 async fn deleted_connection(emulator: &Emulator, region: &str, identifier: &str) -> String {
     let (status, body) = emulator
         .ic_in(region, "DeleteConnection", json!({ "identifier": identifier }))
@@ -386,7 +385,7 @@ struct AcceptVerdict {
 /// RULE: `AcceptConnectionProposal` reports the fault the REQUEST carries — the modelled
 /// validation error, worded for that fault — before it resolves the proposal the
 /// `activationKey` names, so neither a key that resolves to nothing, nor a proposal
-/// already accepted, nor a connection no acceptance can be made on answers in its place;
+/// already accepted, nor a connection whose delete has been made answers in its place;
 /// a request carrying no such fault still gets the resource verdict, and every refusal
 /// leaves the records exactly as they were.
 #[tokio::test]
@@ -439,6 +438,10 @@ async fn an_acceptances_own_faults_are_reported_before_its_proposal_is_resolved(
     .await;
     let torn_down_id = text(&torn_down, "id");
     let torn_down_state = deleted_connection(&emulator, OTHER_REGION, &torn_down_id).await;
+    assert_eq!(
+        torn_down_state, DELETED_STATE,
+        "setup {torn_down_id:?}: expected the tear-down to settle into {DELETED_STATE:?}, it reports {torn_down_state:?}"
+    );
 
     let verdicts = vec![
         AcceptVerdict {
@@ -471,8 +474,11 @@ async fn an_acceptances_own_faults_are_reported_before_its_proposal_is_resolved(
             activation_key: text(&torn_down, "activationKey"),
             attach_point: json!({ "directConnectGateway": first }),
             status: 400,
-            code: CLIENT_CODE,
-            message: proposal_not_acceptable_message(&torn_down_id, &torn_down_state),
+            // The connectivity the proposal offered is gone, so the key names no
+            // proposal at all — the same verdict an unissued key gets, and the one it
+            // keeps once the record has left the store.
+            code: NOT_FOUND_CODE,
+            message: proposal_not_retrievable_message(),
         },
     ];
 

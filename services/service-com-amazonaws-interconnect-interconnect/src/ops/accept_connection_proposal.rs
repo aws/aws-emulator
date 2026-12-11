@@ -271,16 +271,14 @@ fn judge_against_store(
     // to no proposal is the modelled absent-resource shape, under the status this
     // service answers a fault in the REQUEST with (`crate::scaffolded::wire_status`)
     // and worded without the key itself, which
-    // `ActivationKey` marks `@sensitive`. Unlike the proposal READ
-    // (`crate::state::proposal_in`), which serves nothing once a `DeleteConnection`
-    // has been made on the connection, the record is resolved here whatever state it
-    // is in: the state is what refuses the acceptance below, and the refusal reports
-    // it.
-    let stored = store
-        .activation_keys
-        .get(&input.activation_key)
-        .and_then(|connection_id| store.connection_in(region, connection_id));
-    let Some(stored) = stored else {
+    // `ActivationKey` marks `@sensitive`. Resolved through the ONE resolution the
+    // crate has for that index (`crate::state::proposal_in`), which the sibling read
+    // of the same key (`DescribeConnectionProposal`) uses too, so one key gets one
+    // answer: a connection a `DeleteConnection` has been made on names nothing left
+    // to describe OR confirm, because the connectivity the proposal offered is going
+    // or gone, and the record's later eviction — on its retention elapsing, or to
+    // make room in the store — changes nothing a caller can observe.
+    let Some(stored) = store.proposal_in(region, &input.activation_key) else {
         return Err(
             AcceptConnectionProposalErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -292,13 +290,19 @@ fn judge_against_store(
     };
     let connection = &stored.connection;
 
-    // An acceptance is made on a connection that still EXISTS: one being deleted,
-    // deleted or failed has no connectivity an acceptance could bring up, so there is
-    // nothing left to accept on it at all
-    // (`crate::state::acceptance_possible_in`). Every other state is a connection an
-    // acceptance can still be made on — including the states the clock carries a new
-    // connection into on its own, because the clock stands in for the time
-    // provisioning takes and accepts nothing.
+    // An acceptance is made on a connection that still EXISTS and still has the
+    // connectivity an acceptance brings up: one whose creation failed never had it, so
+    // there is nothing left to accept on it, and the refusal names the state that
+    // settles it (`crate::state::acceptance_possible_in`). A connection a
+    // `DeleteConnection` has been made on is not resolved at all by the resolution
+    // above — the key names no proposal from the moment the delete is made — so this
+    // is the states a connection the store still serves for the key can be in. Every
+    // other modelled state is a connection an acceptance can still be made on —
+    // including the states the clock carries a new connection into on its own, because
+    // the clock stands in for the time provisioning takes and accepts nothing. Nothing
+    // in this emulator carries a connection into the failed state — a circuit fault is
+    // not something it can have — so this is the modelled rule rather than a verdict a
+    // caller can reach today.
     if !crate::state::acceptance_possible_in(&connection.state) {
         return Err(
             AcceptConnectionProposalErrorModeled::InterconnectClientException(
