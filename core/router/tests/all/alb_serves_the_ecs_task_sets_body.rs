@@ -903,8 +903,18 @@ async fn dialled_get(case: &str, published: &str, path: &str) -> (u16, String) {
     let (host, port) = published.rsplit_once(':').unwrap_or_else(|| {
         panic!("case {case:?}: the published address {published:?} carries no port to dial")
     });
+    // A published host names this machine either as one of the core's own loopback spellings or
+    // as a name under the zone RFC 6761 reserves for that interface ("any names falling within
+    // '.localhost.'"), which is the zone this emulator announces a load balancer's own name in —
+    // the reading the suite that owns that question keeps
+    // (`crate::alb_published_address_names_its_own_load_balancer`).
+    let names_this_machine = emulator_server::is_loopback_host(host)
+        || host
+            .trim_end_matches('.')
+            .to_ascii_lowercase()
+            .ends_with(".localhost");
     assert!(
-        emulator_server::is_loopback_host(host),
+        names_this_machine,
         "case {case:?}: the published address {published:?} must be one a client out of this \
          process can address"
     );

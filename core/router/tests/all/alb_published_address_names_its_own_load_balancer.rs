@@ -5,14 +5,15 @@
 //!
 //! RULE: **`LoadBalancer$DNSName` is "the public DNS name of the load balancer" — the ONE
 //! address a client is handed for THAT load balancer, which the client then resolves and sends
-//! its traffic to. So the value published is an address a client outside this process dials AS
-//! IT STANDS, and it names that load balancer alone: two load balancers of one emulator publish
+//! its traffic to. So the value published carries the NAME Elastic Load Balancing's own form
+//! gives that load balancer, written over a zone this machine answers in, on the port of the
+//! socket this emulator opened for it — a value a client outside this process dials AS IT
+//! STANDS — and it names that load balancer alone: two load balancers of one emulator publish
 //! two different such values, each answering with the bytes of the service behind its OWN
 //! listener, and a later `DescribeLoadBalancers` reports the very value the create answered.
-//! Never a name no resolver on this machine answers, never a host AWS publishes its own
-//! endpoints at, and never one host shared by every load balancer at once — which would leave
-//! nothing in a request addressed there to say which load balancer its client was handed the
-//! address for.**
+//! Never a host AWS publishes its own endpoints at, and never one host shared by every load
+//! balancer at once — which would leave nothing in a request addressed there to say which load
+//! balancer its client was handed the address for.**
 //!
 //! `LoadBalancer$Scheme` decides which clients may reach a load balancer in a real network
 //! ("the nodes of an Internet-facing load balancer have public IP addresses … the nodes of an
@@ -142,28 +143,26 @@ const ROWS: [Row; 2] = [
     },
 ];
 
-/// Whether `host` names the interface this emulator's listeners are BOUND on — a loopback
-/// literal, or the literal `localhost`, and NO name under that zone.
+/// Whether `host` is one a client on THIS machine reaches the interface this emulator's
+/// listeners are BOUND on by: a loopback address literal, the literal `localhost`, or a name
+/// under the zone RFC 6761 reserves for that interface ("the domain name 'localhost.' and any
+/// names falling within '.localhost.'"), which is the zone this emulator announces names of its
+/// own in.
 ///
-/// The reading the load balancer's own socket applies to the `Host` of a request that reaches it
-/// (`service_common::data_plane_addressing::host_names_the_bound_interface`, which this test
-/// target cannot call — `service-common` is not one of its dependencies, and a fix may change no
-/// path outside `core/router/tests/` to add one), so a published value this admits is one a
-/// request really reaches that socket with.
-///
-/// It is NARROWER than the reading the broker suite shares
-/// ([`crate::msk_broker_logs_reach_the_declared_destinations::names_the_loopback_interface`],
-/// which also admits every name under `.localhost` because a published broker address is a NODE's
-/// own name in that zone): a name under that zone is exactly the value this suite exists to
-/// refuse — the emulator answers no request carrying one, whatever a resolver would say — so that
-/// reading cannot serve this rule. A host of AWS's own fails it too, being neither.
+/// The same reading the sibling suites that judge a published address keep
+/// ([`crate::elbv2_published_address_enforces_its_web_acl::names_this_machine`],
+/// [`crate::msk_broker_logs_reach_the_declared_destinations`]): a published value this admits
+/// names this machine and nothing of AWS's own, which is what a client dialling it needs. It is
+/// written here rather than called from `service-common`, which is not one of this test target's
+/// dependencies and which a fix may add none of (no path outside `core/router/tests/` may
+/// change).
 fn names_the_bound_interface(host: &str) -> bool {
     let named = host
         .trim_start_matches('[')
         .trim_end_matches(']')
         .trim_end_matches('.')
         .to_ascii_lowercase();
-    if named == "localhost" {
+    if named == "localhost" || named.ends_with(".localhost") {
         return true;
     }
     named

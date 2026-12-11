@@ -3,29 +3,31 @@
 //! The value a load balancer publishes as its `DNSName`, over the wire.
 //!
 //! The rule under test: **`LoadBalancer$DNSName` is "the public DNS name of the load
-//! balancer" — the ONE address a client is handed, and what a client DOES with it is open a
-//! connection and send the load balancer its traffic. So the value published is an address the
-//! client that was handed it can ADDRESS: the `host:port` of the socket this emulator opened
-//! for that load balancer, whose host names the interface this emulator is bound on. Never a
-//! name no resolver on this machine answers, and never one host of this emulator's own shared
-//! by every load balancer at once.**
+//! balancer", and Elastic Load Balancing DERIVES that name from the load balancer's own
+//! `Name`, an id generated for the name, the Region it was created in and — for an Application
+//! Load Balancer — its `Scheme`: `internal-<name>-<id>.<region>.elb.<zone>` for an internal
+//! one and the same form without that fixed prefix for an internet-facing one, while a Network
+//! or Gateway Load Balancer's name puts the `elb` label ahead of the Region and states no
+//! scheme at all. So the value a load balancer publishes carries that NAME, for every family
+//! and scheme, and never a bare address literal.**
 //!
-//! Why no name of Elastic Load Balancing's own FORM is published: a client out of this process
-//! may address this emulator only at a host that names the interface it is bound on — the
-//! core's own reading of which hosts it answers at, which admits a loopback address and the
-//! literal `localhost` and no name under that zone — so a request carrying
-//! `<name>-<id>.<region>.elb.<zone>` as its host reaches no socket of this emulator at all,
-//! whatever zone that name is written over. The parts of such a name that identify the load
-//! balancer are its `Name` and `LoadBalancerArn`, which every read reports beside the address.
+//! Two things about the value are this emulator's and are asserted as such. The ZONE the name
+//! is written over is the one this emulator may announce a name of its own in — the loopback
+//! zone RFC 6761 reserves for the interface the core binds its listeners on — and never the
+//! `amazonaws.com` zone Elastic Load Balancing's guides publish, which resolves nowhere near
+//! this process or, worse, at genuine AWS infrastructure. And the name is published ON the
+//! PORT of the socket this emulator opened for that load balancer, because the core assigns
+//! every port it binds and the value a client is handed is dialled as it stands.
 //!
 //! The rows span what the rule generalises over: every family the model's
 //! `LoadBalancerTypeEnum` names, both schemes its `LoadBalancerSchemeEnum` names for the
 //! families that carry one, a request that names no scheme at all (whose documented default is
-//! the public one), names of different shapes and lengths, and two Regions — none of which may
-//! change the one thing a published value has to be. Every assertion is made on what a later
+//! the public one), names of different shapes and lengths, and two Regions — each of which the
+//! published name has to carry. Every assertion is made on what a later
 //! `DescribeLoadBalancers` reports as well as on what the create answered, and no row asserts a
-//! literal port: the core assigns it, so what is under test is that the value is DIALABLE, that
-//! the two reads agree on it, and that no two load balancers publish the same one.
+//! literal port or a literal generated id: the core assigns the one and the service mints the
+//! other, so what is under test is the FORM of the name, that the value is DIALABLE, that the
+//! two reads agree on it, and that no two load balancers publish the same one.
 //!
 //! The wire harness (`emulator`, `call_in_region`, `action`, `p`) comes from
 //! `provisioning_loop`; nothing here restates it. That a published value really ANSWERS — a
@@ -34,7 +36,8 @@
 
 use crate::provisioning_loop::{action, call_in_region, emulator, p, Reply};
 use service_common::data_plane_addressing::{
-    addressed_port, host_names_the_bound_interface, host_only, AWS_ENDPOINT_DNS_SUFFIXES,
+    addressed_port, host_only, names_the_loopback_interface, AWS_ENDPOINT_DNS_SUFFIXES,
+    LOOPBACK_ZONE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -51,15 +54,17 @@ pub(crate) fn published_host_and_port(published: &str) -> (&str, Option<u16>) {
     (host_only(published), port)
 }
 
-/// Whether `published` is a value a client out of this process DIALS as it stands: a host that
-/// names the interface this emulator is bound on — the core's own reading of which hosts it
-/// answers at ([`host_names_the_bound_interface`]) — on the port that socket answers at.
+/// Whether `published` is a value a client DIALS as it stands: a host that names the LOOPBACK
+/// interface this emulator's listeners are bound on — the tree's one reading of that question
+/// ([`names_the_loopback_interface`]), which admits a loopback address, the literal `localhost`
+/// and the names RFC 6761 reserves under it for that same interface — on the port that socket
+/// answers at.
 ///
 /// `pub(crate)` so every suite that asserts on a published address reads "an address a client
 /// can dial" from one definition.
 pub(crate) fn is_reachable_authority(published: &str) -> bool {
     let (host, port) = published_host_and_port(published);
-    port.is_some_and(|port| port > 0) && host_names_the_bound_interface(host)
+    port.is_some_and(|port| port > 0) && names_the_loopback_interface(host)
 }
 
 /// The port of a published address, which is the port a case dials on loopback.
@@ -163,12 +168,26 @@ impl Row {
     }
 }
 
+/// The fixed text of the name an INTERNAL Application Load Balancer publishes, from the form
+/// that family's guide publishes (`internal-my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`).
+const INTERNAL_PREFIX: &str = "internal-";
+
+/// The label every Elastic Load Balancing name carries ahead of its zone, from the same forms
+/// (`<name>-<id>.<region>.elb.…`, `<name>-<id>.elb.<region>.…`).
+const ELB_LABEL: &str = "elb";
+
+/// How many DECIMAL digits the id in an Application Load Balancer's name has, from the form its
+/// guide publishes (`my-load-balancer-1234567890.us-west-2.elb.amazonaws.com`).
+const APPLICATION_ID_DIGITS: usize = 10;
+
 /// Judge one published value against the rule this suite states, whatever `row` asked for.
-fn assert_published_form(case: &str, published: &str) {
+///
+/// `arn` is the ARN the same create answered: a Network or Gateway Load Balancer's name carries
+/// the very id its ARN does, which is what pins that half of the form.
+fn assert_published_form(case: &str, row: &Row, region: &str, arn: &str, published: &str) {
     assert!(
         is_reachable_authority(published),
-        "case {case:?}: expected an address a client out of this process can address, got \
-         {published:?}"
+        "case {case:?}: expected an address a client can dial, got {published:?}"
     );
     let (host, _port) = published_host_and_port(published);
     let lowered = host.to_ascii_lowercase();
@@ -180,6 +199,67 @@ fn assert_published_form(case: &str, published: &str) {
             "case {case:?}: expected no host of AWS's own, got one under {suffix:?}: \
              {published:?}"
         );
+    }
+
+    // The name is one LABEL naming the load balancer on the zone its family's form puts it
+    // under: the Region ahead of the `elb` label for an Application Load Balancer, and the
+    // other way round for a Network or Gateway one.
+    let (label, zone) = lowered.split_once('.').unwrap_or_else(|| {
+        panic!("case {case:?}: expected a name of several labels, got {published:?}")
+    });
+    let expected_zone = match row.lb_type {
+        "application" => format!("{region}.{ELB_LABEL}.{LOOPBACK_ZONE}"),
+        _ => format!("{ELB_LABEL}.{region}.{LOOPBACK_ZONE}"),
+    };
+    assert_eq!(
+        zone, expected_zone,
+        "case {case:?}: expected the name to sit under {expected_zone:?}, got {published:?}"
+    );
+
+    // The label is the SCHEME's fixed prefix, the load balancer's own Name and the id generated
+    // for the name: only an INTERNAL Application Load Balancer's name carries that prefix.
+    let internal_application = row.lb_type == "application" && row.scheme == Some("internal");
+    assert_eq!(
+        label.starts_with(INTERNAL_PREFIX),
+        internal_application,
+        "case {case:?}: expected the {INTERNAL_PREFIX:?} prefix exactly for an internal \
+         application load balancer, got {published:?}"
+    );
+    let named = match internal_application {
+        true => label.trim_start_matches(INTERNAL_PREFIX),
+        false => label,
+    };
+    let id = named
+        .strip_prefix(&format!("{}-", row.name.to_ascii_lowercase()))
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected the load balancer's own name {:?} in the published \
+                 name, got {published:?}",
+                row.name
+            )
+        });
+    match row.lb_type {
+        // An Application Load Balancer's id is a decimal number minted for the name alone,
+        // never the hexadecimal id its ARN carries.
+        "application" => {
+            assert!(
+                id.len() == APPLICATION_ID_DIGITS && id.chars().all(|digit| digit.is_ascii_digit()),
+                "case {case:?}: expected {APPLICATION_ID_DIGITS} decimal digits beside the \
+                 name, got {id:?} in {published:?}"
+            );
+            assert_ne!(
+                Some(id),
+                arn.rsplit('/').next(),
+                "case {case:?}: expected an id generated for the name rather than the ARN's, \
+                 got {published:?} for {arn}"
+            );
+        }
+        // A Network or Gateway Load Balancer's name carries the very id its ARN does.
+        _ => assert_eq!(
+            Some(id),
+            arn.rsplit('/').next(),
+            "case {case:?}: expected the id the ARN {arn} carries, got {published:?}"
+        ),
     }
 }
 
@@ -210,11 +290,11 @@ async fn create(router: &MultiServiceRouter, region: &str, row: &Row) -> Reply {
     reply
 }
 
-/// RULE: see the module docs — every family and scheme publishes an address a client out of
-/// this process can address, a later read reports the very value the create answered, and no
-/// two load balancers publish the same one.
+/// RULE: see the module docs — every family and scheme publishes the name Elastic Load
+/// Balancing's form gives it, on a port a client can dial; a later read reports the very value
+/// the create answered, and no two load balancers publish the same one.
 #[tokio::test]
-async fn the_published_value_is_an_address_a_client_can_reach() {
+async fn the_published_value_carries_the_name_of_its_family_and_scheme() {
     // Every value seen, so no two load balancers publish the same one.
     let mut seen: Vec<String> = Vec::new();
 
@@ -230,7 +310,7 @@ async fn the_published_value_is_an_address_a_client_can_reach() {
                 .text("LoadBalancerArn")
                 .unwrap_or_else(|| panic!("case {case:?}: no LoadBalancerArn in {}", created.body));
 
-            assert_published_form(case, &published);
+            assert_published_form(case, row, region, &arn, &published);
 
             // The read reports the value the create answered: it is stored, not recomposed.
             let mut form = action("DescribeLoadBalancers");

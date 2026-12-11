@@ -13,7 +13,10 @@
 //!
 //! * an ADDRESS is a conversion rather than a lookup — the address itself is the answer;
 //! * this machine's own loopback names, which is where the planes this emulator opens are
-//!   served, and every name under the `localhost` domain RFC 6761 §6.3 reserves for it;
+//!   served, and every name under the `localhost` domain RFC 6761 §6.3 reserves for it — except
+//!   a name a SERVICE of this emulator published for one of its own resources, which that
+//!   service's own records answer (below): the service holds the authority for the name, and
+//!   the zone's blanket loopback answer is what every other name under it stands for;
 //! * the ENDPOINT of a service of this emulator, which is served on that same machine
 //!   ([`super::guest_service_endpoint`]) — so a client library a function ships, which
 //!   resolves a service's endpoint host and opens a socket to it, reaches this emulator;
@@ -145,6 +148,26 @@ pub fn resolution_of(
         return itself(named, address);
     }
     if loopback_name(&named) {
+        // A name a SERVICE PUBLISHED for one of its own resources is answered out of that
+        // service's own records even though it lies in the zone this emulator announces its
+        // names in: the service that published the name holds the authority for it
+        // (`service_common::published_resource_names`), and the blanket loopback answer the
+        // zone carries is what every OTHER name under it resolves to. A name that service
+        // publishes NOTHING under is the name that does not exist its zone says it is, rather
+        // than the loopback address every unclaimed name under the zone stands for.
+        let published = served
+            .map(|served| served.published_resource_addresses(&named))
+            .unwrap_or_default();
+        if !published.is_empty() {
+            return Resolution {
+                canonical: named,
+                aliases: Vec::new(),
+                addresses: published,
+            };
+        }
+        if served.is_some_and(|served| served.published_name_authority(&named).is_some()) {
+            return Resolution::default();
+        }
         return itself(named, IpAddr::V4(Ipv4Addr::LOCALHOST));
     }
     // The ENDPOINT of a service of this emulator is served on this machine, where everything

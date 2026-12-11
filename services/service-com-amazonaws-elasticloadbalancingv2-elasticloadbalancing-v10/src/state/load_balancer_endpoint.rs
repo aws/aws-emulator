@@ -6,45 +6,43 @@
 //! address a CLIENT is handed: a client takes that name and sends its traffic to it. Two
 //! things are therefore true of the value at once, and the publication below is both.
 //!
-//! RULE: the value published is an ADDRESS THE CLIENT THAT WAS HANDED IT CAN ADDRESS, which
-//! on this machine is the `host:port` of a socket of this LOAD BALANCER's own, opened through
-//! the core (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface
-//! and the port range) and published as the core reports it
-//! ([`LoadBalancerEndpoint::authority`]). Two values that would be dialled by nobody are
-//! therefore NOT published:
+//! RULE: the value published carries the NAME Elastic Load Balancing's own form gives a load
+//! balancer of its FAMILY and SCHEME ([`super::load_balancer_dns_name`]) — the fixed
+//! `internal-` prefix an internal Application Load Balancer's name carries, the `elb` label,
+//! this load balancer's own `Name`, the id minted for its host and the Region — ON the PORT of
+//! a socket of this LOAD BALANCER's own, opened through the core
+//! (`engine.listeners().tcp_plaintext(..)`, which owns the socket, the bind interface and the
+//! port range) and composed as [`LoadBalancerEndpoint::published_name`].
 //!
-//! * a NAME of the form Elastic Load Balancing gives a load balancer of that family and
-//!   scheme ([`super::load_balancer_dns_name`]), written over the `amazonaws.com` zone AWS
-//!   serves or over the zone a resolver answers with the interface the core binds
-//!   ([`announced_zone`]): the first resolves nowhere near this process, or worse at genuine
-//!   AWS infrastructure, and a client out of this process may address only a host that names
-//!   the interface this emulator is bound on
-//!   (`::service_common::data_plane_addressing::host_names_the_bound_interface`, the core's own
-//!   reading, which admits a loopback address and the literal `localhost` and no name under
-//!   that zone), so a request carrying such a name as its host reaches no socket of this
-//!   emulator at all;
-//! * ONE host of this emulator's own — the address its API is served at — which would be the
-//!   published address of EVERY load balancer at once, leaving nothing in a request addressed
-//!   there to say which load balancer a client was handed it for.
+//! The NAME is what the value has to carry: `DNSName` is the value a client tells an internal
+//! load balancer from a public one by, hands to an alias target, writes as a `Host` and asks
+//! for in a handshake, and an address literal carries none of that — no name, no Region and no
+//! scheme. It is written over the zone this emulator may announce a name of its OWN in
+//! ([`announced_zone`]) rather than over the `amazonaws.com` zone that service's guides
+//! publish: RFC 6761 reserves `localhost` and every name under it for the loopback interface
+//! the core binds its listeners on, so a name composed there leads back to THIS process, while
+//! a name in the zone AWS serves resolves nowhere near it — or worse at genuine AWS
+//! infrastructure, sending a client out of the emulated environment.
 //!
-//! A PORT therefore travels in the value, because the address has to be dialable as it
-//! stands: the core assigns the port of every socket it opens, so an address of one of them
-//! without its port names nothing. The HOST is the spelling the CALLER THAT WAS HANDED IT can
-//! open a connection to ([`LoadBalancerEndpoint::published_address`], the workspace's one
-//! reading of that question): the address the core says the socket is dialable at where the
-//! bind names one, and the address that caller REACHED THIS EMULATOR AT where the bind took
-//! every address of the machine and names none — the loopback address the core reads such a
-//! bind as is the CALLER'S OWN loopback for a caller that reached this emulator anywhere else.
-//! What this emulator SERVES the load balancer at stays the socket's own `host:port` (the
-//! record's `served_authority`) — what its nodes announce and what its own access-log records
-//! name it by — and the published value is a spelling of that one address rather than a second
-//! one.
+//! The PORT travels in the value because the address has to be dialable as it stands: the core
+//! assigns the port of every socket it opens, so the name of one of them without its port
+//! names a plane that answers on no port a scheme implies. What this emulator SERVES the load
+//! balancer at stays the socket's own `host:port` (the record's `served_authority`) — what its
+//! nodes announce and what its own access-log records name it by — and the published value
+//! names that ONE address rather than a second one. One host of this emulator's own, the
+//! address its API is served at, is never published either: it would be the published address
+//! of EVERY load balancer at once, leaving nothing in a request addressed there to say which
+//! load balancer a client was handed it for.
 //!
-//! A load balancer of an engine that vends no listener at all has no socket to publish, and
-//! then the NAME this service would have minted is published instead
-//! ([`super::load_balancer_dns_name`]): a value of the modelled shape, naming the load
-//! balancer and nothing of AWS's own zone, for an emulator that can hand out no dialable
-//! address of any kind.
+//! Both spellings of the published value name this load balancer wherever this emulator
+//! answers: the NAME inside it resolves to the load balancer's nodes in every resolver of this
+//! emulator ([`super::published_names`]), the published value itself is the address a client
+//! of the emulator's own dials ([`LoadBalancerEndpoint::publishes`]), and a request carrying
+//! either as its host is answered by this load balancer's listeners
+//! ([`crate::service::data_plane`]).
+//!
+//! A load balancer of an engine that vends no listener at all has no socket to name, and then
+//! the NAME is published alone: there is no port of this process to put beside it.
 //!
 //! That address is served at BOTH ends: the connections the core accepts on the socket, and
 //! the connections a client INSIDE this emulator opens to the same `host:port`
@@ -98,18 +96,24 @@ use std::sync::{Arc, OnceLock};
 
 use ::smithy_server_runtime::{EmbeddedEmulator, OperationContext};
 
-/// The DNS ZONE this emulator may announce a name of its own in, for the request in `ctx` —
-/// the zone the name a load balancer publishes is written over
+/// The DNS ZONE this emulator may announce a name of its own in, for the emulator serving
+/// `ctx` — the zone the name a load balancer publishes is written over
 /// ([`super::load_balancer_dns_name`]).
 ///
 /// The workspace's one reading of that question
 /// ([`::service_common::data_plane_addressing::announced_zone_of_authority`]), applied to the
-/// address this request reached this emulator at: the loopback zone — which a resolver answers
-/// with the interface the core binds its listeners on — for a request that reached an address,
-/// the reached name itself for a request that reached one of this emulator's own names, and
-/// never a zone AWS publishes its own endpoints in.
+/// address this emulator is SERVED at ([`OperationContext::endpoint`], "the base URL a later
+/// request addresses"): the loopback zone — which a resolver answers with the interface the
+/// core binds its listeners on — for an emulator served at an address, the served name itself
+/// for one an operator serves under a name of its own, and never a zone AWS publishes its own
+/// endpoints in.
 ///
-/// An emulator reached on no endpoint of its own has no address to read a zone off, and binds
+/// Read off the SERVED base and not off the host a request STATED, because the zone a name of
+/// this emulator's own sits in is the operator's: a caller-written host would otherwise put
+/// the name this service publishes in a zone that caller chose, and a client that resolved it
+/// would leave this emulator for whatever answers there.
+///
+/// An emulator served on no endpoint of its own has no address to read a zone off, and binds
 /// every listener it opens on the loopback interface, so the zone a resolver answers with that
 /// interface is the one such a load balancer's name sits in
 /// ([`::service_common::data_plane_addressing::LOOPBACK_ZONE`]).
@@ -117,10 +121,7 @@ use ::smithy_server_runtime::{EmbeddedEmulator, OperationContext};
 pub fn announced_zone(ctx: &OperationContext<'_>) -> String {
     use ::service_common::data_plane_addressing as addressing;
 
-    let base = ctx.endpoint();
-    let reached = addressing::reached_emulator_endpoint_of_parts(ctx.parts())
-        .or_else(|| addressing::served_endpoint_authority(base.as_str()));
-    match reached {
+    match addressing::served_endpoint_authority(ctx.endpoint().as_str()) {
         Some(authority) => addressing::announced_zone_of_authority(&authority),
         None => addressing::LOOPBACK_ZONE.to_string(),
     }
@@ -177,28 +178,19 @@ impl LoadBalancerEndpoint {
         &self.authority
     }
 
-    /// What the load balancer PUBLISHES as its `DNSName` to the caller whose request `parts`
-    /// created it: the `host:port` of this socket, in the spelling THAT CALLER can open a
-    /// connection to.
+    /// What the load balancer PUBLISHES as its `DNSName`: the NAME Elastic Load Balancing's
+    /// form gives it ([`super::load_balancer_dns_name`], passed in as `name`) on the PORT of
+    /// this socket.
     ///
-    /// The workspace's one reading of that question
-    /// ([`::service_common::data_plane_addressing::published_listener_authority`]). A socket
-    /// bound on ONE address accepts a connection at that address alone, so the core's own
-    /// reading of it ([`Self::authority`]) is published whatever address the caller reached
-    /// this emulator at; a bind that took EVERY address of this machine accepts a connection
-    /// at each of them and names none, and the one of them to hand out is then the address the
-    /// caller REACHED this emulator at, with this socket's own port — because a published
-    /// value is dialled as it stands, and the loopback address the core reads such a bind as
-    /// is the CALLER'S OWN loopback for a caller that reached this emulator anywhere else,
-    /// reaching nothing of it.
-    ///
-    /// The port is this socket's either way: the load balancer answers on a socket of its own
-    /// and never on the port the control plane was reached at.
-    pub fn published_address(&self, parts: &::http::request::Parts) -> String {
-        ::service_common::data_plane_addressing::published_listener_authority(
-            &self.listener,
-            parts,
-        )
+    /// The port is this socket's: the load balancer answers on a socket of its own and never
+    /// on the port the control plane was reached at. The name is written over a zone a
+    /// resolver answers with the interface the core bound ([`announced_zone`]), so the two
+    /// together are one address of THIS process — and composed through the workspace's one
+    /// reading of a `host`/`port` pair
+    /// ([`::service_common::data_plane_addressing::host_port_authority`]), so a published
+    /// value is spelled the way every other plane of this emulator spells one.
+    pub fn published_name(&self, name: &str) -> String {
+        ::service_common::data_plane_addressing::host_port_authority(name, self.listener.port())
     }
 
     /// Bind this socket to the load balancer it was opened for, once the create that opened

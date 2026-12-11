@@ -23,12 +23,12 @@
 //! already exists.
 //!
 //! What the create itself fills: the ARN and the `DNSName` the load balancer publishes — the
-//! `host:port` of the socket this emulator opens for EVERY load balancer
-//! ([`crate::state::open_load_balancer_endpoint`]), which is the one address of this process
-//! that names THIS load balancer and that the client handed it can address; only a load
-//! balancer this emulator could open no socket for publishes the name Elastic Load
-//! Balancing's form would give it for its FAMILY and SCHEME
-//! ([`crate::state::load_balancer_dns_name`]) — and, for an
+//! NAME Elastic Load Balancing's form gives a load balancer of its FAMILY and SCHEME
+//! ([`crate::state::load_balancer_dns_name`]), on the port of the socket this emulator opens
+//! for EVERY load balancer ([`crate::state::open_load_balancer_endpoint`]), which together are
+//! the one address of this process that names THIS load balancer and that the client handed it
+//! can address; only a load balancer this emulator could open no socket for publishes that
+//! name with no port beside it — and, for an
 //! Application Load Balancer a request names no `SecurityGroups` for, the default security
 //! group of the VPC it is placed in ([`starting_security_groups`]) — and the `Scheme` the
 //! load balancer carries, which is the family's to have at all
@@ -577,11 +577,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The ADDRESS this load balancer answers on, opened BEFORE the store is locked
         // because opening a socket is asynchronous. EVERY load balancer gets a socket of this
-        // emulator's own, and its `host:port` IS what the load balancer publishes: a value no
-        // client can reach is the one thing a published address must never be. A create this
-        // request goes on to refuse drops the handle, which closes the port again; an engine
-        // that vends no listeners leaves the create without one, and such a load balancer
-        // publishes the name this service mints for it instead.
+        // emulator's own, and its PORT is what the name the load balancer publishes is
+        // published on: a value no client can reach is the one thing a published address must
+        // never be. A create this request goes on to refuse drops the handle, which closes the
+        // port again; an engine that vends no listeners leaves the create without one, and
+        // such a load balancer publishes its name with no port beside it.
         //
         // Every family and both schemes, for the same reason: `Scheme` decides which clients
         // may reach the load balancer in a real network ("the nodes of an internal load
@@ -591,8 +591,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a client on this machine — reaches it at the one address the emulator serves it on.
         let endpoint =
             crate::state::open_load_balancer_endpoint(&*self.engine, ctx.callback().clone()).await;
-        // The zone a name of this emulator's own may sit in, read off the address this request
-        // reached it at ([`crate::state::announced_zone`]).
+        // The zone a name of this emulator's own may sit in, read off the address this
+        // emulator is served at ([`crate::state::announced_zone`]).
         let zone = crate::state::announced_zone(ctx);
 
         let mut guard = state.lock();
@@ -643,17 +643,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             &format!("loadbalancer/{type_code}/{}/{id}", candidate.name),
         );
-        // The ADDRESS this load balancer publishes as its `DNSName`: the `host:port` of the
-        // socket this create opened for it, in the spelling the CALLER THAT WAS HANDED IT can
-        // open a connection to — a client out of this process reaches an emulator only at a
-        // host naming the interface it is bound on, and where that bind took every address of
-        // the machine the one to hand out is the address this very request reached this
-        // emulator at ([`crate::state::LoadBalancerEndpoint::published_address`]). The NAME
-        // Elastic Load Balancing would give a load balancer of this family and scheme
-        // ([`crate::state::load_balancer_dns_name`]) is published only by a load balancer
-        // this emulator could open no socket for: there is then no dialable address of any
-        // kind to hand out, and a value of the modelled shape at least says WHICH load
-        // balancer it belongs to.
+        // The value this load balancer PUBLISHES as its `DNSName`: the NAME Elastic Load
+        // Balancing's own form gives a load balancer of this FAMILY and SCHEME
+        // ([`crate::state::load_balancer_dns_name`]) — the fixed `internal-` prefix an internal
+        // Application Load Balancer carries, the `elb` label, this load balancer's own `Name`,
+        // the id minted for its host and the Region — on the PORT of the socket this create
+        // opened for it ([`crate::state::LoadBalancerEndpoint::published_name`]), because the
+        // plane answers on a socket whose port the core assigned and a published address is
+        // dialled as it stands. A load balancer this emulator could open no socket for
+        // publishes the name alone: there is no port of this process to put beside it.
         let published = crate::state::load_balancer_dns_name(
             &candidate.name,
             candidate.scheme.as_deref(),
@@ -663,7 +661,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &zone,
         );
         candidate.dns_name = match &endpoint {
-            Some(endpoint) => endpoint.published_address(ctx.parts()),
+            Some(endpoint) => endpoint.published_name(&published),
             None => published,
         };
         // The address this emulator SERVES it at, which is the address that name resolves to:

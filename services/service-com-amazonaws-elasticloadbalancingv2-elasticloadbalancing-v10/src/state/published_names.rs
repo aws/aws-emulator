@@ -17,6 +17,12 @@
 //!   a zone with a node from a zone the load balancer is not attached to, which is the whole
 //!   point of resolving a zonal name.
 //!
+//! The value the control plane PUBLISHED carries, beside that name, the port the plane answers
+//! on ([`super::load_balancer_endpoint`]), because a published address is dialled as it
+//! stands — so both spellings are answered here: the NAME a resolver is asked, and the
+//! published value as a client read it. The zone a name of this load balancer sits in is the
+//! NAME's either way ([`zone_authority`]).
+//!
 //! WHICH addresses a node answers at is the SCHEME's: "the nodes of an Internet-facing load
 //! balancer have public IP addresses. … The DNS name of an Internet-facing load balancer is
 //! publicly resolvable to the public IP addresses of the nodes", while "the nodes of an internal
@@ -151,13 +157,26 @@ impl PublishedLoadBalancerNames {
             if record.dns_name.is_empty() {
                 continue;
             }
-            let published = normalized(&record.dns_name);
-            let zonal = asked
-                .strip_suffix(&published)
-                .and_then(|label| label.strip_suffix('.'));
-            if zonal.is_none() && asked != published {
+            // The value the control plane published carries the PORT the plane answers on
+            // ([`super::load_balancer_endpoint`]), while a RESOLVER is asked the NAME inside
+            // it. Both spellings name this load balancer, so either is read here, and the
+            // zone every name of it sits in is the NAME's ([`zone_authority`]).
+            let published = normalized(::service_common::data_plane_addressing::host_only(
+                &record.dns_name,
+            ));
+            let dialled = normalized(&record.dns_name);
+            let Some(zonal) = [published.as_str(), dialled.as_str()]
+                .into_iter()
+                .find_map(|spelling| match asked == spelling {
+                    true => Some(None),
+                    false => asked
+                        .strip_suffix(spelling)
+                        .and_then(|label| label.strip_suffix('.'))
+                        .map(Some),
+                })
+            else {
                 continue;
-            }
+            };
             let subnets: Vec<String> = match zonal {
                 // The load balancer's own name: every node it has.
                 None => record

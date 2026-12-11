@@ -661,12 +661,12 @@ pub struct LoadBalancerRecord {
     /// ([`Self::canonical_hosted_zone_id`]).
     pub region: String,
     /// What this load balancer PUBLISHES as its `DNSName` ("the public DNS name of the load
-    /// balancer"): the address the client that was handed it can ADDRESS — the `host:port` of
-    /// the socket this emulator opened for it, whose host names the interface the core bound
-    /// its listeners on ([`load_balancer_endpoint`], which states why no name of Elastic Load
-    /// Balancing's own form is published). A load balancer of an engine that vends no listener
-    /// at all has no socket to name, and publishes the name this service mints for its family
-    /// and scheme instead ([`load_balancer_dns_name`]).
+    /// balancer"): the NAME Elastic Load Balancing's form gives it for its family and scheme
+    /// ([`load_balancer_dns_name`]) on the port of the socket this emulator opened for it
+    /// ([`load_balancer_endpoint`], which states why the name is written over a zone this
+    /// emulator answers in and why the port travels with it). A load balancer of an engine
+    /// that vends no listener at all has no socket to name, and publishes that name with no
+    /// port beside it.
     pub dns_name: String,
     /// The `host:port` this emulator SERVES this load balancer at — the address its published
     /// name resolves to, which is the socket the create opened for it. Empty for a load
@@ -1765,7 +1765,7 @@ pub const APPLICATION_DNS_ID_DIGITS: u32 = 10;
 /// balancer's own `Name`, the id minted for it, the Region it was created in — and `zone`,
 /// the zone this emulator may announce a name of its own in
 /// ([`::service_common::data_plane_addressing::announced_zone_of_authority`], read for the
-/// request by [`announced_zone`]), which stands where Elastic Load Balancing's own
+/// emulator serving the request by [`announced_zone`]), which stands where Elastic Load Balancing's own
 /// `amazonaws.com` stands in the form its guides publish: a name in the zone AWS serves
 /// resolves nowhere near this process, or worse at genuine AWS infrastructure, so a client
 /// handed one reaches nothing at all.

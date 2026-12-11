@@ -117,6 +117,13 @@ struct Published {
 }
 
 impl Published {
+    /// The NAME inside the published value — what a RESOLVER is asked — without the port the
+    /// plane answers on, which the published value carries beside it
+    /// (`src/state/load_balancer_endpoint.rs`).
+    fn name(&self) -> &str {
+        service_common::data_plane_addressing::host_only(&self.dns_name)
+    }
+
     /// Every address a node of this load balancer answers at, as its own name resolves to them:
     /// IPv4 first, as a resolver that prefers it answers, and each address once.
     fn all_addresses(&self) -> Vec<IpAddr> {
@@ -290,15 +297,19 @@ async fn each_published_name_resolves_to_the_nodes_it_names() {
         let published = create(&router, &engine, row).await;
         let name = published.dns_name.as_str();
 
-        // The load balancer's own name: every node it has.
-        let answered = register.addresses_of(name);
-        assert_eq!(
-            answered,
-            published.all_addresses(),
-            "case {:?}: expected {name} to resolve to every node of the load balancer, got \
-             {answered:?}",
-            row.case
-        );
+        // The load balancer's own name: every node it has. Both spellings of the published
+        // value name it — the value the control plane answered, which carries the port the
+        // plane answers on, and the NAME inside it, which is what a resolver is asked.
+        for spelling in [name, published.name()] {
+            let answered = register.addresses_of(spelling);
+            assert_eq!(
+                answered,
+                published.all_addresses(),
+                "case {:?}: expected {spelling} to resolve to every node of the load balancer, \
+                 got {answered:?}",
+                row.case
+            );
+        }
 
         // Each zone's own name: the nodes in that zone, whichever spelling it is asked in.
         for (zone, addresses) in &published.zones {
@@ -639,11 +650,9 @@ fn authority_owners(reply: &Value) -> Vec<String> {
 /// names through the nameserver its environment publishes is answered the nodes of that zone, and
 /// the name that does not exist for a zone the load balancer has no node in.
 ///
-/// The load balancer's OWN published value is not probed here: on this machine it is the
-/// `host:port` of the socket this emulator serves the load balancer at
-/// (`src/state/load_balancer_endpoint.rs`), and a resolver answers an address with the address
-/// itself — the host it names — before any name is looked up at all. What the register answers
-/// for that name is the table above.
+/// The names are built from the NAME inside the published value, because that is what a resolver
+/// is asked: the published value carries the port the plane answers on beside it
+/// (`src/state/load_balancer_endpoint.rs`), and a port is no part of a DNS name.
 #[tokio::test]
 async fn a_relay_resolves_each_published_name_over_dns() {
     let (router, engine) = crate::lambda_health_check_verdict_reasons::emulator();
@@ -653,12 +662,16 @@ async fn a_relay_resolves_each_published_name_over_dns() {
     // subnet, so an answer limited to one zone is visibly limited to it.
     let row = &ROWS[0];
     let published = create(&router, &engine, row).await;
-    let name = published.dns_name.as_str();
+    let name = published.name();
 
-    // Every zonal name of the load balancer, in one invocation: each zone it has a node in, the
-    // zone of the account it has none in, and a label naming no zone.
-    let mut asked: Vec<String> = Vec::new();
-    let mut expected: Vec<(&str, Vec<IpAddr>)> = Vec::new();
+    // The load balancer's OWN name and every zonal name beside it, in one invocation: its own
+    // name, each zone it has a node in, the zone of the account it has none in, and a label
+    // naming no zone.
+    let mut asked: Vec<String> = vec![name.to_string()];
+    let mut expected: Vec<(&str, Vec<IpAddr>)> = vec![(
+        "the load balancer's own published name",
+        published.all_addresses(),
+    )];
     for (zone, addresses) in &published.zones {
         asked.push(format!("{zone}.{name}"));
         expected.push(("the name of a zone it has a node in", addresses.clone()));
