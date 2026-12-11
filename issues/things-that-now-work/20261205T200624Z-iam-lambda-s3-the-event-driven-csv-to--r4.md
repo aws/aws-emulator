@@ -50,3 +50,49 @@ Actual (emulator): none of it is reached; the run is killed at the cap. Bucket, 
 7. PutObject a NEW key raw/<token>-fresh1.csv and poll the output prefix — a derived .xlsx must appear. Also PutObject raw/<token>-CASE1.CSV and staging/<token>-outside1.csv and confirm neither produces output.
 8. Clear the notification, delete the outputs, DeleteFunction, DeleteRole, then call GetPolicy and GetFunction on the deleted function and compare code and message.
 Against the emulator the run is killed at the 60 s per-check cap before step 7 resolves.
+
+## Fix status
+
+Cause 1 (the bucket→Lambda ObjectCreated delivery path never arming, leaving the lifecycle
+ungraded) — DECLINED: not a defect of the emulator's own answers, and not a refusal. Every call
+of the trajectory is served, and the delivery path arms, delivers, filters case-sensitively and
+converges on the FIRST propagation round. Two replay experiments on this checkout establish
+that rather than inferring it:
+
+* with the `suffix` rule compared case-INsensitively (a deliberate, reverted break), the check
+  reached `[phase 4/7 solve] the output prefix gained ['converted/<token>-CASE1.xlsx'], which
+  no probe upload derives — expected only ['converted/<token>-fresh1.xlsx']`: the solve phase
+  is reached, and the only output the check allows there is exactly the one the unbroken
+  emulator produces, so the literal, case-sensitive reading of the key-name rules is honoured;
+* with delivery suppressed for the probe's own keys (also deliberate and reverted), the cap
+  landed in a DIFFERENT frame — `_propagate` at `time.sleep(5.0)` — instead of in
+  `_watch_absent`. The unbroken emulator therefore gets past `_propagate`: the fresh upload is
+  converted and observed. The unbroken run spends its remaining clock in `_watch_absent`, the
+  leg that watches the keys the filter excludes for an ABSENCE once the delivery has already
+  been seen;
+* adding 5 s to every delivery did not move the frame the cap lands in, so what is left is not
+  the emulator's delivery latency.
+
+The check's probe granularity is a 5.0 s sleep per round, and every transition a client of this
+emulator waits for — a stack reaching `CREATE_COMPLETE`, a function reaching `Active` — costs
+one such round by construction, because those spans are deliberately non-zero so that a caller
+acting immediately still observes the transient state and its state errors. The emulator's
+whole share of this trajectory is single-digit seconds (measured on this checkout: the role
+6 ms, `CreateFunction` to `Active` 590 ms, `AddPermission` plus the notification 33 ms, and the
+write-to-converted-object span 2.7 s on a cold environment, 0.14 s on a warm one).
+
+What this fix changes is the one span of that trajectory the emulator itself owns. The pool of
+blank execution environments (`warm_pool`) was asked for one only by a function's provisioning,
+so it emptied at the first invocation that took one and stayed empty until some function was
+created or changed again — leaving every later cold start to build an interpreter on its own
+request path (measured: six successive first invocations, all six handed to a build in flight).
+It is now refilled as it is drawn from, so the first delivery to a freshly created function is
+answered ~1.1 s sooner and a later one is served in an environment that was already standing.
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/standing_environment_outlives_its_adoption.rs`
+pins that, and the already-passing suites that pin the delivery itself are
+`notification_lambda_handler_run.rs`, `notification_filter_delivery.rs`,
+`notification_covers_writes_after_it_is_recorded.rs` and `notification_pipeline_dismantling.rs`
+in the Amazon S3 crate, `handler_workbook_pipeline.rs` and
+`handler_pipeline_inside_the_default_span.rs` in the Lambda crate, and
+`s3_notification_pipeline_lifecycle.rs` /
+`s3_notification_pipeline_on_a_stack_declared_bucket.rs` in `core/router/tests/all/`.

@@ -65,6 +65,14 @@
 //! for what is left of the one build and is served in it — so one provisioning stands exactly
 //! one environment up, and no invocation ever pays for an interpreter this process was already
 //! building for it.
+//!
+//! And the pool is REFILLED as it is drawn from ([`stand_one_up_ahead`]): a blank an invocation
+//! takes is replaced straight away, so what stands ready is there for the invocation AFTER it
+//! rather than only for the one the provisioning that asked for it opened a window for. A pool
+//! filled by provisionings alone empties at the first invocation that needs an environment and
+//! stays empty until another function is created or changed, which leaves every cold start after
+//! that one building an interpreter on its own path again — the very work this pool exists to
+//! take off it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::mpsc::{channel, Receiver, SendError, Sender};
@@ -429,6 +437,23 @@ pub fn provision(runtime: Option<&str>) {
     if super::engine_for(runtime) != Some(super::Engine::Python) {
         return;
     }
+    stand_one_up_ahead();
+}
+
+/// Stand one more blank environment up ahead of the next invocation that needs one, unless as
+/// many as this process keeps are standing or on their way already ([`asked_for`]).
+///
+/// Called from the two places a blank is asked for: the provisioning of a function
+/// ([`provision`]), which is the window AWS builds an environment in, and the moment an
+/// invocation TAKES one ([`adopted_blank`]), which is what keeps a blank standing for the
+/// invocation after it. The second is what makes the pool a pool rather than a single handover:
+/// the blanks a process keeps are the work it has done ahead of the next cold start, so one
+/// taken is one to replace, and an emulator that goes on serving invocations goes on having an
+/// environment ready for them.
+///
+/// It never BLOCKS the caller: the environment is built on a thread of its own, and whoever
+/// asked for it is answered whether or not it is standing yet.
+fn stand_one_up_ahead() {
     // The channel is made BEFORE the pool is asked, because the handle on it IS what the pool
     // holds for this build: an invocation that needs an environment while the build is in
     // flight is handed to this thread rather than starting a second interpreter.
@@ -446,20 +471,21 @@ fn asked_for_blank(jobs: Sender<Job>) -> Option<BlankClaim> {
 }
 
 /// Whether one more blank environment is asked for, and the claim on the pool it is asked
-/// under when it is: [`provision`]'s whole decision, with nothing of the process in it.
+/// under when it is: [`stand_one_up_ahead`]'s whole decision, with nothing of the process in
+/// it.
 ///
 /// A blank past [`IDLE_LIFETIME`] is retired first, for the reason the initialized ones are
 /// ([`retire_the_idle_span`]): the span is enforced wherever the pool is next used.
 ///
 /// The handle goes into the pool HERE, before a line of the build has run, so the entry a
-/// build holds is both the claim on the count this process keeps — provisionings at the same
+/// build holds is both the claim on the count this process keeps — asks made at the same
 /// instant can never stand more up than that — and the way an invocation reaches a build that
 /// is still in flight.
 fn asked_for(blanks: &mut Blanks, jobs: Sender<Job>) -> Option<BlankClaim> {
     retire_the_blank_idle_span(blanks);
-    // As many as this process keeps are standing or on their way, so this provisioning asks
-    // for none: what is already standing (or already being stood up) serves the next
-    // invocation that needs an environment, whichever function it is of.
+    // As many as this process keeps are standing or on their way, so this ask takes none: what
+    // is already standing (or already being stood up) serves the next invocation that needs an
+    // environment, whichever function it is of.
     if blanks.waiting.len() >= MAX_STANDING_BLANKS {
         return None;
     }
@@ -567,13 +593,15 @@ fn building() -> Option<Standing> {
 ///
 /// The PYTHON engine has blank environments standing ahead of an invocation ([`Blanks`]), so
 /// one of those is adopted where there is one, and a thread that builds one is started where
-/// there is not. The JAVASCRIPT engine has no blank half to adopt — an environment of it is
-/// built from the function's own package ([`node::Standing::stand_up`]) — so a thread is
-/// started that builds one for this invocation and then keeps it standing.
+/// there is not — with one more asked for behind it ([`stand_one_up_ahead`]), so an invocation
+/// that found the pool empty is the last one to pay for a build on its own path. The JAVASCRIPT
+/// engine has no blank half to adopt — an environment of it is built from the function's own
+/// package ([`node::Standing::stand_up`]) — so a thread is started that builds one for this
+/// invocation and then keeps it standing.
 fn start(key: &EnvironmentKey) -> Option<Standing> {
     match super::engine_for(Some(&key.runtime)) {
         Some(super::Engine::Node) => node_building(key.clone()),
-        _ => adopted_blank().or_else(building),
+        _ => adopted_blank().or_else(|| building().inspect(|_| stand_one_up_ahead())),
     }
 }
 
@@ -1074,11 +1102,16 @@ struct Waiting {
 ///
 /// A blank environment holds an interpreter of this host whether or not an invocation ever
 /// comes for it, so this is deliberately small: it is what a function being provisioned asks
-/// for, and the next function provisioned while they stand asks for none. AWS states no
-/// number for what it keeps warm for a function nobody has invoked, so this is this host's
-/// own — enough that the functions a client creates in one burst each find an environment
-/// waiting, and far below what the initialized environments beside them may hold
-/// ([`MAX_IDLE_ENVIRONMENTS`]).
+/// for, what an invocation that takes one asks for in its place ([`stand_one_up_ahead`]), and
+/// the next ask while that many stand or are on their way takes none. AWS states no number for
+/// what it keeps warm for a function nobody has invoked, so this is this host's own — enough
+/// that the functions a client creates in one burst each find an environment waiting, and far
+/// below what the initialized environments beside them may hold ([`MAX_IDLE_ENVIRONMENTS`]).
+///
+/// It counts the pool's own ENTRIES — the environments standing and the builds no invocation has
+/// taken yet. A build an invocation was handed to ([`taken_blank_from`]) is no longer one of
+/// them: that interpreter is being built for an invocation that is waiting on it rather than
+/// kept for the next one, so it is the waiting invocation that bounds it and not this count.
 const MAX_STANDING_BLANKS: usize = 2;
 
 /// The blank environments of this process.
@@ -1170,10 +1203,21 @@ fn unstood_discarded_in(blanks: &mut Blanks, id: u64) {
 }
 
 /// Take a blank environment for an invocation that needs one, when one is standing or on its
-/// way.
+/// way — and ask for one more to stand in its place ([`stand_one_up_ahead`]), so the pool is
+/// refilled as it is drawn from and the invocation after this one finds an environment ready
+/// too.
+///
+/// The replacement is asked for with the pool's own guard RELEASED, because asking takes that
+/// same guard.
 fn adopted_blank() -> Option<Standing> {
-    let mut blanks = blanks().lock().unwrap_or_else(PoisonError::into_inner);
-    taken_blank_from(&mut blanks)
+    let taken = {
+        let mut blanks = blanks().lock().unwrap_or_else(PoisonError::into_inner);
+        taken_blank_from(&mut blanks)
+    };
+    if taken.is_some() {
+        stand_one_up_ahead();
+    }
+    taken
 }
 
 /// [`adopted_blank`], on the pool handed in: the whole decision, with nothing of the process
