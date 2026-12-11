@@ -15,7 +15,9 @@
 //! string (the account-data classification, anti-malware, anti-phishing,
 //! application-and-system-account and audit-log-protection requirements below), and where
 //! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (no statement of this pack is quoted that way any longer).
+//! continue in this pack's voice (the automated-audit-log-review and
+//! cardholder-data-encryption-scope requirements below, whose recorded opening is quoted
+//! but whose closing clauses are not).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! should-statement about what the workload, its components or its accounts have to do,
 //! opening "Workloads that ... should ...", "Workload system components should ..." or "The
@@ -144,37 +146,56 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "automated-audit-log-review-and-anomaly-detection",
-        description: "Workloads should be designed so that audit logs are reviewed by \
-                      automated mechanisms rather than only by hand, so that anomalies and \
-                      suspicious activity are surfaced promptly. The architecture should \
-                      state which log sources are reviewed automatically, the activity the \
-                      review looks for, and how often it runs. The design should ensure \
-                      that a finding is escalated to a person for action.",
+        description: "The workload should implement automated mechanisms for continuous \
+                      review of audit logs to identify anomalies, exceptions, and \
+                      suspicious activity, so that review does not rest on manual \
+                      inspection alone. The sources reviewed at least daily should include \
+                      the security events the workload records, the logs of all system \
+                      components that store, process, or transmit account data, the logs of \
+                      all critical system components, and the logs of the components that \
+                      perform security functions; the remaining log sources should be \
+                      reviewed on a frequency the workload's own targeted risk analysis \
+                      sets. The design should ensure that each anomaly or exception the \
+                      review raises is escalated to a person for response.",
         domain: "MonitorAndTestNetworks",
-        evaluation: "Check that log sources are reviewed by an automated mechanism on a \
-                     stated frequency and that its findings are escalated to a person.",
+        evaluation: "Check that an automated mechanism reviews the audit logs for \
+                     anomalies, exceptions and suspicious activity, that the security \
+                     events and the logs of the account-data, critical and \
+                     security-function components are covered at least daily, that the \
+                     remaining sources are reviewed on a frequency the risk analysis sets, \
+                     and that each finding is escalated to a person.",
         remediation: Some(
-            "Put the audit log sources under automated review, define the activity it \
-             looks for, and route its findings to an owner.",
+            "Put the audit log sources under automated review, review the security events \
+             and the logs of the account-data, critical and security-function components \
+             at least daily, set the frequency of the remaining sources from the targeted \
+             risk analysis, and route each finding to an owner.",
         ),
     },
     AwsManagedRequirement {
         name: "cardholder-data-encryption-scope-isolation",
-        description: "Workloads that render account data unreadable through cryptography \
-                      should demonstrate that the scope the cryptography covers is \
-                      complete and isolated from the keys that would reverse it. The \
-                      architecture should identify every location account data is stored, \
-                      the cryptography applied to each, and the separation between the \
-                      stored ciphertext and the key management function. The design should \
-                      ensure that compromising the data store does not also yield the \
-                      means to decrypt it.",
+        description: "Workloads that handle cardholder data should architect encryption and \
+                      key management such that encrypted cardholder data is isolated from \
+                      decryption keys and key management processes. Encryption alone is \
+                      insufficient to remove cardholder data from PCI DSS scope; ciphertext \
+                      the workload itself can decrypt, or whose keys it or its service \
+                      providers manage, stays in scope. The architecture should identify \
+                      every location cardholder data is stored, the cryptography applied to \
+                      each, and the separation between the stored ciphertext and the key \
+                      management function, with access to clear-text keys limited to the \
+                      fewest custodians the operation requires. The design should ensure \
+                      that compromising a data store does not also yield the means to \
+                      decrypt what it holds.",
         domain: "ProtectAccountData",
-        evaluation: "Check that every store of account data is covered by cryptography and \
-                     that the keys reversing it are held under a separate access path \
-                     from the data.",
+        evaluation: "Check that every store of cardholder data is covered by cryptography, \
+                     that the decryption keys and the processes managing them sit under an \
+                     access path separate from the data, that the components able to \
+                     decrypt are treated as in scope, and that clear-text key access is \
+                     held by the fewest custodians.",
         remediation: Some(
-            "Encrypt every store of account data and move the keys to a key management \
-             service whose access path is separate from the data store's.",
+            "Encrypt every store of cardholder data, move the keys and their management to \
+             a service whose access path is separate from the data store's, keep the \
+             components able to decrypt inside the assessed scope, and limit clear-text \
+             key access to named custodians.",
         ),
     },
     AwsManagedRequirement {

@@ -16,7 +16,9 @@
 //! string (the authenticated-network, automated-certificate-management,
 //! credential-governance and automated-data-classification requirements below), and where
 //! it quotes a statement's opening only, that opening is verbatim and the clauses after it
-//! continue in this pack's voice (no statement of this pack is quoted that way any longer).
+//! continue in this pack's voice (the automated-remediation-with-oversight and
+//! automated-security-testing requirements below, whose recorded opening is quoted but
+//! whose closing clauses are not).
 //! The statements the corpus has not quoted are written in this pack's published voice — a
 //! statement about the architecture DOCUMENT, opening "Architecture documents must define
 //! ...", followed by what the design must specify, what the architecture must demonstrate
@@ -138,35 +140,42 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-remediation-with-oversight-architecture",
-        description: "Architecture documents must define how security findings are \
-                      remediated automatically and where human oversight is required. The \
-                      design must specify which findings are remediated automatically and \
-                      the action each one triggers. The architecture must demonstrate the \
-                      guardrails that prevent an automated action from causing harm and \
-                      the findings that require approval before acting. The design must \
-                      show the record each automated action leaves.",
+        description: "Architecture documents must define how the workload automatically \
+                      enforces configuration requirements and corrects policy violations \
+                      with appropriate oversight mechanisms. The design must specify which \
+                      configuration or policy violations can be automatically corrected \
+                      versus those requiring human judgment. The architecture must \
+                      demonstrate the guardrails that keep an automated correction from \
+                      causing harm and the violations that require approval before the \
+                      correction is applied. The design must show the record each automated \
+                      correction leaves and how a correction that does not succeed reaches \
+                      an operator.",
         domain: "IncidentResponse",
-        evaluation: "Check that automated remediations are enumerated with their actions \
-                     and guardrails, that risky actions require approval, and that each \
-                     action is recorded.",
+        evaluation: "Check that the configuration requirements and policies the workload \
+                     enforces automatically are enumerated with the correction each \
+                     violation triggers, that the violations needing human judgment are \
+                     distinguished from them, that guardrails and approvals cover the \
+                     risky corrections, and that every correction is recorded.",
         remediation: Some(
-            "Automate the remediation of the findings whose action is safe, guard it, \
-             require approval for the rest, and record every action taken.",
+            "Enforce the configuration requirements automatically where the correction is \
+             safe, guard it, require approval for the violations needing human judgment, \
+             and record every correction applied.",
         ),
     },
     AwsManagedRequirement {
         name: "automated-security-testing-architecture",
-        description: "Architecture documents must define how security testing is automated \
-                      and run as part of the workload's delivery process. The design must \
-                      specify the static, dependency, secret, configuration and dynamic \
-                      tests that run and where in the pipeline each runs. The architecture \
-                      must demonstrate which findings stop a release. The design must show \
-                      how the test suite is kept current with the threats the workload \
-                      faces.",
+        description: "Architecture documents must define how security requirements are \
+                      validated and verified before deployment to production. The design \
+                      must specify the static, dependency, secret, configuration and \
+                      dynamic tests that run and where in the delivery pipeline each one \
+                      runs. The architecture must demonstrate which findings stop a \
+                      release. The design must show how the test suite is kept current with \
+                      the threats the workload faces.",
         domain: "ApplicationSecurity",
         evaluation: "Check that static, dependency, secret, configuration and dynamic \
-                     tests run in the pipeline, that defined findings block the release, \
-                     and that the suite is kept current.",
+                     tests validate the workload's security requirements in the delivery \
+                     pipeline before a deployment to production, that defined findings \
+                     block the release, and that the suite is kept current.",
         remediation: Some(
             "Add the static, dependency, secret, configuration and dynamic security tests \
              to the pipeline, and block a release on the findings that matter.",

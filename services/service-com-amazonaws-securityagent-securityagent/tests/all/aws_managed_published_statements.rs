@@ -8,10 +8,13 @@
 //! reproduces as the pack publishes it — the statement's own words, in the voice its pack
 //! publishes statements in — rather than a restatement of what the requirement is about.
 //!
-//! Two kinds of case, both driven through the real router (`crate::support`):
+//! Three kinds of case, all driven through the real router (`crate::support`):
 //!
 //! * the statements whose published wording is on record are asserted WHOLE, byte for
 //!   byte, through both readers of a stored requirement and on two independent boots;
+//! * the statements whose record stops partway are asserted to OPEN on the recorded words,
+//!   byte for byte, and to continue past them, so the recorded part of the statement is
+//!   pinned without claiming a wording for the part that is not recorded;
 //! * every other statement of those packs is asserted to carry its pack's published form,
 //!   so a statement swapped for prose of another voice fails here even though no recording
 //!   quotes it.
@@ -338,6 +341,102 @@ fn sentences(statement: &str) -> usize {
             }
         })
         .count()
+}
+
+/// The published `description` of the managed requirements the corpus quotes the OPENING of
+/// only: the pack, the requirement, and the opening word for word up to the point the
+/// record stops.
+///
+/// Source: the recorded `description` of each of these requirements on its step of the
+/// `securityagent-catalog-list-security-requirements` fixture, quoted as far as the report
+/// that filed the paraphrase states it. Like the whole statements above, every row is fixed
+/// catalog content — no id, region, limit or timestamp from a request or from state.
+///
+/// The rows span the three framework packs and both ways a quotation can stop: after a
+/// complete sentence of the statement (the risk-management, encryption-scope and
+/// automated-remediation rows) and partway through its first one (the forensic-readiness,
+/// audit-log-review and security-testing rows).
+const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 6] = [
+    (
+        "srp-am-nist-csf",
+        "continuous-workload-cybersecurity-risk-management",
+        "Workload security posture should be treated as a living, continuously evolving \
+         state rather than a fixed point-in-time assessment. The workload architecture is \
+         expected to reflect an ongoing understanding of its current security posture, a \
+         defined target state, and a documented path for closing identified gaps.",
+    ),
+    (
+        "srp-am-nist-csf",
+        "forensic-readiness-and-evidence-integrity-for-workloads",
+        "Workloads should be designed to support forensic investigation by producing \
+         comprehensive, tamper-evident audit trails and operational telemetry",
+    ),
+    (
+        "srp-am-pci-dss",
+        "automated-audit-log-review-and-anomaly-detection",
+        "The workload should implement automated mechanisms for continuous review of audit \
+         logs to identify anomalies, exceptions, and suspicious activity",
+    ),
+    (
+        "srp-am-pci-dss",
+        "cardholder-data-encryption-scope-isolation",
+        "Workloads that handle cardholder data should architect encryption and key \
+         management such that encrypted cardholder data is isolated from decryption keys \
+         and key management processes. Encryption alone is insufficient to remove \
+         cardholder data from PCI DSS scope;",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-remediation-with-oversight-architecture",
+        "Architecture documents must define how the workload automatically enforces \
+         configuration requirements and corrects policy violations with appropriate \
+         oversight mechanisms. The design must specify which configuration or policy \
+         violations can be automatically corrected versus those requiring human judgment.",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-security-testing-architecture",
+        "Architecture documents must define how security requirements are validated and \
+         verified before deployment to production",
+    ),
+];
+
+/// RULE: where only the opening of a managed requirement's published statement is on
+/// record, the emulator reproduces those words exactly and continues the same statement —
+/// so the catalog says what the requirement published, not what a restatement of it is
+/// about.
+///
+/// The rows are every statement whose opening is on record, crossed with the two readers
+/// that project a stored requirement, because catalog content does not vary with the
+/// reader.
+#[tokio::test]
+async fn a_recorded_statement_opening_is_reproduced_word_for_word() {
+    let router = emulator();
+
+    for (pack_id, name, opening) in RECORDED_STATEMENT_OPENINGS {
+        let case = format!("{pack_id} / {name}");
+        let summaries = list_all(&router, pack_id, &case).await;
+        let summary = summaries
+            .iter()
+            .find(|summary| member(summary, "name").as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
+        let record = batch_get_one(&router, pack_id, name, &case).await;
+
+        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
+            let description = member(payload, "description")
+                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
+            assert!(
+                description.starts_with(opening),
+                "case {case:?} through {reader}: expected the statement to open on the \
+                 published words {opening:?}, got {description:?}"
+            );
+            assert!(
+                description.len() > opening.len(),
+                "case {case:?} through {reader}: expected the statement to continue past \
+                 the words on record, got {description:?}"
+            );
+        }
+    }
 }
 
 /// RULE: the statements of one managed pack are published in ONE voice — the voice its

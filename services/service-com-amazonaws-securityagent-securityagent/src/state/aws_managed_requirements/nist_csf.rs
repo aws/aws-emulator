@@ -15,8 +15,9 @@
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
 //! string (the adverse-event, AI-component, compliance-driven and comprehensive-logging
 //! requirements below), and where it quotes a statement's opening only, that opening is
-//! verbatim and the clauses after it continue in this pack's voice (no statement of this
-//! pack is quoted that way any longer). The statements the corpus has not quoted are
+//! verbatim and the clauses after it continue in this pack's voice (the
+//! continuous-risk-management and forensic-readiness requirements below, whose recorded
+//! opening is quoted but whose closing clauses are not). The statements the corpus has not quoted are
 //! written in this pack's published voice — a workload-design statement opening "Workloads
 //! should be designed to ...", "Workloads that ... should ..." or "Workload architectures
 //! should ...", the enumerated specifics it includes, and a closing clause stating what the
@@ -137,33 +138,40 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
     },
     AwsManagedRequirement {
         name: "continuous-workload-cybersecurity-risk-management",
-        description: "Workloads should be designed so that cybersecurity risk is managed \
-                      continuously rather than assessed once at design time. This includes \
-                      feeding changes to the workload, its dependencies, its data, and the \
-                      threat landscape back into the risk assessment, and tracking each \
-                      resulting risk to a recorded decision. The design should ensure that \
-                      the current risk position is reported to the owner accountable for \
-                      accepting it.",
+        description: "Workload security posture should be treated as a living, \
+                      continuously evolving state rather than a fixed point-in-time \
+                      assessment. The workload architecture is expected to reflect an \
+                      ongoing understanding of its current security posture, a defined \
+                      target state, and a documented path for closing identified gaps. \
+                      Changes to the workload, its dependencies, the data it handles, and \
+                      the threat landscape should re-enter the risk assessment as they \
+                      occur, and each risk the assessment raises should be tracked to a \
+                      recorded decision. The design should ensure that the current risk \
+                      position is reported to the owner accountable for accepting it.",
         domain: "Identify",
-        evaluation: "Check that changes to the workload, its dependencies and the threat \
-                     landscape re-enter the risk assessment, and that each resulting risk \
-                     is tracked to a recorded decision.",
+        evaluation: "Check that the workload records its current security posture, its \
+                     target state and the path closing the gaps between them, that changes \
+                     to the workload, its dependencies and the threat landscape re-enter \
+                     the risk assessment, and that each resulting risk is tracked to a \
+                     recorded decision.",
         remediation: Some(
-            "Feed workload, dependency and threat changes back into the risk assessment \
-             on a defined cadence and track every resulting risk to an accountable \
-             decision.",
+            "Record the workload's current security posture, its target state and the path \
+             that closes the gaps, feed workload, dependency and threat changes back into \
+             the risk assessment as they occur, and track every resulting risk to an \
+             accountable decision.",
         ),
     },
     AwsManagedRequirement {
         name: "forensic-readiness-and-evidence-integrity-for-workloads",
-        description: "Workloads should be designed to preserve the evidence an \
-                      investigation needs without destroying it in the course of \
-                      responding. This includes identifying the artifacts an investigator \
-                      would require, keeping them where responders can reach them under \
-                      incident conditions, and protecting them from modification or \
-                      deletion by the identities the incident may have compromised. The \
-                      design should ensure that the chain of custody is recorded from \
-                      collection onwards.",
+        description: "Workloads should be designed to support forensic investigation by \
+                      producing comprehensive, tamper-evident audit trails and operational \
+                      telemetry, and by preserving that evidence rather than destroying it \
+                      in the course of responding. This includes identifying the artifacts \
+                      an investigator would require, keeping them where responders can \
+                      reach them under incident conditions, and protecting them from \
+                      modification or deletion by the identities the incident may have \
+                      compromised. The design should ensure that the chain of custody is \
+                      recorded from collection onwards.",
         domain: "Respond",
         evaluation: "Check that the artifacts an investigation needs are identified and \
                      retained outside the control of the identities under investigation, \
