@@ -21,6 +21,11 @@
 //! environment needs to open the code it is about to run, and the dry run that probes that
 //! very use — carries the service as the identity instead.
 //!
+//! RULE: the open is judged per request, not once at create time: it is a cryptographic
+//! operation under the revision's key, so an address answers with the revision's code only
+//! while that key's own key state admits such an operation, and answers its no-code 503 for
+//! as long as the key stays in a state that admits none.
+//!
 //! Each test states its rule over a SET of inputs: the rows differ along what KIND of key
 //! the request names (symmetric encryption, asymmetric encryption, asymmetric signing, MAC,
 //! disabled, absent), so the recorded case — an `RSA_2048` `ENCRYPT_DECRYPT` key — is one
@@ -634,25 +639,13 @@ async fn serving_an_encrypted_revision_decrypts_under_its_key_as_the_service_pri
 
     // No record of the SERVING decrypt exists before a request is served: the key is used
     // when an execution environment opens the code it is about to run.
-    let before = records_on_key(&emulator, "Decrypt", &key_arn)
-        .into_iter()
-        .filter(|event| event["requestParameters"]["dryRun"].is_null())
-        .count();
+    let before = served_decrypts(&emulator, &key_arn);
     assert_eq!(
         before, 0,
         "case {case:?}: nothing has run the revision yet, so no serving decrypt is recorded"
     );
 
-    let request = ::http::Request::builder()
-        .method("GET")
-        .uri("/")
-        .header("host", "lambda-web.example")
-        .header("authorization", SIGNED)
-        .body(Vec::new())
-        .expect("a well-formed request");
-    let state = service_state(&**emulator.engine()).expect("this service's store");
-    let answered =
-        serve_request(&state, &FunctionKey::new(REGION, function), "ep", &request).await;
+    let answered = request_the_endpoint(&emulator, function, "ep").await;
     assert_eq!(
         answered.status().as_u16(),
         200,
@@ -697,4 +690,217 @@ async fn serving_an_encrypted_revision_decrypts_under_its_key_as_the_service_pri
         "case {case:?}: serving an encrypted revision takes no grant, got {:?}",
         grants.grants()
     );
+}
+
+/// The shortest waiting period `ScheduleKeyDeletion` takes: "this value is optional. If you
+/// include a value, it must be between 7 and 30" (`ScheduleKeyDeletionRequest$
+/// PendingWindowInDays`), and the window itself is irrelevant here — what matters is the
+/// state scheduling the key leaves it in at once.
+const PENDING_WINDOW_DAYS: i32 = 7;
+
+/// What a key's owner does to a revision's key between two otherwise identical requests to
+/// the same published endpoint, as the key service's own operations that move a key's state.
+#[derive(Clone, Copy, Debug)]
+enum KeyMove {
+    /// Nothing at all: the key stays in whatever state the row before it left it in.
+    Nothing,
+    /// `DisableKey`, which leaves the key disabled.
+    Disable,
+    /// `EnableKey`, which leaves it enabled again.
+    Enable,
+    /// `ScheduleKeyDeletion`, which leaves it awaiting deletion.
+    ScheduleDeletion,
+    /// `CancelKeyDeletion`, which leaves a key that was awaiting deletion disabled.
+    CancelDeletion,
+}
+
+/// Move the key `key_arn` as `moved` says, through the key service's own API.
+async fn move_key(emulator: &Emulator, case: &str, key_arn: &str, moved: KeyMove) {
+    let client = kms(emulator);
+    match moved {
+        KeyMove::Nothing => {}
+        KeyMove::Disable => {
+            let done = client.disable_key().key_id(key_arn).send().await;
+            assert!(
+                done.is_ok(),
+                "case {case:?}: DisableKey must be served, got {done:?}"
+            );
+        }
+        KeyMove::Enable => {
+            let done = client.enable_key().key_id(key_arn).send().await;
+            assert!(
+                done.is_ok(),
+                "case {case:?}: EnableKey must be served, got {done:?}"
+            );
+        }
+        KeyMove::ScheduleDeletion => {
+            let done = client
+                .schedule_key_deletion()
+                .key_id(key_arn)
+                .pending_window_in_days(PENDING_WINDOW_DAYS)
+                .send()
+                .await;
+            assert!(
+                done.is_ok(),
+                "case {case:?}: ScheduleKeyDeletion must be served, got {done:?}"
+            );
+        }
+        KeyMove::CancelDeletion => {
+            let done = client.cancel_key_deletion().key_id(key_arn).send().await;
+            assert!(
+                done.is_ok(),
+                "case {case:?}: CancelKeyDeletion must be served, got {done:?}"
+            );
+        }
+    }
+}
+
+/// One request to the endpoint `endpoint_name` of the function `name`, signed as an
+/// `IamAuth` endpoint admits — the same request in every row.
+async fn request_the_endpoint(
+    emulator: &Emulator,
+    name: &str,
+    endpoint_name: &str,
+) -> ::http::Response<Vec<u8>> {
+    let request = ::http::Request::builder()
+        .method("GET")
+        .uri("/")
+        .header("host", "lambda-web.example")
+        .header("authorization", SIGNED)
+        .body(Vec::new())
+        .expect("a well-formed request");
+    let state = service_state(&**emulator.engine()).expect("this service's store");
+    serve_request(&state, &FunctionKey::new(REGION, name), endpoint_name, &request).await
+}
+
+/// How many SERVED uses of the key `key_arn` by this service the account's event history
+/// holds: the `Decrypt` records that are no dry run and carry no refusal.
+fn served_decrypts(emulator: &Emulator, key_arn: &str) -> usize {
+    records_on_key(emulator, "Decrypt", key_arn)
+        .into_iter()
+        .filter(|event| {
+            event["requestParameters"]["dryRun"].is_null() && event["errorCode"].is_null()
+        })
+        .count()
+}
+
+/// One row of the key-state table: what is done to the revision's key, and what the
+/// endpoint then answers.
+struct KeyStateCase {
+    case: &'static str,
+    /// What moves the key before the request of this row is issued.
+    key_move: KeyMove,
+    /// Whether the key admits the open in the state that move leaves it in, i.e. whether
+    /// the address answers with the revision's own code rather than its no-code 503.
+    serves: bool,
+}
+
+/// RULE: opening a revision's material is a cryptographic operation under its customer
+/// managed key, so a request is answered by the revision's code only while the key's own key
+/// state admits a cryptographic operation at that moment — a key moved out of such a state
+/// admits the open no more and the address answers its no-code 503, recording no served use
+/// of the key, and a key moved back into one admits it again.
+///
+/// The rows differ along the state the key's OWNER moves it into, through the key service's
+/// own operations that move it (`DisableKey`, `EnableKey`, `ScheduleKeyDeletion`,
+/// `CancelKeyDeletion`) — enabled as created, disabled, enabled again, awaiting deletion,
+/// disabled by the cancel, enabled once more — and the request, the endpoint and the
+/// revision are the same in every row, so what is being varied is only what the key admits.
+#[tokio::test]
+async fn an_endpoint_serves_an_encrypted_revision_only_while_its_key_admits_the_open() {
+    let emulator = Emulator::with_object_store_and_key_service();
+    create_bucket(&emulator).await;
+    stage_object(&emulator, PACKAGE_KEY, application()).await;
+    let case = "an endpoint whose revision's key is moved between requests";
+    let key_arn = symmetric_key(&emulator, case).await;
+    let function = "key-state-serving";
+
+    let created = emulator
+        .send(
+            "PUT",
+            "/web-functions",
+            REGION,
+            Some(json!({
+                "functionName": function,
+                "revisionConfig": {
+                    "buildConfig": build_config("nodejs24.x", BUCKET, PACKAGE_KEY, None),
+                    "serviceConfig": { "executionRoleArn": role_arn(function) },
+                    "kmsKeyArn": key_arn,
+                },
+                "endpointConfig": {
+                    "endpointName": "ep",
+                    "endpointType": "HomeRegion",
+                    "authType": "IamAuth",
+                },
+            })),
+        )
+        .await;
+    assert_eq!(
+        created.status, 202,
+        "case {case:?}: expected 202, got {} with {:?}",
+        created.status, created.body
+    );
+    poll_until_active(&emulator, function, "ep").await;
+
+    let rows = [
+        KeyStateCase {
+            case: "the key as it was created, enabled",
+            key_move: KeyMove::Nothing,
+            serves: true,
+        },
+        KeyStateCase {
+            case: "the key its owner disabled",
+            key_move: KeyMove::Disable,
+            serves: false,
+        },
+        KeyStateCase {
+            case: "the same disabled key on a second request",
+            key_move: KeyMove::Nothing,
+            serves: false,
+        },
+        KeyStateCase {
+            case: "the key enabled again",
+            key_move: KeyMove::Enable,
+            serves: true,
+        },
+        KeyStateCase {
+            case: "the key scheduled for deletion",
+            key_move: KeyMove::ScheduleDeletion,
+            serves: false,
+        },
+        KeyStateCase {
+            case: "the key whose deletion was cancelled, which leaves it disabled",
+            key_move: KeyMove::CancelDeletion,
+            serves: false,
+        },
+        KeyStateCase {
+            case: "the key enabled after that cancel",
+            key_move: KeyMove::Enable,
+            serves: true,
+        },
+    ];
+
+    for row in rows {
+        move_key(&emulator, row.case, &key_arn, row.key_move).await;
+        let before = served_decrypts(&emulator, &key_arn);
+        let answered = request_the_endpoint(&emulator, function, "ep").await;
+        let status = answered.status().as_u16();
+        let expected = if row.serves { 200 } else { 503 };
+        assert_eq!(
+            status, expected,
+            "case {:?}: expected the address to answer {expected}, got {status} with {:?}",
+            row.case,
+            String::from_utf8_lossy(answered.body())
+        );
+        // A request the key admitted opens the material once, which is the one use of the
+        // key it records; a request it refused performs nothing, so it records none.
+        let expected_served = before + usize::from(row.serves);
+        let after = served_decrypts(&emulator, &key_arn);
+        assert_eq!(
+            after, expected_served,
+            "case {:?}: expected the key to carry {expected_served} served decrypts, got \
+             {after}",
+            row.case
+        );
+    }
 }

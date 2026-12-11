@@ -418,6 +418,19 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     })
 }
 
+/// Whether the key record `key` admits a cryptographic operation on a revision's material
+/// at this moment: a key of the kind a data key can be wrapped with, in a key state that
+/// admits a cryptographic operation right now ([`kms_store::Cmk::is_usable`]).
+///
+/// Asked on EVERY leg of the envelope — the seal and the open alike — because each of them
+/// IS a cryptographic operation under the named key, and what a key admits is the key
+/// service's own judgement made per call: a key whose owner disabled it or scheduled it for
+/// deletion admits neither leg for as long as it stays in that state, and admits both again
+/// once it leaves it.
+fn admits_a_cryptographic_operation(key: &kms_store::Cmk) -> bool {
+    key.is_symmetric_encryption() && key.is_usable()
+}
+
 /// Seal the material of the revision `revision_arn` under the key `kms_key_arn` names, and
 /// answer the sealed data key the revision keeps.
 ///
@@ -455,7 +468,7 @@ pub fn seal_revision_material<Eng: Send + Sync + 'static>(
         let kms_store::KeyRef::Found(key) = store.resolve(region, identifier) else {
             return None;
         };
-        if !key.is_symmetric_encryption() || !key.is_usable() {
+        if !admits_a_cryptographic_operation(key) {
             return None;
         }
         let arn = key.arn.clone();
@@ -526,9 +539,17 @@ pub fn seal_revision_material<Eng: Send + Sync + 'static>(
 /// `true` when the material was opened — and for a `leg` that carries no key service at
 /// all, which establishes nothing about the revision's key and leaves the endpoint serving
 /// exactly as it would otherwise. `false` when the key service holds the revision's key no
-/// more, or its material no longer opens the sealed copy under the revision's own
-/// encryption context: the revision's code cannot be made available, which is what the
-/// endpoint then answers.
+/// more, when the key it holds admits no cryptographic operation at this moment
+/// ([`admits_a_cryptographic_operation`]), or when its material no longer opens the sealed
+/// copy under the revision's own encryption context: the revision's code cannot be made
+/// available, which is what the endpoint then answers.
+///
+/// The key's own state is asked here and not only where the revision was created, because
+/// this is the leg that runs per request: a key the account disabled or scheduled for
+/// deletion after the revision was built performs nothing, so the open establishes nothing
+/// and no call on the key is recorded as served — exactly as for a revision whose key the
+/// key service holds no more. It is the failure the create's dry-run probe predicts, and
+/// serving starts again by itself once the key is back in a state that admits the open.
 ///
 /// The call is this service's OWN — made for a revision of the account, not for a request
 /// any principal of it made — so the record names the service as the identity (see the
@@ -545,6 +566,9 @@ pub fn open_revision_material(leg: &KeyLeg, sealed: &SealedRevisionKey, now: Sys
         let kms_store::KeyRef::Found(key) = store.resolve(&sealed.region, &sealed.key_arn) else {
             return false;
         };
+        if !admits_a_cryptographic_operation(key) {
+            return false;
+        }
         kms_store::parse_envelope(&sealed.sealed)
             .and_then(|envelope| kms_store::unseal(key, &envelope, Some(&context)))
             .is_some()
