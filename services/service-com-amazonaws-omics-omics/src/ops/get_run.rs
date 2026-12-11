@@ -275,7 +275,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the instant that completion fell due whether or not anybody polled. Making it here
         // is what puts the objects in place before this read reports the run complete. The
         // store is not held across the call into the service that owns the bucket.
-        crate::state::deliver_run_outputs(&*self.engine, ctx.callback(), &region, &input.id).await;
+        crate::state::deliver_owed_run_outputs(&*self.engine, ctx.callback(), &region).await;
         // The run logs each run's own steps owe the CloudWatch Logs group this service
         // publishes them in, owed from the instants those steps fell due — so this read
         // reports a `logLocation` naming streams that service really holds.

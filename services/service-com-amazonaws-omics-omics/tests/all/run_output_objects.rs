@@ -12,7 +12,7 @@
 //! The RULES under test:
 //!
 //! 1. A run that reaches the modelled `COMPLETED` has an object at the location it reports:
-//!    under `runOutputUri`, keyed by the name a run's outputs are stored under, holding each
+//!    under `runOutputUri`, keyed by the key a run's outputs are stored under, holding each
 //!    of the workflow's outputs qualified by the workflow's own name — and each VALUE is
 //!    what performing the definition computed, not what any request carried.
 //! 2. A run whose work this emulator could not carry out reaches the modelled failure status
@@ -28,6 +28,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_omics_omics::state::RUN_OUTPUTS_OBJECT_KEY;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call of this suite is signed for. `us-east-1` is the Region a bucket is
@@ -320,7 +321,7 @@ async fn a_completed_runs_outputs_are_objects_in_the_store_that_owns_its_output_
         );
 
         // What Amazon S3 holds under that location, read through its OWN API.
-        let key = format!("{OUTPUT_PREFIX}/{run_id}/outputs.json");
+        let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
         let answered = emulator
             .s3()
             .get_object()

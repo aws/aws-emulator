@@ -189,6 +189,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The write the CLOCK already made due comes first: the output objects a run that has
+        // COMPLETED leaves at its output location are owed from the instant that completion
+        // fell due, whether or not anybody polled, so a run this call finds already finished
+        // has left them before the cancel is answered. A run this cancel stops never
+        // completed, so it owes none. The store is not held across the call into the service
+        // that owns the bucket.
+        crate::state::deliver_owed_run_outputs(
+            &*self.engine,
+            ctx.callback(),
+            &crate::state::request_region(ctx.parts()),
+        )
+        .await;
+
         let now_ms = crate::state::now_epoch_millis();
         // The run logs the clock already made due, published into the CloudWatch Logs group
         // this service publishes them in before this call changes what the run is doing. The

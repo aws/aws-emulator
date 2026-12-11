@@ -23,6 +23,7 @@
 use std::time::Instant;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_omics_omics::state::RUN_OUTPUTS_OBJECT_KEY;
 
 use crate::run_output_objects::{
     definition_zip, Emulator, BUCKET, OUTPUT_PREFIX, POLL_DEADLINE, POLL_PAUSE, WORKFLOW_NAME,
@@ -265,7 +266,7 @@ async fn a_tasks_standard_streams_are_what_its_command_wrote() {
         );
 
         // What the run left at its output location, read through the service that owns it.
-        let key = format!("{OUTPUT_PREFIX}/{run_id}/outputs.json");
+        let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
         let object = emulator
             .s3()
             .get_object()

@@ -217,6 +217,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => 0,
         };
 
+        // A reporting operation, so the one write is what the CLOCK already made due: the
+        // output objects a run of a listed batch that has COMPLETED leaves at its output
+        // location, owed from the instant that completion fell due whether or not anybody
+        // polled. Made before this read reports the batches, so a client that learns their
+        // runs are finished here and then reads an output location finds the objects there.
+        // The store is not held across the call into the service that owns the bucket.
+        crate::state::deliver_owed_run_outputs(
+            &*self.engine,
+            ctx.callback(),
+            &crate::state::request_region(ctx.parts()),
+        )
+        .await;
+
         let now_ms = crate::state::now_epoch_millis();
         // The run logs the clock already made due, published into the CloudWatch Logs group
         // this service publishes them in before this read reports the batches' runs. The

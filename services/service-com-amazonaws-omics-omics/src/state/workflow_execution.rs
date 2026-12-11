@@ -83,11 +83,14 @@ pub const MAX_RUN_OUTPUT_BYTES: usize = 256 * 1024;
 /// two runs mint the same ids and neither can reach the other's task.
 pub const FIRST_TASK_ID: u64 = 1_000_000;
 
-/// The object a completed run's outputs are stored as, under the run's output location.
+/// WHERE a completed run's outputs document is stored, beneath the run's output location.
 ///
-/// The API models no shape for a run's outputs — `runOutputUri` carries only the location —
-/// so this name is this service's own, stated once here.
-pub const RUN_OUTPUTS_OBJECT_NAME: &str = "outputs.json";
+/// The API models no shape for a run's outputs and no layout for them — `runOutputUri`
+/// carries only the location — so this is recorded behaviour: a completed run leaves its
+/// outputs document at `<runOutputUri>/logs/outputs.json`, beside the rest of what the run's
+/// performance reports about itself, and a client reads it straight off that key. The run id
+/// in that location comes from `runOutputUri` itself; nothing of it is per-run text.
+pub const RUN_OUTPUTS_OBJECT_KEY: &str = "logs/outputs.json";
 
 /// `RunStatus$failureReason` for a run whose workflow this emulator holds no definition
 /// content for. Inside the modelled `RunFailureReason` length (1..64).
@@ -128,11 +131,12 @@ pub struct RunExecution {
     /// The tasks the run performed, keyed by their numeric id so one listing pages over them
     /// in the order they ran.
     pub tasks: BTreeMap<u64, RunTask>,
-    /// The output objects a completed run wrote: each one the name it is stored under,
-    /// beneath the run's own output location, and the bytes it carries.
+    /// The output objects a completed run wrote: each one the key it is stored under,
+    /// beneath the run's own output location ([`RUN_OUTPUTS_OBJECT_KEY`]), and the bytes it
+    /// carries.
     pub outputs: Vec<(String, Vec<u8>)>,
     /// Whether the write of those objects into the object store that owns the run's output
-    /// location has been made. Set by [`super::deliver_run_outputs`].
+    /// location has been made. Set by [`super::deliver_owed_run_outputs`].
     pub outputs_delivered: bool,
 }
 
@@ -275,7 +279,7 @@ pub fn execute_run(
                         performance.tasks.len()
                     ))),
                     tasks: performance.tasks,
-                    outputs: vec![(RUN_OUTPUTS_OBJECT_NAME.to_string(), bytes)],
+                    outputs: vec![(RUN_OUTPUTS_OBJECT_KEY.to_string(), bytes)],
                     outputs_delivered: false,
                 },
                 None => RunExecution {
@@ -316,12 +320,16 @@ pub fn execute_run(
 /// Each output is keyed by the workflow's own name and the output's, which is how the
 /// language qualifies a workflow's outputs, and the values are the JSON form of what the
 /// performance computed ([`WdlValue::to_json`]).
+///
+/// The document is written the way a run's outputs document is written: a JSON object with
+/// one member per line, indented two spaces — a text artifact of the run meant to be read,
+/// not a minified payload.
 fn outputs_object(workflow: &str, outputs: &BTreeMap<String, WdlValue>) -> Option<Vec<u8>> {
     let mut document = ::serde_json::Map::new();
     for (name, value) in outputs {
         document.insert(format!("{workflow}.{name}"), value.to_json());
     }
-    let bytes = ::serde_json::to_vec(&::serde_json::Value::Object(document)).ok()?;
+    let bytes = ::serde_json::to_vec_pretty(&::serde_json::Value::Object(document)).ok()?;
     (bytes.len() <= MAX_RUN_OUTPUT_BYTES).then_some(bytes)
 }
 

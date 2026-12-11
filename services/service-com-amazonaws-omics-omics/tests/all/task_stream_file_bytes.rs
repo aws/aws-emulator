@@ -23,6 +23,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_omics_omics::state::RUN_OUTPUTS_OBJECT_KEY;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::private_workflow_runs::{created_id, POLL_INTERVAL, SETTLE_DEADLINE};
@@ -274,7 +275,7 @@ async fn a_tasks_collected_streams_hold_the_bytes_its_command_wrote() {
         }
 
         // What the run left at its output location, read back through Amazon S3's own API.
-        let key = format!("{OUTPUT_PREFIX}/{run_id}/outputs.json");
+        let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
         let object = emulator
             .s3()
             .get_object()

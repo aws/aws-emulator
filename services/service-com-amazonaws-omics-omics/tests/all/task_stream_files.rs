@@ -26,6 +26,7 @@
 use std::time::Instant;
 
 use serde_json::{json, Value};
+use service_com_amazonaws_omics_omics::state::RUN_OUTPUTS_OBJECT_KEY;
 
 // The harness that mounts this service BESIDE the object store that owns a run's output
 // location, and the definition archive a create carries, both owned by the suite that reads a
@@ -226,7 +227,7 @@ async fn a_tasks_stream_files_hold_the_bytes_its_command_wrote() {
         );
 
         // What the run left at its own output location, read through the service that owns it.
-        let key = format!("{OUTPUT_PREFIX}/{run_id}/outputs.json");
+        let key = format!("{OUTPUT_PREFIX}/{run_id}/{RUN_OUTPUTS_OBJECT_KEY}");
         let object = emulator
             .s3()
             .get_object()
