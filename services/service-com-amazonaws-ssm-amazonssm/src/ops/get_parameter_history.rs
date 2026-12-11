@@ -39,7 +39,9 @@
 //! carries that version behind an authenticator only this store can produce
 //! ([`crate::state::parameter_pagination`]), so a value this read did not ISSUE is the
 //! modelled `InvalidNextToken` rather than a page the caller was never offered — and so is
-//! a token of this read's whose version the parameter no longer reaches.
+//! a token of this read's whose version the parameter no longer reaches. That refusal
+//! names the refused value in its one sentence
+//! ([`crate::state::parameter_pagination::unissued_next_token_message`]).
 //!
 //! ## `WithDecryption` and `SecureString`
 //!
@@ -216,11 +218,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
         // request metadata. Both are bound here so an implementer has them in scope.
         use crate::state::parameter_pagination::{
-            already_served, page_cursor, page_token, PagedRead,
+            already_served, page_cursor, page_token, unissued_next_token_message, PagedRead,
         };
         use crate::state::{
             parameter_history_page_size, parse_parameter_query, request_region, trimmed_name,
-            UNISSUED_NEXT_TOKEN,
         };
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
@@ -328,11 +329,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the previous page served — a version number, not an offset into a list that may
         // have grown between two pages — behind an authenticator only this store can produce
         // ([`crate::state::parameter_pagination`]). A value this read did not issue names
-        // no position at all, however exactly it is shaped like one.
+        // no position at all, however exactly it is shaped like one, and the refusal NAMES
+        // the value that was offered as a token ([`unissued_next_token_message`]), so a
+        // client reads which cursor was rejected.
         let page_key = state.lock().page_token_key();
         let unissued_token = || {
             GetParameterHistoryErrorModeled::InvalidNextToken(InvalidNextToken {
-                message: UNISSUED_NEXT_TOKEN,
+                // Only a request that CARRIES a token reaches this refusal, so the sentence
+                // always names the caller's own value.
+                message: Some(unissued_next_token_message(
+                    input.next_token.as_deref().unwrap_or_default(),
+                )),
             })
         };
         let resume_after = match input.next_token.as_deref() {

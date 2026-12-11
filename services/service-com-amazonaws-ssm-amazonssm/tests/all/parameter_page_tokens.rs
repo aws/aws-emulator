@@ -6,10 +6,13 @@
 //! RULE under test: **a `NextToken` is opaque and carries its own position, so a read
 //! resumes only from a token it ISSUED: any other value — however exactly it is shaped like
 //! a position, and including a token another read or another endpoint issued — is refused
-//! with HTTP 400 `InvalidNextToken` carrying no message member, never served as a page.** A
-//! read that honoured a value of the right shape would hand a client that corrupted or
-//! reused a token the first page of a scan it was paging past, which is how a paginator
-//! loops or double-processes instead of failing fast.
+//! with HTTP 400 `InvalidNextToken`, never served as a page, and each read words that
+//! refusal its own way: the reads that serve parameter VALUES name the refused value in
+//! the class's one sentence (`The following token is invalid: <the value sent>.`) while the
+//! metadata describe states the class alone.** A read that honoured a value of the right
+//! shape would hand a client that corrupted or reused a token the first page of a scan it
+//! was paging past, which is how a paginator loops or double-processes instead of failing
+//! fast; one that states nothing leaves a client unable to tell WHICH cursor was refused.
 //!
 //! The table's rows differ along what the rule generalises over: the READ that is paged
 //! (the hierarchy read, the metadata describe, the version history), the FORM of the value
@@ -22,7 +25,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::parameter_store::{call, error_code, router};
+use crate::parameter_store::{call, error_code, error_message, router};
 
 /// The parameter whose versions the history read pages through.
 const VERSIONED: &str = "/Tok/versioned";
@@ -37,6 +40,20 @@ struct Read {
     request: fn(i64) -> Value,
     /// How many records the read walks, so paging can be checked to visit each once.
     records: usize,
+    /// What this read's refusal of a token it did not issue states, as a function of the
+    /// value that was offered: `None` for a refusal that carries no message member at all.
+    message: fn(&str) -> Option<String>,
+}
+
+/// The sentence the reads that serve parameter VALUES word that refusal with: fixed text
+/// and one variable part, the rejected value exactly as the request sent it.
+fn names_the_token(token: &str) -> Option<String> {
+    Some(format!("The following token is invalid: {token}."))
+}
+
+/// The refusal of the read that states the class and nothing else.
+fn states_no_message(_token: &str) -> Option<String> {
+    None
 }
 
 /// The paginated reads of Parameter Store. Source: each operation's `paginated` trait
@@ -49,18 +66,21 @@ const READS: &[Read] = &[
         operation: "GetParametersByPath",
         request: |page_size| json!({ "Path": HIERARCHY, "Recursive": true, "MaxResults": page_size }),
         records: 4,
+        message: names_the_token,
     },
     Read {
         case: "the metadata describe",
         operation: "DescribeParameters",
         request: |page_size| json!({ "MaxResults": page_size }),
         records: 4,
+        message: states_no_message,
     },
     Read {
         case: "the version history",
         operation: "GetParameterHistory",
         request: |page_size| json!({ "Name": VERSIONED, "MaxResults": page_size }),
         records: 3,
+        message: names_the_token,
     },
 ];
 
@@ -178,12 +198,26 @@ async fn a_token_this_read_did_not_issue_is_refused() {
                 read.case,
                 read.operation
             );
-            // No message member at all: the refusal states the class and nothing of the
-            // token the caller sent.
+            // What the refusal SAYS is this read's own: the value reads name the token the
+            // caller sent, the metadata describe carries no message member at all.
             assert_eq!(
-                (refused.get("Message"), refused.get("message")),
-                (None, None),
-                "case {:?} / {case:?}: expected {} to carry no message member, got {refused}",
+                refused
+                    .get("Message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                (read.message)(&token),
+                "case {:?} / {case:?}: expected {} to state {:?}, got {refused}",
+                read.case,
+                read.operation,
+                (read.message)(&token)
+            );
+            // A modelled error of this service renders its member as `Message`, so the
+            // lower-cased member of the front door's own envelope is in no such body.
+            assert_eq!(
+                refused.get("message"),
+                None,
+                "case {:?} / {case:?}: expected {} to carry no lower-cased message member, \
+                 got {refused}",
                 read.case,
                 read.operation
             );
@@ -200,6 +234,84 @@ async fn a_token_this_read_did_not_issue_is_refused() {
             read.case
         );
     }
+}
+
+/// The reads that serve parameter VALUES state the refusal with the one sentence that NAMES
+/// the value the request offered as a token: fixed text, and that value copied out of the
+/// request exactly as it arrived.
+///
+/// The rows differ along the FORM the rejected value takes, which is what the rule
+/// generalises over — nothing of the sentence varies with it except the value itself.
+#[tokio::test]
+async fn a_value_read_names_the_token_it_refuses() {
+    let router = router();
+    seed(&router).await;
+
+    let forms: Vec<(&str, String)> = vec![
+        ("prose", "not-a-real-token".to_string()),
+        ("a position in the clear", VERSIONED.to_string()),
+        ("characters a JSON body escapes", "\"tok\\en\"".to_string()),
+        ("non-ASCII", "ток-ен-é".to_string()),
+        ("a single character", "x".to_string()),
+        ("far longer than any token a read mints", "7a".repeat(400)),
+        (
+            // Nothing is stripped or collapsed: the value goes into the sentence whole,
+            // even when it already reads like one.
+            "the sentence's own fixed text",
+            "The following token is invalid: x.".to_string(),
+        ),
+    ];
+
+    // The value reads of Parameter Store: the ones whose refusal words a sentence at all.
+    for read in READS.iter().filter(|read| (read.message)("x").is_some()) {
+        for (case, token) in &forms {
+            let mut body = (read.request)(1);
+            body["NextToken"] = json!(token);
+            let (status, refused) = call(&router, read.operation, &body).await;
+            let expected = format!("The following token is invalid: {token}.");
+            assert_eq!(
+                (status, error_code(&refused), error_message(&refused)),
+                (400, "InvalidNextToken".to_string(), expected.clone()),
+                "case {:?} / {case:?}: expected {} to refuse 400 InvalidNextToken {expected:?}, \
+                 got {status} {refused}",
+                read.case,
+                read.operation
+            );
+        }
+    }
+
+    // The same sentence states a token of the version history's OWN making that names a
+    // version THIS parameter's history never served: the history of the three-version
+    // parameter hands out a cursor at version 2, and the single-version parameter could
+    // have issued no page continuing after it.
+    let (status, page) = call(
+        &router,
+        "GetParameterHistory",
+        &json!({ "Name": VERSIONED, "MaxResults": 2 }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "expected the first page of the version history, got {status} {page}"
+    );
+    let past_the_end = page["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a page that left a version over hands out a token: {page}"))
+        .to_string();
+    let single_version = format!("{HIERARCHY}/a");
+    let (status, refused) = call(
+        &router,
+        "GetParameterHistory",
+        &json!({ "Name": single_version, "NextToken": past_the_end }),
+    )
+    .await;
+    let expected = format!("The following token is invalid: {past_the_end}.");
+    assert_eq!(
+        (status, error_code(&refused), error_message(&refused)),
+        (400, "InvalidNextToken".to_string(), expected.clone()),
+        "case \"a cursor past this parameter's newest version\": expected 400 \
+         InvalidNextToken {expected:?}, got {status} {refused}"
+    );
 }
 
 /// An absent and an empty `NextToken` name no position, so each is the first page rather

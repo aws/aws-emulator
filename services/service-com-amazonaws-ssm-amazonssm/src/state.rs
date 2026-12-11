@@ -2647,12 +2647,18 @@ pub const INVALID_NEXT_TOKEN: &str = "";
 /// carry that envelope's own message member, which is where [`INVALID_NEXT_TOKEN`]'s empty
 /// sentence is stated.
 ///
-/// RECORDED BEHAVIOUR for the PARAMETER STORE reads too (corpus `simparity-wire-aws-v1`,
-/// fixture `ssm-describe-parameters-unissued-next-token` step `task#3`): a
-/// `DescribeParameters` given a token the service never issued is refused 400
-/// `InvalidNextToken` with NO message member — the token a caller sent is not echoed back to
-/// it — so every paginated read of this service states that refusal through this one
-/// constant.
+/// RECORDED BEHAVIOUR for the metadata describe of PARAMETER STORE too (corpus
+/// `simparity-wire-aws-v1`, fixture `ssm-describe-parameters-unissued-next-token` step
+/// `task#3`): a `DescribeParameters` given a token the service never issued is refused 400
+/// `InvalidNextToken` with NO message member — the token a caller sent is not echoed back
+/// to it.
+///
+/// The wording is each READ's own, not the service's: the Parameter Store reads that serve
+/// parameter VALUES — the hierarchy read and the version history — word that refusal with
+/// the sentence that names the refused value instead
+/// ([`parameter_pagination::unissued_next_token_message`]), and the compliance plane words
+/// it with its own reason ([`UNREADABLE_COMPLIANCE_NEXT_TOKEN`]). Every read whose recorded
+/// refusal states nothing states it through this one constant.
 pub const UNISSUED_NEXT_TOKEN: Option<String> = None;
 
 /// How a COMPLIANCE read states a `NextToken` it cannot read: the reason, as fixed text with
@@ -2661,7 +2667,8 @@ pub const UNISSUED_NEXT_TOKEN: Option<String> = None;
 ///
 /// `InvalidNextToken` is "the specified token isn't valid", and the compliance plane words
 /// that refusal with the reason rather than leaving the message member out
-/// ([`UNISSUED_NEXT_TOKEN`], what every other paginated read of this service states): the
+/// ([`UNISSUED_NEXT_TOKEN`], what the reads whose recorded refusal states nothing state):
+/// the
 /// token a compliance read hands out is an opaque authenticated value, and a value that is
 /// not one of them is a token this read FAILED TO PARSE. Nothing of the request is repeated
 /// back — the token a caller sent is not echoed into the sentence.

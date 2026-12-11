@@ -97,6 +97,33 @@ pub fn already_served<T: PartialOrd + ?Sized>(resume_after: Option<&T>, position
     resume_after.is_some_and(|cut| position <= cut)
 }
 
+/// How the Parameter Store reads that serve parameter VALUES state a `NextToken` they did
+/// not issue: the class's one sentence, naming the value that was offered as a token.
+///
+/// `InvalidNextToken` models an OPTIONAL `Message`
+/// (`smithy_query(query="shape",shape="InvalidNextToken")`), and the hierarchy read
+/// ([`PagedRead::Hierarchy`]) and the version history ([`PagedRead::History`]) fill it with
+/// this single sentence: fixed text and ONE variable part, the rejected value copied out of
+/// the request exactly as it arrived. A client therefore reads WHICH cursor was refused
+/// — the diagnostic a bare code cannot carry — and a paginator that corrupted or reused a
+/// token can name it in the failure it raises.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-behavioral-aws-v1`, units
+/// `ssm.get-parameters-by-path-rejects-unissued-next-token`,
+/// `ssm.get-parameters-by-path-pagination-token-exactness`,
+/// `ssm.get-parameter-history-rejects-unissued-next-token` and
+/// `ssm.parameter-history-rejects-an-unissued-token-while-issued-tokens-page-versions-in-order`):
+/// each of those reads refuses such a token 400 `InvalidNextToken` beside this sentence,
+/// with the request's own token in it.
+///
+/// The metadata describe ([`PagedRead::Metadata`]) words the same class with NO message
+/// member at all ([`crate::state::UNISSUED_NEXT_TOKEN`], its own recorded refusal), so this
+/// wording is each read's own rather than the service's: written here once so the two reads
+/// that do word it cannot word it differently.
+pub fn unissued_next_token_message(token: &str) -> String {
+    format!("The following token is invalid: {token}.")
+}
+
 /// The position a `NextToken` resumes `read` at, or `None` for any value THIS store did not
 /// mint for THAT read — one that is not hex, one too short to carry an authenticator, one
 /// whose authenticator does not match the cursor it travels with, and one minted for

@@ -74,7 +74,8 @@
 //! that position behind an authenticator only this store can produce
 //! ([`crate::state::parameter_pagination`]): a token this read did not ISSUE names no
 //! position, and is the modelled `InvalidNextToken` rather than a page the caller was
-//! never offered.
+//! never offered — stated with the one sentence that names the refused value
+//! ([`crate::state::parameter_pagination::unissued_next_token_message`]).
 //!
 //! ## Shape of an operation
 //!
@@ -257,14 +258,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state::parameter_pagination::{
-            already_served, page_cursor, page_token, PagedRead,
+            already_served, page_cursor, page_token, unissued_next_token_message, PagedRead,
         };
         use crate::state::{
             canonical_name, invalid_filter_key_message, invalid_filter_option_message,
             is_parameters_by_path_filter_key, is_under_path,
             parameter_path, parameters_by_path_filter_options, parameters_by_path_page_size,
             request_region, FILTER_OPTION_EQUALS, PARAMETERS_BY_PATH_FILTER_KEYS,
-            UNISSUED_NEXT_TOKEN,
         };
 
         let Some(state) = crate::state::service_state(&*self.engine) else {
@@ -335,7 +335,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // LAST parameter the previous page served behind an authenticator only this store
         // can produce ([`crate::state::parameter_pagination`]) — so a value this read did
         // not issue names no position at all, however exactly it is shaped like one, and is
-        // refused rather than silently restarting the scan.
+        // refused rather than silently restarting the scan. The refusal NAMES the value that
+        // was offered as a token ([`unissued_next_token_message`]), so a client reads which
+        // cursor was rejected.
         let page_key = state.lock().page_token_key();
         let resume_after = match input.next_token.as_deref() {
             None | Some("") => None,
@@ -344,7 +346,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None => {
                     return Err(GetParametersByPathErrorModeled::InvalidNextToken(
                         InvalidNextToken {
-                            message: UNISSUED_NEXT_TOKEN,
+                            message: Some(unissued_next_token_message(token)),
                         },
                     )
                     .into())
