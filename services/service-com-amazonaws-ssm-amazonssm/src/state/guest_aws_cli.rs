@@ -443,6 +443,7 @@ impl GuestAwsCli {
                 target,
                 body,
                 content_type,
+                preconditions,
             } => {
                 // The bytes the write carries are the file the command names — the file itself,
                 // whatever is in it, because a file of a machine's storage is BYTES; an
@@ -468,6 +469,7 @@ impl GuestAwsCli {
                         &contents,
                         content_type.as_deref(),
                         MAX_TRANSFERRED_BYTES,
+                        preconditions,
                     )
                     .await
                 })
@@ -631,6 +633,8 @@ impl GuestAwsCli {
                         target: destination.clone(),
                         body: None,
                         content_type: None,
+                        // The COPY command names no precondition of its own.
+                        preconditions: cli::WritePreconditions::default(),
                     },
                     destination,
                     region,
@@ -699,6 +703,9 @@ impl GuestAwsCli {
                 target: address.clone(),
                 body: None,
                 content_type: None,
+                // A transfer command names no precondition: `aws s3 cp` writes whatever the
+                // destination holds.
+                preconditions: cli::WritePreconditions::default(),
             },
             address,
             region,

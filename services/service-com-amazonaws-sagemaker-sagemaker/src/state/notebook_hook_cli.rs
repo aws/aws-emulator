@@ -288,6 +288,7 @@ impl NotebookHookCli {
                 target,
                 body,
                 content_type,
+                preconditions,
             } => {
                 // The bytes the write carries are the file the command names; an invocation
                 // naming none writes an empty object, which is what that form does.
@@ -316,6 +317,7 @@ impl NotebookHookCli {
                         &contents,
                         content_type.as_deref(),
                         MAX_TRANSFERRED_BYTES,
+                        preconditions,
                     ),
                 )
             }

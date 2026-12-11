@@ -412,9 +412,10 @@ pub const API_COMMAND_ERROR: i32 = 255;
 /// What ONE `aws s3api` command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApiOperation {
-    /// `put-object --bucket B --key K [--body FILE] [--content-type T]`: the object written,
-    /// with the local file whose bytes it carries — a `put-object` naming no body writes an
-    /// empty object, which is what that invocation does.
+    /// `put-object --bucket B --key K [--body FILE] [--content-type T]
+    /// [--if-none-match '*'] [--if-match ETAG]`: the object written, with the local file whose
+    /// bytes it carries — a `put-object` naming no body writes an empty object, which is what
+    /// that invocation does — and the precondition the line made the write conditional on.
     PutObject {
         /// The object the command writes.
         target: ObjectAddress,
@@ -422,6 +423,8 @@ pub enum ApiOperation {
         body: Option<String>,
         /// `--content-type`, the media type the object is stored under.
         content_type: Option<String>,
+        /// The entity-tag precondition the line stated ([`WritePreconditions`]).
+        preconditions: WritePreconditions,
     },
     /// `get-object --bucket B --key K OUTFILE`: the object read, and the local path its bytes
     /// are written to — an operand of the command rather than an option.
@@ -457,6 +460,24 @@ impl ApiOperation {
     }
 }
 
+/// The ENTITY-TAG PRECONDITION a low-level WRITE names, which is what decides whether the
+/// write happens at all.
+///
+/// `--if-none-match '*'` "uploads the object only if the object key name does not already exist
+/// in the bucket specified" and is refused `412 Precondition Failed` otherwise
+/// (`PutObjectRequest$IfNoneMatch`), which is how two writers make one key land exactly once;
+/// `--if-match <etag>` writes only where the object the key holds is the one whose tag the line
+/// named (`PutObjectRequest$IfMatch`), which is how a writer replaces exactly the version it
+/// read. A line naming neither asks for an unconditional write, and whether a write a line DID
+/// make conditional happens is the SERVICE's decision rather than this program's.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WritePreconditions {
+    /// `--if-match`, the tag the object the key holds must have.
+    pub if_match: Option<String>,
+    /// `--if-none-match`, which a write of a key that holds an object is refused for.
+    pub if_none_match: Option<String>,
+}
+
 /// One `aws s3api` invocation: what it asks for, the Region it asks it in, and what the CLI
 /// does with the answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -479,8 +500,9 @@ pub struct ApiCall {
 ///
 /// It performs the four commands of [`PERFORMED_S3API_COMMANDS`] over the parameters those
 /// commands take: `--bucket` and `--key`, which address the object, `--body` and
-/// `--content-type` on a write, the one OPERAND `get-object` takes (the file its bytes are
-/// written to), and the options EVERY command of the CLI takes — `--region`, `--output`,
+/// `--content-type` on a write, `--if-match` and `--if-none-match`, which make that write
+/// CONDITIONAL ([`WritePreconditions`]), the one OPERAND `get-object` takes (the file its bytes
+/// are written to), and the options EVERY command of the CLI takes — `--region`, `--output`,
 /// `--query`, `--color` and the three switches that decide nothing about the call
 /// ([`crate::aws_cli_options::GLOBAL_PARAMETERS`]) — each in both forms the CLI takes a
 /// parameter's value in ([`parameter_of`]). A program that takes ONE member of an object's
@@ -488,7 +510,8 @@ pub struct ApiCall {
 /// text)`) is written with those options, so a line carrying them is the invocation it writes.
 /// Every other command of the group, every other parameter (each changes what the command does,
 /// so a line carrying one is not this invocation), a line missing the parameters its command
-/// needs, and one carrying an operand its command does not take, is answered nothing for.
+/// needs, and one carrying an operand or a precondition its command does not take, is answered
+/// nothing for.
 #[must_use]
 pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
     let mut words = arguments.iter().map(String::as_str);
@@ -500,6 +523,9 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
         return None;
     }
     let (mut bucket, mut key, mut body, mut content_type, mut region) = (None, None, None, None, None);
+    // The entity-tag precondition a WRITE may state ([`WritePreconditions`]), read in both
+    // forms the CLI takes a parameter's value in like every other parameter here.
+    let (mut if_match, mut if_none_match) = (None, None);
     // The options every command takes that decide how the ANSWER is printed rather than what
     // the call is, read by the one reading of them this workspace has
     // ([`crate::aws_cli_options`]).
@@ -522,6 +548,8 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             "key" => &mut key,
             "body" => &mut body,
             "content-type" => &mut content_type,
+            "if-match" => &mut if_match,
+            "if-none-match" => &mut if_none_match,
             "region" => &mut region,
             "output" => &mut output,
             "query" => &mut query,
@@ -549,10 +577,16 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
                 target,
                 body,
                 content_type,
+                preconditions: WritePreconditions {
+                    if_match,
+                    if_none_match,
+                },
             }
         }
         "get-object" => {
-            if body.is_some() || content_type.is_some() {
+            if body.is_some() || content_type.is_some() || if_match.is_some()
+                || if_none_match.is_some()
+            {
                 return None;
             }
             let [outfile] = &operands[..] else {
@@ -564,7 +598,12 @@ pub fn requested_api(arguments: &[String]) -> Option<ApiCall> {
             }
         }
         _ => {
-            if !operands.is_empty() || body.is_some() || content_type.is_some() {
+            if !operands.is_empty()
+                || body.is_some()
+                || content_type.is_some()
+                || if_match.is_some()
+                || if_none_match.is_some()
+            {
                 return None;
             }
             if command == "head-object" {
@@ -617,20 +656,25 @@ pub fn printed_api_answer(document: &str, call: &ApiCall) -> Result<String, Stri
     crate::aws_cli_options::printed_selection(&parsed, call.output, call.query.as_ref())
 }
 
-/// Write `contents` as the object at `address` through the low-level command, and answer what
-/// the CLI prints for it: the response document, as the members the service answered.
 /// Write `bytes` as the object at `address` through the low-level command, and answer what the
 /// CLI prints for it: the response document, as the members the service answered.
 ///
 /// The form every transfer of a session whose storage holds BYTES is carried in, beside
 /// [`get_object_api_bytes`]; [`put_object_api`] is this one with the caller's text as those
 /// bytes.
+///
+/// `preconditions` is what the line made the write CONDITIONAL on
+/// ([`WritePreconditions`]), carried on the request so the write is the one the line asked for
+/// and whether it happens is Amazon S3's own decision — a write it refuses is reported with the
+/// code and the sentence the service answered, exactly as any other refusal of this program's
+/// calls is ([`store_answered`]).
 pub async fn put_object_api_bytes(
     client: &::aws_sdk_s3::Client,
     address: &ObjectAddress,
     bytes: &[u8],
     content_type: Option<&str>,
     max_bytes: usize,
+    preconditions: &WritePreconditions,
 ) -> Result<String, String> {
     if bytes.len() > max_bytes {
         return Err(format!(
@@ -641,6 +685,8 @@ pub async fn put_object_api_bytes(
         .put_object()
         .bucket(&address.bucket)
         .key(&address.key)
+        .set_if_match(preconditions.if_match.clone())
+        .set_if_none_match(preconditions.if_none_match.clone())
         .body(::aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()));
     if let Some(content_type) = content_type {
         request = request.content_type(content_type);
@@ -660,8 +706,17 @@ pub async fn put_object_api(
     contents: &str,
     content_type: Option<&str>,
     max_bytes: usize,
+    preconditions: &WritePreconditions,
 ) -> Result<String, String> {
-    put_object_api_bytes(client, address, contents.as_bytes(), content_type, max_bytes).await
+    put_object_api_bytes(
+        client,
+        address,
+        contents.as_bytes(),
+        content_type,
+        max_bytes,
+        preconditions,
+    )
+    .await
 }
 
 /// Read the object at `address` through the low-level command: its BYTES, and what the CLI
@@ -904,7 +959,7 @@ pub async fn delete_object(
 mod tests {
     use super::{
         object_shown, requested, requested_api, requested_region, ApiCall, ApiOperation, Location,
-        ObjectAddress, Requested,
+        ObjectAddress, Requested, WritePreconditions,
     };
 
     /// The words of a command line after the program name, as a session hands them to a
@@ -1142,7 +1197,7 @@ mod tests {
             }
         }
         // (case, the arguments after `aws`, what it asks for)
-        let rows: [(&str, &str, Option<ApiCall>); 16] = [
+        let rows: [(&str, &str, Option<ApiCall>); 19] = [
             (
                 "a write of a local file",
                 "s3api put-object --bucket reports --key out.txt --body /tmp/out.txt",
@@ -1150,7 +1205,41 @@ mod tests {
                     target: object("reports", "out.txt"),
                     body: Some("/tmp/out.txt".to_string()),
                     content_type: None,
+                    preconditions: WritePreconditions::default(),
                 })),
+            ),
+            (
+                // The form a worker that must write each result EXACTLY ONCE is written in.
+                "a write conditional on the key holding nothing",
+                "s3api put-object --bucket reports --key out.txt --body /tmp/out.txt \
+                 --if-none-match *",
+                Some(asked_for(ApiOperation::PutObject {
+                    target: object("reports", "out.txt"),
+                    body: Some("/tmp/out.txt".to_string()),
+                    content_type: None,
+                    preconditions: WritePreconditions {
+                        if_match: None,
+                        if_none_match: Some("*".to_string()),
+                    },
+                })),
+            ),
+            (
+                "a write conditional on the tag the key holds, written with equals signs",
+                "s3api put-object --bucket=reports --key=out.txt --if-match=\"abc123\"",
+                Some(asked_for(ApiOperation::PutObject {
+                    target: object("reports", "out.txt"),
+                    body: None,
+                    content_type: None,
+                    preconditions: WritePreconditions {
+                        if_match: Some("\"abc123\"".to_string()),
+                        if_none_match: None,
+                    },
+                })),
+            ),
+            (
+                "a precondition on a command that takes none",
+                "s3api head-object --bucket reports --key in.txt --if-none-match *",
+                None,
             ),
             (
                 "a write naming no body, which writes an empty object",
@@ -1159,6 +1248,7 @@ mod tests {
                     target: object("reports", "marker"),
                     body: None,
                     content_type: None,
+                    preconditions: WritePreconditions::default(),
                 })),
             ),
             (
@@ -1171,6 +1261,7 @@ mod tests {
                         target: object("reports", "out.json"),
                         body: Some("/tmp/out.json".to_string()),
                         content_type: Some("application/json".to_string()),
+                        preconditions: WritePreconditions::default(),
                     })
                 }),
             ),
@@ -1210,6 +1301,7 @@ mod tests {
                     target: object("reports", "marker"),
                     body: None,
                     content_type: None,
+                    preconditions: WritePreconditions::default(),
                 })),
             ),
             (

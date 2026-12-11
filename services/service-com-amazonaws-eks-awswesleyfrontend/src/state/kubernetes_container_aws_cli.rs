@@ -577,6 +577,7 @@ impl PodContainerAwsCli {
                 target,
                 body,
                 content_type,
+                preconditions,
             } => {
                 // The bytes the write carries are the file the command names — the file
                 // itself, whatever is in it; an invocation naming none writes an empty
@@ -599,6 +600,7 @@ impl PodContainerAwsCli {
                     &contents,
                     content_type.as_deref(),
                     max_transferred_bytes(),
+                    preconditions,
                 ))
             }
             ApiOperation::GetObject { source, outfile } => {

@@ -37,7 +37,7 @@
 
 use std::sync::Arc;
 
-use crate::aws_s3_cli::ObjectAddress;
+use crate::aws_s3_cli::{ObjectAddress, WritePreconditions};
 
 /// What the object store answered about a call it REFUSED: the code and the sentence the service
 /// that owns objects words for it, so the caller reports the refusal in that service's own words
@@ -103,11 +103,18 @@ pub struct ReadObject {
 pub trait GuestObjectStore: Send + Sync + 'static {
     /// Store `contents` as the object `address` names, answering what the store then holds about
     /// it.
+    ///
+    /// `preconditions` is what the caller made the write CONDITIONAL on
+    /// ([`WritePreconditions`]): the store judges it against what the key holds and refuses the
+    /// write in its own words where the condition did not hold, so a program that claims a key
+    /// is answered the same way whether it writes through this register or through that
+    /// service's own front door.
     fn put(
         &self,
         address: &ObjectAddress,
         contents: &[u8],
         content_type: Option<&str>,
+        preconditions: &WritePreconditions,
     ) -> Result<HeldObject, ObjectCallRefused>;
 
     /// Read the object `address` names: its bytes, and what the store holds about it.
@@ -191,8 +198,12 @@ impl GuestObjectStores {
         address: &ObjectAddress,
         contents: &[u8],
         content_type: Option<&str>,
+        preconditions: &WritePreconditions,
     ) -> Option<Result<HeldObject, ObjectCallRefused>> {
-        Some(self.held()?.put(address, contents, content_type))
+        Some(
+            self.held()?
+                .put(address, contents, content_type, preconditions),
+        )
     }
 
     /// [`GuestObjectStore::get`] on the registered store, and `None` where none is registered.
@@ -243,9 +254,18 @@ mod tests {
             address: &ObjectAddress,
             contents: &[u8],
             content_type: Option<&str>,
+            preconditions: &WritePreconditions,
         ) -> Result<HeldObject, ObjectCallRefused> {
             if address.bucket != self.bucket {
                 return Err(ObjectCallRefused::new("NoSuchBucket", "no such bucket"));
+            }
+            // The bucket holds the one object every row addresses, so a write conditional on
+            // the key holding nothing is one this store refuses.
+            if preconditions.if_none_match.is_some() {
+                return Err(ObjectCallRefused::new(
+                    "PreconditionFailed",
+                    "the key holds an object",
+                ));
             }
             Ok(HeldObject {
                 length: contents.len(),
@@ -302,12 +322,24 @@ mod tests {
             "case \"a fresh engine\": expected no object store registered"
         );
         assert!(
-            stores.put(&address("archive"), b"payload", None).is_none(),
+            stores
+                .put(
+                    &address("archive"),
+                    b"payload",
+                    None,
+                    &WritePreconditions::default()
+                )
+                .is_none(),
             "case \"nothing registered\": expected no answer, got one"
         );
         stores.registering(Arc::new(OneBucket { bucket: "archive" }));
         let written = stores
-            .put(&address("archive"), b"payload", Some("text/plain"))
+            .put(
+                &address("archive"),
+                b"payload",
+                Some("text/plain"),
+                &WritePreconditions::default(),
+            )
             .expect("a store is registered")
             .expect("the bucket is held");
         assert_eq!(
@@ -315,8 +347,32 @@ mod tests {
             (7, Some("text/plain")),
             "case \"a write into the held bucket\": expected the bytes and type it carried"
         );
+        // ... and the PRECONDITION the caller stated reaches that store, which decides the
+        // write: the key it addresses holds an object, so a claim of it is refused.
+        let contended = stores
+            .put(
+                &address("archive"),
+                b"payload",
+                None,
+                &WritePreconditions {
+                    if_match: None,
+                    if_none_match: Some("*".to_string()),
+                },
+            )
+            .expect("a store is registered")
+            .expect_err("the key holds an object");
+        assert_eq!(
+            contended.code, "PreconditionFailed",
+            "case \"a claim of a key that holds an object\": expected the store's own refusal, \
+             got {contended:?}"
+        );
         let refused = stores
-            .put(&address("elsewhere"), b"payload", None)
+            .put(
+                &address("elsewhere"),
+                b"payload",
+                None,
+                &WritePreconditions::default(),
+            )
             .expect("a store is registered")
             .expect_err("the bucket is not held");
         assert_eq!(

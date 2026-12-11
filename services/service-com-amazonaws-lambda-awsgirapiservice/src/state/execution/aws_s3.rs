@@ -457,17 +457,23 @@ async fn get_object(
 }
 
 /// `HeadObject`: the same metadata a read reports, without the bytes.
+///
+/// The ENTITY-TAG PRECONDITIONS travel, as they do on every other object call of this seam
+/// ([`put_object`]): what a precondition decides is the caller's to state and the service's to
+/// judge.
 async fn head_object(
     client: &Client,
     input: &Input,
     observed: &Observed,
 ) -> Result<Answer, Refusal> {
-    input.only(&["Bucket", "Key", "VersionId"])?;
+    input.only(&["Bucket", "Key", "VersionId", "IfMatch", "IfNoneMatch"])?;
     let sent = client
         .head_object()
         .bucket(input.required_text("Bucket")?)
         .key(input.required_text("Key")?)
         .set_version_id(input.text("VersionId")?)
+        .set_if_match(input.text("IfMatch")?)
+        .set_if_none_match(input.text("IfNoneMatch")?)
         .send()
         .await;
     let read = match sent {
@@ -503,6 +509,15 @@ async fn head_object(
 }
 
 /// `PutObject`: the write, carrying the handler's own bytes as the object's payload.
+///
+/// The ENTITY-TAG PRECONDITIONS of the write travel with it: "uploads the object only if the
+/// object key name does not already exist in the bucket specified" (`PutObjectRequest$IfNoneMatch`)
+/// and "only if the ETag (entity tag) value provided during the WRITE operation matches the ETag
+/// of the object in S3" (`PutObjectRequest$IfMatch`). Whether the write then happens is the
+/// SERVICE's decision, answered `PreconditionFailed` where the condition did not hold — which is
+/// what a caller that claims a key, or replaces exactly the version it read, depends on. A
+/// member this binding dropped, or refused the call for, would make every such write land
+/// unconditionally or not at all.
 async fn put_object(
     client: &Client,
     input: &Input,
@@ -523,6 +538,8 @@ async fn put_object(
         "SSEKMSKeyId",
         "Tagging",
         "ACL",
+        "IfMatch",
+        "IfNoneMatch",
     ])?;
     let payload = input.blob(BODY_MEMBER)?.unwrap_or_default();
     let sent = client
@@ -551,6 +568,8 @@ async fn put_object(
                 .text("ACL")?
                 .map(|value| ::aws_sdk_s3::types::ObjectCannedAcl::from(value.as_str())),
         )
+        .set_if_match(input.text("IfMatch")?)
+        .set_if_none_match(input.text("IfNoneMatch")?)
         .send()
         .await;
     let written = match sent {
@@ -573,6 +592,11 @@ async fn put_object(
 }
 
 /// `CopyObject`: one stored object written again under another address.
+///
+/// The ENTITY-TAG PRECONDITIONS of BOTH ends travel ([`put_object`] carries the rule): the
+/// destination's, which decide whether the copy is written, and the SOURCE's
+/// (`CopyObjectRequest$CopySourceIfMatch`, `$CopySourceIfNoneMatch`), which decide whether the
+/// object it reads is the one the caller meant.
 async fn copy_object(
     client: &Client,
     input: &Input,
@@ -589,6 +613,10 @@ async fn copy_object(
         "ServerSideEncryption",
         "TaggingDirective",
         "Tagging",
+        "IfMatch",
+        "IfNoneMatch",
+        "CopySourceIfMatch",
+        "CopySourceIfNoneMatch",
     ])?;
     let sent = client
         .copy_object()
@@ -612,6 +640,10 @@ async fn copy_object(
             ::aws_sdk_s3::types::TaggingDirective::from(value.as_str())
         }))
         .set_tagging(input.text("Tagging")?)
+        .set_if_match(input.text("IfMatch")?)
+        .set_if_none_match(input.text("IfNoneMatch")?)
+        .set_copy_source_if_match(input.text("CopySourceIfMatch")?)
+        .set_copy_source_if_none_match(input.text("CopySourceIfNoneMatch")?)
         .send()
         .await;
     let copied = match sent {
@@ -643,17 +675,22 @@ async fn copy_object(
 }
 
 /// `DeleteObject`: the removal, or the delete marker the removal stacked.
+///
+/// The ENTITY-TAG PRECONDITION travels ([`put_object`] carries the rule): a delete may name the
+/// tag of the version it means to remove (`DeleteObjectRequest$IfMatch`), and whether it then
+/// happens is the service's decision.
 async fn delete_object(
     client: &Client,
     input: &Input,
     observed: &Observed,
 ) -> Result<Answer, Refusal> {
-    input.only(&["Bucket", "Key", "VersionId"])?;
+    input.only(&["Bucket", "Key", "VersionId", "IfMatch"])?;
     let sent = client
         .delete_object()
         .bucket(input.required_text("Bucket")?)
         .key(input.required_text("Key")?)
         .set_version_id(input.text("VersionId")?)
+        .set_if_match(input.text("IfMatch")?)
         .send()
         .await;
     let deleted = match sent {

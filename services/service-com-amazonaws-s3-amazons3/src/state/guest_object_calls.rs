@@ -88,11 +88,44 @@ impl ::service_common::guest_object_store::GuestObjectStore for GuestObjectCalls
         address: &::service_common::aws_s3_cli::ObjectAddress,
         contents: &[u8],
         content_type: Option<&str>,
+        preconditions: &::service_common::aws_s3_cli::WritePreconditions,
     ) -> Result<
         ::service_common::guest_object_store::HeldObject,
         ::service_common::guest_object_store::ObjectCallRefused,
     > {
         let mut store = self.state.lock();
+        // What the caller made the write CONDITIONAL on, judged against what the key holds NOW
+        // and through the one rule every conditional write of this service is judged by
+        // ([`crate::state::unmet_write_precondition`]) — so a program that claims a key is
+        // answered exactly as it is through this service's own front door, and a refused write
+        // stores nothing. A value the member does not accept is the refusal this service answers
+        // for functionality a header asked for and the operation does not implement
+        // ([`crate::state::if_none_match_is_unsupported`]).
+        if crate::state::if_none_match_is_unsupported(preconditions.if_none_match.as_deref()) {
+            return Err(::service_common::guest_object_store::ObjectCallRefused::new(
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_HEADER_MESSAGE,
+            ));
+        }
+        let held_etag = store
+            .bucket(&address.bucket)
+            .and_then(|bucket| bucket.object(&address.key))
+            .map(|object| object.etag.clone());
+        if let Some(unmet) = crate::state::unmet_write_precondition(
+            held_etag.as_deref(),
+            preconditions.if_match.as_deref(),
+            preconditions.if_none_match.as_deref(),
+        ) {
+            return Err(match unmet {
+                crate::state::UnmetWriteCondition::NoSuchKey => no_such_key(),
+                crate::state::UnmetWriteCondition::Condition(_) => {
+                    ::service_common::guest_object_store::ObjectCallRefused::new(
+                        crate::state::PRECONDITION_FAILED_CODE,
+                        crate::state::PRECONDITION_FAILED_MESSAGE,
+                    )
+                }
+            });
+        }
         // Every object of a bucket carries that bucket's own default encryption, whoever wrote
         // it, which is what the one reading of that rule settles.
         let encryption = written_object_encryption(&store, &address.bucket, None);

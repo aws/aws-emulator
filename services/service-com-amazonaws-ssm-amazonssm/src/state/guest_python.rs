@@ -129,14 +129,18 @@ const USAGE_FAILURE: i32 = 2;
 /// It has to cover a program that WAITS FOR ANOTHER NODE: a script delivered to two nodes of a
 /// shared filesystem exchanges barrier files through it, so each node's program sits in a poll
 /// loop until the peer's own delivery reaches the same point — a wait of the run's own time,
-/// spent whether the peer is quick or slow. And a program that WAITS FOR A QUEUE: a worker takes
-/// its work off one with a long poll, which "waits for a message to arrive in the queue before
-/// returning" for as long as the call asked (`ReceiveMessage$WaitTimeSeconds`, up to 20
-/// seconds), so a span that could not cover one would stop the worker rather than let its poll
-/// answer. Held well inside what the programs of ONE request may take of this host between them
-/// ([`MAX_HOST_TIME_PER_REQUEST`]), so one program still cannot hold a thread of this process
-/// for longer than this emulator allows.
-const RUN_CEILING: Duration = Duration::from_secs(30);
+/// spent whether the peer is quick or slow. And a program that WAITS FOR A QUEUE, which is what
+/// decides the span: a WORKER is a LOOP, and each pass of it asks the service for "the duration
+/// (in seconds) for which the call waits for a message to arrive in the queue before returning"
+/// (`ReceiveMessage$WaitTimeSeconds`, whose "valid values" are "1 to 20"), beside the span a
+/// message it did not delete is held invisible for before the loop sees it again
+/// (`QueueAttributeName$VisibilityTimeout`). So the span covers SEVERAL such waits — a loop of
+/// nine passes at the longest wait a receive may ask for — rather than one: a span that covered a
+/// single pass would report every worker written as a loop as a program this emulator stopped,
+/// whatever it did on the queue. Held well inside what the programs of ONE request may take of
+/// this host between them ([`MAX_HOST_TIME_PER_REQUEST`]), so one program still cannot hold a
+/// thread of this process for longer than this emulator allows.
+const RUN_CEILING: Duration = Duration::from_secs(180);
 
 /// How far ONE reading of the run's clock moves it, sized so the whole step budget
 /// ([`MAX_STEPS`]) spends well under [`RUN_CEILING`] — which leaves a program that computes
@@ -274,9 +278,10 @@ const MAX_PROGRAMS_PER_REQUEST: usize = 16;
 /// runs no further program, however many of its allowance is left.
 ///
 /// Above what SEVERAL programs that each wait for a queue or for a peer node come to
-/// ([`RUN_CEILING`]), because every pass of a script a request delivers is a program of that
-/// one request.
-const MAX_HOST_TIME_PER_REQUEST: Duration = Duration::from_secs(150);
+/// ([`RUN_CEILING`], which one such program may spend the whole of), because every pass of a
+/// script a request delivers is a program of that one request: a script that polls a queue in
+/// one program and reports what it found in the next is two of them.
+const MAX_HOST_TIME_PER_REQUEST: Duration = Duration::from_secs(600);
 
 /// What the programs of ONE REQUEST may spend between them: how many runs are left, and how
 /// much of this host's own time.

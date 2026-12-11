@@ -318,6 +318,7 @@ impl GuestObjectCli {
                 target,
                 body,
                 content_type,
+                preconditions,
             } => {
                 // The bytes the write carries are the file the command names — the file itself,
                 // whatever is in it, because a file of a machine's storage is BYTES; an
@@ -336,7 +337,7 @@ impl GuestObjectCli {
                     },
                     None => Vec::new(),
                 };
-                self.put(target, &contents, content_type.as_deref())
+                self.put(target, &contents, content_type.as_deref(), preconditions)
                     .map(|held| cli::printed_document(&[("ETag", Some(held.etag))]))
             }
             ApiOperation::GetObject { source, outfile } => match self.get(source) {
@@ -455,14 +456,26 @@ impl GuestObjectCli {
                 // A copy READS the source and WRITES the destination, so both ends are decided:
                 // the read of the source first, then the write.
                 let read = self.get(source)?;
-                self.put(destination, &read.contents, read.held.content_type.as_deref())?;
+                self.put(
+                    destination,
+                    &read.contents,
+                    read.held.content_type.as_deref(),
+                    // A transfer command names no precondition: `aws s3 cp` writes whatever the
+                    // destination holds.
+                    &cli::WritePreconditions::default(),
+                )?;
                 Ok(None)
             }
             (Location::Local(path), Location::Object(destination)) => {
                 let contents = files
                     .read_bytes(path)
                     .ok_or_else(|| format!("The user-provided path {path} does not exist."))?;
-                self.put(destination, &contents, None)?;
+                self.put(
+                    destination,
+                    &contents,
+                    None,
+                    &cli::WritePreconditions::default(),
+                )?;
                 Ok(None)
             }
             (Location::Object(source), Location::Local(path)) => {
@@ -479,7 +492,12 @@ impl GuestObjectCli {
                 let contents = standard_input.ok_or_else(|| {
                     "The command was given no standard input to upload.".to_string()
                 })?;
-                self.put(destination, contents.as_bytes(), None)?;
+                self.put(
+                    destination,
+                    contents.as_bytes(),
+                    None,
+                    &cli::WritePreconditions::default(),
+                )?;
                 Ok(None)
             }
             // A download TO it answers the object's own text, which the caller writes onto that
@@ -501,11 +519,17 @@ impl GuestObjectCli {
     }
 
     /// Write `contents` as the object at `address`, answering what the store then holds about it.
+    ///
+    /// `preconditions` is what the command line made the write CONDITIONAL on
+    /// ([`cli::WritePreconditions`]): the store judges it and refuses the write in its own words
+    /// where the condition did not hold, so a program that claims a key is answered the same way
+    /// here as through that service's own front door.
     fn put(
         &self,
         address: &ObjectAddress,
         contents: &[u8],
         content_type: Option<&str>,
+        preconditions: &cli::WritePreconditions,
     ) -> Result<HeldObject, String> {
         if contents.len() > MAX_GUEST_OBJECT_BYTES {
             return Err(format!(
@@ -518,7 +542,7 @@ impl GuestObjectCli {
             self.access
                 .environment
                 .objects
-                .put(address, contents, content_type),
+                .put(address, contents, content_type, preconditions),
         )
     }
 

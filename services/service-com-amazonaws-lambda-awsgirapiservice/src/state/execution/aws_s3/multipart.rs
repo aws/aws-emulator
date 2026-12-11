@@ -199,6 +199,11 @@ pub(super) async fn upload_part_copy(
 /// The parts are named by the `MultipartUpload` container the handler built — each part's
 /// number and the tag it was stored under — because that list is what decides WHICH parts the
 /// object is made of and in what order.
+///
+/// The ENTITY-TAG PRECONDITIONS of the write travel too (`super::put_object` carries the rule):
+/// a completion is the write of the whole object, so a caller claiming a key with
+/// `CompleteMultipartUploadRequest$IfNoneMatch` — or replacing exactly the version it read with
+/// `$IfMatch` — states them here, and whether the object is written is the service's decision.
 pub(super) async fn complete_multipart_upload(
     client: &Client,
     input: &Input,
@@ -210,6 +215,8 @@ pub(super) async fn complete_multipart_upload(
         "UploadId",
         "MultipartUpload",
         "ExpectedBucketOwner",
+        "IfMatch",
+        "IfNoneMatch",
     ])?;
     let sent = client
         .complete_multipart_upload()
@@ -218,6 +225,8 @@ pub(super) async fn complete_multipart_upload(
         .upload_id(input.required_text("UploadId")?)
         .set_multipart_upload(read_completed_upload(input)?)
         .set_expected_bucket_owner(input.text("ExpectedBucketOwner")?)
+        .set_if_match(input.text("IfMatch")?)
+        .set_if_none_match(input.text("IfNoneMatch")?)
         .send()
         .await;
     let completed = match sent {
