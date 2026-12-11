@@ -12,9 +12,10 @@
 //! request carries on the gateway its `GatewayArn` resolves to, REPLACING whatever that
 //! record held, in the order the request listed the intervals and with every member
 //! exactly as sent; it answers with that record's own ARN; being `@idempotent`, the same
-//! request twice leaves the record exactly as one call left it; and it refuses an ARN the
+//! request twice leaves the schedule exactly as one call left it; and it refuses an ARN the
 //! store holds no gateway under with the modelled `ResourceNotFoundException`, writing
-//! nothing.
+//! nothing. The one member a put moves beside the schedule is the record's `LastSeenTime`:
+//! the throttle is enforced by the appliance, so the put is a call it answered.
 //!
 //! The tables below span that class: schedules differing in interval count (including
 //! both published bounds of `BandwidthRateLimitIntervals`,
@@ -26,6 +27,8 @@
 //! Each write is read back through `GetBandwidthRateLimitSchedule` — the implemented
 //! reader of the same field — so what is asserted is a round trip through the store and
 //! not the response the writer happened to build.
+
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -39,7 +42,10 @@ use crate::bandwidth_rate_limit_schedule::{
     arn_in, arn_of_length, expected_intervals, get_schedule, interval, persisted_intervals,
     schedule_rows,
 };
-use crate::gateway_lifecycle::{build_engine, build_router, call, create, never_created_arn, Reply};
+use crate::gateway_lifecycle::{
+    build_engine, build_router, call, create, epoch_secs, never_created_arn, split_last_seen, Reply,
+    INSTANT_TOLERANCE_SECS,
+};
 
 /// `PutBandwidthRateLimitSchedule` for `intervals` on `arn`.
 ///
@@ -208,7 +214,9 @@ async fn putting_a_schedule_replaces_the_schedule_before_it() {
     }
 
     // Idempotence, stated over the store: repeating the last request changes neither the
-    // response nor what is persisted.
+    // response nor the schedule persisted. (The record's `LastSeenTime` does move — the
+    // appliance answered the second call as much as the first — which is why this compares
+    // the stored schedule rather than the whole record.)
     let (_, last) = sequence.last().expect("the sequence has rows");
     let before = persisted_intervals(&engine, &arn);
     let first = put_schedule(&router, &arn, last).await;
@@ -536,8 +544,9 @@ async fn a_put_outside_the_modelled_constraints_is_refused_with_400() {
     }
 }
 
-/// A put writes the SCHEDULE and nothing else: the gateway's other members are untouched,
-/// and another gateway's schedule is untouched too.
+/// A put writes the SCHEDULE and nothing else: the gateway's other members are untouched
+/// but for the `LastSeenTime` the call stamps — the throttle is enforced by the appliance,
+/// so the put is a call it answered — and another gateway's schedule is untouched too.
 #[tokio::test]
 async fn a_put_touches_only_the_schedule_of_the_gateway_it_names() {
     let engine = build_engine();
@@ -556,20 +565,41 @@ async fn a_put_touches_only_the_schedule_of_the_gateway_it_names() {
         interval(8, 0, 11, 59, &[1, 3, 5], Some(51_200)),
         interval(20, 0, 23, 59, &[0, 6], None),
     ];
+    let requested_at = SystemTime::now();
     assert_eq!(
         put_schedule(&router, &target, &schedule).await.status,
         200,
         "the put must be accepted"
     );
+    let answered_at = SystemTime::now();
 
     let after = call(&router, "GetGateway", &json!({ "GatewayArn": target })).await;
+    let gateway_of = |reply: &Reply| {
+        reply
+            .body
+            .get("Gateway")
+            .cloned()
+            .unwrap_or_else(|| panic!("no Gateway in {:?}", reply.body))
+    };
+    let (after_rest, after_seen) = split_last_seen(&gateway_of(&after));
+    let (before_rest, before_seen) = split_last_seen(&gateway_of(&before));
     assert_eq!(
-        (after.status, &after.body),
-        (before.status, &before.body),
+        (after.status, &after_rest),
+        (before.status, &before_rest),
         "a put of a schedule must leave every other member of the gateway as it was, got \
          {:?} then {:?}",
         before.body,
         after.body
+    );
+    assert!(
+        after_seen > before_seen
+            && after_seen >= epoch_secs(requested_at) - INSTANT_TOLERANCE_SECS
+            && after_seen <= epoch_secs(answered_at) + INSTANT_TOLERANCE_SECS,
+        "a put is a call the appliance answered, so LastSeenTime must move into the window \
+         of the call, got {after_seen} for a record last seen at {before_seen} and a put \
+         between {} and {}",
+        epoch_secs(requested_at),
+        epoch_secs(answered_at)
     );
     assert_eq!(
         read_back(&router, &bystander).await,

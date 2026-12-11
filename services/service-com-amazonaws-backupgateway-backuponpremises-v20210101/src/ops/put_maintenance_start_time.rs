@@ -12,6 +12,10 @@
 //! request on the way out — the ARN the response carries is read back off the stored
 //! record.
 //!
+//! The window is the APPLIANCE's own, so this call reaches the gateway: it also moves the
+//! record's `LastSeenTime` to the instant of the call
+//! ([`crate::state::StoredGateway::mark_seen`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -252,7 +256,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // its status, its `ErrorCode` and its sentence — is read off
         // `crate::state::MissingResource`, the one place this service chooses how it
         // refuses an ARN it holds no record under, rather than composed here.
-        let written = store.set_maintenance_start_time(&input.gateway_arn, window);
+        // The window this put states is the APPLIANCE's own — it is when the gateway VM
+        // applies its updates — so the put is a call the gateway answers: the instant it
+        // was answered at is when that appliance was last heard from
+        // (`crate::state::StoredGateway::last_seen_time`), which is why the clock is read
+        // here and handed to the one writer of that field.
+        let written = store.set_maintenance_start_time(
+            &input.gateway_arn,
+            window,
+            ::std::time::SystemTime::now(),
+        );
         let Some(updated) = written else {
             return Err(crate::state::MissingResource::Gateway.refusal(
                 PutMaintenanceStartTimeErrorModeled::ResourceNotFoundException,

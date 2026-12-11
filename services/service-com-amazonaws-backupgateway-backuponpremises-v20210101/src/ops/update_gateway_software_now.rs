@@ -8,6 +8,9 @@
 //! the instant the install falls due and a read reports the version the appliance runs as
 //! of the clock (`crate::state::StoredGateway::software_version_as_of`).
 //!
+//! The trigger reaches the appliance, so it also moves the record's `LastSeenTime` to the
+//! instant of the call (`crate::state::StoredGateway::mark_seen`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -176,7 +179,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The update is triggered on the STORED record, which is where the span its
         // install takes is recorded: a gateway that was never created, or one already
         // deleted, is simply absent from the store and has no appliance to update — the
-        // same answer for both, which is what the real service gives.
+        // same answer for both, which is what the real service gives. The clock read here
+        // is both when the install falls due from and when the appliance was last heard
+        // from (`crate::state::StoredGateway::last_seen_time`): one call, one instant.
         let triggered =
             state.update_gateway_software_now(&input.gateway_arn, ::std::time::SystemTime::now());
         let Some(gateway) = triggered else {

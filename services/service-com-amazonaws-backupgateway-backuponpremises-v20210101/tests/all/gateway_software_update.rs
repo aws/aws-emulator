@@ -12,7 +12,8 @@
 //! own ARN, persists the update on the record, and the version a read of the gateway
 //! reports becomes the newest one when the install has fallen due, so no caller polls for
 //! it and no read moves it along. Triggering it again is the same update, nothing else on
-//! the record moves, and no other gateway's appliance is touched. A well-formed
+//! the record moves but the `LastSeenTime` every trigger stamps — the trigger is a call the
+//! appliance answered — and no other gateway's appliance is touched. A well-formed
 //! `GatewayArn` the store holds no gateway under is refused with the modelled
 //! `ResourceNotFoundException` (HTTP 400, `ErrorCode` `GatewayNotFound`) and a request
 //! outside the modelled constraints
@@ -48,8 +49,8 @@ use backup_gateway::state::{
 
 use crate::bandwidth_rate_limit_schedule::{arn_in, arn_of_length, interval};
 use crate::gateway_lifecycle::{
-    build_engine, build_router, call, create, create_body, gateway_count, issued_activation_key,
-    never_created_arn, Reply,
+    build_engine, build_router, call, create, create_body, epoch_secs, gateway_count,
+    issued_activation_key, never_created_arn, split_last_seen, Reply, INSTANT_TOLERANCE_SECS,
 };
 
 /// How far past the instant an install falls due a case looks, when it waits or rewinds
@@ -371,13 +372,27 @@ async fn an_update_installs_the_newest_version_whatever_else_the_gateway_carries
         );
 
         // Before the install falls due the appliance is still running the old version, and
-        // nothing else about the gateway has moved.
+        // nothing else about the gateway has moved — except `LastSeenTime`, which the
+        // trigger moves because that call is one the appliance answered: it lands inside
+        // the window of the trigger and ahead of the instant the record carried.
         let (status, during) = gateway_object(&router, &arn).await;
+        let (during_rest, during_seen) = split_last_seen(&during);
+        let (before_rest, before_seen) = split_last_seen(&before);
         assert_eq!(
-            (status, &during),
-            (200, &before),
+            (status, &during_rest),
+            (200, &before_rest),
             "case {case:?}: a read before the install is due must report the gateway \
-             exactly as it was, got {status} {during:?}"
+             exactly as it was but for LastSeenTime, got {status} {during:?}"
+        );
+        assert!(
+            during_seen > before_seen
+                && during_seen >= epoch_secs(requested_at) - INSTANT_TOLERANCE_SECS
+                && during_seen <= epoch_secs(answered_at) + INSTANT_TOLERANCE_SECS,
+            "case {case:?}: the trigger must move LastSeenTime into the window of the \
+             call, got {during_seen} for a record last seen at {before_seen} and a \
+             trigger between {} and {}",
+            epoch_secs(requested_at),
+            epoch_secs(answered_at)
         );
 
         // The same observation as waiting out the install span.
@@ -385,7 +400,7 @@ async fn an_update_installs_the_newest_version_whatever_else_the_gateway_carries
         let (status, after) = gateway_object(&router, &arn).await;
         assert_eq!(
             (status, &after),
-            (200, &with_version(&before, GATEWAY_UPDATED_SOFTWARE_VERSION)),
+            (200, &with_version(&during, GATEWAY_UPDATED_SOFTWARE_VERSION)),
             "case {case:?}: once the install is due the gateway must report the newest \
              version and nothing else may have moved, got {status} {after:?}"
         );
@@ -458,7 +473,8 @@ async fn a_real_wait_alone_carries_the_install_to_the_newest_version() {
 
 /// Triggering the update again is ONE update: a second and a third trigger while the
 /// install is in flight neither restart nor delay it, and a trigger once the appliance
-/// runs the newest version leaves the record exactly as the call before it left it.
+/// runs the newest version leaves the record as the call before it left it but for the
+/// `LastSeenTime` every trigger moves.
 #[tokio::test]
 async fn triggering_the_update_again_is_one_update() {
     let engine = build_engine();
@@ -510,8 +526,10 @@ async fn triggering_the_update_again_is_one_update() {
     );
 
     // A trigger on an appliance that already runs the newest version has nothing to
-    // install: the reported gateway is untouched and no install is left in flight.
+    // install: the reported gateway is untouched but for `LastSeenTime`, which that call
+    // moves because the appliance answered it, and no install is left in flight.
     let (_, before) = gateway_object(&router, &arn).await;
+    let requested_at = SystemTime::now();
     let once_more = trigger(&router, &arn).await;
     assert_eq!(
         (once_more.status, once_more.str_at("/GatewayArn")),
@@ -521,12 +539,25 @@ async fn triggering_the_update_again_is_one_update() {
         once_more.status,
         once_more.body
     );
+    let answered_at = SystemTime::now();
     let (status, after) = gateway_object(&router, &arn).await;
+    let (after_rest, after_seen) = split_last_seen(&after);
+    let (before_rest, before_seen) = split_last_seen(&before);
     assert_eq!(
-        (status, &after),
-        (200, &before),
-        "a trigger on an up-to-date appliance must leave the reported gateway unchanged, \
-         got {status} {after:?}"
+        (status, &after_rest),
+        (200, &before_rest),
+        "a trigger on an up-to-date appliance must leave the reported gateway unchanged \
+         but for LastSeenTime, got {status} {after:?}"
+    );
+    assert!(
+        after_seen > before_seen
+            && after_seen >= epoch_secs(requested_at) - INSTANT_TOLERANCE_SECS
+            && after_seen <= epoch_secs(answered_at) + INSTANT_TOLERANCE_SECS,
+        "a trigger on an up-to-date appliance is still a call it answered, so LastSeenTime \
+         must move into the window of the call, got {after_seen} for a record last seen at \
+         {before_seen} and a trigger between {} and {}",
+        epoch_secs(requested_at),
+        epoch_secs(answered_at)
     );
     assert_eq!(
         pending_install(&engine, &arn),

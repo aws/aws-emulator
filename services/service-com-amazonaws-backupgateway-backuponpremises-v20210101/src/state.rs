@@ -180,6 +180,20 @@
 //! ([`StoredGateway::software_version_as_of`]) the way a hypervisor's state is — so a read
 //! never installs anything and every reader agrees on which version the appliance runs.
 //!
+//! WHEN the appliance was last heard from ([`StoredGateway::last_seen_time`]) is stamped
+//! when the record is minted and moved by every call this service carries out ON that
+//! appliance ([`StoredGateway::mark_seen`], the one writer after the mint): a call whose
+//! write the appliance itself applies — the software update it installs
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::update_gateway_software_now`]),
+//! the maintenance window it applies updates in
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_maintenance_start_time`])
+//! and the bandwidth schedule it throttles its transfers by
+//! ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_bandwidth_rate_limit_schedule`])
+//! — takes effect only because the appliance was reached, which is the fact that field
+//! states. A call that writes the CLOUD-side record alone (the display name, the server the
+//! gateway is linked to, its tags) reaches no appliance, and a read reports; so neither
+//! moves it.
+//!
 //! A hypervisor also carries the METADATA SYNC last started on it
 //! ([`StoredHypervisor::metadata_sync_started`]):
 //! `StartVirtualMachinesMetadataSync` persists the instant it was requested at — for a
@@ -1175,8 +1189,8 @@ pub struct StoredGateway {
     /// until the gateway is associated with a hypervisor.
     pub hypervisor_id: Option<String>,
     /// `LastSeenTime` — when the appliance last communicated with the cloud. Set when
-    /// the record is minted and moved only by a call that really contacts the gateway;
-    /// a read never advances it.
+    /// the record is minted and moved only by a call that really contacts the gateway
+    /// ([`Self::mark_seen`], the one writer after the mint); a read never advances it.
     pub last_seen_time: SystemTime,
     /// When this record was created.
     pub created_time: SystemTime,
@@ -1241,6 +1255,24 @@ impl StoredGateway {
             Some(update) if now >= update.installed_at => update.to_version.clone(),
             _ => self.software_version.clone(),
         }
+    }
+
+    /// Record that the appliance was in touch with the cloud at `now` — what
+    /// [`Self::last_seen_time`] reports.
+    ///
+    /// The ONE writer of that field after the record is minted, so every call this service
+    /// carries out ON the appliance moves it the same way: a call whose write the appliance
+    /// itself applies (its software update, its maintenance window, its bandwidth throttle)
+    /// only takes effect because the appliance is reached, which is exactly the fact this
+    /// field states. A call that changes the cloud-side record alone — its display name, the
+    /// server it is linked to, its tags — reaches no appliance and leaves the field where it
+    /// stands, and so does every read.
+    ///
+    /// NEVER backwards: the field is the LATEST instant the appliance was heard from, so a
+    /// call made with a clock reading behind what the record already carries leaves it
+    /// alone rather than rewinding a contact that really happened.
+    fn mark_seen(&mut self, now: SystemTime) {
+        self.last_seen_time = self.last_seen_time.max(now);
     }
 
     /// Fold an install the clock has ALREADY made due onto [`Self::software_version`], so
@@ -2259,8 +2291,11 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// one, and an empty list is a schedule of no intervals — the state a gateway that has
     /// never had one is in, which is "no bandwidth rate limiting in effect". The stored
     /// ORDER is the order the request listed them in, which is the order a read reports.
-    /// Nothing else on the record is touched: setting a schedule is not a maintenance
-    /// window and does not move the gateway's other members.
+    /// Nothing else on the record is touched but the gateway's
+    /// [`StoredGateway::last_seen_time`]: setting a schedule is not a maintenance window
+    /// and does not move the gateway's other members, and the throttle the schedule states
+    /// is enforced BY the appliance, so the gateway is contacted and `now` is when it was
+    /// last heard from ([`StoredGateway::mark_seen`]).
     ///
     /// Whether the intervals can HOLD TOGETHER is settled before this is reached — see
     /// [`bandwidth_rate_limit_schedule_violation`], the refusal the handler answers with —
@@ -2272,12 +2307,15 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         &mut self,
         arn: &str,
         intervals: Vec<BandwidthRateLimitInterval>,
+        now: SystemTime,
     ) -> Option<StoredGateway> {
         debug_assert!(
             intervals.len() <= MAX_BANDWIDTH_RATE_LIMIT_INTERVALS,
             "a schedule past the ceiling must have been refused before it was written"
         );
-        self.gateways.get_mut(arn)?.bandwidth_rate_limit_intervals = intervals;
+        let gateway = self.gateways.get_mut(arn)?;
+        gateway.bandwidth_rate_limit_intervals = intervals;
+        gateway.mark_seen(now);
         self.gateways.get(arn).cloned()
     }
 
@@ -2285,7 +2323,11 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// back the record as it is now STORED — read out of the map after the write, so the
     /// ARN a caller gets is the key the store holds.
     ///
-    /// `None` — nothing written — when this store holds no gateway under `arn`.
+    /// `None` — nothing written — when this store holds no gateway under `arn`. A trigger
+    /// that reaches a stored record reaches the APPLIANCE it stands for, so the gateway's
+    /// [`StoredGateway::last_seen_time`] is moved to `now`
+    /// ([`StoredGateway::mark_seen`]) — for the second trigger of one install as much as
+    /// for the first, because each is a call the appliance answered.
     ///
     /// The update is triggered at once and INSTALLS when
     /// [`GATEWAY_SOFTWARE_UPDATE_INSTALLS_AFTER`] has passed, which is when a read starts
@@ -2305,6 +2347,7 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
         now: SystemTime,
     ) -> Option<StoredGateway> {
         let gateway = self.gateways.get_mut(arn)?;
+        gateway.mark_seen(now);
         gateway.settle_software_update(now);
         if gateway.software_update.is_none()
             && gateway.software_version != GATEWAY_UPDATED_SOFTWARE_VERSION
@@ -2328,14 +2371,21 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// the request states the window the gateway is to have, so a day the request does not
     /// carry is not on the record afterwards either (a monthly window does not keep the
     /// `DayOfWeek` a weekly one left behind), and setting the same window again leaves the
-    /// record exactly as one call left it. Nothing else on the record is touched — setting
-    /// the window neither moves the gateway's association nor touches its schedule or tags.
+    /// record exactly as one call left it. Nothing else on the record is touched but the
+    /// gateway's [`StoredGateway::last_seen_time`] — setting the window neither moves the
+    /// gateway's association nor touches its schedule or tags, and the window is the
+    /// APPLIANCE's own (it is when the appliance applies its updates), so the gateway is
+    /// contacted and `now` is when it was last heard from
+    /// ([`StoredGateway::mark_seen`]).
     pub fn set_maintenance_start_time(
         &mut self,
         arn: &str,
         window: MaintenanceStartTime,
+        now: SystemTime,
     ) -> Option<StoredGateway> {
-        self.gateways.get_mut(arn)?.maintenance_start_time = window;
+        let gateway = self.gateways.get_mut(arn)?;
+        gateway.maintenance_start_time = window;
+        gateway.mark_seen(now);
         self.gateways.get(arn).cloned()
     }
 

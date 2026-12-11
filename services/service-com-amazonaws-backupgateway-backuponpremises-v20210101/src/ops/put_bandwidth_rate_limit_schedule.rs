@@ -9,11 +9,16 @@
 //! The request states the WHOLE schedule the gateway is to have, so the intervals it
 //! carries REPLACE the ones the record held, in the order the request listed them
 //! ([`crate::state::ComAmazonawsBackupgatewayBackuponpremisesV20210101State::set_bandwidth_rate_limit_schedule`]):
-//! the operation is `@idempotent`, so the same request twice leaves the record exactly as
+//! the operation is `@idempotent`, so the same request twice leaves the schedule exactly as
 //! one call left it, and an empty list is the schedule of no intervals a gateway that has
 //! never had one is in ("no bandwidth rate limiting is in effect"). The `GatewayArn` that
 //! comes back is the store's own key for the record written, never the string the request
 //! carried, and `GetBandwidthRateLimitSchedule` reads back exactly what was stored.
+//!
+//! The throttle is enforced by the APPLIANCE, so this call reaches the gateway: it also
+//! moves the record's `LastSeenTime` to the instant of the call
+//! ([`crate::state::StoredGateway::mark_seen`]), which is the one member a second,
+//! identical put does move.
 //!
 //! A schedule is only persisted if the appliance could APPLY it: the intervals it carries
 //! have to hold together as windows of single days that no minute of any day of the week
@@ -249,8 +254,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // absent — refused the way every other gateway operation of this service refuses
         // one, with nothing written.
         let mut store = state.lock();
-        let written =
-            store.set_bandwidth_rate_limit_schedule(&gateway_arn, bandwidth_rate_limit_intervals);
+        // The throttle this schedule states is enforced by the APPLIANCE, so the put is a
+        // call the gateway answers: the instant it was answered at is when that appliance
+        // was last heard from (`crate::state::StoredGateway::last_seen_time`), which is why
+        // the clock is read here and handed to the one writer of that field.
+        let written = store.set_bandwidth_rate_limit_schedule(
+            &gateway_arn,
+            bandwidth_rate_limit_intervals,
+            ::std::time::SystemTime::now(),
+        );
         let Some(updated) = written else {
             // The status, the `ErrorCode` and the sentence come from
             // `crate::state::MissingResource`, the one place this service chooses how it

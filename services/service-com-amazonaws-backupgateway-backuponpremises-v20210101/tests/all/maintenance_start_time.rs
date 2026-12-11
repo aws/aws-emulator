@@ -11,7 +11,9 @@
 //! gateway its `GatewayArn` resolves to — it persists every member the request states,
 //! REPLACES whatever window that gateway carried (so a day member the request does not
 //! state is not on the record afterwards either), answers with that record's own ARN, and
-//! leaves everything else on the record alone; `GetGateway` then reports exactly the
+//! leaves everything else on the record alone but its `LastSeenTime` — the window is the
+//! appliance's own, so the put is a call the appliance answered, which is what that member
+//! states; `GetGateway` then reports exactly the
 //! window that was written. A well-formed `GatewayArn` the store holds no gateway under is
 //! refused with the modelled `ResourceNotFoundException`, and a request naming BOTH
 //! `DayOfWeek` and `DayOfMonth` is refused with the modelled `ValidationException` —
@@ -28,6 +30,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -40,8 +43,8 @@ use backup_gateway::state::{
 
 use crate::bandwidth_rate_limit_schedule::{arn_in, arn_of_length};
 use crate::gateway_lifecycle::{
-    build_engine, build_router, call, create, create_body, gateway_count, issued_activation_key,
-    never_created_arn, Reply,
+    build_engine, build_router, call, create, create_body, epoch_secs, gateway_count,
+    issued_activation_key, never_created_arn, split_last_seen, Reply, INSTANT_TOLERANCE_SECS,
 };
 // One refusal is read one way across this crate's suites: the status, the error shape, the
 // `ErrorCode` member and the sentence.
@@ -363,10 +366,12 @@ async fn a_later_put_replaces_the_window_and_touches_nothing_else() {
         );
     }
 
-    // The same put again leaves the record exactly as one call left it, and reports the
-    // same body.
+    // The same put again leaves the record as one call left it — but for `LastSeenTime`,
+    // which every put moves because the window is the appliance's own and the call reaches
+    // it — and reports the same body otherwise.
     let (_, before) = gateway_object(&router, &arn).await;
     let last = rows.last().expect("the table has rows").1;
+    let requested_at = SystemTime::now();
     let again = put(&router, &arn, &last).await;
     assert_eq!(
         (again.status, again.str_at("/GatewayArn")),
@@ -375,10 +380,24 @@ async fn a_later_put_replaces_the_window_and_touches_nothing_else() {
         again.status,
         again.body
     );
+    let answered_at = SystemTime::now();
     let (_, after) = gateway_object(&router, &arn).await;
+    let (after_rest, after_seen) = split_last_seen(&after);
+    let (before_rest, before_seen) = split_last_seen(&before);
     assert_eq!(
-        after, before,
-        "putting the same window again must leave the reported gateway unchanged"
+        after_rest, before_rest,
+        "putting the same window again must leave the reported gateway unchanged but for \
+         LastSeenTime"
+    );
+    assert!(
+        after_seen > before_seen
+            && after_seen >= epoch_secs(requested_at) - INSTANT_TOLERANCE_SECS
+            && after_seen <= epoch_secs(answered_at) + INSTANT_TOLERANCE_SECS,
+        "a put is a call the appliance answered, so LastSeenTime must move into the window \
+         of the call, got {after_seen} for a record last seen at {before_seen} and a put \
+         between {} and {}",
+        epoch_secs(requested_at),
+        epoch_secs(answered_at)
     );
 
     // Nothing but the window moved: every other member of the record is what the create

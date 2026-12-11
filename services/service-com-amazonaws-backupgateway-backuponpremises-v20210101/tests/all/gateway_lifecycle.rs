@@ -193,6 +193,27 @@ pub(crate) fn build_engine() -> Arc<engine::InMemoryEngine> {
     Arc::new(engine::InMemoryEngine::new())
 }
 
+/// A reported gateway object (`GetGateway`'s `Gateway`, or one element of `ListGateways`'s
+/// `Gateways`) split into everything BUT its `LastSeenTime`, and the epoch seconds that
+/// member carried.
+///
+/// `LastSeenTime` is when the appliance was last heard from, so every call this service
+/// carries out ON the appliance moves it: a case asserting that such a call moved nothing
+/// ELSE compares the rest of the object with this and asserts that one member's movement
+/// on its own. Shared, so "nothing else moved" means the same thing in every suite.
+pub(crate) fn split_last_seen(object: &Value) -> (Value, f64) {
+    let mut rest = object.clone();
+    let reported = rest
+        .as_object_mut()
+        .unwrap_or_else(|| panic!("a reported gateway must be an object, got {object:?}"))
+        .remove("LastSeenTime")
+        .unwrap_or_else(|| panic!("a reported gateway must carry LastSeenTime, got {object:?}"));
+    let seen = reported
+        .as_f64()
+        .unwrap_or_else(|| panic!("LastSeenTime must be a number, got {reported:?}"));
+    (rest, seen)
+}
+
 /// How many gateways the store holds — the one place the sibling suites read it from, so
 /// "the store did not grow" means the same thing in all of them.
 pub(crate) fn gateway_count(engine: &Arc<engine::InMemoryEngine>) -> usize {
