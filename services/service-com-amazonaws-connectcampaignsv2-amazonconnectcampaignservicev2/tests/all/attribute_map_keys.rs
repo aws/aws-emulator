@@ -7,10 +7,15 @@
 //! each assertion exercises the restJson1 wire protocol, the modelled constraints and
 //! the handler together. The rule under test: a map whose KEY shape declares a
 //! `@length` and a `@pattern` admits only keys that satisfy them, so a request carrying
-//! any other key is refused WHOLE with HTTP 400 `ValidationException` naming that key,
-//! and nothing of the batch is taken — a map key is the one leaf no constraint walk
-//! reaches, so the rule holds wherever such a map arrives rather than only where the
-//! walk descends.
+//! any other key is refused WHOLE with HTTP 400 `ValidationException` naming the entry
+//! that key arrived at, and nothing of the batch is taken — a map key is the one leaf no
+//! constraint walk reaches, so the rule holds wherever such a map arrives rather than
+//! only where the walk descends.
+//!
+//! The `Attributes` map these keys belong to is one the model marks `@sensitive`, so
+//! none of those clauses QUOTES the caller's text: the clause names the member and the
+//! requirement alone, exactly as the boundary's own refusal of a value of the same map
+//! does ([`the_attribute_maps_text_is_withheld_whichever_layer_refuses_it`]).
 //!
 //! The refusal body of this operation is double-encoded: the clause arrives nested in
 //! a `{ "message": … }` JSON document, as it does when the boundary walk refuses a
@@ -58,6 +63,27 @@ const CHANNELS: [(&str, &str); 4] = [
     ("email", "templateParameters"),
     ("whatsApp", "templateParameters"),
 ];
+
+/// `AttributeValue`'s modelled `@length` maximum: the VALUE shape of the very same
+/// `Attributes` map an attribute key belongs to, whose refusal is the one a KEY's refusal
+/// has to read like.
+///
+/// Source: `smithy_query(query="shape", shape="AttributeValue")`, pinned to
+/// `smithy-model/` by [`the_attribute_key_rules_this_crate_restates_are_the_models`].
+const ATTRIBUTE_VALUE_MAX_LEN: usize = 32767;
+
+/// `DestinationPhoneNumber`'s modelled `@pattern`, as the model anchors it: the other
+/// `@sensitive` leaf of the telephony block, and the one the boundary walk itself refuses.
+///
+/// Source: `smithy_query(query="shape", shape="TelephonyChannelSubtypeParameters")`, pinned
+/// to `smithy-model/` by [`the_attribute_key_rules_this_crate_restates_are_the_models`].
+const DESTINATION_PHONE_NUMBER_PATTERN: &str = r"^[\d\-+]*$";
+
+/// The member path prefix every clause of [`the_attribute_maps_text_is_withheld_whichever_layer_refuses_it`]
+/// is stated under: the telephony block of the batch's first request, as the boundary
+/// walk's own path builder spells a list element and the union member inside it.
+const FIRST_TELEPHONY_REQUEST: &str =
+    "outboundRequests.1.member.channelSubtypeParameters.telephony";
 
 /// A JSON map over `keys`, every key carrying a value `AttributeValue` admits.
 fn attributes<'k>(keys: impl IntoIterator<Item = &'k str>) -> Value {
@@ -206,6 +232,11 @@ fn max_length_requirement() -> String {
 /// The whole message a map at `member` is refused with when `offenders` are not keys
 /// the shape admits: the validation envelope every constraint refusal in this emulator
 /// is worded with, one clause per offending key, ordered by key.
+///
+/// No clause QUOTES the key: the `Attributes` map an attribute key belongs to is one
+/// the model marks `@sensitive`, so the clause names the entry the key arrived at and
+/// the requirement it broke and states no value — the sentence the framework's own walk
+/// states for a value of the same map.
 fn expected_message(member: &str, offenders: &[&str], requirement: &str) -> String {
     let mut ordered: Vec<&str> = offenders.to_vec();
     ordered.sort_unstable();
@@ -213,10 +244,7 @@ fn expected_message(member: &str, offenders: &[&str], requirement: &str) -> Stri
     let clauses: Vec<String> = ordered
         .iter()
         .map(|key| {
-            format!(
-                "Value '{key}' at '{member}.{key}.member' failed to satisfy constraint: \
-                 {requirement}"
-            )
+            format!("Value at '{member}.{key}.member' failed to satisfy constraint: {requirement}")
         })
         .collect();
     if clauses.len() == 1 {
@@ -477,12 +505,17 @@ async fn an_attribute_key_is_held_to_the_key_shapes_published_length_bounds() {
         "case {case:?}: expected the refusal to state {:?}, got {message:?}",
         max_length_requirement()
     );
-    // A key is caller-supplied text, so the refusal echoes a bounded prefix of it with
-    // the byte count rather than the whole key: a huge key cannot be amplified into a
-    // huge response.
+    // A key is caller-supplied text, so the entry the refusal NAMES carries a bounded
+    // prefix of it with the byte count rather than the whole key: a huge key cannot be
+    // amplified into a huge response.
     assert!(
         message.contains(&format!("[{} bytes]", past_maximum.len())),
         "case {case:?}: expected the refusal to elide the offending key, got {message:?}"
+    );
+    // And no clause quotes a value: this map's text is the model's `@sensitive`.
+    assert!(
+        !message.contains("Value '"),
+        "case {case:?}: expected the refusal to quote no value, got {message:?}"
     );
     assert!(
         message.len() < past_maximum.len(),
@@ -622,14 +655,113 @@ async fn an_attribute_key_outside_the_key_shape_is_refused_before_the_campaign_i
     }
 }
 
-/// The bounds the emulator judges an attribute key by are the model's.
+/// The text of a `@sensitive` map is never quoted back, whichever layer refuses it: a
+/// KEY the handler weighs itself reads exactly like a VALUE of the same map and like the
+/// `@sensitive` member beside it, both of which the boundary walk refuses — the clause
+/// names the member and the requirement and states no value at all.
+///
+/// The rows differ along the leaf that was refused and the layer that refused it: a key
+/// of the `@sensitive` `Attributes` map (no constraint walk reaches a map key, so the
+/// handler weighs it), a value of that same map past the value shape's `@length`, and the
+/// sibling `@sensitive` member outside its own `@pattern` (both the boundary walk's).
+#[tokio::test]
+async fn the_attribute_maps_text_is_withheld_whichever_layer_refuses_it() {
+    let (router, engine) = router_with_engine();
+    let id = running_campaign(&router, "attribute-keys-sensitive", "keyed").await;
+    let before = buffered(&engine, &id);
+
+    let past_value_maximum = "a".repeat(ATTRIBUTE_VALUE_MAX_LEN + 1);
+    let not_a_number = "++not a number++";
+    // (case, the telephony block the request carries, the member path the clause names,
+    // the requirement it states)
+    let rows: [(&str, Value, String, String); 3] = [
+        (
+            "a key of the sensitive map, which only the handler weighs",
+            json!({
+                "destinationPhoneNumber": "+15555550100",
+                "attributes": {"Customer Id": "v"},
+            }),
+            format!("{FIRST_TELEPHONY_REQUEST}.attributes.Customer Id.member"),
+            pattern_requirement(),
+        ),
+        (
+            "a value of the sensitive map, which the boundary walk weighs",
+            json!({
+                "destinationPhoneNumber": "+15555550100",
+                "attributes": {"CustomerId": past_value_maximum.clone()},
+            }),
+            format!("{FIRST_TELEPHONY_REQUEST}.attributes.CustomerId"),
+            format!("Member must have length less than or equal to {ATTRIBUTE_VALUE_MAX_LEN}"),
+        ),
+        (
+            "the sensitive member beside the map, which the boundary walk weighs",
+            json!({
+                "destinationPhoneNumber": not_a_number,
+                "attributes": {"CustomerId": "v"},
+            }),
+            format!("{FIRST_TELEPHONY_REQUEST}.destinationPhoneNumber"),
+            format!(
+                "Member must satisfy regular expression pattern: {}",
+                unanchored(DESTINATION_PHONE_NUMBER_PATTERN)
+            ),
+        ),
+    ];
+
+    for (index, (case, telephony, path, requirement)) in rows.into_iter().enumerate() {
+        let (status, body) = put_batch(
+            &router,
+            &id,
+            vec![json!({
+                "clientToken": format!("withheld-{index}"),
+                "expirationTime": FAR_FUTURE,
+                "channelSubtypeParameters": {"telephony": telephony},
+            })],
+        )
+        .await;
+
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {body}"
+        );
+        assert!(
+            error_code(&body).ends_with("ValidationException"),
+            "case {case:?}: expected ValidationException, got {}",
+            error_code(&body)
+        );
+        let message = message_of(&body);
+        assert_eq!(
+            message,
+            in_json_document(&format!(
+                "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+                 {requirement}"
+            )),
+            "case {case:?}: the refusal was worded {message:?}"
+        );
+        // The one fact every row shares, stated over the whole sentence: no clause of a
+        // refusal about this structure quotes a value.
+        assert!(
+            !message.contains("Value '"),
+            "case {case:?}: expected the refusal to quote no value, got {message:?}"
+        );
+    }
+
+    let after = buffered(&engine, &id);
+    assert_eq!(
+        after, before,
+        "case \"every refused batch\": expected nothing to be taken, got {after:?} \
+         (was {before:?})"
+    );
+}
+
+/// The bounds the emulator judges an attribute key by are the model's, and so is the
+/// `@sensitive` marker that decides how much of a key a refusal states.
 ///
 /// An attribute key is the one leaf of this union no generated schema carries the
 /// constraints of — the codegen hangs the map's VALUE shape off the map member and
 /// describes the key nowhere — so the crate restates them once
 /// (`state::ATTRIBUTE_NAME_PATTERN` and friends). This pins that restatement, and this
-/// suite's own bounds, to `smithy-model/`, so a model refresh that moved a bound fails
-/// here instead of leaving the emulator judging by a stale one.
+/// suite's own bounds, to `smithy-model/`, so a model refresh that moved a bound or
+/// dropped the marker fails here instead of leaving the emulator judging by a stale one.
 #[test]
 fn the_attribute_key_rules_this_crate_restates_are_the_models() {
     let path = concat!(
@@ -642,13 +774,26 @@ fn the_attribute_key_rules_this_crate_restates_are_the_models() {
         model["shapes"][format!("com.amazonaws.connectcampaignsv2#{name}")].clone()
     };
 
-    // The map's key targets the shape whose rules the crate restates.
+    // The map's key targets the shape whose rules the crate restates, and the map itself
+    // is what makes the text of both halves of an entry text the service withholds.
     let attributes = shape("Attributes");
     assert_eq!(
         attributes["key"]["target"],
         json!("com.amazonaws.connectcampaignsv2#AttributeName"),
         "case \"Attributes key target\": expected the attribute map to be keyed by the \
          shape this suite asserts, got {attributes}"
+    );
+    assert!(
+        attributes["traits"]["smithy.api#sensitive"].is_object(),
+        "case \"Attributes @sensitive\": expected the attribute map to be marked, since \
+         that is why a refusal states no key, got {attributes}"
+    );
+    assert_eq!(
+        shape("AttributeValue")["traits"]["smithy.api#length"]["max"],
+        json!(ATTRIBUTE_VALUE_MAX_LEN),
+        "case \"AttributeValue @length max\": the modelled ceiling must be the one this \
+         suite asserts the boundary's own clause states, got {}",
+        shape("AttributeValue")
     );
 
     let traits = shape("AttributeName")["traits"].clone();
@@ -692,4 +837,22 @@ fn the_attribute_key_rules_this_crate_restates_are_the_models() {
              target Attributes, got {members}"
         );
     }
+
+    // The sibling leaf the boundary walk's own refusal is compared with, and the pattern
+    // that refusal states.
+    let destination = shape("DestinationPhoneNumber");
+    assert_eq!(
+        destination["traits"]["smithy.api#pattern"],
+        json!(DESTINATION_PHONE_NUMBER_PATTERN),
+        "case \"DestinationPhoneNumber @pattern\": the modelled expression must be the one \
+         this suite asserts, got {destination}"
+    );
+    assert!(
+        destination["traits"]["smithy.api#sensitive"].is_object()
+            || shape("TelephonyChannelSubtypeParameters")["members"]["destinationPhoneNumber"]
+                ["traits"]["smithy.api#sensitive"]
+                .is_object(),
+        "case \"destinationPhoneNumber @sensitive\": expected the sibling leaf to be marked, \
+         since that is why the boundary's clause states no value, got {destination}"
+    );
 }

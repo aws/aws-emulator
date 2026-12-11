@@ -215,6 +215,34 @@ fn tag_key_violation_kind(key: &str) -> Option<::smithy_server_runtime::Violatio
     }
 }
 
+/// Why ONE map key is a bad request: the requirement it broke, and whether the refusal
+/// may state the key's own text.
+///
+/// The second half is the model's answer and not a choice of [`map_keys_violation`]'s:
+/// caller-supplied text under a shape the model marks `@sensitive` is text this service
+/// does not disclose, so the clause about it names the member and the requirement alone
+/// — the rule the framework's own boundary walk applies to every sensitive leaf and to
+/// the values of every collection that holds sensitive text
+/// (`vendor/smithy-schema-server/src/constraints.rs`).
+#[derive(Debug, Clone)]
+struct KeyRefusal {
+    /// The requirement the key broke, which the clause states.
+    kind: ::smithy_server_runtime::ViolationKind,
+    /// Whether the key's text is withheld from the clause.
+    withheld: bool,
+}
+
+impl KeyRefusal {
+    /// A refusal that QUOTES the key it names, for a key shape carrying text the model
+    /// marks nothing on — a tag key and an enum-keyed map's key.
+    fn stated(kind: ::smithy_server_runtime::ViolationKind) -> Self {
+        Self {
+            kind,
+            withheld: false,
+        }
+    }
+}
+
 /// Why the keys of the MAP at `member` are a bad request, each judged by
 /// `violation_kind`, or `None` when that finds nothing wrong with any of them.
 ///
@@ -222,14 +250,15 @@ fn tag_key_violation_kind(key: &str) -> Option<::smithy_server_runtime::Violatio
 /// segment of that entry's value rather than validating it as a leaf of its own. So
 /// every key shape this service has to weigh itself goes through here, which is the one
 /// place the shape of such a refusal is decided — which keys are reported, in which
-/// order, how an offending key is named and how much of it is echoed. The sentence is
+/// order, how an offending key is named and how much of it is echoed, and whether the
+/// key's text is echoed at all ([`KeyRefusal::withheld`]). The sentence is
 /// built from the framework's own [`::smithy_server_runtime::Violation`] and rendered by
 /// [`crate::service::validation::stated`] — the one place that wording
 /// lives — so a handler refusal and a boundary refusal read identically.
 fn map_keys_violation<'k>(
     member: &str,
     keys: impl IntoIterator<Item = &'k str>,
-    violation_kind: impl Fn(&str) -> Option<::smithy_server_runtime::ViolationKind>,
+    violation_kind: impl Fn(&str) -> Option<KeyRefusal>,
 ) -> Option<String> {
     // Sorted and deduplicated: a `HashMap` iterates in an arbitrary order, and the
     // same request must be refused with the same sentence every time.
@@ -240,7 +269,7 @@ fn map_keys_violation<'k>(
     let violations: Vec<::smithy_server_runtime::Violation> = keys
         .into_iter()
         .filter_map(|key| {
-            let kind = violation_kind(key)?;
+            let KeyRefusal { kind, withheld } = violation_kind(key)?;
             // The key embeds caller-supplied text, so it is elided BEFORE the path is
             // composed from it: eliding the composed path instead would cut the
             // trailing collection step off a path a huge key had filled.
@@ -258,9 +287,15 @@ fn map_keys_violation<'k>(
                 ),
                 kind,
                 // `Violation::value` must arrive ALREADY elided: the message
-                // interpolates it verbatim.
-                value: Some(echoed),
-                sensitive: false,
+                // interpolates it verbatim. A WITHHELD key states no value at all — the
+                // clause names the member and the requirement alone, which is the
+                // sentence the framework's walk states for a value of the very same
+                // map, so the two refusals of one `@sensitive` structure read alike.
+                // The PATH still names the entry, because that is the path the walk
+                // builds for a sensitive map's entry too: which entry failed is not the
+                // caller's text being disclosed back as a value.
+                value: (!withheld).then_some(echoed),
+                sensitive: withheld,
             })
         })
         .take(MAX_REPORTED_VIOLATIONS)
@@ -283,7 +318,12 @@ pub fn tag_keys_violation<'k>(
     member: &str,
     keys: impl IntoIterator<Item = &'k str>,
 ) -> Option<String> {
-    map_keys_violation(member, keys, tag_key_violation_kind)
+    map_keys_violation(member, keys, |key| {
+        // `TagKey` and the `TagMap` holding it are text the model marks nothing on
+        // (`smithy_query(query="shape", shape="TagMap,TagKey")`), so the clause quotes
+        // the offending key.
+        tag_key_violation_kind(key).map(KeyRefusal::stated)
+    })
 }
 
 /// Why the tag keys of the LIST at `member` are a bad request, or `None` when every one
@@ -471,9 +511,13 @@ pub fn enum_map_keys_violation<'k>(
 ) -> Option<String> {
     map_keys_violation(member, keys, |key| {
         (!allowed.contains(&key)).then(|| {
-            ::smithy_server_runtime::ViolationKind::EnumValue(
+            // An enum-keyed map of this service carries no `@sensitive` text
+            // (`DailyHours` and `ObjectTypeNamesMap`), so the clause states the key it
+            // names — and an enumerated clause states the SET rather than the value
+            // either way (`crate::service::validation`).
+            KeyRefusal::stated(::smithy_server_runtime::ViolationKind::EnumValue(
                 allowed.iter().map(|value| (*value).to_string()).collect(),
-            )
+            ))
         })
     })
 }
@@ -821,7 +865,7 @@ pub fn integration_identifier_violation(
 /// hangs the VALUE shape's traits off the map member and describes the key nowhere, so
 /// there is no schema to walk instead. Pinned to the model by
 /// `tests/all/attribute_map_keys.rs::the_attribute_key_rules_this_crate_restates_are_the_models`,
-/// which reads these three values out of `smithy-model/` and fails if they drift.
+/// which reads these values out of `smithy-model/` and fails if they drift.
 pub const ATTRIBUTE_NAME_MIN_LEN: i64 = 0;
 /// See [`ATTRIBUTE_NAME_MIN_LEN`].
 pub const ATTRIBUTE_NAME_MAX_LEN: i64 = 32767;
@@ -831,6 +875,15 @@ pub const ATTRIBUTE_NAME_PATTERN: &str = r"^[a-zA-Z0-9\-_]+$";
 /// `AttributeName`'s constraints as the trait map the framework's constraint walk reads
 /// them from, built from [`ATTRIBUTE_NAME_MIN_LEN`] and its siblings so the rules
 /// enforced and the rules a refusal states are one statement.
+///
+/// `@sensitive` is one of those rules, and it is restated here for the reason the bounds
+/// are: the `Attributes` map an attribute key belongs to is marked
+/// (`smithy_query(query="shape", shape="Attributes")`, where the four members carrying
+/// it are marked too), and a map's KEYS are text that map holds just as its values are —
+/// which is the framework's own rule for a collection holding sensitive text
+/// (`holds_sensitive_values` in `vendor/smithy-schema-server/src/constraints.rs`). With
+/// it in the map, the one walk that judges a key both decides the requirement and
+/// withholds the key's text, so neither can be stated without the other.
 static ATTRIBUTE_NAME_TRAITS: LazyLock<::aws_smithy_schema::TraitMap> = LazyLock::new(|| {
     let mut traits = ::aws_smithy_schema::TraitMap::new();
     traits.insert(Box::new(
@@ -842,12 +895,13 @@ static ATTRIBUTE_NAME_TRAITS: LazyLock<::aws_smithy_schema::TraitMap> = LazyLock
     traits.insert(Box::new(
         ::aws_smithy_schema_server::constraints::PatternTrait::new(ATTRIBUTE_NAME_PATTERN),
     ));
+    traits.insert(Box::new(::aws_smithy_schema::traits::SensitiveTrait));
     traits
 });
 
 /// The schema an attribute key is judged against: one string carrying
-/// `AttributeName`'s own constraints, since the map member's generated schema carries
-/// the value shape's and not the key's.
+/// `AttributeName`'s own constraints and the sensitivity of the map that holds it, since
+/// the map member's generated schema carries the value shape's traits and not the key's.
 static ATTRIBUTE_NAME_SCHEMA: LazyLock<::aws_smithy_schema::Schema> = LazyLock::new(|| {
     ::aws_smithy_schema::Schema::new_member(
         ::aws_smithy_schema::ShapeId::from_static(
@@ -862,17 +916,17 @@ static ATTRIBUTE_NAME_SCHEMA: LazyLock<::aws_smithy_schema::Schema> = LazyLock::
     .with_traits(&ATTRIBUTE_NAME_TRAITS)
 });
 
-/// Why `key` is not a value the string shape behind `schema` admits, or `None` when it
-/// is one.
+/// Why `key` is not a value the string shape behind `schema` admits — the requirement it
+/// broke, and whether the clause may state the key's own text — or `None` when it is one.
 ///
 /// Judged by the framework's own leaf walk, so a key is weighed by the very code the
 /// boundary weighs a constrained string member with, in the same order (`@length`
 /// before `@pattern`); the first requirement it breaks is the one reported, as the
-/// per-key clause of [`map_keys_violation`] carries exactly one.
-fn string_key_violation_kind(
-    schema: &::aws_smithy_schema::Schema,
-    key: &str,
-) -> Option<::smithy_server_runtime::ViolationKind> {
+/// per-key clause of [`map_keys_violation`] carries exactly one. That walk is also what
+/// answers the second half: it withholds the value of a leaf whose schema the model marks
+/// `@sensitive` as it records the violation, so a key shape carrying sensitive text is
+/// refused with the same text withheld that a member of that shape would be.
+fn string_key_violation(schema: &::aws_smithy_schema::Schema, key: &str) -> Option<KeyRefusal> {
     use ::aws_smithy_schema::serde::ShapeSerializer as _;
 
     let mut validator = ::aws_smithy_schema_server::constraints::ValidatingSerializer::new();
@@ -883,7 +937,10 @@ fn string_key_violation_kind(
         .into_violations()
         .into_iter()
         .next()
-        .map(|violation| violation.kind)
+        .map(|violation| KeyRefusal {
+            kind: violation.kind,
+            withheld: violation.sensitive,
+        })
 }
 
 /// Why the keys of the attribute MAP at `member` are a bad request, or `None` when
@@ -895,13 +952,16 @@ fn string_key_violation_kind(
 /// all four keyed by `AttributeName`. A map key never reaches the boundary walk, so
 /// without this a request could name an attribute the key shape forbids and still be
 /// taken; [`map_keys_violation`] turns what this finds into the refusal, so it reads
-/// exactly like the enum-keyed and tag-keyed refusals beside it.
+/// exactly like the enum-keyed and tag-keyed refusals beside it — and, for the
+/// `@sensitive` map these keys belong to, exactly like the boundary's own refusal of a
+/// value of the same map: the clause names the member and the requirement, and the key's
+/// text is not stated.
 pub fn attribute_keys_violation<'k>(
     member: &str,
     keys: impl IntoIterator<Item = &'k str>,
 ) -> Option<String> {
     map_keys_violation(member, keys, |key| {
-        string_key_violation_kind(&ATTRIBUTE_NAME_SCHEMA, key)
+        string_key_violation(&ATTRIBUTE_NAME_SCHEMA, key)
     })
 }
 
