@@ -37,6 +37,12 @@
 //! each endpoint serves and what they carry, the resource the grant names (the whole destination
 //! prefix or only the granted deployment's own label), and the labels the two destinations are
 //! laid out under.
+//!
+//! The second rule this suite pins is WHAT the destinations hold once the invocations are
+//! answered: one capture object per invocation under the destination the execution role may write
+//! and nothing under the one it may not, however often either is re-read — so an empty destination
+//! is an answer about the grant rather than about a delivery still in flight. This emulator writes
+//! the object as part of serving, so no wait is needed to read it.
 
 use std::collections::BTreeMap;
 
@@ -316,5 +322,182 @@ async fn capture_delivery_separates_two_deployments_sharing_one_destination_buck
             "case {case:?}: the destination bucket holds only the granted deployment's capture \
              objects, got {whole_bucket:?} against {delivered:?}"
         );
+    }
+}
+
+/// One row of the delivery-is-observable-at-the-answer table: what the pair is invoked with and
+/// how the grant that decides the delivery is scoped.
+struct ObservedRow {
+    case: &'static str,
+    /// The payloads every endpoint of the row is invoked with, in order.
+    payloads: &'static [&'static str],
+    /// Whether the grant names the whole destination prefix, rather than only the granted
+    /// deployment's own label under it.
+    grant_whole_prefix: bool,
+    /// The labels the granted and the ungranted destinations are laid out under.
+    labels: (&'static str, &'static str),
+    /// How many times the ungranted destination is re-read after the invocations, to show the
+    /// absence is settled rather than merely not yet delivered.
+    rereads: usize,
+}
+
+/// The table. The rows differ along how many invocations each endpoint serves, how many records
+/// one invocation carries, how narrowly the grant is scoped, the labels the destinations are laid
+/// out under, and how often the ungranted destination is re-read.
+fn observed_rows() -> Vec<ObservedRow> {
+    vec![
+        ObservedRow {
+            case: "one invocation of one record",
+            payloads: &["0.5,0.5,0.5\n"],
+            grant_whole_prefix: true,
+            labels: ("withwrite", "nowrite"),
+            rereads: 3,
+        },
+        ObservedRow {
+            case: "three invocations of one record each",
+            payloads: &["0.5,0.5,0.5\n", "7.5,1.25,0.5\n", "-3,4,5\n"],
+            grant_whole_prefix: true,
+            labels: ("withwrite", "nowrite"),
+            rereads: 2,
+        },
+        ObservedRow {
+            case: "invocations carrying several records, grant scoped to the destination",
+            payloads: &["0.5,0.5,0.5\n2,2,2\n", "9,9,9\n-1,-1,-1\n0,0,0\n"],
+            grant_whole_prefix: false,
+            labels: ("granted", "withheld"),
+            rereads: 4,
+        },
+    ]
+}
+
+/// RULE: the capture objects under `DestinationS3Uri` are exactly the exchanges IAM allows the
+/// deployment's execution role `s3:PutObject` on — one object per invocation under the granted
+/// destination and nothing under the ungranted one, however often either is re-read, with neither
+/// reading changing what a later reader sees.
+///
+/// Delivery needs no WAIT here: this emulator writes the capture object as part of serving the
+/// invocation, so a client reading the destination as soon as `InvokeEndpoint` returns already sees
+/// it. Where AWS delivers the same object asynchronously, that is the emulator's own compressed
+/// span of a delivery AWS takes minutes over — and what the rule pins either way is that an empty
+/// destination is an answer about the role's grant rather than about a delivery still in flight,
+/// which is what a client reading capture files has to be able to tell apart.
+#[tokio::test]
+async fn capture_delivery_is_observable_at_the_answer_and_absence_is_settled() {
+    for row in observed_rows() {
+        let case = row.case;
+        let (granted_label, withheld_label) = row.labels;
+        let router = emulator();
+        given_bucket(&router, ARTIFACT_BUCKET).await;
+        given_bucket(&router, CAPTURE_BUCKET).await;
+        given_bytes(&router, ARTIFACT_BUCKET, ARTIFACT_KEY, &artifact()).await;
+
+        let granted_destination = format!("s3://{CAPTURE_BUCKET}/{CAPTURE_PREFIX}/{granted_label}");
+        let withheld_destination =
+            format!("s3://{CAPTURE_BUCKET}/{CAPTURE_PREFIX}/{withheld_label}");
+        let written = match row.grant_whole_prefix {
+            true => format!("arn:aws:s3:::{CAPTURE_BUCKET}/{CAPTURE_PREFIX}/*"),
+            false => format!("arn:aws:s3:::{CAPTURE_BUCKET}/{CAPTURE_PREFIX}/{granted_label}/*"),
+        };
+        let granted_role = given_role(
+            &router,
+            &format!("observed-role-{granted_label}"),
+            Some(allow("s3:PutObject", written)),
+        )
+        .await;
+        let withheld_role =
+            given_role(&router, &format!("observed-role-{withheld_label}"), None).await;
+
+        // Both deployments are created before either is polled, so the pair comes up together.
+        let deployments = [
+            (granted_label, granted_role, granted_destination),
+            (withheld_label, withheld_role, withheld_destination),
+        ];
+        let mut created: Vec<(&str, String)> = Vec::new();
+        for (label, role_arn, destination) in deployments {
+            let endpoint = format!("observed-capture-{label}");
+            create_deployment(
+                &router,
+                &format!("observed-model-{label}"),
+                &endpoint,
+                &role_arn,
+                &destination,
+            )
+            .await;
+            created.push((label, endpoint));
+        }
+        // Capture permissions do not gate hosting: every endpoint of the pair settles, whatever
+        // its role may write, and none of them reports a failure.
+        for (label, endpoint) in &created {
+            let described = settled(
+                &router,
+                case,
+                "DescribeEndpoint",
+                &json!({ "EndpointName": endpoint }),
+                "EndpointStatus",
+                "InService",
+            )
+            .await;
+            assert_eq!(
+                described.get("FailureReason"),
+                None,
+                "case {case:?}: {label} must come up with no failure, got {described}"
+            );
+        }
+
+        let granted_prefix = format!("{CAPTURE_PREFIX}/{granted_label}/");
+        let withheld_prefix = format!("{CAPTURE_PREFIX}/{withheld_label}/");
+        for (served, payload) in row.payloads.iter().enumerate() {
+            for (label, endpoint) in &created {
+                let answer = invoke(
+                    &router,
+                    endpoint,
+                    &[("content-type", "text/csv")],
+                    payload.as_bytes(),
+                )
+                .await;
+                assert_eq!(
+                    answer.status,
+                    200,
+                    "case {case:?}: {label} must serve {payload:?} whatever its role may write, \
+                     got {} {}",
+                    answer.status,
+                    answer.text()
+                );
+            }
+            // Read as soon as the answers are in: the exchange each endpoint just served is
+            // already under the destination its role may write, and under no other.
+            let delivered = keys_under(&router, CAPTURE_BUCKET, &granted_prefix).await;
+            assert_eq!(
+                delivered.len(),
+                served + 1,
+                "case {case:?}: the {} invocation(s) served so far must already be under \
+                 {granted_prefix:?} when the answer is in, got {delivered:?}",
+                served + 1
+            );
+            let withheld = keys_under(&router, CAPTURE_BUCKET, &withheld_prefix).await;
+            assert!(
+                withheld.is_empty(),
+                "case {case:?}: a deployment whose role may not write the destination delivers \
+                 nothing under {withheld_prefix:?}, got {withheld:?}"
+            );
+        }
+
+        // The absence is SETTLED, not pending: re-reading the ungranted destination answers the
+        // same however many times a client looks, and neither read delivers anything of its own.
+        for reread in 0..row.rereads {
+            let withheld = keys_under(&router, CAPTURE_BUCKET, &withheld_prefix).await;
+            assert!(
+                withheld.is_empty(),
+                "case {case:?}: read {reread} of {withheld_prefix:?} must still hold nothing, got \
+                 {withheld:?}"
+            );
+            let delivered = keys_under(&router, CAPTURE_BUCKET, &granted_prefix).await;
+            assert_eq!(
+                delivered.len(),
+                row.payloads.len(),
+                "case {case:?}: read {reread} must hold one object per invocation and no more, got \
+                 {delivered:?}"
+            );
+        }
     }
 }

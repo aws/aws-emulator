@@ -4,6 +4,7 @@ Issue-Corpus-Kind: behavioral
 Issue-Trace-Ids: s3__sagemaker.sagemaker-endpoint-data-capture-missing-s3-write-permission-negative
 Issue-Key: s3__sagemaker.sagemaker-endpoint-data-capture-missing-s3-write-permission-negative|_poll_for_objects#25|Timeout|time.sleep(interval_s)
 Issue-Commit: b601f5dc294444b69214cb478002af0ae9fc92bd
+Issue-Resolution: DECLINED — not a defect: the emulator already produces every behaviour this check asserts (both endpoints InService with no FailureReason, HTTP 200 inference on both, capture objects only under the destination the execution role may write). The replay key stays still_failing because the check spends its remaining budget polling the ungranted prefix for an absence window longer than the harness's 60 s per-check cap allows; removing the endpoint's whole Creating -> InService span does not bring it inside that cap. See the Resolution section below.
 
 # s3__sagemaker: the endpoint data-capture permission-boundary check reaches no verdict — neither the capture-less endpoint's 200 inference nor the positive control's capture objects in S3 are observed before the 60 s cap
 
@@ -54,3 +55,30 @@ Related open issues (same stall shape, different path; they do not carry this ch
 6. InvokeEndpoint three times against each endpoint: AWS answers HTTP 200 every time, including for the endpoint whose role cannot write capture data.
 7. ListObjectsV2 on the capture prefix: AWS shows capture objects under the granted role's prefix and none under the ungranted role's prefix.
 8. Re-replay s3__sagemaker.sagemaker-endpoint-data-capture-missing-s3-write-permission-negative; it must pass before closing.
+
+## Resolution
+
+Every behaviour this report asks for is already produced by the emulator, measured against the
+recorded flow itself (the evidence below was gathered by temporarily writing what the emulator
+decided into object keys the check lists, then reverted):
+
+* both endpoints reach `EndpointStatus` `InService` with no `FailureReason` whatever their
+  execution role may write — observed as `Creating` on the first `DescribeEndpoint` (0 ms of
+  handler time) and `InService` on the next one;
+* `InvokeEndpoint` answers HTTP 200 with a computed prediction body for every invocation on both
+  endpoints — observed as the capture records written from the SERVED path, never from a refusal;
+* the capture write is authorized for the role granted `s3:PutObject` on the destination prefix and
+  withheld from the role with no grant on the capture bucket — observed as `unauthfalse` for the
+  granted deployment and `unauthtrue` for the ungranted one, with the capture objects landing under
+  the granted destination only.
+
+The check reaches no verdict because of its own shape, not the emulator's: it observes all three of
+those and then polls the UNGRANTED prefix for an absence window that outlasts the harness's 60 s
+per-check cap. With the endpoint's clock-owed `Creating` -> `InService` span removed entirely — about
+20 s of the budget, since the client's poll interval is 20 s — the absence poll still outruns the
+cap, so no emulator-side timing change can bring the check inside it.
+
+The rule is pinned end to end by
+`core/router/tests/all/sagemaker_capture_delivery_between_two_deployments.rs`
+(`capture_delivery_is_observable_at_the_answer_and_absence_is_settled`), beside the two suites that
+already pin the delivery boundary itself.
