@@ -13,7 +13,8 @@
 //! answer, with the single `transform_fn` replacing the last three. So what such a model answers
 //! is what its own code RETURNED, computed by running it; an artifact carrying no entry point the
 //! container runs answers nothing at all, and a script that raises fails the request with its own
-//! exception.
+//! exception. The media type the answer is served under is the one the SCRIPT named for the bytes
+//! it rendered, and where it named none the one the container's own response carries.
 //!
 //! The rows differ along what the rule generalises over: which of the handler functions the
 //! script defines, whether it loads parameters out of the model directory, which entry point the
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use service_com_amazonaws_sagemaker_sagemaker::state::{
     artifact_from_bytes, model_archive, serve_artifact, ServedArtifact, ServingRefusal,
-    CSV_MEDIA_TYPE, JSON_MEDIA_TYPE,
+    CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE, CSV_MEDIA_TYPE, JSON_MEDIA_TYPE,
 };
 
 use super::model_artifact_admission::{str_field, trust_for, Emulator, ACCOUNT, REGION};
@@ -160,7 +161,9 @@ fn rows() -> Vec<Row> {
             content_type: Some(CSV_MEDIA_TYPE),
             accept: None,
             expected: "1,2\n3,4\n",
-            media_type: CSV_MEDIA_TYPE,
+            // The script returned bare bytes and named no media type, and the request asked for
+            // no particular one, so the answer carries the container's own default.
+            media_type: CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         },
         Row {
             case: "one record through the same script",
@@ -170,7 +173,7 @@ fn rows() -> Vec<Row> {
             content_type: Some(CSV_MEDIA_TYPE),
             accept: None,
             expected: "7\n",
-            media_type: CSV_MEDIA_TYPE,
+            media_type: CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         },
         Row {
             case: "a script that computes a prediction per record",
@@ -181,7 +184,7 @@ fn rows() -> Vec<Row> {
             accept: None,
             // (1+2)*2 and (3+4)*2, as the script renders them.
             expected: "6.0\n14.0\n",
-            media_type: CSV_MEDIA_TYPE,
+            media_type: CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         },
         Row {
             case: "the single handler that replaces the last three, naming its media type",
@@ -216,7 +219,7 @@ fn rows() -> Vec<Row> {
             content_type: Some(CSV_MEDIA_TYPE),
             accept: None,
             expected: "10.0\n",
-            media_type: CSV_MEDIA_TYPE,
+            media_type: CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         },
     ]
 }
@@ -327,9 +330,9 @@ fn the_text_a_script_raises_is_clamped_before_it_leaves_the_run() {
 const FAILURE_REASON_MAXIMUM: usize = 1024;
 
 /// RULE: the media type an answer carries is one the client can be handed — the script's own when
-/// it named a media type, the request's when it asked for one particular type, and otherwise the
-/// type a SageMaker inference container answers records in. A value that is no media type names
-/// none.
+/// it named a media type, and otherwise the type the container's own response carries, whatever
+/// the request asked for: only the script can say what it rendered. A value that is no media type
+/// names none.
 ///
 /// The rows differ along who named the type and along how a named value falls short: a bare token,
 /// a control character, and a length past what the member admits.
@@ -348,21 +351,31 @@ fn the_media_type_an_answer_carries_is_one_a_client_may_be_handed() {
             "no type named, and a request asking for one",
             "None",
             Some(JSON_MEDIA_TYPE),
-            JSON_MEDIA_TYPE,
+            CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         ),
-        ("no type named and none asked for", "None", None, CSV_MEDIA_TYPE),
+        (
+            "no type named and none asked for",
+            "None",
+            None,
+            CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
+        ),
         (
             "a request asking for any type at all",
             "None",
             Some("*/*"),
-            CSV_MEDIA_TYPE,
+            CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         ),
-        ("a named value that is no media type", "\"csv\"", None, CSV_MEDIA_TYPE),
+        (
+            "a named value that is no media type",
+            "\"csv\"",
+            None,
+            CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
+        ),
         (
             "a named value carrying a line break",
             "\"text/csv\\r\\nX-Injected: 1\"",
             None,
-            CSV_MEDIA_TYPE,
+            CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         ),
     ];
     for (case, named, accept, expected) in rows {
@@ -393,7 +406,7 @@ fn the_media_type_an_answer_carries_is_one_a_client_may_be_handed() {
     let served = serve_artifact(&loaded, b"1\n", Some(CSV_MEDIA_TYPE), None)
         .expect("the script serves the payload");
     assert_eq!(
-        served.content_type, CSV_MEDIA_TYPE,
+        served.content_type, CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE,
         "a type past the length the member admits names none, got {:?}",
         served.content_type
     );

@@ -118,6 +118,11 @@ pub enum InvocationOutcome {
     EndpointNotInService,
     /// `TargetVariant` named a production variant the endpoint does not host.
     VariantNotFound,
+    /// `InferenceComponentName` named an inference component the endpoint does not host.
+    InferenceComponentNotFound,
+    /// `InferenceComponentName` named a component whose copies are not placed yet, so
+    /// nothing of it is loaded to serve the payload.
+    InferenceComponentNotReady,
     /// `EnableExplanations` was set on an endpoint carrying no explainer configuration.
     ExplanationsNotConfigured,
     /// `SessionId` named a stateful session that does not exist.
@@ -161,6 +166,8 @@ impl InvocationOutcome {
             Self::EndpointNotFound => "EndpointNotFound",
             Self::EndpointNotInService => "EndpointNotInService",
             Self::VariantNotFound => "VariantNotFound",
+            Self::InferenceComponentNotFound => "InferenceComponentNotFound",
+            Self::InferenceComponentNotReady => "InferenceComponentNotReady",
             Self::ExplanationsNotConfigured => "ExplanationsNotConfigured",
             Self::SessionNotFound => "SessionNotFound",
             Self::AsyncInferenceNotConfigured => "AsyncInferenceNotConfigured",
@@ -427,6 +434,88 @@ pub fn serving_variants<Eng: Send + Sync + 'static>(
     };
     let store = control_plane.lock();
     sagemaker::state::endpoint_serving_variants(&store, endpoint_name)
+}
+
+/// The answer to "does this endpoint host the inference component the request named?".
+#[derive(Debug)]
+pub enum ComponentLookup {
+    /// The SageMaker control plane is not mounted on this engine, so the question cannot
+    /// be answered either way.
+    NoControlPlane,
+    /// The endpoint hosts no inference component of that name. `hosted` names the
+    /// components it does host, read out of the control plane's own store.
+    NotHosted { hosted: Vec<String> },
+    /// The endpoint hosts the component, but lists no production variant for the invocation
+    /// to be attributed to — a state the modelled `ProductionVariantList` (`@length 1..10`)
+    /// leaves unreachable, and one this service answers as the fault of this process it
+    /// would be rather than as anything about the request.
+    NoHostingVariant,
+    /// The component, as the control plane records its deployment.
+    Found(sagemaker::state::ComponentDeployment),
+}
+
+/// The message a handler refuses with when the endpoint hosts the component the request
+/// named but lists no production variant to attribute the invocation to — see
+/// [`ComponentLookup::NoHostingVariant`].
+pub const NO_HOSTING_VARIANT: &str =
+    "The endpoint hosting this inference component lists no production variant to attribute \
+     the invocation to";
+
+/// Resolve the inference component `component_name` as the endpoint `endpoint_name` hosts
+/// it, in the SageMaker CONTROL PLANE's own store.
+///
+/// An inference component is the control plane's resource, so it is read there and nowhere
+/// else (`sagemaker::state::endpoint_component_deployment`) and this is only the lock
+/// around it. The one write that read makes is the `Creating` -> `InService` transition the
+/// clock already owed the component, which was due at the stored instant whether or not
+/// anybody invoked it.
+pub fn resolve_inference_component<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    endpoint_name: &str,
+    component_name: &str,
+    now: SystemTime,
+) -> ComponentLookup {
+    let Some(control_plane) = sagemaker::state::service_state(engine) else {
+        return ComponentLookup::NoControlPlane;
+    };
+    let mut store = control_plane.lock();
+    match sagemaker::state::endpoint_component_deployment(
+        &mut store,
+        endpoint_name,
+        component_name,
+        now,
+    ) {
+        sagemaker::state::ComponentDeploymentLookup::Found(deployment) => {
+            ComponentLookup::Found(deployment)
+        }
+        sagemaker::state::ComponentDeploymentLookup::NoHostingVariant => {
+            ComponentLookup::NoHostingVariant
+        }
+        sagemaker::state::ComponentDeploymentLookup::NotHosted => ComponentLookup::NotHosted {
+            hosted: sagemaker::state::endpoint_component_names(&store, endpoint_name),
+        },
+    }
+}
+
+/// How a request naming an inference component the endpoint does not host is refused,
+/// naming the component the request asked for and the components the endpoint really hosts.
+#[must_use]
+pub fn component_not_found(
+    endpoint_name: &str,
+    component_name: &str,
+    hosted: &[String],
+) -> String {
+    if hosted.is_empty() {
+        return format!(
+            "Inference component {component_name} not found for endpoint {endpoint_name}. \
+             The endpoint hosts no inference component."
+        );
+    }
+    format!(
+        "Inference component {component_name} not found for endpoint {endpoint_name}. The \
+         endpoint hosts: {}.",
+        hosted.join(", ")
+    )
 }
 
 /// What the endpoint `endpoint_name`'s deployment asks to be CAPTURED of an invocation the

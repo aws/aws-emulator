@@ -216,6 +216,16 @@ pub const MAX_SCRIPT_ERROR_CLASS_BYTES: usize = 64;
 /// this is not one ([`answered_media_type`] falls back instead of answering it).
 pub const MAX_MEDIA_TYPE_BYTES: usize = 255;
 
+/// The media type an answer whose media type NOBODY named carries: the one a framework inference
+/// container's own HTTP layer gives a response it was handed no media type for.
+///
+/// A framework container hands its handler script the media type the request asked for and lets
+/// the SCRIPT decide what it rendered: a handler that names one (the pair form `output_fn` answers
+/// with) has that type answered, and one that returns bare text or bytes has named none — so the
+/// response is built with no media type at all and carries the container's HTTP layer's own
+/// default, which is this.
+pub const CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE: &str = "text/html; charset=utf-8";
+
 /// The stack the thread one run happens on is given: well above the interpreter's clamped
 /// recursion limit, so deep recursion in a script ends that run with the interpreter's own
 /// `RecursionError` rather than touching the thread's guard page.
@@ -420,7 +430,7 @@ pub fn run_inference_script(
             })
         }
     };
-    read_answer(&finished.completion, accept)
+    read_answer(&finished.completion)
 }
 
 /// What the request reports for a run the interpreter answered for.
@@ -429,12 +439,9 @@ pub fn run_inference_script(
 /// each is clamped before it leaves this boundary ([`MAX_SCRIPT_DETAIL_BYTES`],
 /// [`MAX_SCRIPT_ERROR_CLASS_BYTES`]): the condition is reported in an answer and stored on the job
 /// that asked for it, and neither may carry a string whose length the script chose.
-fn read_answer(
-    completion: &python::Completion,
-    accept: Option<&str>,
-) -> Result<ServedInference, ServingRefusal> {
+fn read_answer(completion: &python::Completion) -> Result<ServedInference, ServingRefusal> {
     match completion {
-        python::Completion::Returned(answer) => rendered_answer(answer, accept),
+        python::Completion::Returned(answer) => rendered_answer(answer),
         // A run bounded by this emulator answers ONE value, so nothing of an inference streams.
         python::Completion::Streamed { .. } => Err(ServingRefusal::ScriptNotRun {
             detail: "the model's inference script answered no single value".to_string(),
@@ -479,10 +486,7 @@ fn clamped(text: &str, bound: usize) -> String {
 }
 
 /// The inference the kernel ANSWERED, read out of the document it answered with.
-fn rendered_answer(
-    answer: &str,
-    accept: Option<&str>,
-) -> Result<ServedInference, ServingRefusal> {
+fn rendered_answer(answer: &str) -> Result<ServedInference, ServingRefusal> {
     let unreadable = || ServingRefusal::ScriptNotRun {
         detail: "the answer of the model's inference script could not be read".to_string(),
     };
@@ -492,32 +496,36 @@ fn rendered_answer(
         .and_then(::serde_json::Value::as_str)
         .ok_or_else(unreadable)?;
     let body = ::aws_smithy_types::base64::decode(encoded).map_err(|_| unreadable())?;
-    // The media type the SCRIPT named, and otherwise the one the request asked for — which is what
-    // a container that renders what it was asked for answers in.
+    // The media type the SCRIPT named, and otherwise what the container's own response carries
+    // ([`answered_media_type`]).
     let named = document
         .get("contentType")
         .and_then(::serde_json::Value::as_str);
     Ok(ServedInference {
         body,
-        content_type: answered_media_type(named, accept),
+        content_type: answered_media_type(named),
     })
 }
 
 /// The media type the ANSWER carries, as a client is handed it: the one the script named when that
-/// is a media type at all, and otherwise the one the request asked for.
+/// is a media type at all, and otherwise the type the container's own HTTP response carries
+/// ([`CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE`]).
 ///
-/// Both are strings a caller chose — the script's answer and the request's `Accept` — and the
-/// member they reach is a header the model constrains (`InvokeEndpoint`'s `ContentType`,
-/// `@length 0..1024`, printable ASCII), so neither is answered unless it is a media type
-/// ([`is_media_type`]). A real inference container answers a well-formed one; a value that is not
-/// one names no type at all, and the type a SageMaker inference container answers records in is
-/// what the answer then carries.
-fn answered_media_type(named: Option<&str>, accept: Option<&str>) -> String {
+/// What the script named is a string a caller chose, and the member it reaches is a header the
+/// model constrains (`InvokeEndpoint`'s `ContentType`, `@length 0..1024`, printable ASCII), so it
+/// is not answered unless it is a media type ([`is_media_type`]). A real inference container
+/// answers a well-formed one; a value that is not one names no type at all, and what the
+/// container's own response carries is what the answer then carries.
+///
+/// The media type the REQUEST asked for is not it: the container hands that type to the script and
+/// the script decides what it rendered, so answering the asked-for type would claim a rendering
+/// only the script can claim.
+fn answered_media_type(named: Option<&str>) -> String {
     named
         .map(str::trim)
         .filter(|named| is_media_type(named))
         .map(str::to_string)
-        .unwrap_or_else(|| requested_media_type(accept))
+        .unwrap_or_else(|| CONTAINER_DEFAULT_ANSWER_CONTENT_TYPE.to_string())
 }
 
 /// Whether `named` IS a media type: `type/subtype`, optionally followed by parameters, in
@@ -548,22 +556,6 @@ fn is_media_type_token(text: &str) -> bool {
         && text.chars().all(|character| {
             character.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(character)
         })
-}
-
-/// The media type an answer the script named none for carries: the one the request asked for when
-/// it asked for a particular one, and otherwise the type a SageMaker inference container answers
-/// records in.
-///
-/// A request asking for several types, or for any type at all, has asked for no particular one, so
-/// the answer carries the type its records are in.
-fn requested_media_type(accept: Option<&str>) -> String {
-    match accept
-        .map(str::trim)
-        .filter(|accept| !accept.contains('*') && !accept.contains(',') && is_media_type(accept))
-    {
-        Some(accept) => accept.to_string(),
-        None => CSV_MEDIA_TYPE.to_string(),
-    }
 }
 
 /// The EVENT one run is handed: the entry point to import, the model directory to read, and the

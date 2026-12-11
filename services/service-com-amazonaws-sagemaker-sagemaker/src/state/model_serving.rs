@@ -506,6 +506,222 @@ pub fn endpoint_serving_variants(
         .collect()
 }
 
+/// What the INFERENCE COMPONENT `component_name` deploys on the endpoint `endpoint_name`, as a
+/// data-plane invocation routed to that component reads it.
+///
+/// An inference component is "a SageMaker AI hosting object that you can use to deploy a model to
+/// an endpoint" (`CreateInferenceComponent`), and `InvokeEndpoint`'s `InferenceComponentName`
+/// "specifies the name of inference component to invoke" on an endpoint that hosts one. So the
+/// model such an invocation is served from is the one the COMPONENT's specification deploys —
+/// never the endpoint configuration's variant, which carries no `ModelName` on an endpoint whose
+/// models are deployed as components — and the invocation is attributed to the production variant
+/// the component is hosted on.
+#[derive(Debug, Clone)]
+pub struct ComponentDeployment {
+    /// The component's own ARN, so a caller that materialised the transition below records the
+    /// state change against the resource it happened to.
+    pub arn: String,
+    /// `InferenceComponentStatus`, as the read below materialised it.
+    pub status: String,
+    /// What serves an invocation routed to this component.
+    pub variant: ServingVariant,
+    /// Whether this read materialised the `Creating` -> `InService` transition the clock already
+    /// owed the component.
+    pub settled: bool,
+}
+
+/// The answer to "what does this endpoint's inference component of that name deploy?".
+#[derive(Debug, Clone)]
+pub enum ComponentDeploymentLookup {
+    /// The endpoint hosts no inference component of that name.
+    NotHosted,
+    /// The component is hosted here, but the endpoint lists no production variant to attribute an
+    /// invocation to — which the modelled `ProductionVariantList` (`@length 1..10`) leaves
+    /// unreachable, and for which nothing here invents an attribution.
+    NoHostingVariant,
+    /// The component's deployment, as the control plane records it.
+    Found(ComponentDeployment),
+}
+
+/// Resolve the inference component `component_name` as the endpoint `endpoint_name` hosts it.
+///
+/// The one write this makes is the `Creating` -> `InService` transition the clock already owed the
+/// component — due at the stored instant whether or not anybody invoked it, the same transition
+/// `DescribeInferenceComponent` materialises — and [`ComponentDeployment::settled`] reports it.
+/// What the component deploys is resolved BEFORE that write, so a lookup that reports no
+/// deployment leaves the store exactly as it found it.
+pub fn endpoint_component_deployment(
+    store: &mut ComAmazonawsSagemakerSagemakerState,
+    endpoint_name: &str,
+    component_name: &str,
+    now: SystemTime,
+) -> ComponentDeploymentLookup {
+    // A component is hosted ON ONE endpoint ("the name of an existing endpoint where you host
+    // the inference component", `CreateInferenceComponent$EndpointName`), so one deployed
+    // elsewhere is not a component THIS endpoint hosts.
+    let Some(hosted) = store
+        .inference_components
+        .get(component_name)
+        .filter(|component| component.endpoint_name == endpoint_name)
+        .cloned()
+    else {
+        return ComponentDeploymentLookup::NotHosted;
+    };
+    let Some(variant) = component_serving_variant(store, &hosted) else {
+        return ComponentDeploymentLookup::NoHostingVariant;
+    };
+    let (status, settled) = match store.inference_components.get_mut(component_name) {
+        Some(component) => {
+            let settled = component.settle_status(now);
+            (component.status.clone(), settled)
+        }
+        None => (hosted.status.clone(), false),
+    };
+    ComponentDeploymentLookup::Found(ComponentDeployment {
+        arn: hosted.arn,
+        status,
+        variant,
+        settled,
+    })
+}
+
+/// The names of the inference components the endpoint `endpoint_name` hosts, in name order.
+///
+/// What a refusal naming no hosted component states beside it, read off the store rather than
+/// echoed from the request.
+#[must_use]
+pub fn endpoint_component_names(
+    store: &ComAmazonawsSagemakerSagemakerState,
+    endpoint_name: &str,
+) -> Vec<String> {
+    store
+        .inference_components
+        .values()
+        .filter(|component| component.endpoint_name == endpoint_name)
+        .map(|component| component.name.clone())
+        .collect()
+}
+
+/// What serves an invocation routed to `component`: the first of its specifications that resolves
+/// a model to serve from, and otherwise the first one it carries.
+///
+/// A specification deploys EITHER a model this account holds (`ModelName`) or a container of its
+/// own (`Container`, whose `ArtifactUrl` is "the Amazon S3 path where the model artifacts … are
+/// stored[;] this path must point to a single gzip compressed tar archive"), so both readings end
+/// at the one model-data location every other deployment is served from.
+///
+/// `None` where no production variant can be named for the invocation: the attribution is one the
+/// control plane holds, so it is read off the component or the endpoint and never composed from
+/// something else.
+fn component_serving_variant(
+    store: &ComAmazonawsSagemakerSagemakerState,
+    component: &InferenceComponent,
+) -> Option<ServingVariant> {
+    // "The name of an existing production variant where you host the inference component"
+    // (`CreateInferenceComponent$VariantName`) is the variant the invocation is attributed to; a
+    // component created without one is hosted on the endpoint's own, and the modelled
+    // `ProductionVariantList` is `@length 1..10`, so there is one to attribute it to.
+    let variant_name = component.variant_name.clone().or_else(|| {
+        store
+            .endpoints
+            .get(&component.endpoint_name)
+            .and_then(|endpoint| endpoint.production_variants.first())
+            .map(|variant| variant.variant_name.clone())
+    })?;
+    let specifications = component.specifications();
+    let resolved = specifications
+        .iter()
+        .map(|specification| specification_serving(store, component, specification, &variant_name))
+        .find(|serving| serving.model_data.is_some());
+    Some(match resolved {
+        Some(serving) => serving,
+        None => specifications
+            .first()
+            .map(|specification| {
+                specification_serving(store, component, specification, &variant_name)
+            })
+            // A component carrying no specification at all deploys nothing, so there is no model
+            // behind it to compute from.
+            .unwrap_or_else(|| ServingVariant {
+                variant_name,
+                model_name: component.name.clone(),
+                model_data: None,
+                inference_program: None,
+                container_supplied_model: false,
+            }),
+    })
+}
+
+/// What ONE specification of an inference component deploys, read the way every other deployment
+/// of a model is ([`served_model_data`], [`served_inference_program`]).
+fn specification_serving(
+    store: &ComAmazonawsSagemakerSagemakerState,
+    component: &InferenceComponent,
+    specification: &crate::ops::types::InferenceComponentSpecification,
+    variant_name: &str,
+) -> ServingVariant {
+    if let Some(model_name) = specification
+        .model_name
+        .as_deref()
+        .filter(|model_name| !model_name.is_empty())
+    {
+        let deployed = store.models.get(model_name);
+        let model_data = deployed.and_then(|model| served_model_data(store, model));
+        return ServingVariant {
+            variant_name: variant_name.to_string(),
+            container_supplied_model: model_data.is_none()
+                && deployed.is_some_and(model_declares_containers),
+            model_data,
+            inference_program: deployed.and_then(|model| served_inference_program(store, model)),
+            model_name: model_name.to_string(),
+        };
+    }
+    let container = specification.container.as_ref();
+    let model_data = container
+        .and_then(|container| container.artifact_url.as_ref())
+        .filter(|uri| !uri.is_empty())
+        .cloned()
+        .map(ModelDataLocation::archive);
+    ServingVariant {
+        variant_name: variant_name.to_string(),
+        // The component is what deployed this model, so it is what a condition that stopped an
+        // invocation names as the model it could not serve.
+        model_name: component.name.clone(),
+        container_supplied_model: model_data.is_none()
+            && container.is_some_and(|container| container.image.is_some()),
+        model_data,
+        inference_program: container.and_then(container_specification_program),
+    }
+}
+
+/// One inference-component container's `SAGEMAKER_PROGRAM`, when its environment declares one:
+/// `InferenceComponentContainerSpecification$Environment` is "the environment variables to set in
+/// the Docker container", the same place a framework container is told its handler script, so it
+/// is read by the one reader of that variable ([`declared_inference_program`]).
+fn container_specification_program(
+    container: &crate::ops::types::InferenceComponentContainerSpecification,
+) -> Option<String> {
+    declared_inference_program(container.environment.as_ref())
+}
+
+/// The entry point a container's ENVIRONMENT names: its `SAGEMAKER_PROGRAM`, when it declares one
+/// that is a name at all.
+///
+/// "The environment variables to set in the Docker container" is where a framework inference
+/// container is told which module of the artifact's code directory is its handler script, and every
+/// shape that carries such an environment — a model's container, a model package's, an inference
+/// component's — carries it there, so the reading is stated once here rather than per shape.
+fn declared_inference_program(
+    environment: Option<&::std::collections::HashMap<String, String>>,
+) -> Option<String> {
+    environment?
+        .get(super::SAGEMAKER_PROGRAM_VARIABLE)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|named| !named.is_empty())
+        .map(str::to_string)
+}
+
 /// Whether `model` declares a container at all: its primary container, or a container of its
 /// inference pipeline.
 ///
@@ -751,16 +967,10 @@ fn package_container_model_data(
         .map(ModelDataLocation::of_source)
 }
 
-/// One model package container's `SAGEMAKER_PROGRAM`, when its environment declares one.
+/// One model package container's `SAGEMAKER_PROGRAM`, when its environment declares one
+/// ([`declared_inference_program`]).
 fn package_container_program(container: &ModelPackageContainerDefinition) -> Option<String> {
-    container
-        .environment
-        .as_ref()?
-        .get(super::SAGEMAKER_PROGRAM_VARIABLE)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|named| !named.is_empty())
-        .map(str::to_string)
+    declared_inference_program(container.environment.as_ref())
 }
 
 /// Where the artifacts of the DEPLOYED model `model` are: the model data its own container names
@@ -815,13 +1025,12 @@ pub fn served_inference_program(
 }
 
 /// The entry point a model's container runs the artifact's own inference code by: the
-/// `SAGEMAKER_PROGRAM` variable of the first of its containers that declares one.
+/// `SAGEMAKER_PROGRAM` variable of the first of its containers that declares one
+/// ([`declared_inference_program`]).
 ///
-/// "The environment variables to set in the Docker container"
-/// (`ContainerDefinition$Environment`) is where a framework inference container is told which
-/// module of the artifact's code directory is its handler script; a container that declares none
-/// runs the conventional name ([`super::DEFAULT_INFERENCE_PROGRAM`]), so `None` here is not "no
-/// script" but "the default name".
+/// A container that declares none runs the conventional name
+/// ([`super::DEFAULT_INFERENCE_PROGRAM`]), so `None` here is not "no script" but "the default
+/// name".
 #[must_use]
 pub fn model_inference_program(model: &Model) -> Option<String> {
     let containers = model
@@ -829,16 +1038,7 @@ pub fn model_inference_program(model: &Model) -> Option<String> {
         .iter()
         .chain(model.containers.iter().flatten());
     containers
-        .filter_map(|container| {
-            container
-                .environment
-                .as_ref()?
-                .get(super::SAGEMAKER_PROGRAM_VARIABLE)
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|named| !named.is_empty())
-                .map(str::to_string)
-        })
+        .filter_map(|container| declared_inference_program(container.environment.as_ref()))
         .next()
 }
 

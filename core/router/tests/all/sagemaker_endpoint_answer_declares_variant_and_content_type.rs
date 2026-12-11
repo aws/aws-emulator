@@ -45,13 +45,20 @@ const BIAS: f64 = 4.0;
 /// container uploads as its model file: the learner's parameters, its objective, and the
 /// booster's weights, one per feature and then the bias.
 pub(crate) fn artifact_document() -> String {
-    let mut weights: Vec<f64> = COEFFICIENTS.to_vec();
-    weights.push(BIAS);
+    booster_document(&COEFFICIENTS, BIAS)
+}
+
+/// That same artifact for ANY linear model: `coefficients`, one per feature column, and the `bias`
+/// the learner adds. The ONE writer of that document in this test target, so a suite deploying a
+/// model of its own carries no second copy of the form.
+pub(crate) fn booster_document(coefficients: &[f64], bias: f64) -> String {
+    let mut weights: Vec<f64> = coefficients.to_vec();
+    weights.push(bias);
     json!({
         "learner": {
             "learner_model_param": {
                 "base_score": "0",
-                "num_feature": COEFFICIENTS.len().to_string(),
+                "num_feature": coefficients.len().to_string(),
                 "num_class": "0",
             },
             "objective": { "name": "reg:squarederror" },
@@ -65,7 +72,12 @@ pub(crate) fn artifact_document() -> String {
 /// What the model that artifact holds answers for one record: its coefficients against the
 /// record plus its bias, through the identity link its objective declares.
 pub(crate) fn expected_prediction(record: &[f64]) -> f64 {
-    BIAS + COEFFICIENTS
+    linear_prediction(&COEFFICIENTS, BIAS, record)
+}
+
+/// That same reading for ANY linear model's parameters ([`booster_document`]).
+pub(crate) fn linear_prediction(coefficients: &[f64], bias: f64, record: &[f64]) -> f64 {
+    bias + coefficients
         .iter()
         .zip(record)
         .map(|(weight, value)| weight * value)
@@ -75,7 +87,7 @@ pub(crate) fn expected_prediction(record: &[f64]) -> f64 {
 /// How far a served prediction may sit from the value the artifact's own parameters imply: the
 /// two are the same arithmetic, so this leaves room for nothing but the order the sum is
 /// accumulated in.
-const PREDICTION_TOLERANCE: f64 = 1e-9;
+pub(crate) const PREDICTION_TOLERANCE: f64 = 1e-9;
 
 /// One row: the variants the endpoint hosts, what the request selects and asks for, and what the
 /// answer must declare.
