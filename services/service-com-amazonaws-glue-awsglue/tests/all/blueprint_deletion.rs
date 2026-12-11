@@ -205,7 +205,7 @@ async fn deleting_a_blueprint_removes_the_record_stored_under_its_name() {
 
         ok(&router, "CreateBlueprint", &row.request).await;
         if row.settled {
-            rewind(&engine, name, BLUEPRINT_SETTLES_AFTER);
+            rewind(&engine, name, BLUEPRINT_SETTLES_AFTER).await;
         }
 
         // The runs — each laying out its own workflow, so one run never clashes with

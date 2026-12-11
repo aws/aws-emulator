@@ -31,7 +31,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::job_runs::far_future;
+use crate::job_runs::{far_future, RUN_AT_REST_DEADLINE, RUN_POLL_INTERVAL};
 use crate::wire::{assert_echoed, call, emulator_on, error_code, error_message, ok};
 
 /// The longest `RoleArn` the model accepts: `OrchestrationIAMRoleArn`, "len 1..1024"
@@ -84,9 +84,47 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     (router, engine)
 }
 
+/// Wait until the DEPLOYMENT of every run of the blueprint `name` has answered.
+///
+/// A run of a blueprint deploys the blueprint's layout, which is the RUN's own work and is
+/// performed past the life of the start that began it, so until that work answers the run is
+/// owed no state at all: what it comes to rest in is not known yet. A suite that positions the
+/// instant such a run settles at therefore waits for the work first — the CONDITION, looked at
+/// again until it holds or a generous deadline passes, never a wait for a fixed span — and the
+/// state the run then reports still turns on the stored due instant alone.
+pub(crate) async fn await_deployments(engine: &Arc<engine::InMemoryEngine>, name: &str) {
+    let deadline = SystemTime::now() + RUN_AT_REST_DEADLINE;
+    loop {
+        let in_flight = {
+            let state = engine.state::<ComAmazonawsGlueAwsglueState>();
+            let store = state.lock();
+            store.blueprint(name).map_or(0, |blueprint| {
+                blueprint
+                    .runs
+                    .iter()
+                    .filter(|run| run.deployed_at.is_none())
+                    .count()
+            })
+        };
+        if in_flight == 0 {
+            return;
+        }
+        assert!(
+            SystemTime::now() < deadline,
+            "the deployment of every run of {name} must answer, and {in_flight} of them still \
+             have not"
+        );
+        tokio::time::sleep(RUN_POLL_INTERVAL).await;
+    }
+}
+
 /// Pull a stored blueprint's instants — and those of every run of it — back by `elapsed`, so
 /// a suite can observe what the clock owes them without sleeping for the span.
-pub(crate) fn rewind(engine: &Arc<engine::InMemoryEngine>, name: &str, elapsed: Duration) {
+///
+/// Every run of the blueprint has ANSWERED its deployment first ([`await_deployments`]): a run
+/// whose work is still in flight is owed nothing, so there would be no instant to move.
+pub(crate) async fn rewind(engine: &Arc<engine::InMemoryEngine>, name: &str, elapsed: Duration) {
+    await_deployments(engine, name).await;
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let entry = store
@@ -151,7 +189,7 @@ pub(crate) async fn register_active(
         }),
     )
     .await;
-    rewind(engine, name, BLUEPRINT_SETTLES_AFTER);
+    rewind(engine, name, BLUEPRINT_SETTLES_AFTER).await;
 }
 
 /// Start a run and return the `RunId` the service minted for it.
@@ -428,7 +466,7 @@ async fn a_run_reaches_its_terminal_state_once_the_clock_owes_it() {
             }),
         )
         .await;
-        rewind(&engine, "settling", *elapsed);
+        rewind(&engine, "settling", *elapsed).await;
         if *due_held_ahead {
             set_due_instants(&engine, "settling", far_future());
         }
@@ -654,7 +692,7 @@ async fn a_run_whose_workflow_name_is_taken_creates_nothing() {
             }),
         )
         .await;
-        rewind(&engine, "clashing", BLUEPRINT_RUN_SETTLES_AFTER);
+        rewind(&engine, "clashing", BLUEPRINT_RUN_SETTLES_AFTER).await;
 
         let read = get_run(&router, "clashing", &run_id).await;
         assert_eq!(
@@ -752,7 +790,7 @@ async fn a_start_that_would_pass_the_workflow_ceiling_is_refused() {
         }),
     )
     .await;
-    rewind(&engine, "at-the-ceiling", BLUEPRINT_RUN_SETTLES_AFTER);
+    rewind(&engine, "at-the-ceiling", BLUEPRINT_RUN_SETTLES_AFTER).await;
     let read = get_run(&router, "at-the-ceiling", &run_id).await;
     assert_eq!(
         read["State"].as_str(),
@@ -880,7 +918,7 @@ async fn starting_a_run_of_a_registration_in_flight_is_refused() {
             }),
         )
         .await;
-        rewind(&engine, "in-flight", *elapsed);
+        rewind(&engine, "in-flight", *elapsed).await;
         if *due_held_ahead {
             set_due_instants(&engine, "in-flight", far_future());
         }

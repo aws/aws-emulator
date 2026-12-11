@@ -2676,10 +2676,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// holds a workflow under is NOT overwritten: that run creates nothing, which is recorded
     /// here as the run it is, and the caller performs no layout for it.
     ///
-    /// The run of a workflow the layout is still to be deployed into is NOT recorded yet: the
-    /// state a run comes to rest in is what its layout came to, so the record is written by
-    /// [`Self::record_blueprint_run`] once that is known. The id is minted here, because the
-    /// workflow this creates carries the id of the run that created it.
+    /// The run of a workflow the layout is still to be deployed into is recorded as BEGUN, in
+    /// the modelled running state with NOTHING owed to it yet
+    /// ([`BlueprintRunEntry::deploying`]): the state a run comes to rest in is what its layout
+    /// came to, which the deployment this hands back a plan for is what establishes
+    /// ([`Self::record_blueprint_run`]). So the run is readable — and in progress — from the
+    /// instant the start answers, for as long as its entities are being created.
     ///
     /// The nodes the workflow this run creates holds in its graph are assigned their
     /// identifiers before the call answers ([`Self::assign_workflow_graph_node_ids`]): a
@@ -2732,6 +2734,11 @@ impl ComAmazonawsGlueAwsglueState {
                 workflows,
                 WorkflowEntry::from_blueprint_run(&workflow_name, &blueprint.name, &run_id, now),
             );
+            // The run is in the store from here, in the running state and owed nothing until
+            // the deployment below answers: a client that polls the id this start hands back
+            // reads the run while its layout is being deployed rather than only before and
+            // after it.
+            blueprint.begin_deploying_run(input, run_id.clone(), now, &workflow_name);
             BlueprintLayoutPlan {
                 blueprint_name: blueprint.name.clone(),
                 run_id,
@@ -2751,17 +2758,22 @@ impl ComAmazonawsGlueAwsglueState {
         Ok(BlueprintRunBegun::Deploying(begun))
     }
 
-    /// Record the run `plan` began, carrying what deploying its layout came to.
+    /// Record what deploying the run `plan`'s layout came to, at the instant `now` it
+    /// answered.
     ///
     /// A run that created at least one entity succeeded carrying the workflow it deployed them
     /// into. A run that created none did not produce a workflow — "if a blueprint run has an
     /// error, there will not be a workflow created" — so the workflow the run had created is
-    /// REMOVED again, which is the rollback of the entities a failed run created ("we try to
-    /// roll back the created entities until that point and delete them") for the one entity
-    /// this phase created, and the run is recorded as the failure it is.
+    /// REMOVED again, which is the rollback of the entities a failed run created ("if there are
+    /// any errors while creating the entities of a workflow, we try to roll back the created
+    /// entities until that point and delete them") for the one entity this phase created, and
+    /// the run is left reporting the failure it is.
+    ///
+    /// WHEN the run reports it is the clock's: the state it comes to rest in falls due one span
+    /// after this deployment answered and never before ([`BlueprintRunEntry::record_layout`]),
+    /// so a caller that reads the run straight afterwards still observes it in progress.
     pub fn record_blueprint_run(
         &mut self,
-        input: &StartBlueprintRunInput,
         plan: &BlueprintLayoutPlan,
         outcome: &BlueprintLayoutOutcome,
         now: SystemTime,
@@ -2794,11 +2806,16 @@ impl ComAmazonawsGlueAwsglueState {
             }
         };
         // The blueprint a run belongs to is where the run's record lives, so a blueprint a
-        // delete removed while the layout ran holds no run to record: the workflow this phase
-        // rolled back is rolled back all the same, and the id the start answers with addresses
-        // the run of a blueprint that is gone, which a read of it reports as the miss it is.
-        if let Some(blueprint) = self.blueprints.get_mut(&plan.blueprint_name) {
-            blueprint.begin_run(input, plan.run_id.clone(), now, &layout);
+        // delete removed while the layout ran holds no run to record on: the workflow this
+        // phase rolled back is rolled back all the same, and the id the start answered with
+        // addresses the run of a blueprint that is gone, which a read of it reports as the miss
+        // it is.
+        if let Some(run) = self
+            .blueprints
+            .get_mut(&plan.blueprint_name)
+            .and_then(|blueprint| blueprint.run_mut(&plan.run_id))
+        {
+            run.record_layout(&layout, now);
         }
     }
 

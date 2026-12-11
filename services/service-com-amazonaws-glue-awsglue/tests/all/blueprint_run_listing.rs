@@ -331,7 +331,7 @@ async fn the_listing_reports_the_state_the_clock_owes_and_changes_nothing_else()
 
     for (case, elapsed, state, completed) in rows {
         if !elapsed.is_zero() {
-            rewind(&engine, blueprint, *elapsed);
+            rewind(&engine, blueprint, *elapsed).await;
         }
         let page = ok(
             &router,

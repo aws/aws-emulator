@@ -35,6 +35,7 @@ use service_com_amazonaws_glue_awsglue::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::blueprint_runs::await_deployments;
 use crate::job_runs::{already_past, far_future};
 use crate::wire::{emulator_on, ok, REGION};
 
@@ -166,6 +167,11 @@ async fn write(
                 }),
             )
             .await;
+            // A run is owed its terminal state a span after its own DEPLOYMENT answered, and
+            // that deployment is the run's work rather than the start's — so the record this
+            // row positions exists once that work has answered
+            // ([`crate::blueprint_runs::await_deployments`], a poll for the condition).
+            await_deployments(engine, NAME).await;
             Some(
                 started["RunId"]
                     .as_str()
@@ -322,11 +328,16 @@ enum Settling {
 
 impl Settling {
     /// The instant the write recorded this record at, which its due instant is a span after.
+    ///
+    /// For a blueprint RUN that is the instant its own deployment answered: the work a run
+    /// performs is the run's rather than the start's, so what the run comes to rest in is
+    /// recorded when that work answers and the span it is owed that state after is counted
+    /// from there.
     fn written_at(&self) -> SystemTime {
         match self {
             Settling::BlueprintRegistration(entry) => entry.created_on,
             Settling::Session(entry) => entry.created_on,
-            Settling::BlueprintRun(entry) => entry.started_on,
+            Settling::BlueprintRun(entry) => entry.deployed_at.unwrap_or(entry.started_on),
         }
     }
 

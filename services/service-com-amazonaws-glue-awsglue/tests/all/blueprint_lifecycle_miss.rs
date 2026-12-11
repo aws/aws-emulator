@@ -145,7 +145,7 @@ async fn register_then_remove(
             .await;
             // Past the span the clock owed the run, so the row removes a blueprint whose run
             // history is complete rather than one with work still in flight.
-            rewind(engine, name, BLUEPRINT_RUN_SETTLES_AFTER);
+            rewind(engine, name, BLUEPRINT_RUN_SETTLES_AFTER).await;
             let recorded = stored_runs(engine, name);
             assert_eq!(
                 recorded, 1,

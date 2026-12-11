@@ -99,23 +99,22 @@ pub const BLUEPRINT_LAYOUT_HOST_CEILING: Duration = INIT_PHASE_LIMIT
     .saturating_add(BLUEPRINT_LAYOUT_RUN_CEILING)
     .saturating_mul(3);
 
-/// How long the call that performs ONE layout waits for the thread it runs on: the host ceiling
+/// How long the task that performs ONE layout waits for the thread it runs on: the host ceiling
 /// plus the grace the engine's own stop needs to land.
 pub const BLUEPRINT_LAYOUT_HOST_WAIT: Duration =
     BLUEPRINT_LAYOUT_HOST_CEILING.saturating_add(Duration::from_secs(5));
 
-/// How long ONE REQUEST may be held open by the deployment it drives, whatever the layout
-/// does.
+/// How long ONE DEPLOYMENT may take, whatever the layout does.
 ///
-/// The bound the handler applies to the whole deployment — the archive read and the layout
-/// run together — beside the bounds inside it ([`blueprint_layout_budget`],
+/// The bound the task that performs a deployment applies to the whole of it — the archive read
+/// and the layout run together — beside the bounds inside it ([`blueprint_layout_budget`],
 /// [`BLUEPRINT_LAYOUT_HOST_CEILING`], [`BLUEPRINT_LAYOUT_HOST_WAIT`],
 /// [`MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS`]). It is generous past the wait the layout itself is
 /// given, so a deployment the engine has already stopped is reported on what it came to rather
-/// than on this ceiling; a deployment still unanswered here is one the request gives up on, and
-/// the run records that ([`blueprint_layout_call_ceiling_reached`]). The interpreter thread that
-/// outlives it keeps its permit until it really ends, which is what keeps the count of layouts
-/// running at once inside its bound.
+/// than on this ceiling; a deployment still unanswered here is one this emulator gives up on,
+/// and the run records that ([`blueprint_layout_call_ceiling_reached`]). The interpreter thread
+/// that outlives it keeps its permit until it really ends, which is what keeps the count of
+/// layouts running at once inside its bound.
 pub const BLUEPRINT_LAYOUT_CALL_CEILING: Duration =
     BLUEPRINT_LAYOUT_HOST_WAIT.saturating_add(Duration::from_secs(10));
 
@@ -147,11 +146,22 @@ const MAX_BLUEPRINT_LAYOUT_LOG_BYTES: usize = 64 * 1024;
 
 /// How many layouts run at once in this process.
 ///
-/// CHOSEN: a layout runs per blueprint run and the call that started the run WAITS for it, so
-/// this is what keeps the interpreters one process stands up for layouts bounded however many
-/// runs are started beside each other. The permit is taken with NO wait: a start that finds
-/// none free fails its run rather than queueing behind this bound.
+/// CHOSEN: a layout runs per blueprint run, so this is what keeps the interpreters one process
+/// stands up for layouts bounded however many runs are started beside each other. It bounds how
+/// many layouts run at a time and NOT whether a run's layout is deployed: the ONE deployment a
+/// run is owed is owed from the instant that run was recorded, so a deployment that finds every
+/// interpreter held WAITS for one ([`BLUEPRINT_LAYOUT_INTERPRETER_WAIT`]) rather than failing a
+/// run behind this bound.
 pub const MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS: usize = 4;
+
+/// How long a deployment waits for an interpreter of its own before it gives up on the layout.
+///
+/// The longest ONE layout can hold an interpreter is the host time one run may take plus the
+/// grace its stop needs ([`BLUEPRINT_LAYOUT_HOST_WAIT`]), and the permits are handed out in the
+/// order they were asked for — so a deployment still without one after that span is behind
+/// layouts this emulator has itself given up on, and its run is recorded carrying that rather
+/// than left in progress for ever.
+pub const BLUEPRINT_LAYOUT_INTERPRETER_WAIT: Duration = BLUEPRINT_LAYOUT_HOST_WAIT;
 
 /// The permits [`MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS`] hands out, for the whole process.
 ///
@@ -253,28 +263,157 @@ impl BlueprintLayoutOutcome {
     }
 }
 
+/// Everything ONE deployment of a blueprint run's layout needs, OWNED: the store it records
+/// what the layout came to in, the callback this emulator's services reach each other through,
+/// the Region the layout's own creating calls are made in, the plan copied out of the store, and
+/// the credential those calls are signed with.
+///
+/// It holds nothing of the request that started the run, which is what lets the deployment be
+/// performed past the life of that request ([`hand_off_blueprint_layout`]).
+pub struct BlueprintDeployment {
+    /// The store the run this deploys for lives in.
+    state: ::engine::ServiceState<ComAmazonawsGlueAwsglueState>,
+    /// The in-process callback the archive is read and the entities are created over.
+    callback: smithy_server_runtime::EmbeddedEmulator,
+    /// The Region the layout's own creating calls are made in: a job definition and a trigger
+    /// live in the Region they were created in.
+    region: String,
+    /// What is to be deployed, copied out of the store under its guard.
+    plan: BlueprintLayoutPlan,
+    /// The seam the layout's own AWS calls travel this emulator over, signing as the session of
+    /// the role the start named.
+    access: Option<AwsAccess>,
+}
+
+impl ::std::fmt::Debug for BlueprintDeployment {
+    /// The plan and the Region alone: neither the store nor the credential the run's calls are
+    /// signed with has a debug form that may be written anywhere.
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter
+            .debug_struct("BlueprintDeployment")
+            .field("region", &self.region)
+            .field("plan", &self.plan)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BlueprintDeployment {
+    /// Everything the deployment `plan` describes needs, taken from the request that started
+    /// the run while that request's own context is still there.
+    ///
+    /// The credential the run's own CREATING calls are made with is minted HERE for that
+    /// reason: it is a session of the role the start named ("this role will be assumed by the
+    /// Glue service and will be used to create the workflow and other entities of a workflow"),
+    /// opened under the name Glue opens a blueprint runner's session under
+    /// ([`BLUEPRINT_RUN_ROLE_SESSION_NAME`]), so the principal a service names when it refuses
+    /// one of those calls is that session. The layout never sees it.
+    #[must_use]
+    pub fn of<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+        state: &::engine::ServiceState<ComAmazonawsGlueAwsglueState>,
+        engine: &Eng,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
+        region: &str,
+        plan: BlueprintLayoutPlan,
+    ) -> Self {
+        let access = function_sdk_access(
+            engine,
+            ctx,
+            region,
+            &plan.role_arn,
+            BLUEPRINT_RUN_ROLE_SESSION_NAME,
+        );
+        Self {
+            state: ::engine::ServiceState::clone(state),
+            callback: ctx.callback().clone(),
+            region: region.to_string(),
+            plan,
+            access,
+        }
+    }
+
+    /// Perform this deployment and record on the run what it came to.
+    ///
+    /// Nothing of the store is held while the layout runs: the plan was copied out under the
+    /// guard, the archive is read and the layout executed without it, and the outcome is
+    /// recorded under the guard again once it has answered
+    /// ([`ComAmazonawsGlueAwsglueState::record_blueprint_run`]) — which is also what decides
+    /// WHEN the run reports it, one span after this answered and never before.
+    ///
+    /// The whole deployment is bounded by [`BLUEPRINT_LAYOUT_CALL_CEILING`], past which this
+    /// emulator stops waiting for it and the run records that rather than an outcome nothing
+    /// answered for.
+    pub async fn perform(self) {
+        let Self {
+            state,
+            callback,
+            region,
+            plan,
+            access,
+        } = self;
+        let layout = perform_blueprint_layout(&callback, &region, &plan, access);
+        let outcome = match ::tokio::time::timeout(BLUEPRINT_LAYOUT_CALL_CEILING, layout).await {
+            Ok(outcome) => outcome,
+            Err(_elapsed) => {
+                BlueprintLayoutOutcome::Failed(blueprint_layout_call_ceiling_reached())
+            }
+        };
+        ::tracing::info!(
+            blueprint = %plan.blueprint_name,
+            run = %plan.run_id,
+            workflow = %plan.workflow_name,
+            created = outcome.created(),
+            "performed a Glue blueprint run's layout"
+        );
+        state
+            .lock()
+            .record_blueprint_run(&plan, &outcome, SystemTime::now());
+    }
+}
+
+/// Hand ONE deployment to a task of this process, and answer it back when there is no task to
+/// hand it to.
+///
+/// The layout a run deploys is the RUN's work and not the request's: it is performed past the
+/// life of the call that started the run, so that call is not held for as long as the layout
+/// takes and a client polling the run observes it WHILE its entities are being created — which
+/// is what a blueprint run IS ("`StartBlueprintRun` starts a new run of the specified
+/// blueprint" and answers the id it minted, and the workflow is "created as a result of a
+/// successful blueprint run"). The task's handle is kept on the store
+/// ([`ComAmazonawsGlueAwsglueState::record_handed_off_execution`]), so a deployment this service
+/// began stays reachable rather than detached.
+///
+/// `Some(deployment)` where there is NO async runtime to hand it to, in which case the caller
+/// performs it itself rather than leaving a run in progress that nothing deploys for.
+///
+/// How many deployments can be in flight at once is bounded by the store itself: a run deploys
+/// into a workflow of its own, and a start that would take this account past the workflows it
+/// may hold is refused rather than recorded
+/// ([`ComAmazonawsGlueAwsglueState::begin_blueprint_run`]), so the tasks that can be waiting
+/// for an interpreter are bounded by the workflows this store holds, one each, and each of them
+/// holds its plan and no archive bytes (the archive is read under the permit).
+#[must_use]
+pub fn hand_off_blueprint_layout(deployment: BlueprintDeployment) -> Option<BlueprintDeployment> {
+    let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
+        return Some(deployment);
+    };
+    let state = ::engine::ServiceState::clone(&deployment.state);
+    let handle = runtime.spawn(deployment.perform());
+    state.lock().record_handed_off_execution(handle);
+    None
+}
+
 /// Run the layout `plan` names and answer what deploying it came to.
 ///
 /// Nothing of the store is held while this runs: the plan was copied out under the guard, the
 /// archive is read and the layout executed without it, and the outcome is recorded under the
 /// guard again by the caller.
-pub async fn perform_blueprint_layout<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
-    ctx: &smithy_server_runtime::OperationContext<'_>,
+async fn perform_blueprint_layout(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     plan: &BlueprintLayoutPlan,
+    access: Option<AwsAccess>,
 ) -> BlueprintLayoutOutcome {
-    // The credential the run's own CREATING calls are made with: a session of the role the
-    // start named ("this role will be assumed by the Glue service and will be used to create
-    // the workflow and other entities of a workflow"). The layout never sees it.
-    let access = function_sdk_access(
-        engine,
-        ctx,
-        region,
-        &plan.role_arn,
-        BLUEPRINT_RUN_ROLE_SESSION_NAME,
-    );
-    // The ARCHIVE is not read as that role: a blueprint's archive is fetched by the
+    // The ARCHIVE is not read as the run's role: a blueprint's archive is fetched by the
     // REGISTRATION — "specifies a path in Amazon S3 where the blueprint is copied when you
     // call CreateBlueprint/UpdateBlueprint to register the blueprint in Glue"
     // (`Blueprint$BlueprintServiceLocation`) — so what a run reads is the registered
@@ -282,7 +421,7 @@ pub async fn perform_blueprint_layout<Eng: ::std::marker::Send + ::std::marker::
     // framework hands this emulator's handlers, as every other in-process read between two
     // emulated services is (the same read the registration makes,
     // [`super::read_blueprint_archive`]).
-    let archive = match read_blueprint_archive_bytes(ctx.callback(), region, &plan.blueprint_location)
+    let archive = match read_blueprint_archive_bytes(callback, region, &plan.blueprint_location)
         .await
     {
         ArchiveRead::Read(archive) => archive,
@@ -297,9 +436,15 @@ pub async fn perform_blueprint_layout<Eng: ::std::marker::Send + ::std::marker::
         Ok(generator) => generator,
         Err(reason) => return BlueprintLayoutOutcome::Failed(reason),
     };
-    // Taken with no wait, before anything is spawned: a start that finds no free interpreter
-    // fails its run rather than holding the call open behind the bound.
-    let Ok(permit) = ::std::sync::Arc::clone(&BLUEPRINT_LAYOUT_PERMITS).try_acquire_owned() else {
+    // The interpreter this layout runs in, WAITED for: the deployment is owed from the instant
+    // the run was recorded and nothing else will perform it, so one that finds every
+    // interpreter held waits for one rather than failing a run behind the bound. A wait that
+    // ran out means every interpreter is held by a layout this emulator has given up on, which
+    // is what the run then carries.
+    let permits = ::std::sync::Arc::clone(&BLUEPRINT_LAYOUT_PERMITS);
+    let waited =
+        ::tokio::time::timeout(BLUEPRINT_LAYOUT_INTERPRETER_WAIT, permits.acquire_owned()).await;
+    let Ok(Ok(permit)) = waited else {
         return BlueprintLayoutOutcome::Failed(format!(
             "This emulator was already running the {MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS} \
              blueprint layouts it runs at a time, so the layout of this run was not performed."

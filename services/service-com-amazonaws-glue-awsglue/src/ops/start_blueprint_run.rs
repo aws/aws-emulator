@@ -5,27 +5,29 @@
 //! Starts a run of the blueprint this account holds under the requested name and answers
 //! with the id minted for that run, which is what `GetBlueprintRun` addresses it by. The
 //! run is recorded ON the blueprint ([`crate::state::BlueprintEntry::runs`]), in the
-//! modelled running state with its next state due a span out
-//! ([`crate::state::BLUEPRINT_RUN_SETTLES_AFTER`]), so a caller that reads the run straight
-//! afterwards still sees it in progress.
+//! modelled running state, and it is IN FLIGHT from there: the work that run performs is handed
+//! to a task of this process, so this call is not held for as long as that work takes and a
+//! caller that polls the run reads it in progress while its entities are being created.
 //!
 //! A run produces a WORKFLOW — "the name of a workflow that is created as a result of a
 //! successful blueprint run" — so the start creates that workflow
 //! ([`crate::state::ComAmazonawsGlueAwsglueState::begin_blueprint_run`]), carrying the run
-//! that created it, and then DEPLOYS the blueprint's layout into it: the archive published at
-//! the blueprint's `BlueprintLocation` is fetched from the emulator's own Amazon S3, its
-//! layout generator is executed by the contained Python interpreter, and every job, crawler
-//! and trigger the workflow it answers with carries is created through this emulator's own
-//! Glue API as a session of the start's `RoleArn`
-//! ([`crate::state::perform_blueprint_layout`]) — so a `GetWorkflow` of what the run produced
+//! that created it, and the run then DEPLOYS the blueprint's layout into it: the archive
+//! published at the blueprint's `BlueprintLocation` is fetched from the emulator's own Amazon
+//! S3, its layout generator is executed by the contained Python interpreter, and every job,
+//! crawler and trigger the workflow it answers with carries is created through this emulator's
+//! own Glue API as a session of the start's `RoleArn`
+//! ([`crate::state::BlueprintDeployment`]) — so a `GetWorkflow` of what the run produced
 //! reports the graph those entities make up.
 //!
-//! What the run comes to rest in is what that deployment came to: the succeeded state for a
-//! run that created at least one entity, and the failed state carrying the reason for a run
-//! whose layout could not be read or run, raised, or created nothing at all — a blueprint
-//! that lays out no entity is unrunnable, so such a run fails and the workflow it had created
-//! is rolled back. A run whose workflow name this account already holds a workflow under
-//! creates nothing and fails, rather than overwriting what is stored.
+//! What the run comes to rest in is what that deployment came to, and WHEN it reports that is
+//! one span after the deployment answered and never before
+//! ([`crate::state::BLUEPRINT_RUN_SETTLES_AFTER`]): the succeeded state for a run that created
+//! at least one entity, and the failed state carrying the reason for a run whose layout could
+//! not be read or run, raised, or created nothing at all — a blueprint that lays out no entity
+//! is unrunnable, so such a run fails and the workflow it had created is rolled back. A run
+//! whose workflow name this account already holds a workflow under creates nothing and fails,
+//! rather than overwriting what is stored.
 //! The workflow's NAME is the `WorkflowName` the start's `Parameters` asked for, and the
 //! blueprint's own name when they ask for none
 //! ([`crate::state::blueprint_run_workflow_name`]).
@@ -263,54 +265,43 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        // The LAYOUT published at the blueprint's location is what the run deploys: it is
-        // fetched and executed with no store guard held ([`crate::state::blueprint_layout`]),
-        // each entity it answers with is created through this emulator's own Glue API as a
-        // session of the start's `RoleArn`, and the run is then recorded carrying what that
-        // came to — succeeded for a run that created entities, failed carrying the reason for
-        // a run whose layout could not be run or created nothing.
+        // The LAYOUT published at the blueprint's location is what the run deploys, and
+        // deploying it is the RUN's own work rather than this call's: it is handed to a TASK of
+        // this process ([`crate::state::hand_off_blueprint_layout`]), so this call is not held
+        // for as long as the layout takes and the run — recorded in the modelled running state
+        // by the start above — is read in progress WHILE its entities are being created. The
+        // archive is fetched and the layout executed with no store guard held, each entity it
+        // answers with is created through this emulator's own Glue API as a session of the
+        // start's `RoleArn`, and the run is then recorded carrying what that came to —
+        // succeeded for a run that created entities, failed carrying the reason for a run whose
+        // layout could not be run or created nothing — one span after the deployment answered
+        // and never before ([`crate::state::BlueprintRunEntry::record_layout`]).
         //
-        // WHAT ONE REQUEST MAY SPEND ON IT is bounded, and every bound is host code the
-        // layout cannot reach: a layout is caller-supplied code, so it runs inside the
-        // contained interpreter under a wall-clock, step, memory, recursion and answer budget
+        // WHAT ONE DEPLOYMENT MAY SPEND is bounded, and every bound is host code the layout
+        // cannot reach: a layout is caller-supplied code, so it runs inside the contained
+        // interpreter under a wall-clock, step, memory, recursion and answer budget
         // ([`crate::state::blueprint_layout_budget`]) read against a clock the RUN drives,
         // with the host time one run may take stopped by the engine
         // ([`crate::state::BLUEPRINT_LAYOUT_HOST_CEILING`]); at most
-        // [`crate::state::MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS`] of them run at a time, and
-        // the permit is taken with NO wait, so a start that finds none free fails its run
-        // rather than queueing; at most [`crate::state::MAX_BLUEPRINT_ARCHIVE_BYTES`] of
-        // archive is read, by a ranged read; and no host path, process or socket is reachable
-        // from it (the engine's own containment). THIS CALL is bounded beside all of that:
-        // the await is given [`crate::state::BLUEPRINT_LAYOUT_CALL_CEILING`], past which the
-        // request stops waiting and the run is recorded as the failure it is — so one request
-        // cannot be held open by a layout whatever that layout does.
-        if let crate::state::BlueprintRunBegun::Deploying(plan) = &begun {
-            let deployment =
-                crate::state::perform_blueprint_layout(&*self.engine, ctx, &region, plan);
-            let outcome = match ::tokio::time::timeout(
-                crate::state::BLUEPRINT_LAYOUT_CALL_CEILING,
-                deployment,
-            )
-            .await
-            {
-                Ok(outcome) => outcome,
-                Err(_elapsed) => crate::state::BlueprintLayoutOutcome::Failed(
-                    crate::state::blueprint_layout_call_ceiling_reached(),
-                ),
-            };
-            ::tracing::info!(
-                operation = "StartBlueprintRun",
-                blueprint = %input.blueprint_name,
-                run = %plan.run_id,
-                workflow = %plan.workflow_name,
-                created = outcome.created(),
-                "performed a Glue blueprint run's layout"
-            );
-            state
-                .lock()
-                .record_blueprint_run(&input, plan, &outcome, now);
-        }
+        // [`crate::state::MAX_CONCURRENT_BLUEPRINT_LAYOUT_RUNS`] of them run at a time, and a
+        // deployment that finds none free waits for one
+        // ([`crate::state::BLUEPRINT_LAYOUT_INTERPRETER_WAIT`]) rather than failing its run
+        // behind the bound; at most [`crate::state::MAX_BLUEPRINT_ARCHIVE_BYTES`] of archive is
+        // read, by a ranged read; and no host path, process or socket is reachable from it (the
+        // engine's own containment). The whole deployment is bounded beside all of that by
+        // [`crate::state::BLUEPRINT_LAYOUT_CALL_CEILING`], past which this emulator stops
+        // waiting for it and the run is recorded as the failure it is.
         let run_id = begun.run_id().to_string();
+        if let crate::state::BlueprintRunBegun::Deploying(plan) = begun {
+            let deployment =
+                crate::state::BlueprintDeployment::of(&state, &*self.engine, ctx, &region, plan);
+            // With no async runtime to hand the deployment to there is no task to perform it,
+            // so this call performs it rather than leaving a run in progress that nothing
+            // deploys for.
+            if let Some(performed_here) = crate::state::hand_off_blueprint_layout(deployment) {
+                performed_here.perform().await;
+            }
+        }
         ::tracing::info!(
             operation = "StartBlueprintRun",
             blueprint = %input.blueprint_name,

@@ -240,6 +240,34 @@ impl BlueprintEntry {
         self.runs.iter().find(|run| run.run_id == run_id)
     }
 
+    /// [`Self::run`] mutably: the one record every write to a run of this blueprint lands in,
+    /// so the deployment that records what a run's layout came to reaches the record its
+    /// reads report rather than a copy of it.
+    pub fn run_mut(&mut self, run_id: &str) -> Option<&mut BlueprintRunEntry> {
+        self.runs.iter_mut().find(|run| run.run_id == run_id)
+    }
+
+    /// Record the run `run_id` of this blueprint as BEGUN, with the DEPLOYMENT of its layout
+    /// still to answer ([`BlueprintRunEntry::deploying`]).
+    ///
+    /// Everything the clock already owed this blueprint's runs is materialised first, for the
+    /// reason [`Self::begin_run`] gives.
+    pub fn begin_deploying_run(
+        &mut self,
+        input: &StartBlueprintRunInput,
+        run_id: String,
+        now: SystemTime,
+        workflow_name: &str,
+    ) {
+        self.settle_due_runs(now);
+        self.record_run(BlueprintRunEntry::deploying(
+            input,
+            run_id,
+            now,
+            Some(workflow_name.to_string()),
+        ));
+    }
+
     /// Record the run `run_id` of this blueprint, as the start that minted that id describes
     /// it, at `now`.
     ///
@@ -324,13 +352,19 @@ pub const TERMINAL_BLUEPRINT_RUN_STATES: [&str; 2] =
     [BLUEPRINT_RUN_STATE_SUCCEEDED, BLUEPRINT_RUN_STATE_FAILED];
 
 /// How long a blueprint run stays in the state the call that started it put it in before
-/// the clock owes it the next one.
+/// the clock owes it the next one, counted from the instant the run's own WORK answered.
 ///
 /// CHOSEN, not documented: Glue publishes no duration for a blueprint run, so this is the
 /// emulator's own span, the same one a blueprint registration takes
 /// ([`BLUEPRINT_SETTLES_AFTER`]) — deliberately not zero, so a caller that reads the run
 /// straight after starting it still observes it in progress. The due instant is stored on the
 /// run and materialised by whichever later call reads it; nothing sleeps.
+///
+/// It is a span the run spends BESIDE the work it performs, never one that work spends: the
+/// layout a run deploys is performed as the RUN's work rather than inside the call that
+/// started it ([`BlueprintRunEntry::record_layout`]), so a deployment that takes longer than
+/// this span leaves the run in progress for as long as it takes and the span then starts from
+/// the instant it answered.
 pub const BLUEPRINT_RUN_SETTLES_AFTER: Duration = BLUEPRINT_SETTLES_AFTER;
 
 /// The key of the `Parameters` member that names the workflow a blueprint run lays out.
@@ -399,9 +433,11 @@ pub enum BlueprintRunLayout {
 /// What [`ComAmazonawsGlueAwsglueState::begin_blueprint_run`] left for the start to do.
 #[derive(Debug, Clone)]
 pub enum BlueprintRunBegun {
-    /// The workflow the run produces was created, and the layout published at the blueprint's
-    /// location is still to be run and deployed into it; the run's own record is written once
-    /// that is known ([`ComAmazonawsGlueAwsglueState::record_blueprint_run`]).
+    /// The run was recorded in the modelled running state and the workflow it produces was
+    /// created; the layout published at the blueprint's location is still to be run and
+    /// deployed into it, which is the RUN's own work
+    /// ([`crate::state::hand_off_blueprint_layout`]), and what that came to is recorded on the
+    /// run once it answers ([`ComAmazonawsGlueAwsglueState::record_blueprint_run`]).
     Deploying(BlueprintLayoutPlan),
     /// The run created nothing and is already recorded: there is no layout to run.
     Recorded {
@@ -473,7 +509,9 @@ pub fn new_blueprint_run_id() -> String {
 ///
 /// Everything the modelled `BlueprintRun` shape reports is held here: the blueprint the run
 /// is of and the id that addresses it within that blueprint, the `Parameters` and `RoleArn`
-/// the start carried, and the state the run is in with the instants it moved between.
+/// the start carried, and the state the run is in with the instants it moved between — beside
+/// the instant the run's own work answered, which is what the state it comes to rest in and
+/// the instant it is owed that state at are decided by ([`Self::deployed_at`]).
 #[derive(Debug, Clone)]
 pub struct BlueprintRunEntry {
     /// `BlueprintRun$RunId`, minted by [`new_blueprint_run_id`].
@@ -484,6 +522,17 @@ pub struct BlueprintRunEntry {
     /// `BlueprintRun$Parameters`: "The blueprint parameters as a string", exactly as the
     /// start sent them, and `None` for a start that carried none.
     pub parameters: Option<String>,
+    /// The instant the DEPLOYMENT this run performs answered, and `None` while it is still in
+    /// flight.
+    ///
+    /// A run exists to create a workflow and the entities of that workflow, which is work this
+    /// emulator really performs ([`perform_blueprint_layout`]) as the run's own rather than
+    /// inside the call that started it — so until that work answers, nothing is known about
+    /// what the run comes to rest in and the run is owed no state at all
+    /// ([`Self::settles_at`] is `None`). It is recorded here because the span the run is owed
+    /// its terminal state after is counted from this instant
+    /// ([`BLUEPRINT_RUN_SETTLES_AFTER`]).
+    pub deployed_at: Option<SystemTime>,
     /// `BlueprintRun$RoleArn`: "The role ARN. This role will be assumed by the Glue service
     /// and will be used to create the workflow and other entities of a workflow", which the
     /// start is `@required` to carry.
@@ -512,10 +561,50 @@ pub struct BlueprintRunEntry {
 }
 
 impl BlueprintRunEntry {
-    /// Record the run a `StartBlueprintRun` describes, in [`BLUEPRINT_RUN_STATE_RUNNING`]
-    /// with its next state due [`BLUEPRINT_RUN_SETTLES_AFTER`] out — "Running — The
-    /// blueprint run is in progress" — and the members the start carried taken from the
-    /// request.
+    /// Record the run a `StartBlueprintRun` describes, in [`BLUEPRINT_RUN_STATE_RUNNING`] —
+    /// "Running — The blueprint run is in progress" — with the workflow it created and the
+    /// DEPLOYMENT of its layout still to answer.
+    ///
+    /// The run is in flight from here: the layout it deploys is the RUN's own work, performed
+    /// past the life of the call that started it, so nothing is known yet about what this run
+    /// comes to rest in and the clock owes it no state until that deployment answers
+    /// ([`Self::record_layout`]). That is what leaves a caller polling the run observing it in
+    /// progress for as long as its entities are being created.
+    ///
+    /// `workflow_name` is the workflow the start created for this run to deploy into — "the
+    /// name of a workflow that is created as a result of a successful blueprint run" — which
+    /// exists from the instant the run created it, and `None` for a run that created none.
+    pub fn deploying(
+        input: &StartBlueprintRunInput,
+        run_id: String,
+        now: SystemTime,
+        workflow_name: Option<String>,
+    ) -> Self {
+        Self {
+            run_id,
+            blueprint_name: input.blueprint_name.clone(),
+            parameters: input.parameters.clone(),
+            role_arn: input.role_arn.clone(),
+            started_on: now,
+            completed_on: None,
+            state: BLUEPRINT_RUN_STATE_RUNNING.to_string(),
+            // Nothing is owed a run whose work has not answered: the state it comes to rest in
+            // is what that work comes to, and the span it is owed that state after is counted
+            // from the instant the work answered.
+            settles_at: None,
+            settles_to: BLUEPRINT_RUN_STATE_RUNNING.to_string(),
+            // Nothing has gone wrong yet: a run carries an error message only once it has.
+            error_message: None,
+            settles_with_error: None,
+            workflow_name,
+            deployed_at: None,
+        }
+    }
+
+    /// Record the run a `StartBlueprintRun` describes, for a start there was NOTHING to
+    /// deploy for: its work answered the instant it began, so it is in
+    /// [`BLUEPRINT_RUN_STATE_RUNNING`] with its next state due
+    /// [`BLUEPRINT_RUN_SETTLES_AFTER`] out.
     ///
     /// `layout` is what the run's layout of the workflow it produces came to, which is what
     /// decides the state the clock owes the run: the run that created a workflow succeeds
@@ -526,6 +615,32 @@ impl BlueprintRunEntry {
         now: SystemTime,
         layout: &BlueprintRunLayout,
     ) -> Self {
+        let mut run = Self::deploying(input, run_id, now, None);
+        run.record_layout(layout, now);
+        run
+    }
+
+    /// Record what the DEPLOYMENT this run performs came to, at the instant `now` it answered.
+    ///
+    /// The state the run comes to REST in is what that deployment came to, and it falls due
+    /// one span after the deployment ANSWERED ([`BLUEPRINT_RUN_SETTLES_AFTER`]) — never before
+    /// — so a run whose layout took longer than the span is still in progress when the layout
+    /// ends, and a caller that reads the run straight after the deployment answered still
+    /// observes it in progress. The run that created a workflow succeeds carrying it, and one
+    /// that created none fails carrying why and names no workflow at all, because "if a
+    /// blueprint run has an error, there will not be a workflow created" — the workflow it had
+    /// created is rolled back with it
+    /// ([`ComAmazonawsGlueAwsglueState::record_blueprint_run`]).
+    ///
+    /// Nothing is recorded over a run that has already come to rest: what a finished run
+    /// reports is what it finished as.
+    pub fn record_layout(&mut self, layout: &BlueprintRunLayout, now: SystemTime) {
+        // Whatever happens below, the work this run performs has answered: it is no longer in
+        // flight.
+        self.deployed_at = Some(now);
+        if self.is_terminal() {
+            return;
+        }
         let (settles_to, workflow_name, settles_with_error) = match layout {
             BlueprintRunLayout::Created(workflow_name) => (
                 BLUEPRINT_RUN_STATE_SUCCEEDED,
@@ -546,21 +661,10 @@ impl BlueprintRunEntry {
                 (BLUEPRINT_RUN_STATE_FAILED, None, Some(reason.clone()))
             }
         };
-        Self {
-            run_id,
-            blueprint_name: input.blueprint_name.clone(),
-            parameters: input.parameters.clone(),
-            role_arn: input.role_arn.clone(),
-            started_on: now,
-            completed_on: None,
-            state: BLUEPRINT_RUN_STATE_RUNNING.to_string(),
-            settles_at: Some(now.checked_add(BLUEPRINT_RUN_SETTLES_AFTER).unwrap_or(now)),
-            settles_to: settles_to.to_string(),
-            // Nothing has gone wrong yet: a run carries an error message only once it has.
-            error_message: None,
-            settles_with_error,
-            workflow_name,
-        }
+        self.workflow_name = workflow_name;
+        self.settles_to = settles_to.to_string();
+        self.settles_with_error = settles_with_error;
+        self.settles_at = Some(now.checked_add(BLUEPRINT_RUN_SETTLES_AFTER).unwrap_or(now));
     }
 
     /// Whether this run has finished, by [`TERMINAL_BLUEPRINT_RUN_STATES`].
@@ -573,6 +677,10 @@ impl BlueprintRunEntry {
     /// The run was due to leave the state the start put it in at [`Self::settles_at`]
     /// whether or not anybody called, and the instants recorded are that DUE instant, not
     /// the instant somebody read it — so two reads of a settled run report the same run.
+    ///
+    /// A run whose DEPLOYMENT has not answered yet is owed nothing at all ([`Self::deployed_at`]
+    /// and so [`Self::settles_at`] are `None`): what such a run comes to rest in is not known,
+    /// so it stays in progress however often it is read.
     pub fn settle_if_due(&mut self, now: SystemTime) {
         let Some(due) = self.settles_at else {
             return;

@@ -45,11 +45,12 @@ use crate::wire::{call, error_code, ok, s3_client};
 
 /// The role a blueprint run is started as: "this role will be assumed by the Glue service and
 /// will be used to create the workflow and other entities of a workflow"
-/// (`StartBlueprintRun$RoleArn`).
-const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/sim2real-glue-blueprint-role";
+/// (`StartBlueprintRun$RoleArn`). Shared with [`crate::blueprint_run_in_flight`].
+pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/sim2real-glue-blueprint-role";
 
-/// The role the layouts below give the jobs and crawlers they create.
-const PASS_ROLE: &str = "arn:aws:iam::000000000000:role/sim2real-glue-pass-role";
+/// The role the layouts below give the jobs and crawlers they create. Shared with
+/// [`crate::blueprint_run_in_flight`].
+pub(crate) const PASS_ROLE: &str = "arn:aws:iam::000000000000:role/sim2real-glue-pass-role";
 
 /// The NAME of that role, which is what a read of a CRAWLER reports: a crawler's `Role` may
 /// be written as a name or as an ARN and reads back as the name IAM holds the role under.
@@ -68,7 +69,10 @@ const NODE_CRAWLER: &str = "CRAWLER";
 const NODE_TRIGGER: &str = "TRIGGER";
 
 /// A .zip archive holding `entries`, written in memory the way a caller publishes a blueprint.
-fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
+///
+/// Shared with [`crate::blueprint_run_in_flight`], so one target has one way of writing a
+/// blueprint archive.
+pub(crate) fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
     let mut buffer = std::io::Cursor::new(Vec::new());
     {
         let mut writer = zip::ZipWriter::new(&mut buffer);
@@ -86,8 +90,9 @@ fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
     buffer.into_inner()
 }
 
-/// The `blueprint.cfg` of an archive whose layout lives in `layout.py`.
-const CONFIGURATION: &str = r#"{"layoutGenerator": "layout.generate_layout"}"#;
+/// The `blueprint.cfg` of an archive whose layout lives in `layout.py`. Shared with
+/// [`crate::blueprint_run_in_flight`].
+pub(crate) const CONFIGURATION: &str = r#"{"layoutGenerator": "layout.generate_layout"}"#;
 
 /// Register the blueprint `name` at `location` and move its registration past the span the
 /// clock owed it, so a run may be started of it.
@@ -103,11 +108,12 @@ async fn register(
         &json!({ "Name": name, "BlueprintLocation": location }),
     )
     .await;
-    rewind(engine, name, BLUEPRINT_SETTLES_AFTER);
+    rewind(engine, name, BLUEPRINT_SETTLES_AFTER).await;
 }
 
 /// Start a run of `blueprint` for the workflow `workflow`, move it past the span the clock
-/// owed it, and answer the `BlueprintRun` a read of it reports.
+/// owed it — which it is owed only once the run's own deployment has answered
+/// ([`crate::blueprint_runs::rewind`]) — and answer the `BlueprintRun` a read of it reports.
 async fn run_to_rest(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
@@ -136,7 +142,7 @@ async fn run_to_rest(
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("StartBlueprintRun must report a RunId, got {started}"))
         .to_string();
-    rewind(engine, blueprint, BLUEPRINT_RUN_SETTLES_AFTER);
+    rewind(engine, blueprint, BLUEPRINT_RUN_SETTLES_AFTER).await;
     let read = ok(
         router,
         "GetBlueprintRun",
