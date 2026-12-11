@@ -817,3 +817,135 @@ pub(super) fn presigned_download(
         }
     }
 }
+
+/// The IAM action the delete of a version's source bundle is authorized as:
+/// `DeleteObject` "removes an object from a bucket" and needs the
+/// `s3:DeleteObject` permission (Amazon S3 API reference). The delete is made FOR
+/// the caller, so it is the caller's own policies that decide it — the rule
+/// [`archive_download_refusal`] follows for the read it makes on the same object.
+pub(super) const SOURCE_BUNDLE_DELETE_ACTION: &str = "s3:DeleteObject";
+
+/// The message Elastic Beanstalk refuses a version delete that could not take the
+/// version's Amazon S3 source bundle with it with:
+///
+/// ```text
+/// Application version deleted but unable to delete S3 source bundle: <reason>
+/// ```
+///
+/// Fixed text, then the reason object storage's answer carries — the HTTP reason
+/// phrase of the status it answered ([`archive_reason`]), so `Not Found` for an
+/// object that is not there and `Forbidden` for a delete that is not permitted. The
+/// sentence states both halves of what the modelled `SourceBundleDeletionException`
+/// documents: "Unable to delete the Amazon S3 source bundle associated with the
+/// application version. The application version was deleted successfully."
+pub fn unable_to_delete_source_bundle_message(reason: &str) -> String {
+    format!("Application version deleted but unable to delete S3 source bundle: {reason}")
+}
+
+/// Delete the Amazon S3 object at `location` — the source bundle a version's stored
+/// `SourceBundle` names — answering the REASON object storage gave for not deleting
+/// it, or `None` when the object is gone.
+///
+/// `DeleteApplicationVersion$DeleteSourceBundle` is "set to true to delete the source
+/// bundle from your storage bucket", so the flag acts on an object of ANOTHER service
+/// and the delete is made there, in process (see [`s3_client`]), rather than only in
+/// this service's store — a client that asked for the storage back has it back.
+///
+/// Amazon S3 answers a delete of an object it does not hold with a SUCCESS ("if the
+/// object you want to delete doesn't exist, Amazon S3 returns a 204"), so whether the
+/// bundle was there at all is settled by reading its metadata first: the object a
+/// client removed out from under a registered version is what the service reports it
+/// could not delete. The read is a `HeadObject`, which answers the same existence and
+/// authorization verdict with no body, so no caller-sized object is materialised here.
+///
+/// A reason is only ever grounded in an answer about the OBJECT
+/// ([`answer_is_about_the_object`]): anything else says nothing about the bundle — an
+/// emulator assembled without object storage answers the router's own
+/// `UnknownService`, an authentication refusal is about the signer, a transport
+/// failure answers nothing at all — so it is logged and the delete is not reported as
+/// failed, the treatment [`archive_download_refusal`] gives the same class of answers.
+///
+/// Call it with NO state guard held — it awaits.
+pub async fn source_bundle_deletion_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    location: &S3Location,
+) -> Option<String> {
+    use ::aws_smithy_types::error::metadata::ProvideErrorMetadata;
+
+    let bucket = location.s3_bucket.as_deref().unwrap_or_default();
+    let key = location.s3_key.as_deref().unwrap_or_default();
+    // A location that names no bucket, or no key, names no Amazon S3 object: there is
+    // no object to delete, and none for object storage to say it holds.
+    if bucket.is_empty() || key.is_empty() {
+        return Some(ARCHIVE_NOT_FOUND_REASON.to_string());
+    }
+    let object_arn = archive_object_arn(bucket, key);
+    if !crate::service::authorization::permits(
+        engine,
+        ctx,
+        SOURCE_BUNDLE_DELETE_ACTION,
+        &object_arn,
+    ) {
+        return Some(archive_reason(Some(ARCHIVE_DENIED_STATUS)).to_string());
+    }
+    if let Err(failure) = s3_client(ctx, region)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+    {
+        let status = failure
+            .raw_response()
+            .map(|response| response.status().as_u16());
+        let code = failure.code().unwrap_or_default().to_string();
+        if let Some(reason) = object_answer_reason(status, &code) {
+            return Some(reason.to_string());
+        }
+        ::tracing::warn!(
+            bucket,
+            key,
+            code = %code,
+            status = ?status,
+            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+            "the Amazon S3 read of a version's source bundle answered nothing about the \
+             object, so the delete of the version was not refused for it",
+        );
+        return None;
+    }
+    if let Err(failure) = s3_client(ctx, region)
+        .delete_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+    {
+        let status = failure
+            .raw_response()
+            .map(|response| response.status().as_u16());
+        let code = failure.code().unwrap_or_default().to_string();
+        if let Some(reason) = object_answer_reason(status, &code) {
+            return Some(reason.to_string());
+        }
+        ::tracing::warn!(
+            bucket,
+            key,
+            code = %code,
+            status = ?status,
+            detail = %::aws_smithy_types::error::display::DisplayErrorContext(&failure),
+            "the Amazon S3 delete of a version's source bundle answered nothing about the \
+             object, so the delete of the version was not refused for it",
+        );
+    }
+    None
+}
+
+/// The reason an Amazon S3 answer gives about the OBJECT a request named, or `None`
+/// when the answer says nothing about it — the one reading both halves of
+/// [`source_bundle_deletion_refusal`] take, so the metadata read and the delete
+/// cannot disagree about which answers are about the bundle.
+fn object_answer_reason(status: Option<u16>, code: &str) -> Option<&'static str> {
+    answer_is_about_the_object(status, code).then(|| archive_reason(status))
+}

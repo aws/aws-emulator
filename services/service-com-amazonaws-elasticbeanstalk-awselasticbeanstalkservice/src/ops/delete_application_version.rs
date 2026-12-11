@@ -2,8 +2,11 @@
 
 //! @op DeleteApplicationVersion
 //! Implemented: removes one application version from the store, refusing while an
-//! environment that has not terminated is still deployed from it. This is the ONLY file
-//! to touch for this operation.
+//! environment that has not terminated is still deployed from it, and — when
+//! `DeleteSourceBundle` is true — deletes the Amazon S3 object the version's stored
+//! `SourceBundle` names, reporting a bundle object storage would not delete with the
+//! modelled `SourceBundleDeletionException`. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -163,12 +166,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteApplicationVersionError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",
             )
         })?;
+        // Everything this service holds about the version is settled under the
+        // store's lock, which is RELEASED before object storage is reached below:
+        // that call goes to another service in process, and no state of this
+        // service is read while it runs.
+        let removed = {
         let mut store = state.lock();
         store.materialize_due_transitions();
 
@@ -222,17 +229,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // `DeleteSourceBundle`: "Set to true to delete the source bundle from
-        // your storage bucket. Otherwise, the application version is deleted only
-        // from Elastic Beanstalk and the source bundle remains in Amazon S3."
-        // This emulator persists the version's `SourceBundle` as the bucket/key
-        // REFERENCE the caller supplied and owns no S3 object, so there is no
-        // second object for the flag to delete and no bundle left behind when it
-        // is unset — which is also why neither `SourceBundleDeletionException`
-        // nor `S3LocationNotInServiceRegionException`, both failures of that S3
-        // deletion, is reachable here.
-        let _ = input.delete_source_bundle;
-        store.application_versions.remove(&key);
+        // The version record goes whatever `DeleteSourceBundle` says: the flag
+        // speaks about the Amazon S3 object, never about the record.
+        let removed = store.application_versions.remove(&key);
 
         // The activity this call performed, recorded for `DescribeEvents`: the
         // operation starting and the operation completing, under one request id.
@@ -248,6 +247,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ..Default::default()
             },
         );
+
+        removed
+        };
+
+        // `DeleteSourceBundle`: "Set to true to delete the source bundle from your
+        // storage bucket. Otherwise, the application version is deleted only from
+        // Elastic Beanstalk and the source bundle remains in Amazon S3." So the
+        // object the stored `SourceBundle` names is deleted in Amazon S3 itself
+        // when the flag is true, and left exactly as it stands when it is absent
+        // or false. A version recorded from a source-code commit
+        // (`SourceBuildInformation`) holds no bundle location, so the flag names
+        // no object and there is nothing to delete.
+        let bundle = match input.delete_source_bundle {
+            Some(true) => removed.and_then(|version| version.source_bundle),
+            _ => None,
+        };
+        if let Some(bundle) = bundle {
+            if let Some(reason) = crate::state::source_bundle_deletion_refusal(
+                &*self.engine,
+                ctx,
+                &crate::state::request_region(ctx),
+                &bundle,
+            )
+            .await
+            {
+                // "Unable to delete the Amazon S3 source bundle associated with
+                // the application version. The application version was deleted
+                // successfully." — which is why the record stays removed above and
+                // its label is free again: the refusal reports the bundle, not the
+                // version.
+                return Err(
+                    DeleteApplicationVersionErrorModeled::SourceBundleDeletionException(
+                        SourceBundleDeletionException {
+                            message: Some(
+                                crate::state::unable_to_delete_source_bundle_message(&reason),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
 
         Ok(DeleteApplicationVersionOutput)
     }
