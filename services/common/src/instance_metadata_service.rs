@@ -597,6 +597,22 @@ pub struct Invocation {
     /// — Write the received protocol headers to the specified file", where a destination written
     /// `-` names the client's own standard output.
     pub dump_header: Option<String>,
+    /// Whether it asked the DOWNLOADER to report the SERVER's own response beside its progress:
+    /// "-S, --server-response — print the headers sent by HTTP servers", which that client
+    /// writes to its DIAGNOSTICS rather than to its output — and which its own quiet flag
+    /// ([`Self::silent`]) turns off with everything else it says. The other client spells the
+    /// same request `-i`/`-D`.
+    pub server_response: bool,
+}
+
+impl Invocation {
+    /// Whether this invocation writes the response's own HEADERS on the client's OWN OUTPUT:
+    /// the flag that includes them before the document (`-i`), and a HEADERS-ONLY request
+    /// (`-I`/`--head`), whose whole answer is those headers — "fetch the headers only".
+    #[must_use]
+    pub fn writes_response_headers(&self) -> bool {
+        self.include_headers || self.method == HEAD_METHOD
+    }
 }
 
 /// WHICH of the two HTTP clients a guest of this emulator ships an invocation is written for.
@@ -766,6 +782,13 @@ const HEAD_METHOD: &str = "HEAD";
 /// The options that carry a value this client has nothing to do with — how long it would wait,
 /// how often it would try again, what it would call itself — each of which is read and ignored,
 /// together with its value.
+///
+/// What puts an option here is that it decides HOW the transfer would be made rather than WHAT
+/// is answered: the waits and retries above, the bytes a second it would hold itself to, the
+/// interface and local port it would go out of, the hosts it would not use a proxy for, and the
+/// certificate material a TLS handshake would present. None of them changes the response a
+/// server of this emulator gives, so a request that names one is made exactly as the same
+/// request without it is.
 const IGNORED_VALUED_OPTIONS: &[&str] = &[
     "-m",
     "--max-time",
@@ -776,6 +799,21 @@ const IGNORED_VALUED_OPTIONS: &[&str] = &[
     "-A",
     "--user-agent",
     "--max-filesize",
+    "--noproxy",
+    "--interface",
+    "--local-port",
+    "--limit-rate",
+    "--speed-limit",
+    "--speed-time",
+    "--keepalive-time",
+    "--expect100-timeout",
+    "--happy-eyeballs-timeout-ms",
+    "--cacert",
+    "--capath",
+    "-E",
+    "--cert",
+    "--key",
+    "--ciphers",
 ];
 
 /// The flags that carry no value and ask for the response's own HEADERS to be written before
@@ -797,20 +835,30 @@ const SILENT_FLAGS: &[&str] = &["-s", "--silent"];
 /// request is made with.
 const HEAD_FLAGS: &[&str] = &["-I", "--head"];
 
+/// The word that ends the options: "the first `--` ... shall be accepted as the delimiter
+/// indicating the end of options" (POSIX Utility Syntax Guidelines), which is how a program
+/// written against an address that could begin with a `-` states it.
+const OPERAND_TERMINATOR: &str = "--";
+
 /// The flags that ask for the answer to be saved under the address's own last segment.
 const REMOTE_NAME_FLAGS: &[&str] = &["-O", "--remote-name"];
 
 /// The flags that carry no value and change nothing about what is answered here: how much the
 /// client would say about itself, whether it would follow a redirection, whether it would check
-/// a certificate, which address family it would resolve the host in, and what it would show
-/// while the transfer runs.
+/// a certificate, which address family it would resolve the host in, what it would show while
+/// the transfer runs — and, for the same reason the valued options above are ignored
+/// ([`IGNORED_VALUED_OPTIONS`]), how it would make the CONNECTION: the protocol version it
+/// would negotiate, whether it would reuse or buffer it, which failures it would try again
+/// after, and how it would read the address it was given.
 const IGNORED_FLAGS: &[&str] = &[
     "-S",
     "--show-error",
     "-L",
     "--location",
+    "--location-trusted",
     "-k",
     "--insecure",
+    "--proxy-insecure",
     "-g",
     "--globoff",
     "-q",
@@ -823,6 +871,26 @@ const IGNORED_FLAGS: &[&str] = &[
     "--no-progress-meter",
     "-#",
     "--progress-bar",
+    "--retry-connrefused",
+    "--retry-all-errors",
+    "--keepalive",
+    "--no-keepalive",
+    "--tcp-nodelay",
+    "--no-tcp-nodelay",
+    "--tcp-fastopen",
+    "--http1.0",
+    "--http1.1",
+    "--http2",
+    "--http2-prior-knowledge",
+    "--compressed",
+    "-N",
+    "--no-buffer",
+    "--fail-early",
+    "--path-as-is",
+    "--raw",
+    "--no-alpn",
+    "--no-sessionid",
+    "--disable",
 ];
 
 /// Whether `flag` is a valueless flag this client reads: one it acts on, or one it ignores.
@@ -881,9 +949,17 @@ impl Invocation {
         // from the method until the end, because a method the invocation NAMED is the one the
         // request is made with.
         let mut carried: Option<&str> = None;
+        // Whether the OPERAND TERMINATOR has been read: "the first `--` ... shall be accepted as
+        // the delimiter indicating the end of options" (POSIX Utility Syntax Guidelines), after
+        // which every word is an operand however it is written.
+        let mut operands_only = false;
         let mut arguments = arguments.iter();
         while let Some(argument) = arguments.next() {
-            if argument == "-" || !argument.starts_with('-') {
+            if argument == OPERAND_TERMINATOR && !operands_only {
+                operands_only = true;
+                continue;
+            }
+            if operands_only || argument == "-" || !argument.starts_with('-') {
                 if !invocation.url.is_empty() {
                     return None;
                 }
@@ -1024,6 +1100,8 @@ impl Invocation {
         let mut rest: Vec<String> = Vec::new();
         let mut named_output: Option<String> = None;
         let mut spider = false;
+        // Whether it was asked to report the SERVER's own response ([`Self::server_response`]).
+        let mut server_response = false;
         let mut words = arguments.iter();
         while let Some(word) = words.next() {
             if word == STANDARD_OUTPUT_OPERAND || !word.starts_with('-') {
@@ -1037,6 +1115,10 @@ impl Invocation {
             };
             if option == DOWNLOADER_SPIDER_FLAG {
                 spider = true;
+                continue;
+            }
+            if DOWNLOADER_SERVER_RESPONSE_FLAGS.contains(&option.as_str()) {
+                server_response = true;
                 continue;
             }
             if DOWNLOADER_FLAGS.contains(&option.as_str()) {
@@ -1093,6 +1175,7 @@ impl Invocation {
         invocation.fail = true;
         invocation.spider = spider;
         invocation.write_out = None;
+        invocation.server_response = server_response;
         match named_output.as_deref() {
             Some(STANDARD_OUTPUT_OPERAND) => {
                 invocation.output = Some(STANDARD_OUTPUT_OPERAND.to_string());
@@ -1116,13 +1199,10 @@ impl Invocation {
 const STANDARD_OUTPUT_OPERAND: &str = "-";
 
 /// The downloader's valueless flags that change nothing about what it was answered: whether it
-/// checks a certificate, whether it keeps a file it has, and how much it reports about the
-/// server's own response.
+/// checks a certificate, whether it keeps a file it has, and how much it reports about itself.
 const DOWNLOADER_FLAGS: &[&str] = &[
     "-v",
     "--verbose",
-    "-S",
-    "--server-response",
     "--no-check-certificate",
     "-c",
     "--continue",
@@ -1131,6 +1211,11 @@ const DOWNLOADER_FLAGS: &[&str] = &[
 /// Its flags that ask it to say NOTHING about itself: "-q, --quiet — turn off Wget's output",
 /// and the one that turns off everything but the errors.
 const DOWNLOADER_QUIET_FLAGS: &[&str] = &["-q", "--quiet", "-nv", "--no-verbose"];
+
+/// Its flags that ask it to report the SERVER's own response: "-S, --server-response — print
+/// the headers sent by HTTP servers", which is how a program written with this client reads the
+/// status a server answered.
+const DOWNLOADER_SERVER_RESPONSE_FLAGS: &[&str] = &["-S", "--server-response"];
 
 /// Its flag that asks only whether the document is THERE.
 const DOWNLOADER_SPIDER_FLAG: &str = "--spider";
@@ -1372,6 +1457,105 @@ mod tests {
                 "case {case:?}: expected the headers written at {dumped:?}, got {read:?}"
             );
         }
+    }
+
+    /// RULE: an option that decides HOW a transfer would be made — the retry policy, the proxy
+    /// exclusion, the protocol version, the connection's buffering and the certificate material
+    /// — changes nothing about what a server answers, so the invocation carrying it is READ and
+    /// states the same request as the one without it; the first `--` ends the options, whatever
+    /// follows it being the address; and an option neither client has is still an invocation
+    /// this reading performs nothing of.
+    ///
+    /// The rows span what the rule generalises over: a flag of each of those kinds, an option
+    /// whose VALUE is read and ignored (as the next word and joined to the long name), several
+    /// of them at once, the operand terminator, and a word no option of either client is.
+    #[test]
+    fn the_options_that_decide_only_how_a_transfer_is_made_are_read() {
+        // (case, the option words a command line carried, whether the invocation is performed)
+        let rows: &[(&str, &[&str], bool)] = &[
+            ("the retry policy a probe waiting for a server names", &["--retry-connrefused"], true),
+            ("the same for every failure", &["--retry-all-errors"], true),
+            ("the protocol version it would negotiate", &["--http1.1"], true),
+            ("a connection it would not reuse", &["--no-keepalive"], true),
+            ("a connection it would not buffer", &["--no-buffer"], true),
+            ("the same, in its short spelling", &["-N"], true),
+            ("a transfer it would not delay", &["--tcp-nodelay"], true),
+            ("a document it would take compressed", &["--compressed"], true),
+            ("the hosts it would not proxy, as the next word", &["--noproxy", "*"], true),
+            ("the same, joined to the option", &["--noproxy=*"], true),
+            ("the rate it would hold itself to", &["--limit-rate", "100k"], true),
+            ("the certificate material a handshake would present", &["--cacert", "/ca.pem"], true),
+            (
+                "several of them at once, as a probe written to wait carries them",
+                &[
+                    "-s",
+                    "--retry",
+                    "3",
+                    "--retry-delay",
+                    "1",
+                    "--retry-connrefused",
+                    "--noproxy",
+                    "*",
+                    "--http1.1",
+                ],
+                true,
+            ),
+            ("an option neither client has", &["--no-such-option"], false),
+        ];
+        for (case, asked, performed) in rows {
+            let read = Invocation::read(&words(asked));
+            assert_eq!(
+                read.is_some(),
+                *performed,
+                "case {case:?}: expected the invocation performed == {performed}, got {read:?}"
+            );
+            if let Some(read) = read {
+                assert_eq!(
+                    read.url,
+                    address(),
+                    "case {case:?}: expected the address the command line named, got {read:?}"
+                );
+            }
+        }
+        // The first `--` ends the options: every word after it is an operand, so an address that
+        // begins with one is still the address.
+        let terminated = Invocation::read(&words(&["-s", "-o", "/dev/null", "--"]))
+            .expect("the operand terminator is read");
+        assert_eq!(
+            terminated.url,
+            address(),
+            "case \"the operand terminator\": expected the address after it, got {terminated:?}"
+        );
+    }
+
+    /// RULE: the DOWNLOADER asked to report the server's own response carries that request
+    /// ("-S, --server-response — print the headers sent by HTTP servers"), and an invocation
+    /// that did not ask carries none.
+    #[test]
+    fn the_downloader_asked_for_the_servers_response_carries_that_request() {
+        // (case, the option words a command line carried, whether it asked)
+        let rows: &[(&str, &[&str], bool)] = &[
+            ("the flag that asks for it", &["-S"], true),
+            ("its long spelling", &["--server-response"], true),
+            ("the same, kept quiet about everything it says", &["-q", "-S"], true),
+            ("an invocation that did not ask", &["-q"], false),
+        ];
+        for (case, asked, requested) in rows {
+            let read = Invocation::read_downloader(&words(asked))
+                .unwrap_or_else(|| panic!("case {case:?}: this client reads that invocation"));
+            assert_eq!(
+                read.server_response, *requested,
+                "case {case:?}: expected server_response == {requested}, got {read:?}"
+            );
+        }
+        // The quiet flag is read beside it, which is what turns that report off with everything
+        // else the client would say.
+        let quiet = Invocation::read_downloader(&words(&["-q", "-S"]))
+            .expect("this client reads that invocation");
+        assert!(
+            quiet.silent,
+            "case \"the quiet flag beside it\": expected the client kept quiet, got {quiet:?}"
+        );
     }
 
     /// RULE: the header block states the response's OWN facts — the status it was answered with,

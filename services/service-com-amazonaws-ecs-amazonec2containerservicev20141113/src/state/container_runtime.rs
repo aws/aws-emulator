@@ -1087,6 +1087,13 @@ pub fn settle_container_runtime<Eng: Send + Sync + 'static>(
             client
                 .publishing(launch.published_ports.clone())
                 .on_network(network.clone())
+                // And the names its own SERVICE CONNECT namespace publishes, which a task of a
+                // service that uses Service Connect reaches its siblings by
+                // ([`super::service_connect`]).
+                .resolving_service_connect(Some(ServiceConnectNames::new(
+                    ::engine::ServiceState::clone(&state),
+                    launch.task_arn.clone(),
+                )))
                 .accounting_into(Arc::clone(&launch.consumption))
                 .with_task_metadata(TaskMetadataEndpoint::new(
                     ::engine::ServiceState::clone(&state),

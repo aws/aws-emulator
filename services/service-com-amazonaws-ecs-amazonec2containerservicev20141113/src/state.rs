@@ -259,6 +259,11 @@ pub use auto_scaling_groups::*;
 mod service_discovery;
 pub use service_discovery::*;
 
+/// The names a Service Connect namespace publishes, and the task that answers a request one
+/// of the namespace's own tasks makes to such a name.
+mod service_connect;
+pub use service_connect::*;
+
 /// The CPU and memory a container instance has left once the tasks on it are accounted
 /// for, and the placement that is held to it.
 mod instance_capacity;

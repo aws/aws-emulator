@@ -49,6 +49,16 @@
 //! its address — and a name that network publishes for nothing is a command this session could
 //! not run either.
 //!
+//! One other resolver stands in front of it, for a container of a task that is in a SERVICE
+//! CONNECT namespace: the names that namespace publishes, which such a task resolves to a task
+//! of the service that published them ([`super::service_connect`]). That answer carries the
+//! PORT the publishing service answers on beside the address, because the name a client dials
+//! is an alias of its own ("each alias (\"endpoint\") is a fully-qualified name and port
+//! number that other tasks (\"clients\") can use to connect to this service"), so the request
+//! arrives at the port the server's container listens on rather than at the one the client
+//! wrote. From there it is a request to another workload's address like any other, which the
+//! account's network decides the arrival of.
+//!
 //! # Where the document GOES
 //!
 //! Each client has its own default and its own way of being told otherwise, and a probe written
@@ -69,6 +79,19 @@
 //! document — the shape every probe that wants only the status is written in
 //! (`-o /dev/null -w '%{http_code}'`), read through the workspace's ONE reading of that format
 //! ([`::service_common::instance_metadata_service::written_out`]).
+//!
+//! # The response's own HEADERS
+//!
+//! A probe reads the status off the headers as readily as off a write-out format, so an
+//! invocation that asked for them is given them: "-i, --include — Include the HTTP response
+//! headers in the output" writes them before the document on the client's own output, and "-D,
+//! --dump-header <filename> — Write the received protocol headers to the specified file" writes
+//! them to that file instead (its `-` being standard output, as it is everywhere else). Each
+//! field is a fact of the response itself — the status the server answered, the instant it
+//! answered at, the media type of the document and its length — rendered through the
+//! workspace's ONE rendering of a response's headers
+//! ([`::service_common::instance_metadata_service::response_header_lines`]), the same one an
+//! instance guest's own client writes. A request NOTHING answered has no headers to write.
 //!
 //! # No socket, no host
 //!
@@ -96,12 +119,13 @@
 //! holds.
 
 use ::service_common::instance_metadata_service::{
-    written_out, HttpClient, Invocation, TransferOutcome,
+    response_header_lines, written_out, HttpClient, Invocation, TransferOutcome,
 };
 pub use ::service_common::instance_metadata_service::MAX_FETCHED_BYTES;
 use ::service_common::served_http_addresses::{ServedAddresses, ServesHttp};
 
 use super::container_credentials_endpoint::ContainerCredentialsEndpoint;
+use super::service_connect::ServiceConnectNames;
 use super::task_metadata_endpoint::{is_task_metadata_host, TaskMetadataEndpoint};
 use super::task_reachability::{Reach, TaskNetwork};
 
@@ -157,6 +181,30 @@ pub struct FetchedDocument {
     /// own output whatever became of the document, which is what makes `-o /dev/null -w
     /// '%{http_code}'` report the status and nothing else.
     pub written_out: Option<String>,
+    /// The response's own PROTOCOL HEADERS, for an invocation that asked for them — `-i`, which
+    /// writes them before the document, `-I`, whose whole answer they are, `-D`, which writes
+    /// them where it names, and the downloader's `-S`, which reports them beside its own
+    /// diagnostics — and `None` for one that asked for none and for a request nothing answered,
+    /// which has no headers to write at all.
+    pub headers: Option<String>,
+    /// WHERE those headers go ([`HeadersTo`]).
+    pub headers_to: HeadersTo,
+}
+
+/// WHERE the response's own headers go, for an invocation that asked for them.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum HeadersTo {
+    /// Nowhere: the invocation asked for none.
+    #[default]
+    Nowhere,
+    /// The client's OWN OUTPUT, before the document — `-i`, `-I`, and `-D -`, whose destination
+    /// is standard output itself.
+    Output,
+    /// The client's DIAGNOSTICS, which is where the downloader reports the server's response
+    /// (`-S`) — delivered beside the container's output, as every diagnostic of its session is.
+    Diagnostics,
+    /// The FILE `-D <file>` named.
+    File(String),
 }
 
 /// One REQUEST a container's session makes, as the words of either client state it.
@@ -196,6 +244,17 @@ struct Request {
     /// one (`-w`/`--write-out`), and `None` otherwise. The downloader takes no such option, so a
     /// request stated in its grammar never carries one.
     write_out: Option<String>,
+    /// Whether the invocation asked for the response's own headers on the client's OWN OUTPUT:
+    /// "-i, --include — Include the HTTP response headers in the output", and a HEADERS-ONLY
+    /// request (`-I`), whose whole answer they are.
+    include_headers: bool,
+    /// The file the invocation asked for those headers to be written to instead: "-D,
+    /// --dump-header <filename> — Write the received protocol headers to the specified file",
+    /// whose `-` is the client's own output as it is everywhere else.
+    dump_header: Option<String>,
+    /// Whether the DOWNLOADER was asked to report the server's own response (`-S`) and is not
+    /// keeping quiet about itself: that client writes those headers to its DIAGNOSTICS.
+    server_response: bool,
 }
 
 impl Request {
@@ -211,6 +270,44 @@ impl Request {
         self.write_out
             .as_deref()
             .map(|format| written_out(format, outcome))
+    }
+
+    /// The HEADERS this invocation writes for the response it was answered, and WHERE they go:
+    /// [`HeadersTo::Nowhere`] for an invocation that asked for none.
+    ///
+    /// Rendered through the workspace's ONE rendering of a response's headers
+    /// ([`::service_common::instance_metadata_service::response_header_lines`]), the same one an
+    /// instance guest's own client writes, so one response's headers are written one way
+    /// whatever performed the request. `-D` names the file they are saved in, and its `-` is the
+    /// client's own output; `-i` and `-I` ask for them on that output; and the DOWNLOADER's `-S`
+    /// reports them among its own diagnostics.
+    ///
+    /// Every field is a fact of the RESPONSE THIS REQUEST was answered — the status, the media
+    /// type and the bytes that came back — so the length is the length of what the server sent
+    /// HERE: a headers-only request (`-I`) is answered without a body, exactly as a static
+    /// server answers one, and its block therefore reports no bytes rather than the length of
+    /// the document a `GET` of the same path would carry.
+    fn reported_headers(
+        &self,
+        answered: &::service_common::served_http_addresses::AddressAnswer,
+    ) -> (Option<String>, HeadersTo) {
+        let destination = match self.dump_header.as_deref() {
+            Some(STANDARD_OUTPUT_OPERAND) => HeadersTo::Output,
+            Some(named) => HeadersTo::File(named.to_string()),
+            None if self.include_headers => HeadersTo::Output,
+            None if self.server_response => HeadersTo::Diagnostics,
+            None => return (None, HeadersTo::Nowhere),
+        };
+        let block: String = response_header_lines(
+            answered.status,
+            answered.content_type.as_deref(),
+            answered.body.len(),
+            ::std::time::SystemTime::now(),
+        )
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect();
+        (Some(block), destination)
     }
 }
 
@@ -236,6 +333,11 @@ fn read_request(program: &str, arguments: &[String]) -> Option<Request> {
         report_error: invocation.fail,
         wants_document: !invocation.spider,
         write_out: invocation.write_out.clone(),
+        include_headers: invocation.writes_response_headers(),
+        dump_header: invocation.dump_header.clone(),
+        // "-S, --server-response": the headers the server sent, which that client's own quiet
+        // flag turns off with everything else it would say.
+        server_response: invocation.server_response && !invocation.silent,
     })
 }
 
@@ -278,6 +380,10 @@ pub struct ContainerHttpClient {
     /// vends none, where no address resolves to an interface and so no other workload is
     /// addressable at all.
     network: Option<TaskNetwork>,
+    /// The SERVICE CONNECT names the task this client belongs to can resolve, which are the
+    /// ones published in its own namespace ([`super::service_connect`]) — `None` for a client
+    /// given none, whose requests then resolve a name only through the account's own DNS.
+    service_connect: Option<ServiceConnectNames>,
     /// Where the bytes this client's requests move are accounted for
     /// ([`super::container_consumption`]) — the accounting of the container's RUN, which the
     /// collections that report its network traffic sample. A client given none counts into a
@@ -298,6 +404,7 @@ impl ContainerHttpClient {
             credentials: None,
             addresses,
             network: None,
+            service_connect: None,
             accounting: ::std::sync::Arc::new(
                 super::container_consumption::ContainerConsumption::new(),
             ),
@@ -317,6 +424,7 @@ impl ContainerHttpClient {
             credentials: None,
             addresses,
             network: None,
+            service_connect: None,
             accounting: ::std::sync::Arc::new(
                 super::container_consumption::ContainerConsumption::new(),
             ),
@@ -358,6 +466,15 @@ impl ContainerHttpClient {
     #[must_use]
     pub fn on_network(mut self, network: Option<TaskNetwork>) -> Self {
         self.network = network;
+        self
+    }
+
+    /// This client resolving the SERVICE CONNECT names its own task's namespace publishes
+    /// ([`super::service_connect`]) — the names a task of a service that uses Service Connect
+    /// reaches its siblings by.
+    #[must_use]
+    pub fn resolving_service_connect(mut self, names: Option<ServiceConnectNames>) -> Self {
+        self.service_connect = names;
         self
     }
 
@@ -446,6 +563,10 @@ impl ContainerHttpClient {
                             document: None,
                             save_to: None,
                             written_out: request.written_out(&TransferOutcome::default()),
+                            // Nothing came back, so there is no response to write the headers
+                            // of.
+                            headers: None,
+                            headers_to: HeadersTo::Nowhere,
                         });
                     }
                     // An address no interface of the account holds is on no network this
@@ -498,6 +619,8 @@ impl ContainerHttpClient {
                 document: None,
                 save_to: None,
                 written_out: request.written_out(&TransferOutcome::default()),
+                headers: None,
+                headers_to: HeadersTo::Nowhere,
             };
         };
         // The bytes the server really answered with, whatever the client then does with them.
@@ -508,6 +631,9 @@ impl ContainerHttpClient {
             size: answered.body.len(),
             content_type: answered.content_type.clone(),
         };
+        // The response's own headers, for an invocation that asked for them: a response ARRIVED,
+        // so there are headers to write ([`Request::reported_headers`]).
+        let (headers, headers_to) = request.reported_headers(&answered);
         if answered.body.len() > MAX_FETCHED_BYTES {
             return FetchedDocument {
                 status: if downloader {
@@ -518,6 +644,8 @@ impl ContainerHttpClient {
                 document: None,
                 save_to: None,
                 written_out: request.written_out(&outcome),
+                headers: headers.clone(),
+                headers_to: headers_to.clone(),
             };
         }
         // An error response is a failure of the client's own only where that client reports one
@@ -529,6 +657,8 @@ impl ContainerHttpClient {
                 document: None,
                 save_to: None,
                 written_out: request.written_out(&outcome),
+                headers: headers.clone(),
+                headers_to: headers_to.clone(),
             };
         }
         // The bytes a server answered with, as the text a session carries. A document that is
@@ -553,6 +683,8 @@ impl ContainerHttpClient {
                 (None, _) => None,
             },
             written_out: request.written_out(&outcome),
+            headers,
+            headers_to,
         }
     }
 
@@ -586,7 +718,8 @@ impl ContainerHttpClient {
             _ => return None,
         };
         let host = parsed.host()?.trim_matches(|bracket| bracket == '[' || bracket == ']');
-        let port = parsed.port_u16().map_or(default_port, i32::from);
+        let dialled = parsed.port_u16().map_or(default_port, i32::from);
+        let mut port = dialled;
         let destination = if is_task_metadata_host(host) && port == HTTP_PORT {
             // The one address inside a task that is no workload's: the link-local address
             // Amazon ECS serves the task's own endpoints at — its metadata
@@ -602,10 +735,19 @@ impl ContainerHttpClient {
         {
             Destination::OwnTask
         } else {
-            // WHICH address this host names: the one it is written as, else the one the
-            // account's own DNS publishes the name for.
+            // WHICH address this host names: the one it is written as, else a name its own
+            // task's Service Connect namespace publishes — which carries the PORT the service
+            // that published it answers on beside the address — else the one the account's own
+            // DNS publishes the name for.
             let address = if host.parse::<::std::net::IpAddr>().is_ok() {
                 host.to_string()
+            } else if let Some(endpoint) = self
+                .service_connect
+                .as_ref()
+                .and_then(|names| names.endpoint(host, dialled))
+            {
+                port = endpoint.port;
+                endpoint.address
             } else {
                 self.network.as_ref()?.resolved(host)?
             };
@@ -1064,6 +1206,8 @@ mod tests {
                 document: None,
                 save_to: None,
                 written_out: None,
+                headers: None,
+                headers_to: HeadersTo::Nowhere,
             }),
             "expected the connection the client could not make, got {fetched:?}"
         );
@@ -1149,9 +1293,162 @@ mod tests {
         );
     }
 
+    /// RULE: a client asked for the response's own PROTOCOL HEADERS is given them — on its own
+    /// output (`-i`, and `-I`, whose whole answer they are), in the file `-D` names, or among the
+    /// DOWNLOADER's own diagnostics where that client was asked to report the server's response
+    /// (`-S`) — and a request nothing answered has none to give.
+    ///
+    /// The rows span what the rule generalises over: the flag that includes them, a headers-only
+    /// request, the option that saves them (by name and as standard output itself), their long
+    /// spellings, the status of a path the server answers an error for, the downloader's own
+    /// flag with and without its quiet flag, a request nothing answered at all, and an
+    /// invocation that asked for no headers.
+    #[test]
+    fn a_client_asked_for_the_responses_headers_is_given_them() {
+        let (client, _listening) = client();
+        // (case, program, the command line, the status line it must write, where the block goes)
+        let rows: &[(&str, &str, &str, Option<&str>, HeadersTo)] = &[
+            (
+                "the flag that includes them before the document",
+                HTTP_CLIENT,
+                "-s -i http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::Output,
+            ),
+            (
+                "its long spelling",
+                HTTP_CLIENT,
+                "-s --include http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::Output,
+            ),
+            (
+                "a headers-only request, whose whole answer they are",
+                HTTP_CLIENT,
+                "-s -I http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::Output,
+            ),
+            (
+                "the option that saves them in a file",
+                HTTP_CLIENT,
+                "-s -o /dev/null -D /tmp/headers http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::File("/tmp/headers".to_string()),
+            ),
+            (
+                "the same option naming standard output itself",
+                HTTP_CLIENT,
+                "-s -o /dev/null -D - http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::Output,
+            ),
+            (
+                "its long spelling, with the file joined to it",
+                HTTP_CLIENT,
+                "-s -o /dev/null --dump-header=/tmp/headers http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::File("/tmp/headers".to_string()),
+            ),
+            (
+                "the status of a path the server answers an error for",
+                HTTP_CLIENT,
+                "-s -i http://localhost/gone",
+                Some("HTTP/1.1 404 Not Found"),
+                HeadersTo::Output,
+            ),
+            (
+                "the downloader asked to report the server's response",
+                HTTP_DOWNLOADER,
+                "-S -O /dev/null http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::Diagnostics,
+            ),
+            (
+                "its long spelling",
+                HTTP_DOWNLOADER,
+                "--server-response -O /dev/null http://localhost/ping",
+                Some("HTTP/1.1 200 OK"),
+                HeadersTo::Diagnostics,
+            ),
+            (
+                "the same, kept quiet about everything it says",
+                HTTP_DOWNLOADER,
+                "-q -S -O /dev/null http://localhost/ping",
+                None,
+                HeadersTo::Nowhere,
+            ),
+            (
+                "a request nothing of the task answered at all",
+                HTTP_CLIENT,
+                "-s -i http://localhost:8080/ping",
+                None,
+                HeadersTo::Nowhere,
+            ),
+            (
+                "an invocation that asked for no headers",
+                HTTP_CLIENT,
+                "-s http://localhost/ping",
+                None,
+                HeadersTo::Nowhere,
+            ),
+        ];
+        for (case, program, line, expected, written_to) in rows {
+            let fetched = client.fetch(program, &words(line));
+            let block = fetched
+                .as_ref()
+                .and_then(|fetched| fetched.headers.clone());
+            let first = block
+                .as_deref()
+                .and_then(|block| block.lines().next().map(str::to_string));
+            assert_eq!(
+                first.as_deref(),
+                *expected,
+                "case {case:?}: expected the status line {expected:?}, got {fetched:?}"
+            );
+            let destination = fetched
+                .as_ref()
+                .map(|fetched| fetched.headers_to.clone())
+                .unwrap_or_default();
+            assert_eq!(
+                destination, *written_to,
+                "case {case:?}: expected the headers written to {written_to:?}, got {fetched:?}"
+            );
+        }
+        // Every field of the block is a fact of the response: the media type the server served
+        // the document as and how many bytes of it came back, closed by the empty line that ends
+        // a header block.
+        let fetched = client
+            .fetch(HTTP_CLIENT, &words("-s -i http://localhost/ping"))
+            .and_then(|fetched| fetched.headers)
+            .unwrap_or_default();
+        for expected in ["Content-Type: text/html", "Content-Length: 4", "Date: "] {
+            assert!(
+                fetched.lines().any(|line| line.starts_with(expected)),
+                "case \"the fields of the block\": expected a {expected:?} field, got {fetched:?}"
+            );
+        }
+        assert!(
+            fetched.ends_with("\n\n"),
+            "case \"the end of the block\": expected the empty line that ends it, got {fetched:?}"
+        );
+        // The length is the length of what the server sent for THIS request: a headers-only
+        // request is answered without a body, so its block reports no bytes.
+        let headers_only = client
+            .fetch(HTTP_CLIENT, &words("-s -I http://localhost/ping"))
+            .and_then(|fetched| fetched.headers)
+            .unwrap_or_default();
+        assert!(
+            headers_only
+                .lines()
+                .any(|line| line == "Content-Length: 0"),
+            "case \"a headers-only request\": expected the bytes it was answered, got \
+             {headers_only:?}"
+        );
+    }
+
     /// The port the OTHER workload's server listens on in the rows below.
     const PEER_PORT: i32 = 8080;
-
     /// RULE: a request a container makes to ANOTHER workload's address is answered by the
     /// server published there when a security group on that workload's interface names the
     /// packet; a packet no rule names is dropped, which the client reports as a request that

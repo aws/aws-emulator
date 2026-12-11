@@ -1207,6 +1207,13 @@ pub fn settle_container_health<Eng: Send + Sync + 'static>(
             client
                 .publishing(probe.published_ports.clone())
                 .on_network(network.clone())
+                // And the names its own SERVICE CONNECT namespace publishes: the probe runs
+                // INSIDE the container, so it resolves a name exactly as that container's own
+                // program does ([`super::service_connect`]).
+                .resolving_service_connect(Some(ServiceConnectNames::new(
+                    ::engine::ServiceState::clone(&state),
+                    probe.task_arn.clone(),
+                )))
                 .with_task_metadata(TaskMetadataEndpoint::new(
                     ::engine::ServiceState::clone(&state),
                     probe.container_arn.clone(),
