@@ -38,6 +38,17 @@
 //! and what `FilterLogEvents` reports cannot disagree. The group, the stream and the topic are
 //! the ACCOUNT's, named by the ARN the destination carries, so none of them is created here.
 //!
+//! WHICH MEMBER NAMES THE TARGET: a stored destination is read VALUE-FIRST — the target is
+//! whichever of that destination's ARN-bearing members carries an ARN of the resource that kind
+//! publishes into ([`delivery_stream_named`], [`log_group_named`]), not the member whose NAME
+//! sounds like it. That is the rule this crate already states where it reads the same members as
+//! a passed role (`ops::types::authorization`): a member name is no evidence of what its value
+//! is, and this model's own documentation of `KinesisFirehoseDestination` crosses its two
+//! members over. So the same value cannot be a stored destination under one member and nothing
+//! at all under the other. `SnsDestination` declares a single ARN-bearing member, so for a topic
+//! there is nothing to tell apart and the value that member carries is the topic
+//! ([`topic_named`]).
+//!
 //! WHAT A DESTINATION CAN ADDRESS: every hop is the AWS SDK driven over this emulator's own
 //! in-process transport, through the operation callback
 //! ([`::smithy_server_runtime::OperationContext::callback`]) — no socket is opened, no name is
@@ -62,7 +73,9 @@
 
 use std::time::SystemTime;
 
-use super::{EventDestinationRecord, SentVoiceMessage};
+use super::{
+    CloudWatchLogsDest, EventDestinationRecord, KinesisFirehoseDest, SentVoiceMessage, SnsDest,
+};
 
 /// The version of the event-record layout a published record names, as AWS's own SMS and voice
 /// event records carry it.
@@ -247,6 +260,68 @@ const DELIVERY_STREAM_RESOURCE_TYPE: &str = "deliverystream";
 /// The service namespace a CloudWatch Logs log group ARN carries.
 pub const LOGS_VENDOR: &str = "logs";
 
+/// The Amazon SNS topic an event destination publishes its records to, or `None` when its one
+/// member names nothing.
+///
+/// The same value-first reading as [`delivery_stream_named`] and [`log_group_named`] reduced to
+/// what `SnsDestination` declares: a SINGLE ARN-bearing member, so there is no second value a
+/// topic could have been filed under and no member name to be misled by.
+#[must_use]
+pub fn topic_named(sns: &SnsDest) -> Option<&str> {
+    [sns.topic_arn.as_deref()].into_iter().find_map(named)
+}
+
+/// The delivery stream an Amazon Data Firehose event destination hands its records to: the ARN
+/// of whichever of that destination's members carries one, together with the stream's own NAME
+/// — or `None` when no member of it names a delivery stream at all.
+///
+/// WHICH VALUE decides, not which member carries it, exactly as this crate reads the same pair
+/// of members when it decides a passed role (`ops::types::authorization::pass_role_denial`):
+/// the question is which delivery stream the stored destination names, so EVERY ARN-bearing
+/// member of the destination is read through the one value predicate — an ARN whose resource is
+/// a [`DELIVERY_STREAM_RESOURCE_TYPE`] carrying a name. Keying the reading to member names would
+/// make the same value a destination records reach under one member and nothing at all under the
+/// other, which it is not: this model's own member documentation crosses the two over
+/// (`smithy_query(query="shape",shape="KinesisFirehoseDestination",model_path="services/service-com-amazonaws-pinpointsmsvoice-pinpointsmsvoice/smithy-model/com-amazonaws-pinpointsmsvoice-pinpointsmsvoice.json")`
+/// documents `DeliveryStreamArn` as "the ARN of an IAM role" and `IamRoleArn` as "the Amazon
+/// Kinesis Data Firehose destination that you want to use in the event destination"), so no
+/// member name is evidence of what its value is.
+///
+/// The members are read in the order the model declares them — the order the pass-role scan
+/// reads them in too — so a destination whose members both name a delivery stream names the
+/// same one on every publication.
+#[must_use]
+pub fn delivery_stream_named(firehose: &KinesisFirehoseDest) -> Option<(&str, &str)> {
+    [
+        firehose.delivery_stream_arn.as_deref(),
+        firehose.iam_role_arn.as_deref(),
+    ]
+    .into_iter()
+    .filter_map(named)
+    .find_map(|arn| {
+        ::service_common::arn::resource_id_of_type(arn, DELIVERY_STREAM_RESOURCE_TYPE)
+            .filter(|stream| !stream.is_empty())
+            .map(|stream| (arn, stream))
+    })
+}
+
+/// The CloudWatch Logs log group an event destination writes its records into: the ARN of
+/// whichever of that destination's members carries one, together with the group's own NAME — or
+/// `None` when no member of it names a log group at all.
+///
+/// The same value-first reading as [`delivery_stream_named`], for the same reason, with the
+/// value predicate of a log group's ARN
+/// ([`::service_common::cloudwatch_logs::log_group_of_arn`], which reads both forms of it).
+#[must_use]
+pub fn log_group_named(logs: &CloudWatchLogsDest) -> Option<(&str, &str)> {
+    [logs.iam_role_arn.as_deref(), logs.log_group_arn.as_deref()]
+        .into_iter()
+        .filter_map(named)
+        .find_map(|arn| {
+            ::service_common::cloudwatch_logs::log_group_of_arn(arn).map(|group| (arn, group))
+        })
+}
+
 /// The Region the client reaching the target `arn` names is addressed in: the Region that ARN
 /// carries, the Region the send was signed for where the ARN names none, and [`DEFAULT_REGION`]
 /// where neither is a Region label.
@@ -317,18 +392,19 @@ pub async fn publish(
     }
 }
 
-/// Publish each record to the Amazon SNS topic `sns` names, one notification per event.
+/// Publish each record to the Amazon SNS topic `sns` names ([`topic_named`]), one notification
+/// per event.
 async fn published_to_topic(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     destination: &EventDestinationRecord,
-    sns: &super::SnsDest,
+    sns: &SnsDest,
     records: &[String],
 ) {
-    let Some(topic_arn) = named(sns.topic_arn.as_deref()) else {
+    let Some(topic_arn) = topic_named(sns) else {
         ::tracing::warn!(
             event_destination = ?destination.name,
-            "the Amazon SNS destination of an event destination names no topic"
+            "no member of the Amazon SNS destination of an event destination names a topic"
         );
         return;
     };
@@ -361,26 +437,14 @@ async fn published_to_stream(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     destination: &EventDestinationRecord,
-    firehose: &super::KinesisFirehoseDest,
+    firehose: &KinesisFirehoseDest,
     records: &[String],
 ) {
-    let Some(stream_arn) = named(firehose.delivery_stream_arn.as_deref()) else {
+    let Some((stream_arn, stream)) = delivery_stream_named(firehose) else {
         ::tracing::warn!(
             event_destination = ?destination.name,
-            "the Amazon Data Firehose destination of an event destination names no delivery \
-             stream"
-        );
-        return;
-    };
-    let Some(stream) =
-        ::service_common::arn::resource_id_of_type(stream_arn, DELIVERY_STREAM_RESOURCE_TYPE)
-            .filter(|name| !name.is_empty())
-    else {
-        ::tracing::warn!(
-            event_destination = ?destination.name,
-            delivery_stream = ?stream_arn,
-            "the Amazon Data Firehose destination of an event destination names no delivery \
-             stream"
+            "no member of the Amazon Data Firehose destination of an event destination names a \
+             delivery stream"
         );
         return;
     };
@@ -426,21 +490,14 @@ async fn published_to_log_group(
     region: &str,
     configuration_set_name: &str,
     destination: &EventDestinationRecord,
-    logs: &super::CloudWatchLogsDest,
+    logs: &CloudWatchLogsDest,
     records: &[String],
 ) {
-    let Some(log_group_arn) = named(logs.log_group_arn.as_deref()) else {
+    let Some((log_group_arn, log_group)) = log_group_named(logs) else {
         ::tracing::warn!(
             event_destination = ?destination.name,
-            "the CloudWatch Logs destination of an event destination names no log group"
-        );
-        return;
-    };
-    let Some(log_group) = ::service_common::cloudwatch_logs::log_group_of_arn(log_group_arn) else {
-        ::tracing::warn!(
-            event_destination = ?destination.name,
-            log_group = ?log_group_arn,
-            "the CloudWatch Logs destination of an event destination names no log group"
+            "no member of the CloudWatch Logs destination of an event destination names a log \
+             group"
         );
         return;
     };

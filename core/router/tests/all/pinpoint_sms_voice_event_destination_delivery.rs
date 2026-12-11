@@ -28,7 +28,8 @@
 //!
 //! The rows span what the rule generalises over: the destination KIND (all three), the
 //! `MatchingEventTypes` it declares (one event of the call, two of them, and events the call
-//! never reaches), whether it is enabled, and the destination number the send names.
+//! never reaches), whether it is enabled, which MEMBER of the destination carries the target's
+//! ARN, and the destination number the send names.
 
 use std::time::{Duration, Instant};
 
@@ -620,7 +621,9 @@ const DELIVERED_BUCKET: &str = "pinpoint-sms-voice-events";
 
 /// RULE over the Amazon Data Firehose kind: the delivery stream a matching destination names
 /// takes one data record per watched event, which the stream then delivers to its own
-/// destination — where a client reads it as newline-delimited JSON.
+/// destination — where a client reads it as newline-delimited JSON. The stream a destination
+/// names is whichever of its members carries that stream's ARN, so a destination filed the way
+/// this model's crossed member documentation describes reaches the same stream.
 #[tokio::test]
 async fn a_firehose_event_destination_takes_the_events_it_watches() {
     let router = emulator();
@@ -702,6 +705,7 @@ async fn a_firehose_event_destination_takes_the_events_it_watches() {
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
 
+    let stream_arn = format!("arn:aws:firehose:{REGION}:{account}:deliverystream/{stream}");
     given_configuration_set(&router, case, set).await;
     given_destination(
         &router,
@@ -712,16 +716,34 @@ async fn a_firehose_event_destination_takes_the_events_it_watches() {
             "Enabled": true,
             "MatchingEventTypes": ["COMPLETED_CALL"],
             "KinesisFirehoseDestination": {
-                "DeliveryStreamArn": format!(
-                    "arn:aws:firehose:{REGION}:{account}:deliverystream/{stream}"
-                ),
-                "IamRoleArn": delivery_role,
+                "DeliveryStreamArn": &stream_arn,
+                "IamRoleArn": &delivery_role,
+            },
+        }),
+    )
+    .await;
+    // The SAME stream, filed the way this model's own member documentation describes it — the
+    // stream's ARN under `IamRoleArn` and the role's under `DeliveryStreamArn`. The records
+    // reach the stream either way, because which VALUE names the stream decides where they go,
+    // not which member carries it.
+    given_destination(
+        &router,
+        case,
+        set,
+        "to-firehose-crossed",
+        json!({
+            "Enabled": true,
+            "MatchingEventTypes": ["ANSWERED"],
+            "KinesisFirehoseDestination": {
+                "DeliveryStreamArn": &delivery_role,
+                "IamRoleArn": &stream_arn,
             },
         }),
     )
     .await;
 
     let message_id = send_voice_message(&router, case, set).await;
+    let watched = ["ANSWERED".to_string(), "COMPLETED_CALL".to_string()];
     let deadline = Instant::now() + DELIVERY_DEADLINE;
     let delivered = loop {
         let mut lines: Vec<Value> = Vec::new();
@@ -733,21 +755,32 @@ async fn a_firehose_event_destination_takes_the_events_it_watches() {
                 }));
             }
         }
-        if !lines.is_empty() {
+        if lines.len() >= watched.len() {
             break lines;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: expected the watched event delivered under {prefix}, got nothing"
+            "case {case:?}: expected the {} watched events delivered under {prefix}, got {:?}",
+            watched.len(),
+            event_types(&lines)
         );
         tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     };
 
-    let reported = event_types(&delivered);
+    let mut reported = event_types(&delivered);
+    reported.sort();
     assert_eq!(
         reported,
-        vec!["COMPLETED_CALL".to_string()],
-        "case {case:?}: expected the one watched event, got {reported:?}"
+        watched.to_vec(),
+        "case {case:?}: expected exactly the watched events of both destinations, got {reported:?}"
     );
-    assert_voice_event(case, &delivered[0], "COMPLETED_CALL", &message_id);
+    for event_type in &watched {
+        let record = delivered
+            .iter()
+            .find(|record| record["eventType"].as_str() == Some(event_type.as_str()))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected a delivered {event_type} record, got {delivered:?}")
+            });
+        assert_voice_event(case, record, event_type, &message_id);
+    }
 }
