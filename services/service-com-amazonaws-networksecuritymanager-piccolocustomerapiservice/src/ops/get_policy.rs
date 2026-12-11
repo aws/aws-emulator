@@ -189,8 +189,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // decided in `crate::state`, so this read and `CreatePolicySnapshot` cannot
         // disagree about them.
         let Some(facts) = store.policy_facts(&input.policy_identifier) else {
-            // The miss names the resource type this read resolves and the policy id the
-            // identifier carries, in the wording `crate::state` states for that entity.
+            // The miss names the resource type this read resolves and the part of the
+            // identifier the policy entity's sentence quotes — its resource field — in the
+            // wording `crate::state` states for that entity.
             return Err(GetPolicyErrorModeled::ResourceNotFoundException(
                 crate::state::resource_not_found(
                     crate::state::RESOURCE_TYPE_POLICY,

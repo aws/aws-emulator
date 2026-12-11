@@ -87,26 +87,33 @@ pub const RESOURCE_TYPE_POLICY: &str = "Policy";
 pub fn resource_not_found(resource_type: &str, identifier: &str) -> ResourceNotFoundException {
     let resource_id = entity_id_in(identifier);
     ResourceNotFoundException {
-        message: not_found_message(resource_type, resource_id),
+        message: not_found_message(resource_type, identifier),
         resource_id: Some(resource_id.to_string()),
         resource_type: Some(resource_type.to_string()),
     }
 }
 
 /// The `message` a miss states, which is a property of the ENTITY whose identifier was
-/// resolved rather than one sentence for the whole service.
+/// resolved rather than one sentence for the whole service — both the sentence and WHICH
+/// part of the identifier the sentence quotes.
 ///
 /// A deployment identifier that names nothing is refused with the generic resource
 /// sentence [`RESOURCE_NOT_FOUND_MESSAGE`]: fixed text, with no part taken from the
 /// request, so neither the deployment id nor the identifier the caller sent appears in it
 /// (they are reported by `resourceId` instead). Every other entity names what is absent —
-/// its `ServiceResourceType`, which is also the word the sentence opens with, then the id
-/// the identifier carries as its one variable part.
-fn not_found_message(resource_type: &str, resource_id: &str) -> String {
-    if resource_type == RESOURCE_TYPE_DEPLOYMENT {
-        return RESOURCE_NOT_FOUND_MESSAGE.to_string();
+/// its `ServiceResourceType`, which is also the word the sentence opens with, then one
+/// variable part read out of the identifier the request carried: the policy entity quotes
+/// that identifier's whole resource field, resource type and id as the identifier spells
+/// them ([`entity_resource_in`]), while the remaining entities quote the bare id it names
+/// ([`entity_id_in`]).
+fn not_found_message(resource_type: &str, identifier: &str) -> String {
+    match resource_type {
+        RESOURCE_TYPE_DEPLOYMENT => RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+        RESOURCE_TYPE_POLICY => {
+            format!("{resource_type} not found: {}", entity_resource_in(identifier))
+        }
+        _ => format!("{resource_type} not found: {}", entity_id_in(identifier)),
     }
-    format!("{resource_type} not found: {resource_id}")
 }
 
 /// The generic sentence a miss states where the service names neither the entity nor the
@@ -134,6 +141,29 @@ pub fn entity_id_in(identifier: &str) -> &str {
         .rsplit([':', '/'])
         .find(|segment| !segment.is_empty())
         .unwrap_or(unversioned)
+}
+
+/// The RESOURCE FIELD of an identifier: the part of the ARN the model documents an
+/// identifier to be ("This is the <entity>'s Amazon Resource Name (ARN)") that follows its
+/// fifth colon — the resource type and the id as the identifier itself spells them,
+/// `<type>/<id>` or `<type>:<id>` — with the version suffix a version-qualified identifier
+/// carries dropped ([`is_entity_version`]), or the whole value when the identifier is no
+/// ARN and so already names the resource on its own.
+///
+/// Read straight out of the request, so a refusal that quotes it reproduces the identifier
+/// the caller sent rather than anything state holds.
+pub fn entity_resource_in(identifier: &str) -> &str {
+    let unversioned = match identifier.rsplit_once(':') {
+        Some((head, suffix)) if is_entity_version(suffix) => head,
+        _ => identifier,
+    };
+    if !is_modelled_arn(unversioned) {
+        return unversioned;
+    }
+    // Five colons separate an ARN's six fields and the sixth keeps every further colon
+    // (the trailing `(.+)` of the pattern [`is_modelled_arn`] checks), so the resource is
+    // everything after the fifth.
+    unversioned.splitn(6, ':').nth(5).unwrap_or(unversioned)
 }
 
 /// The `message` this service states when a write's `updateToken` is not the one the

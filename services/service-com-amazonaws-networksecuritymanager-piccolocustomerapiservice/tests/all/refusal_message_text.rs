@@ -8,8 +8,10 @@
 //!    identifier was resolved, not one sentence for the whole service: a deployment
 //!    identifier that names nothing is refused with the generic resource sentence, which
 //!    interpolates nothing — neither the deployment id nor the identifier the caller sent
-//!    appears in it — while the other entities name their `ServiceResourceType` and the id
-//!    the identifier carries. The shape's optional `resourceId` / `resourceType` members
+//!    appears in it — while the other entities name their `ServiceResourceType` and the
+//!    part of the identifier their own wording quotes: the policy entity the identifier's
+//!    whole resource field, the rest the bare id it carries. The shape's optional
+//!    `resourceId` / `resourceType` members
 //!    carry the id and the type in every case ("the ID of the resource that could not be
 //!    found", "the type of the resource that could not be found").
 //! 2. The `message` a stale `updateToken` is refused with is ONE sentence for every entity
@@ -205,18 +207,25 @@ fn colon_resource_arn(resource_type: &str, id: &str) -> String {
     )
 }
 
-/// The sentence this service states for an absent `resource_type` whose id is
-/// `resource_id`.
-fn expected_not_found_message(resource_type: &str, resource_id: &str) -> String {
+/// The sentence this service states for an absent `resource_type` whose sentence quotes
+/// `quoted`.
+fn expected_not_found_message(resource_type: &str, quoted: &str) -> String {
     if resource_type == "Deployment" {
         return GENERIC_NOT_FOUND_MESSAGE.to_string();
     }
-    format!("{resource_type} not found: {resource_id}")
+    format!("{resource_type} not found: {quoted}")
 }
 
 /// Assert `reply` is the modelled 404 for an absent `resource_type` whose id is
-/// `resource_id`, worded as that entity's miss is worded.
-fn assert_not_found(case: &str, resource_type: &str, resource_id: &str, reply: &Reply) {
+/// `resource_id`, worded as that entity's miss is worded — quoting `quoted`, which is the
+/// identifier's whole resource field for the policy entity and the bare id for the others.
+fn assert_not_found(
+    case: &str,
+    resource_type: &str,
+    resource_id: &str,
+    quoted: &str,
+    reply: &Reply,
+) {
     assert_eq!(
         reply.status, 404,
         "case {case:?}: expected 404, got {} {:?}",
@@ -228,7 +237,7 @@ fn assert_not_found(case: &str, resource_type: &str, resource_id: &str, reply: &
         "case {case:?}: expected the ResourceNotFoundException error code, got {:?}",
         reply.error_code
     );
-    let expected = expected_not_found_message(resource_type, resource_id);
+    let expected = expected_not_found_message(resource_type, quoted);
     assert_eq!(
         reply.message().as_deref(),
         Some(expected.as_str()),
@@ -333,7 +342,7 @@ async fn a_deployment_miss_states_the_generic_sentence_and_quotes_nothing() {
 
     for (case, identifier, resource_id) in &deployment_rows {
         let reply = emulator.read("deployments", identifier).await;
-        assert_not_found(case, "Deployment", resource_id, &reply);
+        assert_not_found(case, "Deployment", resource_id, resource_id, &reply);
         let message = reply.message().unwrap_or_default();
         // The sentence is fixed text: nothing the caller sent is quoted in it.
         assert!(
@@ -343,21 +352,26 @@ async fn a_deployment_miss_states_the_generic_sentence_and_quotes_nothing() {
     }
 
     // The contrast rows: the entities whose miss names what is absent word it their own
-    // way, so the sentence belongs to the entity and not to the service.
+    // way, so the sentence belongs to the entity and not to the service — including WHICH
+    // part of the identifier it quotes: the policy entity quotes the identifier's whole
+    // resource field, the others the bare id.
     for (case, collection, resource_type) in [
         ("a template nothing minted", "templates", "Template"),
         ("a policy nothing minted", "policies", "Policy"),
         ("a rule nothing minted", "rules", "Rule"),
         ("a scope nothing minted", "scopes", "Scope"),
     ] {
-        let missing_id = format!("nevermint{}1", resource_type.to_lowercase());
+        let segment = resource_type.to_lowercase();
+        let missing_id = format!("nevermint{segment}1");
         let reply = emulator
-            .read(
-                collection,
-                &resource_arn(&resource_type.to_lowercase(), &missing_id),
-            )
+            .read(collection, &resource_arn(&segment, &missing_id))
             .await;
-        assert_not_found(case, resource_type, &missing_id, &reply);
+        let quoted = if resource_type == "Policy" {
+            format!("{segment}/{missing_id}")
+        } else {
+            missing_id.clone()
+        };
+        assert_not_found(case, resource_type, &missing_id, &quoted, &reply);
     }
 
     // Every refusal left the store alone: the live deployment still reads back.

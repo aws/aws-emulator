@@ -7,10 +7,12 @@
 //! `x-amzn-errortype`) whose `resourceId` / `resourceType` members report the id the
 //! identifier carries — the resource segment of the ARN the model documents an identifier
 //! to be, with a version suffix dropped — and the entity's `ServiceResourceType`; and
-//! whose `message` is the sentence that ENTITY's miss is worded with: the rule, template,
-//! policy and scope entities name their `ServiceResourceType` followed by `" not found: "`
-//! and that id, while the deployment entity states the generic resource sentence, which
-//! interpolates nothing at all.
+//! whose `message` is the sentence that ENTITY's miss is worded with, quoting the part of
+//! the identifier that entity's wording quotes: the rule, template and scope entities name
+//! their `ServiceResourceType` followed by `" not found: "` and that bare id, the policy
+//! entity names it followed by the identifier's whole resource field (resource type and id
+//! as the identifier spells them), while the deployment entity states the generic resource
+//! sentence, which interpolates nothing at all.
 //!
 //! The rule belongs to the refusal, not to one operation: the rows below span every value
 //! of `ServiceResourceType` (`smithy_query(query="shape", shape="ServiceResourceType")` —
@@ -130,18 +132,33 @@ fn resource_arn(resource_type: &str, id: &str) -> String {
 /// text with no variable part.
 const GENERIC_NOT_FOUND_MESSAGE: &str = "The requested resource was not found.";
 
-/// The `message` this service states for an absent `resource_type` whose id is
-/// `resource_id` — a property of the entity, not one sentence for the whole service.
-fn expected_message(resource_type: &str, resource_id: &str) -> String {
+/// The `message` this service states for an absent `resource_type` whose sentence quotes
+/// `quoted` — a property of the entity, not one sentence for the whole service.
+fn expected_message(resource_type: &str, quoted: &str) -> String {
     if resource_type == "Deployment" {
         return GENERIC_NOT_FOUND_MESSAGE.to_string();
     }
-    format!("{resource_type} not found: {resource_id}")
+    format!("{resource_type} not found: {quoted}")
+}
+
+/// The part of the identifier `resource_type`'s miss quotes: the policy entity's sentence
+/// quotes the identifier's whole resource field, every other entity's the bare id.
+fn quoted_part(resource_type: &str, resource_field: &str, resource_id: &str) -> String {
+    if resource_type == "Policy" {
+        return resource_field.to_string();
+    }
+    resource_id.to_string()
 }
 
 /// Assert `reply` is the modelled refusal for an absent `resource_type` whose id is
-/// `resource_id`.
-fn assert_not_found(case: &str, resource_type: &str, resource_id: &str, reply: &Reply) {
+/// `resource_id` and whose sentence quotes `quoted`.
+fn assert_not_found(
+    case: &str,
+    resource_type: &str,
+    resource_id: &str,
+    quoted: &str,
+    reply: &Reply,
+) {
     assert_eq!(
         reply.status, 404,
         "case {case:?}: expected 404, got {} {:?}",
@@ -153,7 +170,7 @@ fn assert_not_found(case: &str, resource_type: &str, resource_id: &str, reply: &
         "case {case:?}: expected the ResourceNotFoundException error code, got {:?}",
         reply.error_code
     );
-    let expected = expected_message(resource_type, resource_id);
+    let expected = expected_message(resource_type, quoted);
     assert_eq!(
         reply.json["message"].as_str(),
         Some(expected.as_str()),
@@ -242,11 +259,14 @@ async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
         } else {
             "rule"
         };
-        let mut rows: Vec<(String, String, String)> = vec![
+        // Each row carries the identifier, the bare id it names, and the resource field it
+        // spells — the two readings the entities' wordings quote between them.
+        let mut rows: Vec<(String, String, String, String)> = vec![
             (
                 format!("{} by an ARN nothing minted", entity.resource_type),
                 resource_arn(entity.arn_segment, &missing_id),
                 missing_id.clone(),
+                format!("{}/{missing_id}", entity.arn_segment),
             ),
             (
                 // The other spelling an ARN's resource field admits: `<type>:<id>`
@@ -258,16 +278,19 @@ async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
                     &format!("{}:{missing_id}", entity.arn_segment),
                 ),
                 missing_id.clone(),
+                format!("{}:{missing_id}", entity.arn_segment),
             ),
             (
                 format!("{} by a version-qualified ARN", entity.resource_type),
                 format!("{}:2", resource_arn(entity.arn_segment, &missing_id)),
                 missing_id.clone(),
+                format!("{}/{missing_id}", entity.arn_segment),
             ),
             (
                 format!("{} by another type's ARN", entity.resource_type),
                 resource_arn(other_segment, "crosstypeid1"),
                 "crosstypeid1".to_string(),
+                format!("{other_segment}/crosstypeid1"),
             ),
         ];
         if entity.resolves_bare_id {
@@ -275,17 +298,20 @@ async fn every_entity_reads_states_its_own_wording_and_the_missing_id() {
                 format!("{} by a bare id nothing minted", entity.resource_type),
                 missing_id.clone(),
                 missing_id.clone(),
+                missing_id.clone(),
             ));
             rows.push((
                 format!("{} by the shortest identifier the model admits", entity.resource_type),
                 "x".to_string(),
                 "x".to_string(),
+                "x".to_string(),
             ));
         }
 
-        for (case, identifier, expected_id) in rows {
+        for (case, identifier, expected_id, resource_field) in rows {
             let reply = emulator.read(entity.collection, &identifier).await;
-            assert_not_found(&case, entity.resource_type, &expected_id, &reply);
+            let quoted = quoted_part(entity.resource_type, &resource_field, &expected_id);
+            assert_not_found(&case, entity.resource_type, &expected_id, &quoted, &reply);
         }
     }
 }
@@ -344,9 +370,11 @@ async fn an_update_states_the_same_refusal_as_the_read() {
             })),
         )
         .await;
+    // The identifier is a bare id, so its resource field is the id itself.
     assert_not_found(
         "UpdatePolicy on an absent policy",
         "Policy",
+        &missing,
         &missing,
         &refused,
     );
@@ -419,6 +447,6 @@ async fn a_removed_template_is_refused_by_its_own_identifier() {
         ),
     ] {
         let reply = emulator.read("templates", &identifier).await;
-        assert_not_found(case, "Template", &template_id, &reply);
+        assert_not_found(case, "Template", &template_id, &template_id, &reply);
     }
 }
