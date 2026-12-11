@@ -180,6 +180,17 @@ impl Provisioner {
             // changed declaration is applied to the role the stack created rather than
             // replacing it ([`update_role`]).
             Self::IamRole => update_role(ctx, region, resource, declared).await,
+            // An instance profile's identity is its NAME, and the one property of
+            // `AWS::IAM::InstanceProfile` beside that name and its path — the `Roles` the
+            // profile carries — is moved on a profile that exists by the pair of IAM calls
+            // that put a role in one and take a role out of it, so a changed declaration of
+            // it is applied to the profile the stack created rather than replacing it
+            // ([`update_instance_profile`]); the two create-only properties replace the
+            // resource instead and never reach that arm
+            // ([`INSTANCE_PROFILE_IN_PLACE_PROPERTIES`]).
+            Self::IamInstanceProfile => {
+                update_instance_profile(ctx, region, resource, declared).await
+            }
             // A user's identity is its NAME, and every other property of `AWS::IAM::User`
             // has an IAM call that changes it on the user that name belongs to — its path
             // through `UpdateUser`, which keeps the user's unique identifier — so a

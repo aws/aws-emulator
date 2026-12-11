@@ -600,7 +600,7 @@ const IAM_ROLE: &str = "AWS::IAM::Role";
 /// instance's `IamInstanceProfile` references, which is the physical id the naming rules
 /// already compute for the type (its `InstanceProfileName` property), so the type needs no
 /// entry in [`super::template::identity_is_service_assigned`].
-const IAM_INSTANCE_PROFILE: &str = "AWS::IAM::InstanceProfile";
+pub(crate) const IAM_INSTANCE_PROFILE: &str = "AWS::IAM::InstanceProfile";
 
 /// `AWS::IAM::User`: "Ref returns the user name", so a resource of this type is an IAM
 /// user addressed by its physical resource id.

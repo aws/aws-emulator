@@ -737,6 +737,119 @@ pub(super) async fn create_instance_profile(
     Ok(Created::attributes(attributes))
 }
 
+/// The `AWS::IAM::InstanceProfile` properties a profile that ALREADY EXISTS can take a new
+/// value for: the `Roles` it carries, which is the type's one no-interruption property.
+///
+/// IAM publishes the pair of calls that moves a role on a profile that exists —
+/// "AddRoleToInstanceProfile — adds the specified IAM role to the specified instance profile"
+/// and `RemoveRoleFromInstanceProfile` — and neither touches the profile's identity: it keeps
+/// its name, and so its ARN, its id and the physical id the stack published for it, so every
+/// instance and launch template that names the profile goes on resolving.
+///
+/// The type's other two properties are deliberately NOT here, each being create-only:
+///
+/// * `InstanceProfileName`, which IS the resource's physical id — a changed one is a
+///   different resource to [`super::provisioning::is_same_resource`], so it never reaches
+///   [`update_instance_profile`] at all ([`super::super::template::name_is_create_only`]);
+/// * `Path`, which decides the profile's ARN and which no IAM call moves on an existing
+///   profile, so a declaration stating another one asks for a different profile
+///   ([`super::super::template::replacement_properties`] has it).
+///
+/// Between them the three cover every property of the type, so no declaration of one can
+/// leave a change unapplied.
+pub(super) const INSTANCE_PROFILE_IN_PLACE_PROPERTIES: &[&str] = &["Roles"];
+
+/// Apply a CHANGED `AWS::IAM::InstanceProfile` declaration to the profile the stack already
+/// has, through the IAM calls that move a role on a profile that exists.
+///
+/// Only what the two revisions state differently is sent: a role the new declaration no
+/// longer lists is taken OUT of the profile and one it adds is put IN, so swapping the role a
+/// profile carries reaches IAM as the removal and the addition a client would make, and
+/// `GetInstanceProfile` afterwards reports the role the template now declares. The removals
+/// go first because "only one role can be assigned to an EC2 instance profile at a time":
+/// adding before removing would be refused for a profile that is already at that limit.
+///
+/// A role the profile no longer holds (`NoSuchEntity`) is already in the state the change
+/// asks for, so its removal is not a failure; every other refusal is the owning service's own
+/// and fails the resource.
+pub(super) async fn update_instance_profile(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+) -> Result<Option<Created>, Refusal> {
+    let held = &resource.properties;
+    // A declaration that spells out the name the profile ALREADY has is no change to the
+    // name: this call is reached only for a resource that kept its physical id, which for
+    // this type IS the profile's name, so one revision merely wrote down what the other left
+    // to CloudFormation.
+    let changed: Vec<String> = changed_properties(held, declared)
+        .into_iter()
+        .filter(|property| {
+            property != "InstanceProfileName"
+                || declared
+                    .get("InstanceProfileName")
+                    .and_then(scalar_text)
+                    .as_deref()
+                    != Some(resource.physical_resource_id.as_str())
+        })
+        .collect();
+    if !super::ec2_in_place::every_change_applied(&changed, INSTANCE_PROFILE_IN_PLACE_PROPERTIES) {
+        return Ok(super::ec2_in_place::UNAPPLIED);
+    }
+    if !changed.iter().any(|property| property == "Roles") {
+        return Ok(applied_in_place());
+    }
+    // `Roles` is REQUIRED on this resource type, so a revision that drops it describes no
+    // profile an instance could use — refused naming the property, exactly as the create
+    // refuses it, rather than the profile being left holding no role at all.
+    let declared_roles = instance_profile_roles(declared);
+    if declared_roles.is_empty() {
+        return Err(Refusal {
+            code: MISSING_PROPERTY_CODE.to_string(),
+            message: format!(
+                "Property Roles cannot be empty for resource of type {}",
+                resource.resource_type
+            ),
+        });
+    }
+    let client = iam_client(ctx, region);
+    let profile_name = &resource.physical_resource_id;
+    let held_roles = instance_profile_roles(held);
+    for role in held_roles
+        .iter()
+        .filter(|role| !declared_roles.contains(role))
+    {
+        if let Err(error) = client
+            .remove_role_from_instance_profile()
+            .instance_profile_name(profile_name)
+            .role_name(role)
+            .send()
+            .await
+        {
+            let refusal = iam_refusal_of(&error);
+            if refusal.code != NO_SUCH_ENTITY {
+                return Err(refusal);
+            }
+        }
+    }
+    for role in declared_roles
+        .iter()
+        .filter(|role| !held_roles.contains(role))
+    {
+        client
+            .add_role_to_instance_profile()
+            .instance_profile_name(profile_name)
+            .role_name(role)
+            .send()
+            .await
+            .map_err(|error| iam_refusal_of(&error))?;
+    }
+    // The profile is the one the stack created, under the same name: its ARN is the one the
+    // create already recorded, so this reports no attribute of its own.
+    Ok(applied_in_place())
+}
+
 /// Delete the instance profile a stack created. "You must remove the role from the instance
 /// profile" first, so each role the declaration named is taken out before the profile goes;
 /// a role or a profile IAM no longer holds is already in the state the delete asks for.

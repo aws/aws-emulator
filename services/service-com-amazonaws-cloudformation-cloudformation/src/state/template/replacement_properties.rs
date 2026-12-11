@@ -100,6 +100,16 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
             &["Pattern", "DomainName", "DomainOwner"]
         }
         IAM_ACCESS_KEY => &["Serial", "UserName"],
+        // An IAM INSTANCE PROFILE keeps the PATH it was created under: that path is part of
+        // the profile's ARN, and the only calls IAM publishes on a profile that exists put a
+        // role in it, take a role out of it or read it — none of them moves a profile to
+        // another path — so a declaration stating a different one asks for a DIFFERENT
+        // profile, which CloudFormation replaces. (Its NAME is in that position through
+        // [`name_is_create_only`], and the `Roles` it carries is the type's one
+        // no-interruption property, applied to the profile in place by the arm that owns it:
+        // `crate::state::provisioner::iam_identities`'s
+        // `INSTANCE_PROFILE_IN_PLACE_PROPERTIES`.)
+        crate::state::provisioner::IAM_INSTANCE_PROFILE => &["Path"],
         // An Amazon EventBridge PIPE keeps the SOURCE it reads: `CreatePipe$Source` is
         // `create-and-read` in that service's own model and `UpdatePipe` takes no `Source`
         // member at all — EventBridge Pipes publishes no call that re-points a pipe at another
