@@ -177,6 +177,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database and
+        // the table inside it are looked up, so a request addressing no catalog this endpoint
+        // serves is never reported as a missing database: a `CatalogId` that is no Data
+        // Catalog id at all is a verdict on the request, a catalog of another account is
+        // reachable only through that catalog's own resource policy, and a well-formed id
+        // this account holds no catalog under is the catalog's own miss
+        // (`crate::state::catalog_refusal`).
+        let catalog_refusal =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
+        match catalog_refusal {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(UpdatePartitionErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            Some(crate::state::CatalogRefusal::NotFound(message)) => {
+                return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            Some(crate::state::CatalogRefusal::NotAuthorized(message)) => {
+                return Err(UpdatePartitionErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(message),
+                    },
+                )
+                .into())
+            }
+        }
         // Whether IAM lets the CALLER write this table's partitions is decided here, on the
         // table they belong to — which is the resource a Data Catalog partition call is taken
         // on — before anything is looked up or stored

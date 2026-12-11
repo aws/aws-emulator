@@ -440,6 +440,13 @@ async fn a_catalog_id_naming_no_catalog_is_a_miss_before_authorization() {
             "too few digits for an account number",
             "12345".to_string(),
         ),
+        (
+            // No account prefix at all: the path alone is a catalog of the account the
+            // request is served for, so it resolves against the store and misses.
+            "a bare name nothing created",
+            "never-created".to_string(),
+        ),
+        ("a Region-shaped value", REGION.to_string()),
     ];
     for (case, catalog_id) in &misses {
         for (operation, request) in &operations {
@@ -464,8 +471,10 @@ async fn a_catalog_id_naming_no_catalog_is_a_miss_before_authorization() {
     // request. (`crate::data_catalog_id_grammar` tables that verdict across the surfaces that
     // resolve a `CatalogId`.)
     let malformed = [
-        ("a bare name nothing created", "never-created".to_string()),
-        ("a Region-shaped value", REGION.to_string()),
+        (
+            "a bare name carrying a character no id is written with",
+            "never.created".to_string(),
+        ),
         ("a name in another casing", "NEVER-CREATED".to_string()),
         (
             "a prefixed name carrying a character no id is written with",
@@ -544,26 +553,35 @@ async fn a_catalog_id_naming_no_catalog_is_a_miss_before_authorization() {
     .await;
     // A catalog this account DOES hold is resolved from its account-qualified id, so the
     // miss above is decided from stored state: the request reaches the entity lookup and
-    // earns the ENTITY's miss. The same catalog named WITHOUT the account-id prefix is no
-    // catalog id at all, so it is refused on the request's own spelling however many
-    // catalogs the store holds.
+    // earns the ENTITY's miss. The same catalog named WITHOUT the account-id prefix is the
+    // same catalog — the prefix is optional — so it earns that same entity miss, while a name
+    // carrying a character no catalog id is written with is refused on the request's own
+    // spelling however many catalogs the store holds.
+    for (case, catalog_id) in [
+        (
+            "a stored catalog addressed by its account-qualified id",
+            format!("{ACCOUNT_ID}:stored-catalog"),
+        ),
+        (
+            "a stored catalog addressed by its bare name",
+            "stored-catalog".to_string(),
+        ),
+    ] {
+        assert_refusal(
+            &router,
+            case,
+            "GetDatabase",
+            &json!({ "CatalogId": catalog_id, "Name": "present_db" }),
+            ENTITY_NOT_FOUND,
+            "Database present_db not found.",
+        )
+        .await;
+    }
     assert_refusal(
         &router,
-        "a stored catalog addressed by its account-qualified id",
+        "a name carrying a character no catalog id is written with",
         "GetDatabase",
-        &json!({
-            "CatalogId": format!("{ACCOUNT_ID}:stored-catalog"),
-            "Name": "present_db",
-        }),
-        ENTITY_NOT_FOUND,
-        "Database present_db not found.",
-    )
-    .await;
-    assert_refusal(
-        &router,
-        "a stored catalog addressed by its bare name",
-        "GetDatabase",
-        &json!({ "CatalogId": "stored-catalog", "Name": "present_db" }),
+        &json!({ "CatalogId": "stored.catalog", "Name": "present_db" }),
         INVALID_INPUT,
         CATALOG_ID_INVALID,
     )

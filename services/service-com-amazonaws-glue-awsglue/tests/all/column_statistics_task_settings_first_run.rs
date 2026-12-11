@@ -36,7 +36,8 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages::{
-    COLUMN_STATISTICS_TASK_SETTINGS_NOT_FOUND, COLUMN_STATISTICS_TASK_SETTINGS_RUN_ALREADY_STARTED,
+    CATALOG_NOT_FOUND, COLUMN_STATISTICS_TASK_SETTINGS_NOT_FOUND,
+    COLUMN_STATISTICS_TASK_SETTINGS_RUN_ALREADY_STARTED,
 };
 use service_com_amazonaws_glue_awsglue::state::{
     COLUMN_STATISTICS_TASK_RUN_STATE_STOPPED, TERMINAL_COLUMN_STATISTICS_TASK_RUN_STATES,
@@ -623,13 +624,6 @@ async fn every_miss_on_the_settings_of_a_table_answers_one_fixed_sentence() {
             withholds_names: true,
         },
         MissCase {
-            case: "the catalog of another account",
-            database: "miss_db".to_string(),
-            table: "kept_table".to_string(),
-            catalog_id: Some("210987654321"),
-            withholds_names: true,
-        },
-        MissCase {
             case: "the shortest names the model admits",
             database: "d".to_string(),
             table: "t".to_string(),
@@ -686,6 +680,45 @@ async fn every_miss_on_the_settings_of_a_table_answers_one_fixed_sentence() {
             Some(ROLE),
             "case {:?}: a refused read or delete removes nothing, got {settings}",
             row.case
+        );
+    }
+
+    // A `CatalogId` of ANOTHER account is a refusal about the CATALOG and not about the
+    // settings entry: neither operation models an authorization class, so each answers the
+    // catalog's own miss, before the address is resolved inside a catalog that is not this
+    // account's (pinned over the catalog-id forms by
+    // [`crate::catalog_scoped_entity_refusals`]).
+    for operation in [
+        "GetColumnStatisticsTaskSettings",
+        "DeleteColumnStatisticsTaskSettings",
+    ] {
+        let mut body = read_body("miss_db", "kept_table");
+        body["CatalogID"] = json!("210987654321");
+        let (status, parsed) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case another account's catalog on {operation}: expected 400, got {status} with \
+             {parsed}"
+        );
+        assert!(
+            error_code(&parsed).ends_with("EntityNotFoundException"),
+            "case another account's catalog on {operation}: expected EntityNotFoundException, \
+             got {}",
+            error_code(&parsed)
+        );
+        assert_eq!(
+            error_message(&parsed),
+            CATALOG_NOT_FOUND,
+            "case another account's catalog on {operation}: expected the catalog's own miss, \
+             got {:?}",
+            error_message(&parsed)
+        );
+        let settings = get_settings(&router, &read_body("miss_db", "kept_table")).await;
+        assert_eq!(
+            settings.get("Role").and_then(Value::as_str),
+            Some(ROLE),
+            "case another account's catalog on {operation}: the stored entry must survive, got \
+             {settings}"
         );
     }
 

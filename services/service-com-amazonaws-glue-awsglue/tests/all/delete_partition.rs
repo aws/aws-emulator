@@ -562,7 +562,7 @@ async fn a_delete_naming_no_stored_table_is_refused() {
 
 /// A delete reaches the catalog the request names: the default catalog is the caller's
 /// account, and a `CatalogId` naming it addresses the same partition the create wrote,
-/// while a catalog the store does not hold holds no database to delete from.
+/// while a `CatalogId` of another account is refused before any database is looked up.
 #[tokio::test]
 async fn a_delete_addresses_the_catalog_the_request_names() {
     let router = emulator();
@@ -580,8 +580,11 @@ async fn a_delete_addresses_the_catalog_the_request_names() {
         created["Errors"]
     );
 
-    // A catalog id no catalog of the store holds: the database lookup fails there, so the
-    // delete is refused and the partition of the default catalog is untouched.
+    // A `CatalogId` naming ANOTHER account addresses that account's Data Catalog, which is
+    // reachable on the real service only through its own resource-based policy: the delete is
+    // refused as unauthorized before any entity is looked up, so the partition of the default
+    // catalog is untouched (pinned over the catalog-id forms by
+    // [`crate::catalog_scoped_entity_refusals`]).
     let mut other_catalog = request(
         "catalog_delete_db",
         "catalog_delete_table",
@@ -593,8 +596,11 @@ async fn a_delete_addresses_the_catalog_the_request_names() {
         "another catalog",
         "DeletePartition",
         &other_catalog,
-        "EntityNotFoundException",
-        "Database catalog_delete_db not found.",
+        "AccessDeniedException",
+        &service_com_amazonaws_glue_awsglue::state::messages::not_authorized_on_catalog(
+            "DeletePartition",
+            "arn:aws:glue:us-east-1:210987654321:catalog",
+        ),
     )
     .await;
     let (status, body) = get_partition(

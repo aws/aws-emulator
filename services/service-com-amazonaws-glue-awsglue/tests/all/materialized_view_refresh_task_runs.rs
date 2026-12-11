@@ -308,8 +308,8 @@ async fn the_catalog_is_resolved_before_the_run_is_looked_up() {
             "EntityNotFoundException",
         ),
         (
-            "an id carrying no account-id prefix, which is no catalog id at all",
-            "never-created".to_string(),
+            "an id carrying a character no catalog id is written with, so it is no catalog id",
+            "never.created".to_string(),
             "InvalidInputException",
         ),
     ] {
@@ -346,9 +346,9 @@ async fn the_catalog_is_resolved_before_the_run_is_looked_up() {
 async fn a_run_of_another_catalog_is_not_an_answer() {
     let run_id = "55555555-5555-4555-8555-555555555555";
     let holding_catalog_name = "holding-catalog";
-    // A `CatalogId` that SELECTS a Data Catalog carries the holding account's id prefix, so
-    // a catalog registered inside this account is addressed by that id and not by its bare
-    // name (see `crate::state::is_data_catalog_id`).
+    // A `CatalogId` that SELECTS a Data Catalog may carry the holding account's id prefix, and
+    // a catalog registered inside this account is addressed either way (see
+    // `crate::state::is_data_catalog_id`); the qualified form is the one used here.
     let holding_catalog = format!("{ACCOUNT_ID}:{holding_catalog_name}");
     let at = SystemTime::UNIX_EPOCH + SEEDED_EPOCH;
 

@@ -1064,6 +1064,27 @@ pub fn new_database_id() -> String {
     mint_hex_id(&MINTED_DATABASE_IDS, CATALOG_ID_WORDS)
 }
 
+/// How many catalog identifiers this process has minted, a nonce source for
+/// [`new_catalog_identifier`] exactly as [`MINTED_DATABASE_IDS`] is for a database's id.
+static MINTED_CATALOG_IDENTIFIERS: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh `Catalog$CatalogIdentifier`: the opaque id the Data Catalog assigns a catalog
+/// resource when it is created.
+///
+/// The same 32 lowercase hexadecimal characters a catalog-assigned id is spelled in
+/// ([`new_database_id`]), because it is the same kind of value: an id this service hands out
+/// for a resource of its own, which a client stores and reads nothing out of — the address a
+/// client sends for that catalog is its `CatalogId` ([`child_catalog_id`]). Drawn against
+/// [`MINTED_CATALOG_IDENTIFIERS`], so two creates in the same nanosecond are minted from
+/// different input, and stored on the [`CatalogDefinition`], so every later read of that
+/// catalog reports the same id and two catalogs never share one.
+///
+/// This names a RESOURCE, not a credential: a credential would come from the credential
+/// store, never from here.
+pub fn new_catalog_identifier() -> String {
+    mint_hex_id(&MINTED_CATALOG_IDENTIFIERS, CATALOG_ID_WORDS)
+}
+
 /// How many workflow graph node ids this process has minted, a nonce source for
 /// [`new_graph_node_id`] exactly as [`MINTED_DATABASE_IDS`] is for a database's id.
 static MINTED_GRAPH_NODE_IDS: AtomicU64 = AtomicU64::new(0);

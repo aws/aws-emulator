@@ -268,7 +268,13 @@ async fn a_name_the_grammar_admits_still_round_trips() {
             "UpdateCatalog",
             &json!({
                 "CatalogId": name,
-                "CatalogInput": { "Description": "stated by the update" },
+                "CatalogInput": {
+                    "Description": "stated by the update",
+                    // An update states the catalog's whole definition, so it states the Lake
+                    // Formation database default-permission setting too
+                    // ([`crate::federated_catalog_definition`]).
+                    "CreateDatabaseDefaultPermissions": [],
+                },
             }),
         )
         .await;

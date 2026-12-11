@@ -408,25 +408,33 @@ async fn a_connection_the_catalog_does_not_hold_is_refused_as_a_missing_entity()
         "expected the missing-connection report, got {refused}"
     );
 
-    // The catalog is resolved first, so an id this account holds no catalog under is the
-    // catalog's own miss and never the connection's.
+    // A connection lives in an account's own Data Catalog, so this listing is served only for
+    // such a catalog: an id naming a catalog INSIDE one is refused as invalid input naming the
+    // id submitted, before the connection is looked up. The rule is pinned, over the forms
+    // such an id takes, by [`crate::catalog_scoped_entity_refusals`].
+    let custom_catalog = format!("{ACCOUNT_ID}:never-created");
     let (status, refused) = call(
         &router,
         "ListEntities",
         &json!({
             "ConnectionName": "store",
-            "CatalogId": format!("{ACCOUNT_ID}:never-created"),
+            "CatalogId": &custom_catalog,
         }),
     )
     .await;
     assert_eq!(
         status, 400,
-        "a catalog nothing created must be refused, got {refused}"
+        "a custom catalog must be refused, got {refused}"
+    );
+    assert!(
+        error_code(&refused).ends_with("InvalidInputException"),
+        "expected InvalidInputException for a custom catalog, got {}",
+        error_code(&refused)
     );
     assert_eq!(
         error_message(&refused),
-        "Catalog not found.",
-        "expected the catalog miss, got {refused}"
+        format!("Custom catalogId {custom_catalog} not supported for the operation"),
+        "expected the custom-catalog refusal naming the submitted id, got {refused}"
     );
 
     // And the connection that IS stored is still served, so the refusals above are misses

@@ -449,15 +449,15 @@ async fn an_address_that_holds_no_schedule_is_refused() {
             expected_message: Some(CATALOG_NOT_FOUND.to_string()),
         },
         RefusalCase {
-            // An id carrying no account-id prefix is no catalog id at all: it addresses no
-            // Data Catalog any account could hold, which no create can change, so both
-            // operations refuse it on the request — the grammar sentence as the
-            // `InvalidInputException` each models — before the address is resolved against
-            // the store.
+            // An id carrying a character no catalog id is written with is no catalog id at
+            // all: it addresses no Data Catalog any account could hold, which no create can
+            // change, so both operations refuse it on the request — the grammar sentence as
+            // the `InvalidInputException` each models — before the address is resolved
+            // against the store.
             case: "an id that is no catalog id at all",
             database: "refusal_db",
             table: "scheduled",
-            extra: json!({ "CatalogID": "no_such_catalog" }),
+            extra: json!({ "CatalogID": "no.such.catalog" }),
             start_code: "InvalidInputException",
             stop_code: "InvalidInputException",
             expected_message: Some(CATALOG_ID_INVALID.to_string()),

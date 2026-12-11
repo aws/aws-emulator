@@ -46,7 +46,11 @@ const RULESET_ID_PREFIX: &str = "dqruleset-";
 const DATA_QUALITY_TOKEN_WIDTH: usize = 32;
 
 /// Whether `token` is `width` lowercase hexadecimal characters.
-fn is_hex_token(token: &str, width: usize) -> bool {
+///
+/// One copy, shared with every suite that reads an id this service assigned
+/// ([`crate::catalog_structure`], [`crate::federated_catalog_definition`]), so the form such an
+/// id is measured against is maintained here.
+pub(crate) fn is_hex_token(token: &str, width: usize) -> bool {
     token.chars().count() == width
         && token
             .chars()
@@ -68,7 +72,10 @@ fn assert_data_quality_id_form(case: &str, operation: &str, member: &str, id: &s
 /// written in: 32, i.e. 128 bits — the width the Data Catalog answers its own `DatabaseId` in,
 /// which is the one spelling this service gives such a value. Written out here rather than
 /// read from the crate's own code so this suite pins the form.
-const ASSIGNED_ID_WIDTH: usize = 32;
+///
+/// One copy, shared with the suites that read a catalog's assigned identifier
+/// ([`crate::catalog_structure`], [`crate::federated_catalog_definition`]).
+pub(crate) const ASSIGNED_ID_WIDTH: usize = 32;
 
 /// Assert that the `UniqueId` of `node` is an identifier the workflow ASSIGNED it: an opaque
 /// id in this service's own spelling, carrying nothing of the component the node stands for —

@@ -176,6 +176,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database and
+        // the table inside it are looked up, so a request addressing no catalog this endpoint
+        // serves is never reported as a missing database: a `CatalogId` that is no Data
+        // Catalog id at all is a verdict on the request, and a well-formed id this account
+        // holds no catalog under is the catalog's own miss
+        // (`crate::state::catalog_refusal`).
+        let catalog_refusal =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
+        match catalog_refusal {
+            None => {}
+            Some(crate::state::CatalogRefusal::Invalid(message)) => {
+                return Err(GetPartitionIndexesErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+            // This operation models no `AccessDeniedException`, and an error code outside an
+            // operation's modelled error set is one no strongly typed client can map, so the
+            // authorization refusal a catalog of ANOTHER account earns is not one this
+            // operation can state: that catalog is not this account's to reach, so the
+            // request earns the catalog's own miss — answered BEFORE anything is looked up
+            // under an id of another account.
+            Some(
+                crate::state::CatalogRefusal::NotFound(_)
+                | crate::state::CatalogRefusal::NotAuthorized(_),
+            ) => {
+                return Err(GetPartitionIndexesErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::messages::CATALOG_NOT_FOUND.to_string()),
+                        from_federation_source: None,
+                    },
+                )
+                .into())
+            }
+        }
         // Which TABLE the request addressed. The indexes are a resource of that table, so the
         // table is resolved under the catalog's guard and the guard released before its index
         // records are read: the records are keyed by the stored table itself

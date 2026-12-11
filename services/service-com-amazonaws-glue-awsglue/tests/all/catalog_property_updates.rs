@@ -11,30 +11,23 @@
 //! existing catalog" — so every member it carries is written and every member it omits is
 //! cleared, while the catalog's name, its id, its creation instant and its tags are not the
 //! request's to change and its update instant moves. What the write is refused by is read off
-//! the catalog the id addresses: a catalog whose databases live in a federated source, the
-//! account's own Data Catalog and a catalog in another account's are each the modelled client
-//! refusal for that case, and an id this account holds no catalog under is the same miss a
-//! read of it answers.
+//! the catalog the id addresses: the account's own Data Catalog and a catalog in another
+//! account's are each the modelled client refusal for that case, and an id this account holds
+//! no catalog under is the same miss a read of it answers.
 //!
-//! The recorded calls — an update of a federated catalog and one of an unknown catalog id —
-//! are one row each of the refusal tables below; the rows differ along which members the
-//! input states, the form of the catalog id addressed, and which kind of catalog it names.
+//! The write a catalog whose databases live in a FEDERATED source takes, and the Lake
+//! Formation default-permission setting every catalog write is held to, are pinned by
+//! [`crate::federated_catalog_definition`].
+//!
+//! The recorded call of an update of an unknown catalog id is one row of the refusal tables
+//! below; the rows differ along which members the input states, the form of the catalog id
+//! addressed, and which kind of catalog it names.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::messages;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID, REGION};
-
-/// A `FederatedCatalog` naming a source outside the Glue Data Catalog, as a lake-formation
-/// client registers one: the connection is one of the federation connections AWS's own
-/// managed integrations use, which is what makes the source one a create may federate to.
-fn federation_source(name: &str) -> Value {
-    json!({
-        "Identifier": format!("arn:aws:s3tables:{REGION}:{ACCOUNT_ID}:bucket/{name}"),
-        "ConnectionName": "aws:s3tables",
-    })
-}
 
 /// A `TargetRedshiftCatalog` resource link, the kind of catalog whose own definition this
 /// Data Catalog holds — and so the kind an update of its properties writes.
@@ -125,6 +118,11 @@ async fn get_catalog_through_the_listing(router: &MultiServiceRouter, name: &str
 /// answer.
 ///
 /// One copy, shared with [`crate::catalog_definition_write_scope`].
+///
+/// Every `input` driven through this helper states the Lake Formation DATABASE
+/// default-permission setting, because an update states the catalog's whole definition and
+/// that setting has to be left holding one of the two values it admits
+/// ([`crate::federated_catalog_definition`] pins that rule).
 pub async fn update(router: &MultiServiceRouter, catalog_id: &str, input: &Value) {
     let answer = ok(
         router,
@@ -163,17 +161,22 @@ async fn an_update_states_the_catalogs_whole_definition() {
                 "Description": "updated through UpdateCatalog",
                 "Parameters": { "owner": "platform", "tier": "gold" },
                 "TargetRedshiftCatalog": resource_link(name),
+                "CreateDatabaseDefaultPermissions": [],
             }),
         ),
         (
             "the resource link alone, which clears everything else",
-            json!({ "TargetRedshiftCatalog": resource_link(name) }),
+            json!({
+                "TargetRedshiftCatalog": resource_link(name),
+                "CreateDatabaseDefaultPermissions": [],
+            }),
         ),
         (
             "a smaller parameter map replacing a bigger one",
             json!({
                 "Parameters": { "owner": "platform" },
                 "TargetRedshiftCatalog": resource_link(name),
+                "CreateDatabaseDefaultPermissions": [],
             }),
         ),
         (
@@ -184,6 +187,7 @@ async fn an_update_states_the_catalogs_whole_definition() {
                 "CatalogProperties": {
                     "DataLakeAccessProperties": { "DataLakeAccess": false },
                 },
+                "CreateDatabaseDefaultPermissions": [],
             }),
         ),
         (
@@ -205,6 +209,7 @@ async fn an_update_states_the_catalogs_whole_definition() {
             json!({
                 "TargetRedshiftCatalog": resource_link(name),
                 "AllowFullTableExternalDataAccess": "True",
+                "CreateDatabaseDefaultPermissions": [],
             }),
         ),
     ];
@@ -297,6 +302,7 @@ async fn an_update_reaches_one_catalog_under_any_casing_of_its_name() {
             &json!({
                 "Description": format!("stated through {case}"),
                 "TargetRedshiftCatalog": resource_link("mixed-case"),
+                "CreateDatabaseDefaultPermissions": [],
             }),
         )
         .await;
@@ -317,94 +323,6 @@ async fn an_update_reaches_one_catalog_under_any_casing_of_its_name() {
 // ---------------------------------------------------------------------------
 // Refusals
 // ---------------------------------------------------------------------------
-
-/// A catalog whose databases live in a federated source carries a pointer at that source and
-/// nothing a `CatalogInput` could state, so the update is the modelled refusal and the stored
-/// definition is untouched.
-///
-/// The rows span the forms a federation takes: the s3tables bucket a lake-formation client
-/// registers, a Redshift namespace, and a federated catalog that also carries properties of
-/// its own.
-#[tokio::test]
-async fn an_update_of_a_federated_catalog_is_the_modelled_refusal() {
-    let router = emulator();
-
-    let cases: Vec<(&str, &str, Value)> = vec![
-        (
-            "an s3tables-federated catalog",
-            "federated-s3tables",
-            json!({ "FederatedCatalog": federation_source("federated-s3tables") }),
-        ),
-        (
-            "a federated catalog naming its connection type",
-            "federated-redshift",
-            json!({
-                "FederatedCatalog": {
-                    "Identifier": format!(
-                        "arn:aws:redshift:{REGION}:{ACCOUNT_ID}:namespace/orders"
-                    ),
-                    "ConnectionName": "aws:redshift",
-                    "ConnectionType": "REDSHIFT",
-                },
-            }),
-        ),
-        (
-            "a federated catalog carrying parameters",
-            "federated-parameterised",
-            json!({
-                "Description": "federated and parameterised",
-                "Parameters": { "owner": "lakeformation" },
-                "FederatedCatalog": federation_source("federated-parameterised"),
-            }),
-        ),
-    ];
-
-    for (case, name, input) in &cases {
-        ok(
-            &router,
-            "CreateCatalog",
-            &json!({ "Name": name, "CatalogInput": input }),
-        )
-        .await;
-        let before = get_catalog(&router, name).await;
-
-        // Repeated refusals, and one that states a different definition: neither is served.
-        for (attempt, stated) in [
-            ("the stored definition", (*input).clone()),
-            (
-                "a definition that drops the federation",
-                json!({ "Description": "take the federation off" }),
-            ),
-        ] {
-            let (status, body) = call(
-                &router,
-                "UpdateCatalog",
-                &json!({ "CatalogId": name, "CatalogInput": stated }),
-            )
-            .await;
-            assert_eq!(
-                status, 400,
-                "case {case} ({attempt}): expected 400, got {status} with {body}"
-            );
-            assert!(
-                error_code(&body).contains("InvalidInputException"),
-                "case {case} ({attempt}): expected InvalidInputException, got {body}"
-            );
-            assert_eq!(
-                error_message(&body),
-                messages::FEDERATED_CATALOG_NOT_UPDATABLE,
-                "case {case} ({attempt}): expected the federated-catalog refusal, got {body}"
-            );
-
-            let after = get_catalog(&router, name).await;
-            assert_eq!(
-                after, before,
-                "case {case} ({attempt}): a refused update must change nothing, expected \
-                 {before}, got {after}"
-            );
-        }
-    }
-}
 
 /// An id this account holds no catalog under is the modelled miss, and the update creates
 /// nothing under it: the rows span a name never created, one differing only in case from a

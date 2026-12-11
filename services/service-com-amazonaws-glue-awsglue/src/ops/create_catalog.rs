@@ -202,6 +202,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // The Lake Formation default permissions the input states for the catalog's DATABASES
+        // are a SETTING with two admitted values, so a list outside them states no governance
+        // decision the catalog can hold
+        // (`crate::state::create_database_default_permissions_outside_the_setting`) — the same
+        // verdict the update of a catalog's definition answers, because it is the same member
+        // of the same input. Read off the request alone, so nothing is persisted for it.
+        if crate::state::create_database_default_permissions_outside_the_setting(
+            input
+                .catalog_input
+                .create_database_default_permissions
+                .as_deref(),
+        ) {
+            return Err(CreateCatalogErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED.to_string(),
+                    ),
+                    from_federation_source: None,
+                },
+            )
+            .into());
+        }
+
         // A catalog resource of the Glue Data Catalog points at a source OUTSIDE it: the
         // shape is "a logical grouping of databases in the Glue Data Catalog or a
         // federated source", and what a create registers is "a Redshift-federated catalog

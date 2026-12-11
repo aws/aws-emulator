@@ -1421,19 +1421,32 @@ pub const CATALOG_ID_INVALID: &str = "Catalog id is invalid. The catalog id must
 pub const ROOT_CATALOG_NOT_DELETABLE: &str =
     "Only lowercase letters, numbers, underscores and hyphens are allowed for catalog name";
 
-/// An `UpdateCatalog` whose `CatalogId` addresses a catalog whose databases live in a
-/// source OUTSIDE the Glue Data Catalog — one stored with a `FederatedCatalog`
-/// ([`super::CatalogDefinition::is_federated`]).
+/// A write that states Lake Formation default permissions for the DATABASES of a catalog
+/// outside the two values that setting admits
+/// ([`super::create_database_default_permissions_outside_the_setting`]).
 ///
-/// Such a catalog's definition is the federation's, not this catalog's own: the Data
-/// Catalog holds the pointer at the source and the source holds everything under it, so
-/// there is nothing here for a `CatalogInput` to write.
+/// Recorded constant: the whole sentence is fixed text — it names the setting and the one
+/// grant it admits, and interpolates nothing of the request: not the catalog addressed, not
+/// the principal stated and not the permissions it was given. The refusal is the write's own
+/// modelled `InvalidInputException`.
+pub const CREATE_DATABASE_DEFAULT_UNSUPPORTED: &str =
+    "Create Database Default must be empty list or IAM_ALLOWED_PRINCIPALS with ALL permission";
+
+/// A request addressed to a CUSTOM catalog — a catalog held inside an account's Data
+/// Catalog ([`super::is_custom_catalog_id`]) — on an operation the Data Catalog serves only
+/// for the account-level catalog itself.
 ///
-/// RECORDED constant, and the whole message: the service states that the write is not
-/// allowed on a federated catalog — in the service's own spelling of that kind of catalog —
-/// and interpolates neither the catalog the request addressed nor its source. The refusal is
-/// the operation's modelled `InvalidInputException`.
-pub const FEDERATED_CATALOG_NOT_UPDATABLE: &str = "Update on FederateCatalog is not allowed.";
+/// Recorded template: the sentence names the catalog the request RESOLVED to — the account
+/// whose Data Catalog holds it and the catalog's own path ([`super::child_catalog_id`]), which
+/// is the form the recorded refusal carries for a request that addressed the catalog by path
+/// alone ([`super::custom_catalog_refusal`] rebuilds it) — and nothing else of the request. It
+/// is a verdict on the REQUEST — the operation addresses no custom catalog, whatever the store
+/// holds — so it is answered as the operation's modelled `InvalidInputException` before the
+/// catalog is resolved, ahead of both the grammar verdict ([`CATALOG_ID_INVALID`]) and the
+/// catalog miss ([`CATALOG_NOT_FOUND`]).
+pub fn custom_catalog_not_supported(catalog_id: &str) -> String {
+    format!("Custom catalogId {catalog_id} not supported for the operation")
+}
 
 /// An `UpdateCatalog` whose `CatalogId` addresses the account's own Data Catalog, which
 /// holds the catalogs a create registers and is not one of them — so no `CatalogInput`

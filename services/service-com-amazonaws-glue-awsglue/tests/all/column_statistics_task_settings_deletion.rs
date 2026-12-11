@@ -539,9 +539,13 @@ async fn a_delete_with_no_entry_to_remove_is_the_modelled_miss() {
             SETTINGS_MISS_MESSAGE.to_string(),
         ),
         (
+            // A `CatalogId` of another account is a refusal about the CATALOG: this operation
+            // models no authorization class, so it answers the catalog's own miss before the
+            // address is resolved inside a catalog that is not this account's (pinned by
+            // [`crate::catalog_scoped_entity_refusals`]).
             "a catalog of another account",
             delete_body("miss_db", "kept_table", json!({ "CatalogID": "210987654321" })),
-            SETTINGS_MISS_MESSAGE.to_string(),
+            "Catalog not found.".to_string(),
         ),
         (
             "a database the catalog does not hold",

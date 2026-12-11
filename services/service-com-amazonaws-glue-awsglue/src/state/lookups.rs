@@ -64,28 +64,33 @@ fn is_data_catalog_id_character(character: char) -> bool {
 }
 
 /// Whether `catalog_id` is spelled the way a `CatalogId` that selects a DATA CATALOG is:
-/// an account number ([`is_account_number_shaped`]), alone or followed by the path of a
-/// catalog inside it, written in the characters a catalog id carries
-/// ([`is_data_catalog_id_character`]).
+/// the path of the catalog, written in the characters a catalog id carries
+/// ([`is_data_catalog_id_character`]), optionally behind the number of the account whose Data
+/// Catalog holds it ([`is_account_number_shaped`]) and the account separator.
 ///
-/// What this measures is the id's SPELLING, and only what the service's own grammar
-/// sentence states ([`messages::CATALOG_ID_INVALID`]) — the account-id prefix, and the
-/// characters an id may carry after it. The account-id prefix is what makes the id address
-/// a Data Catalog at all — every Data Catalog belongs to one account, and an id carrying no
-/// such prefix names none — so a bare path, a value of some other shape, or a path carrying
-/// characters outside the id's own character set is no catalog id and can never become one,
-/// however the store changes. That makes it a verdict on the REQUEST, which is why it is
-/// answered as invalid input ([`messages::CATALOG_ID_INVALID`]) rather than as the miss a
-/// well-formed id that names no catalog earns ([`messages::CATALOG_NOT_FOUND`]) or the
-/// authorization refusal an id of another account earns.
+/// What this measures is the id's SPELLING, and only the CHARACTERS the service's own grammar
+/// sentence states ([`messages::CATALOG_ID_INVALID`]). A value carrying a character outside
+/// that set — upper case, a dot, a space, a path separator no id carries — selects no Data
+/// Catalog any account could hold, and no create can make one it would select, however the
+/// store changes: that makes it a verdict on the REQUEST, which is why it is answered as
+/// invalid input ([`messages::CATALOG_ID_INVALID`]) rather than as the miss a well-formed id
+/// that names no catalog earns ([`messages::CATALOG_NOT_FOUND`]) or the authorization refusal
+/// an id of another account earns.
 ///
-/// How many digits that prefix carries is NOT part of the spelling: a digit count decides
-/// WHICH account's Data Catalog an id designates ([`is_account_id`]), and so whether the
-/// answer is this endpoint's own catalog, another account's — the authorization refusal —
-/// or none at all, which are questions resolution answers against the store
-/// ([`catalog_refusal`]) rather than verdicts on the request. An id spelled as a number
-/// that is no account number designates no account's catalog and names no catalog this
-/// account holds, so it earns the catalog miss.
+/// The account prefix is OPTIONAL, even though the sentence above recommends it: an id that
+/// carries none is the path of a catalog inside the Data Catalog of the account the request is
+/// served for, which is the default a request naming no `CatalogId` resolves to
+/// ([`resolve_catalog_id`], [`parse_catalog_reference`]) — so such an id is resolved against
+/// the store and earns the catalog miss when it names nothing, not the grammar verdict. What
+/// the prefix cannot be is something OTHER than a number: a value carrying the account
+/// separator with anything else in front of it names no account, and no catalog name carries
+/// that separator either.
+///
+/// How many digits a prefix carries is not part of the spelling: a digit count decides WHICH
+/// account's Data Catalog an id designates ([`is_account_id`]), and so whether the answer is
+/// this endpoint's own catalog, another account's — the authorization refusal — or none at
+/// all, which are questions resolution answers against the store ([`catalog_refusal`]) rather
+/// than verdicts on the request.
 ///
 /// This is a narrower grammar than the one a catalog's own `Name` satisfies
 /// ([`is_catalog_name`], which admits the upper case and every character but the path
@@ -94,17 +99,21 @@ fn is_data_catalog_id_character(character: char) -> bool {
 /// entity up INSIDE a Data Catalog measure the id that selects that catalog against this
 /// one.
 pub fn is_data_catalog_id(catalog_id: &str) -> bool {
-    // Split at the first separator without slicing by index, so no arithmetic on a
-    // request-derived string decides where the account prefix ends.
-    let (account_id, path) =
-        match catalog_id.split_once([CATALOG_ID_ACCOUNT_SEPARATOR, CATALOG_PATH_SEPARATOR]) {
-            Some((account_id, path)) => (account_id, Some(path)),
-            None => (catalog_id, None),
-        };
-    is_account_number_shaped(account_id)
-        && path.is_none_or(|path| {
-            !path.is_empty() && path.chars().all(is_data_catalog_id_character)
-        })
+    // The ACCOUNT prefix is read off first, where the id carries one: it is spelled as a
+    // number ([`is_account_number_shaped`]) followed by the account separator, and the id of
+    // the catalog inside that account follows it. Split without slicing by index, so no
+    // arithmetic on a request-derived string decides where the prefix ends.
+    let path = match catalog_id.split_once(CATALOG_ID_ACCOUNT_SEPARATOR) {
+        Some((account_id, path)) if is_account_number_shaped(account_id) => path,
+        // An id carrying that separator with something OTHER than a number in front of it
+        // names no account, and no catalog name carries the separator either, so it selects
+        // nothing: the separator is part of the ADDRESS and not of a name.
+        Some(_) => return false,
+        // An id carrying no prefix is the path alone, which the Data Catalog of the account
+        // the request is served for holds ([`parse_catalog_reference`]).
+        None => catalog_id,
+    };
+    !path.is_empty() && path.chars().all(is_data_catalog_id_character)
 }
 
 /// The invalid-input sentence a `CatalogId` that selects no Data Catalog it could ever
@@ -369,6 +378,45 @@ pub fn resolve_catalog_id(catalog_id: Option<&String>) -> String {
         Some(id) => id.to_string(),
         None => ::engine::emulator_account_id().to_string(),
     }
+}
+
+/// Whether `catalog_id` addresses a CUSTOM catalog — one held INSIDE an account's Data
+/// Catalog, which a `CreateCatalog` registers — rather than an account-level Data Catalog
+/// itself.
+///
+/// An account-level Data Catalog is addressed by the account's own number and nothing else
+/// ([`is_account_id`]), which is the default a request naming no `CatalogId` resolves to
+/// ([`resolve_catalog_id`]); every other id names a catalog inside one, by the path of
+/// catalog names leading to it, with or without the account prefix
+/// ([`parse_catalog_reference`]).
+///
+/// Asked by the operations the Data Catalog serves only for the account-level catalog, which
+/// refuse a custom catalog as invalid input naming the id they were given
+/// ([`messages::custom_catalog_not_supported`]) — a verdict on the REQUEST, so it is read
+/// off the id's FORM alone, before the id's grammar is measured
+/// ([`is_data_catalog_id`]) and before the catalog is resolved against the store
+/// ([`catalog_refusal`]).
+pub fn is_custom_catalog_id(catalog_id: &str) -> bool {
+    !is_account_id(catalog_id)
+}
+
+/// The refusal an operation that is served only for an account-level Data Catalog answers a
+/// `CatalogId` naming a custom catalog with ([`is_custom_catalog_id`]), or `None` for an id
+/// that addresses an account-level catalog.
+///
+/// The id the refusal names is the catalog's QUALIFIED one — the account whose Data Catalog
+/// holds the catalog, then the catalog's own path ([`child_catalog_id`]) — because that is the
+/// id the request resolved to: a request may address a catalog of the account it is served for
+/// by path alone ([`parse_catalog_reference`]), and the catalog it named is the same one either
+/// way.
+pub fn custom_catalog_refusal(catalog_id: &str) -> Option<String> {
+    is_custom_catalog_id(catalog_id).then(|| {
+        let reference = parse_catalog_reference(catalog_id);
+        messages::custom_catalog_not_supported(&child_catalog_id(
+            &reference.account_id,
+            &reference.name,
+        ))
+    })
 }
 
 /// Whether `catalog_id` names the ACCOUNT-level Data Catalog this emulator holds.

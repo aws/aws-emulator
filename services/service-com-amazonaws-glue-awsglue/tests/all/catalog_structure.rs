@@ -4,8 +4,8 @@
 //! a `CreateCatalog` sent.
 //!
 //! One rule under test: every catalog a read reports carries its identity
-//! (`CatalogIdentifier`, the catalog's own `CatalogId`), its kind (`CatalogType`), its
-//! description, and its properties map and both Lake Formation default-permission lists
+//! (`CatalogIdentifier`, the id the Data Catalog assigned it), its kind (`CatalogType`),
+//! its description, and its properties map and both Lake Formation default-permission lists
 //! reported DEFINITELY — the empty map and the empty lists where nothing is configured,
 //! never an absent member — so a client can never read "nothing configured" as "not
 //! reported".
@@ -40,6 +40,18 @@ const FEDERATED: &str = "FEDERATED";
 /// catalog every account has, which no `CreateCatalog` wrote.
 const DEFAULT_CATALOG_DESCRIPTION: &str = "This is the Default Catalog.";
 
+/// The one grant the catalog's DATABASE default-permission setting admits beside the empty
+/// list: `ALL` to `IAM_ALLOWED_PRINCIPALS`
+/// (`DataLakeSettings$CreateDatabaseDefaultPermissions` — "The only permitted values are an
+/// empty array or an array that contains a single JSON object that grants ALL to
+/// IAM_ALLOWED_PRINCIPALS"), pinned by [`crate::federated_catalog_definition`].
+fn iam_allowed_grant() -> Value {
+    json!({
+        "Principal": { "DataLakePrincipalIdentifier": "IAM_ALLOWED_PRINCIPALS" },
+        "Permissions": ["ALL"],
+    })
+}
+
 /// A `FederatedCatalog` naming a source outside the Glue Data Catalog that `name` points
 /// at. `CreateCatalog` registers only a catalog naming such a source (pinned by
 /// [`crate::federated_catalogs`]).
@@ -68,30 +80,41 @@ async fn get(router: &MultiServiceRouter, catalog_id: &str) -> Value {
     get_in(router, REGION, catalog_id).await
 }
 
+/// How many hexadecimal characters an id this service ASSIGNS a resource of its own carries,
+/// and the predicate that measures one: one copy, in the suite that pins the form of every
+/// generated identifier ([`crate::generated_identifier_form`]).
+use crate::generated_identifier_form::{is_hex_token, ASSIGNED_ID_WIDTH};
+
 /// Assert the members every catalog reports definitely: the identity, the kind, and the
 /// three collection members whose expected contents the caller passes.
+///
+/// `expected_identifier` is the identifier the catalog must report, for the catalog whose
+/// identifier is a known value — the account's own Data Catalog, which is no record a create
+/// wrote — and `None` for a catalog a create registered, whose identifier is the opaque id the
+/// Data Catalog assigned it.
 fn assert_structure(
     case: &str,
     catalog: &Value,
-    expected_identifier: &str,
+    expected_identifier: Option<&str>,
     expected_type: &str,
     expected_properties: &Value,
     expected_table_grants: usize,
     expected_database_grants: usize,
 ) {
-    assert_eq!(
-        catalog["CatalogIdentifier"],
-        json!(expected_identifier),
-        "case {case}: expected CatalogIdentifier {expected_identifier:?}, got {:?}",
-        catalog["CatalogIdentifier"]
-    );
-    // The identity member names the catalog the read reports, so it is the same id every
-    // other operation addresses it by.
-    assert_eq!(
-        catalog["CatalogIdentifier"], catalog["CatalogId"],
-        "case {case}: CatalogIdentifier must equal CatalogId, got {:?} against {:?}",
-        catalog["CatalogIdentifier"], catalog["CatalogId"]
-    );
+    let identifier = catalog["CatalogIdentifier"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: every catalog reports a CatalogIdentifier, got {catalog}"));
+    match expected_identifier {
+        Some(expected) => assert_eq!(
+            identifier, expected,
+            "case {case}: expected CatalogIdentifier {expected:?}, got {identifier:?}"
+        ),
+        None => assert!(
+            is_hex_token(identifier, ASSIGNED_ID_WIDTH),
+            "case {case}: a created catalog's CatalogIdentifier is {ASSIGNED_ID_WIDTH} \
+             lowercase hexadecimal characters, got {identifier:?}"
+        ),
+    }
     assert_eq!(
         catalog["CatalogType"],
         json!(expected_type),
@@ -147,15 +170,7 @@ async fn the_accounts_own_data_catalog_is_reported_whole() {
     // Region name.
     for region in ["us-east-1", "us-west-2", "eu-west-1", "ap-southeast-1"] {
         let catalog = get_in(&router, region, ACCOUNT_ID).await;
-        assert_structure(
-            region,
-            &catalog,
-            ACCOUNT_ID,
-            NATIVE,
-            &json!({}),
-            0,
-            0,
-        );
+        assert_structure(region, &catalog, Some(ACCOUNT_ID), NATIVE, &json!({}), 0, 0);
         assert_eq!(
             catalog["Description"],
             json!(DEFAULT_CATALOG_DESCRIPTION),
@@ -191,10 +206,10 @@ async fn the_accounts_own_data_catalog_is_reported_whole() {
 /// list must carry.
 type CreatedRow = (&'static str, Value, Value, usize, usize);
 
-/// Every catalog a create wrote is reported whole too: its identifier is its own
-/// `CatalogId` — the account that holds it and its name — its kind follows the source its
-/// definition names, and the properties map and both grant lists are reported definitely,
-/// empty where the create configured nothing.
+/// Every catalog a create wrote is reported whole too: its identifier is the opaque id the
+/// Data Catalog assigned it — while its own `CatalogId` is the id it is addressed by — its
+/// kind follows the source its definition names, and the properties map and both grant lists
+/// are reported definitely, empty where the create configured nothing.
 ///
 /// The rows differ along the source the catalog points at (a federated source, a
 /// Redshift resource link), which of the three collection members the create configured,
@@ -244,8 +259,12 @@ async fn every_created_catalog_is_reported_whole() {
                         "Principal": { "DataLakePrincipalIdentifier": analyst },
                         "Permissions": ["SELECT"],
                     }],
+                    // The DATABASE default permissions of a catalog are a Lake Formation
+                    // setting with two admitted values, so this row states the one grant it
+                    // admits (pinned by [`crate::federated_catalog_definition`]); the TABLE
+                    // list beside it is the one that carries an arbitrary grant.
                     "CreateDatabaseDefaultPermissions": [{
-                        "Principal": { "DataLakePrincipalIdentifier": analyst },
+                        "Principal": { "DataLakePrincipalIdentifier": "IAM_ALLOWED_PRINCIPALS" },
                         "Permissions": ["ALL"],
                     }],
                 },
@@ -303,10 +322,9 @@ async fn every_created_catalog_is_reported_whole() {
                             "arn:aws:glue:{REGION}:{ACCOUNT_ID}:catalog/remote"
                         ),
                     },
-                    "CreateDatabaseDefaultPermissions": [{
-                        "Principal": { "DataLakePrincipalIdentifier": engineer },
-                        "Permissions": ["DROP"],
-                    }],
+                    // Again the one grant the database setting admits; the asymmetric row
+                    // above is where the TABLE list carries more than one grant.
+                    "CreateDatabaseDefaultPermissions": [iam_allowed_grant()],
                 },
             }),
             json!({}),
@@ -320,10 +338,16 @@ async fn every_created_catalog_is_reported_whole() {
         let name = request["Name"].as_str().expect("the case carries a Name");
 
         let catalog = get(&router, name).await;
+        assert_eq!(
+            catalog["CatalogId"],
+            json!(format!("{ACCOUNT_ID}:{name}")),
+            "case {case}: expected the catalog's own id, got {:?}",
+            catalog["CatalogId"]
+        );
         assert_structure(
             case,
             &catalog,
-            &format!("{ACCOUNT_ID}:{name}"),
+            None,
             FEDERATED,
             expected_properties,
             *table_grants,
@@ -378,16 +402,25 @@ async fn a_created_catalog_is_told_apart_from_the_data_catalog_that_holds_it() {
         let inner = get(&router, &spelling).await;
         let container = get(&router, ACCOUNT_ID).await;
         assert_eq!(
-            inner["CatalogIdentifier"],
+            inner["CatalogId"],
             json!(format!("{ACCOUNT_ID}:structure-inside")),
-            "case {spelling:?}: the inner catalog reports its own identifier, got {:?}",
-            inner["CatalogIdentifier"]
+            "case {spelling:?}: the inner catalog reports its own id, got {:?}",
+            inner["CatalogId"]
         );
         assert_ne!(
+            inner["CatalogId"], container["CatalogId"],
+            "case {spelling:?}: a catalog and the Data Catalog holding it must not be \
+             addressed by one id, got {:?}",
+            inner["CatalogId"]
+        );
+        // They do not agree on the identifier either: the catalog a create wrote was
+        // ASSIGNED one, while the account's own Data Catalog is no such record and reports
+        // the account's own number (pinned by [`crate::federated_catalog_definition`]).
+        assert_ne!(
             inner["CatalogIdentifier"], container["CatalogIdentifier"],
-            "case {spelling:?}: a catalog and the Data Catalog holding it must not report \
-             one identifier, got {:?}",
-            inner["CatalogIdentifier"]
+            "case {spelling:?}: a created catalog and the Data Catalog holding it report \
+             different identifiers, got {:?} against {:?}",
+            inner["CatalogIdentifier"], container["CatalogIdentifier"]
         );
         assert_eq!(
             inner["CatalogType"],

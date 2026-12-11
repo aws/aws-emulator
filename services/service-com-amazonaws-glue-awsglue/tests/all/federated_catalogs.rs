@@ -31,8 +31,8 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, call_in_region, emulator, error_code, error_message, ok, ACCOUNT_ID,
-    REGION};
+use crate::wire::{assert_echoed, call, call_in_region, emulator, error_code, error_message, ok,
+    ACCOUNT_ID, REGION};
 
 /// The refusal a `CreateCatalog` earns whose input names no source outside the Glue Data
 /// Catalog. Recorded wording: the whole sentence is fixed, naming neither the catalog
@@ -289,10 +289,15 @@ async fn a_create_naming_a_source_outside_the_data_catalog_is_served() {
             Some(name),
             "case {case}: expected the stored catalog {name:?}, got {read}"
         );
-        assert_eq!(
-            read.get(*source_member),
-            request["CatalogInput"].get(*source_member),
-            "case {case}: {source_member} must come back as the create sent it, got {read}"
+        // Every member the create stated on the source member comes back unchanged. The Data
+        // Catalog ADDS one member of its own to a federation — the type of connection it is
+        // reached through — which is pinned by [`crate::federated_catalog_definition`].
+        assert_echoed(
+            case,
+            request["CatalogInput"]
+                .get(*source_member)
+                .unwrap_or(&Value::Null),
+            read.get(*source_member).unwrap_or(&Value::Null),
         );
     }
 }

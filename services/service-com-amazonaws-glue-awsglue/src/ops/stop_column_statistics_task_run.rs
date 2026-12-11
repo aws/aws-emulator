@@ -164,6 +164,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
         let region = crate::state::request_region(ctx.parts());
+        // The CATALOG the request addresses is resolved and judged BEFORE the database and
+        // the table inside it are looked up, so a request addressing no catalog this endpoint
+        // serves is never reported as a missing database
+        // (`crate::state::catalog_refusal`).
+        let catalog_refusal =
+            crate::state::catalog_refusal(&state.lock(), &catalog_id, &region, Self::NAME);
+        match catalog_refusal {
+            None => {}
+            // This operation models neither `InvalidInputException` nor
+            // `AccessDeniedException`, and an error code outside an operation's modelled error
+            // set is one no strongly typed client can map, so neither the grammar verdict nor
+            // the authorization refusal is one it can state: an id that is no Data Catalog id
+            // names no catalog, and a catalog of another account is not this account's to
+            // reach, so both earn the catalog's own miss — the same answer a well-formed id
+            // naming no catalog earns, and answered BEFORE anything is looked up under the id.
+            Some(
+                crate::state::CatalogRefusal::Invalid(_)
+                | crate::state::CatalogRefusal::NotFound(_)
+                | crate::state::CatalogRefusal::NotAuthorized(_),
+            ) => {
+                return Err(not_found(
+                    crate::state::messages::CATALOG_NOT_FOUND.to_string(),
+                ))
+            }
+        }
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // Everything the clock already owed the stored runs is materialised first, so a

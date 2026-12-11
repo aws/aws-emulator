@@ -637,8 +637,11 @@ async fn a_batch_read_naming_no_stored_table_is_refused_whole() {
         .await;
     }
 
-    // Another catalog holds none of this account's databases, so the same request against
-    // it is the database miss.
+    // A `CatalogId` naming ANOTHER account addresses that account's Data Catalog, which is
+    // reachable on the real service only through its own resource-based policy: the request
+    // is refused as unauthorized before any entity is looked up, so the database the request
+    // also named is never the subject (pinned over the catalog-id forms by
+    // [`crate::catalog_scoped_entity_refusals`]).
     let mut other_catalog = request(
         "batch_get_present_db",
         "batch_get_present_table",
@@ -650,8 +653,11 @@ async fn a_batch_read_naming_no_stored_table_is_refused_whole() {
         "another catalog",
         "BatchGetPartition",
         &other_catalog,
-        "EntityNotFoundException",
-        "Database batch_get_present_db not found.",
+        "AccessDeniedException",
+        &service_com_amazonaws_glue_awsglue::state::messages::not_authorized_on_catalog(
+            "BatchGetPartition",
+            "arn:aws:glue:us-east-1:210987654321:catalog",
+        ),
     )
     .await;
 }

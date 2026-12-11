@@ -7,11 +7,11 @@
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
 //! RULE under test: a `CatalogId` that selects the Data Catalog an entity lives in is a
-//! constrained identifier, not a free-form name — the holding account's number, alone or
-//! followed by the path of a catalog inside it written in the characters a catalog id
-//! carries (lowercase letters, digits, underscores, hyphens and the nesting separator) — so
-//! an id outside that form selects no catalog any account could hold, now or after any
-//! create. That makes it a verdict on the REQUEST: every surface that resolves a
+//! constrained identifier, not a free-form name — the path of the catalog, written in the
+//! characters a catalog id carries (lowercase letters, digits, underscores, hyphens and the
+//! nesting separator), optionally behind the holding account's number and the account
+//! separator — so an id outside that form selects no catalog any account could hold, now or
+//! after any create. That makes it a verdict on the REQUEST: every surface that resolves a
 //! `CatalogId` refuses such an id as invalid input (HTTP 400 `InvalidInputException` with the
 //! service's fixed grammar sentence), decided BEFORE the cross-account authorization decision
 //! and before the entity lookup, and only an operation whose model declares no
@@ -22,14 +22,19 @@
 //! this account holds no catalog under is the catalog miss (HTTP 400
 //! `EntityNotFoundException` with the catalog-miss sentence).
 //!
-//! The rows differ along HOW an id leaves the grammar (no account-id prefix, upper case, a
-//! character outside the id's set, an empty path, a whole ARN) and along the form a
-//! WELL-FORMED id takes (the bare account, a named catalog, a nested path, another
-//! account's), each crossed with operations from both resolution paths — the ones that tell
-//! a missing catalog from a foreign one, the ones that can report only the authorization
-//! refusal, and one that models no invalid-input error at all.
+//! The rows differ along HOW an id leaves the grammar (upper case, a character outside the
+//! id's set, an empty path, a prefix that is no number, a whole ARN) and along the form a
+//! WELL-FORMED id takes (the bare account, a bare catalog path, a named catalog, a nested
+//! path, another account's), each crossed with operations from both resolution paths — the
+//! ones that tell a missing catalog from a foreign one, the ones that can report only the
+//! authorization refusal, and one that models no invalid-input error at all.
 //!
-//! How many digits the account-id prefix carries is NOT one of those axes: it decides which
+//! The account-id prefix is NOT one of those axes: the grammar sentence recommends it, but an
+//! id carrying none is the path of a catalog in the Data Catalog of the account the request is
+//! served for — the catalog a request naming no id resolves to — so such an id is resolved
+//! against the store and earns the catalog miss when it names nothing
+//! ([`crate::catalog_scoped_entity_refusals`] pins that over the operations that address an
+//! entity in a catalog). Neither is how many digits the prefix carries: that decides which
 //! ACCOUNT an id designates rather than whether it is spelled as an id at all, which is what
 //! [`crate::catalog_id_account_number_shape`] pins.
 //!
@@ -129,15 +134,20 @@ fn addressed_at(request: &Value, catalog_id: &str) -> Value {
 
 /// Every id that is NO catalog id, and the axis of the grammar each one leaves.
 ///
-/// The character set and the account-id prefix are the ones the sentence such an id is
-/// refused with states ([`CATALOG_ID_INVALID`]).
+/// The character set is the one the sentence such an id is refused with states
+/// ([`CATALOG_ID_INVALID`]); the account-id prefix that sentence also recommends is not part
+/// of it, since an id carrying none is the path of a catalog in the account's own Data Catalog
+/// (the well-formed rows below).
 fn malformed_catalog_ids() -> Vec<(&'static str, String)> {
     vec![
         (
-            "a bare catalog name, carrying no prefix",
-            "analytics".to_string(),
+            "a bare path carrying upper case",
+            "Analytics".to_string(),
         ),
-        ("a Region-shaped value", REGION.to_string()),
+        (
+            "a bare path carrying a dot",
+            "ana.lytics".to_string(),
+        ),
         (
             "an account prefix followed by nothing",
             format!("{ACCOUNT_ID}:"),
@@ -293,11 +303,13 @@ async fn the_grammar_is_decided_without_reading_the_store() {
     let router = emulator_with_entities().await;
     let catalog_name = "analytics";
     let qualified = format!("{ACCOUNT_ID}:{catalog_name}");
+    // The same name in upper case, which no catalog id carries: a verdict on the request.
+    let malformed = "Analytics";
 
     let before = call(
         &router,
         "GetDatabase",
-        &json!({ "CatalogId": catalog_name, "Name": DATABASE }),
+        &json!({ "CatalogId": malformed, "Name": DATABASE }),
     )
     .await;
     assert_eq!(
@@ -346,7 +358,7 @@ async fn the_grammar_is_decided_without_reading_the_store() {
     let after = call(
         &router,
         "GetDatabase",
-        &json!({ "CatalogId": catalog_name, "Name": DATABASE }),
+        &json!({ "CatalogId": malformed, "Name": DATABASE }),
     )
     .await;
     assert_eq!(
@@ -357,22 +369,29 @@ async fn the_grammar_is_decided_without_reading_the_store() {
     );
 
     // The well-formed id of that catalog now reaches the entity lookup inside it, which
-    // holds no database of that name.
-    let (status, body) = call(
-        &router,
-        "GetDatabase",
-        &json!({ "CatalogId": &qualified, "Name": DATABASE }),
-    )
-    .await;
-    assert_eq!(
-        status, 400,
-        "case after the create: expected 400, got {status} with {body}"
-    );
-    assert_eq!(
-        error_message(&body),
-        format!("Database {DATABASE} not found."),
-        "case after the create: expected the entity miss inside that catalog, got {body}"
-    );
+    // holds no database of that name — by the qualified id and by the bare path alike, since
+    // the path alone is a catalog of the account the request is served for.
+    for (case, catalog_id) in [
+        ("qualified by the account", qualified.as_str()),
+        ("the bare path", catalog_name),
+    ] {
+        let (status, body) = call(
+            &router,
+            "GetDatabase",
+            &json!({ "CatalogId": catalog_id, "Name": DATABASE }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case after the create ({case}): expected 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Database {DATABASE} not found."),
+            "case after the create ({case}): expected the entity miss inside that catalog, got \
+             {body}"
+        );
+    }
 }
 
 /// A well-formed id keeps the answer its target earns, in every form it takes: absent (the
@@ -410,6 +429,12 @@ async fn a_well_formed_catalog_id_keeps_its_answer() {
         (
             "a path spelled with an underscore",
             format!("{ACCOUNT_ID}:never_created"),
+        ),
+        (
+            // No account prefix: the path alone is a catalog of the account the request is
+            // served for, so it resolves and earns the miss rather than the grammar verdict.
+            "a bare path, carrying no account prefix",
+            "never-created".to_string(),
         ),
     ] {
         let (status, body) = call(
@@ -462,8 +487,8 @@ async fn the_grammar_refusal_and_the_catalog_miss_stay_distinct() {
 
     for (axis, malformed, well_formed) in [
         (
-            "the account-id prefix",
-            "analytics".to_string(),
+            "a character outside the set on a bare path",
+            "analytics!".to_string(),
             format!("{ACCOUNT_ID}:analytics"),
         ),
         (
@@ -477,14 +502,21 @@ async fn the_grammar_refusal_and_the_catalog_miss_stay_distinct() {
             format!("{ACCOUNT_ID}:ana_lytics"),
         ),
         (
+            // A bare path carries no account prefix, which the grammar does not require: the
+            // pair differs along the CASE of that path.
+            "the case of a bare path",
+            "Analytics".to_string(),
+            "analytics".to_string(),
+        ),
+        (
             // A hyphen is in BOTH halves of this pair: a catalog's own name may carry one
             // (the service's own catalog-name grammar sentence: "Only lowercase letters,
             // numbers, underscores and hyphens are allowed for catalog name"), and the path
-            // segments of an id are catalog names, so the prefix is what this pair differs
-            // along.
-            "the account-id prefix on a Region-shaped path",
+            // segments of an id are catalog names, so the CHARACTERS of the path are what
+            // this pair differs along.
+            "a character outside the set on a Region-shaped path",
+            format!("{REGION}.1"),
             REGION.to_string(),
-            format!("{ACCOUNT_ID}:{REGION}"),
         ),
         (
             "an empty path",

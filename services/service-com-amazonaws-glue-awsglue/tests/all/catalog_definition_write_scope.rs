@@ -18,6 +18,10 @@
 //! WHICH definition a write leaves, member for member, and the refusals it earns are pinned
 //! beside this suite in [`crate::catalog_property_updates`], whose create, read and update
 //! helpers this suite shares rather than copying.
+//!
+//! Every row states the Lake Formation DATABASE default-permission setting, because an update
+//! states the catalog's whole definition and that setting has to be left holding one of the
+//! two values it admits ([`crate::federated_catalog_definition`] pins that rule).
 
 use serde_json::{json, Value};
 
@@ -68,7 +72,10 @@ fn rows() -> Vec<Row> {
             case: "a resource link alone, replacing the one the create stored",
             name: "link-only",
             tags: tags_of(0, "link-only"),
-            stated: json!({ "TargetRedshiftCatalog": resource_link("link-only-target") }),
+            stated: json!({
+                "TargetRedshiftCatalog": resource_link("link-only-target"),
+                "CreateDatabaseDefaultPermissions": [],
+            }),
         },
         Row {
             case: "a description and one parameter, over a catalog with one tag",
@@ -78,6 +85,7 @@ fn rows() -> Vec<Row> {
                 "Description": "stated by the update",
                 "Parameters": { "owner": "platform" },
                 "TargetRedshiftCatalog": resource_link("described"),
+                "CreateDatabaseDefaultPermissions": [],
             }),
         },
         Row {
@@ -88,6 +96,7 @@ fn rows() -> Vec<Row> {
                 "Parameters": { "owner": "platform", "tier": "gold", "classification": "open" },
                 "TargetRedshiftCatalog": resource_link("wide-parameters"),
                 "AllowFullTableExternalDataAccess": "True",
+                "CreateDatabaseDefaultPermissions": [],
             }),
         },
         Row {
@@ -97,6 +106,7 @@ fn rows() -> Vec<Row> {
             stated: json!({
                 "TargetRedshiftCatalog": resource_link("closed-access"),
                 "AllowFullTableExternalDataAccess": "False",
+                "CreateDatabaseDefaultPermissions": [],
             }),
         },
         Row {
@@ -110,6 +120,7 @@ fn rows() -> Vec<Row> {
                     "DataLakeAccessProperties": { "DataLakeAccess": false },
                     "CustomProperties": { "lineage": "enabled" },
                 },
+                "CreateDatabaseDefaultPermissions": [],
             }),
         },
         Row {
@@ -205,6 +216,7 @@ async fn stating_one_definition_twice_leaves_one_definition() {
         "Description": "stated twice",
         "Parameters": { "owner": "platform", "tier": "gold" },
         "TargetRedshiftCatalog": resource_link(name),
+        "CreateDatabaseDefaultPermissions": [],
         "CreateTableDefaultPermissions": [{
             "Principal": { "DataLakePrincipalIdentifier": "IAM_ALLOWED_PRINCIPALS" },
             "Permissions": ["SELECT"],

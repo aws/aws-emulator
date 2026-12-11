@@ -438,6 +438,16 @@ pub struct CatalogDefinition {
     /// Data Catalog is that account's id and the catalog's name
     /// ([`child_catalog_id`]).
     pub catalog_id: String,
+    /// `Catalog$CatalogIdentifier`: the id the Data Catalog ASSIGNED this catalog when it was
+    /// created ([`new_catalog_identifier`]), which is not the address a client sends
+    /// ([`Self::catalog_id`]).
+    ///
+    /// Server-set and written once, so every later read of this catalog reports the same
+    /// identifier and two catalogs never share one — the way the opaque id a database is
+    /// assigned behaves ([`DatabaseEntry::database_id`]). The account-level Data Catalog is no
+    /// record a create wrote and is the container the others live in, so the identifier it
+    /// reports is the account's own number ([`account_data_catalog`]).
+    pub catalog_identifier: String,
     /// `CatalogInput$Description`, stored as sent.
     pub description: Option<String>,
     /// `CatalogInput$Parameters`: "a map array of key-value pairs that define the
@@ -490,6 +500,7 @@ impl CatalogDefinition {
         Self {
             name: name.to_string(),
             catalog_id,
+            catalog_identifier: new_catalog_identifier(),
             description: input.description.clone(),
             parameters: input.parameters.clone(),
             federated_catalog: input.federated_catalog.clone(),
@@ -513,13 +524,14 @@ impl CatalogDefinition {
     /// Region the read was served in ([`catalog_resource_arn`]).
     ///
     /// The members the catalog itself determines are reported DEFINITELY, so a client
-    /// never has to read an absent member as "unknown": the catalog's own identifier
-    /// ([`Self::catalog_id`]), its kind ([`Self::catalog_type`]) and — empty where nothing
-    /// is configured — its properties and both Lake Formation default-permission lists.
+    /// never has to read an absent member as "unknown": the id the Data Catalog assigned it
+    /// ([`Self::catalog_identifier`]), its kind ([`Self::catalog_type`]) and —
+    /// empty where nothing is configured — its properties and both Lake Formation
+    /// default-permission lists.
     pub fn to_catalog(&self, region: &str) -> crate::ops::types::Catalog {
         crate::ops::types::Catalog {
             catalog_id: Some(self.catalog_id.clone()),
-            catalog_identifier: Some(self.catalog_id.clone()),
+            catalog_identifier: Some(self.catalog_identifier()),
             catalog_type: Some(self.catalog_type().to_string()),
             name: self.name.clone(),
             resource_arn: Some(catalog_resource_arn(
@@ -532,7 +544,10 @@ impl CatalogDefinition {
             create_time: Some(to_date_time(self.create_time)),
             update_time: Some(to_date_time(self.update_time)),
             target_redshift_catalog: self.target_redshift_catalog.clone(),
-            federated_catalog: self.federated_catalog.clone(),
+            federated_catalog: self
+                .federated_catalog
+                .as_ref()
+                .map(reported_federated_catalog),
             catalog_properties: Some(
                 self.catalog_properties
                     .as_ref()
@@ -549,6 +564,19 @@ impl CatalogDefinition {
                 .allow_full_table_external_data_access
                 .clone(),
         }
+    }
+
+    /// `Catalog$CatalogIdentifier`: the id the Data Catalog assigned this catalog at create
+    /// ([`Self::catalog_identifier`]).
+    ///
+    /// The Data Catalog writes an identity member of its own onto every resource it answers
+    /// with — a table and a database carry a `CatalogIdentifier` too, naming the catalog they
+    /// live in — and what it names on a CATALOG is that catalog's own assigned id, which no
+    /// client sends and nothing of the request can be read out of
+    /// ([`new_catalog_identifier`]); the id a client ADDRESSES the catalog by is
+    /// [`Self::catalog_id`] ([`child_catalog_id`]).
+    pub fn catalog_identifier(&self) -> String {
+        self.catalog_identifier.clone()
     }
 
     /// `Catalog$CatalogType`: which kind of catalog this record is, read off the source
@@ -572,8 +600,7 @@ impl CatalogDefinition {
     /// Narrower than [`Self::catalog_type`] on purpose: a catalog that names a
     /// `TargetRedshiftCatalog` holds RESOURCE LINKS to another catalog's databases — its own
     /// definition is still this Data Catalog's record — while a federated catalog's
-    /// definition is the federation's, which is what the write of a catalog's properties is
-    /// refused against ([`messages::FEDERATED_CATALOG_NOT_UPDATABLE`]).
+    /// databases are the federation's.
     pub fn is_federated(&self) -> bool {
         self.federated_catalog.is_some()
     }
@@ -589,6 +616,14 @@ impl CatalogDefinition {
     /// off a catalog. A connection update reads its own whole-definition input the same way
     /// ([`ConnectionEntry::apply_input`]).
     ///
+    /// The SOURCE outside the Data Catalog a catalog points at is the exception, and the
+    /// reason is that the catalog is that source's: `CreateCatalog` registers only a catalog
+    /// naming such a source ([`messages::CREATE_NATIVE_CATALOG_UNSUPPORTED`]), so a catalog
+    /// whose federation an update cleared would be a native catalog no create could have
+    /// made, holding databases nothing serves. An input that names a federation states it;
+    /// one that names none leaves the federation the catalog was registered with
+    /// ([`Self::is_federated`]).
+    ///
     /// The members no `CatalogInput` carries are not this request's to change: the catalog's
     /// `Name` and `CatalogId` address it, `CreateTime` is the instant of the create and never
     /// moves, and the create's tags are written through the tagging operations.
@@ -597,7 +632,9 @@ impl CatalogDefinition {
     pub fn apply_input(&mut self, input: &CatalogInput, now: SystemTime) {
         self.description = input.description.clone();
         self.parameters = input.parameters.clone();
-        self.federated_catalog = input.federated_catalog.clone();
+        if input.federated_catalog.is_some() {
+            self.federated_catalog = input.federated_catalog.clone();
+        }
         self.target_redshift_catalog = input.target_redshift_catalog.clone();
         self.catalog_properties = input.catalog_properties.clone();
         self.create_table_default_permissions = input.create_table_default_permissions.clone();
@@ -624,6 +661,107 @@ pub(super) fn reported_default_permissions(
         .iter()
         .map(tagged_principal_permissions)
         .collect()
+}
+
+/// A stored `FederatedCatalog` as a READ reports it: every member the write stated, plus the
+/// type of connection the federation is reached through where the write stated none.
+///
+/// `FederatedCatalog$ConnectionType` is "the type of connection used to access the federated
+/// catalog, specifying the protocol or method for connection to the external data source" —
+/// a property of the CONNECTION the federation names (`FederatedCatalog$ConnectionName`: "the
+/// name of the connection to an external data source") rather than a choice the client makes,
+/// so the Data Catalog answers it whether or not the write spelled it, and a write that DID
+/// state one keeps that value, since the stored definition is what a read reports.
+///
+/// The connections a catalog may be federated through are those of AWS's own managed
+/// integrations ([`is_registered_federation_source`]), and such a connection is addressed by
+/// the reserved-prefix name that names its integration
+/// ([`is_managed_federation_connection`]) — which is also the kind of connection it is, so
+/// that name is the type reported for it. A federation naming no connection names nothing
+/// through which a source is reached, so there is no connection whose type could be
+/// reported.
+pub(super) fn reported_federated_catalog(stored: &FederatedCatalog) -> FederatedCatalog {
+    FederatedCatalog {
+        connection_type: stored.connection_type.clone().or_else(|| {
+            stored
+                .connection_name
+                .clone()
+                .filter(|name| is_managed_federation_connection(name))
+        }),
+        ..stored.clone()
+    }
+}
+
+/// Whether the Lake Formation default permissions a catalog write states for its DATABASES
+/// are outside the values that setting admits, and so a request the write refuses
+/// ([`messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED`]).
+///
+/// `CatalogInput$CreateDatabaseDefaultPermissions` carries the Lake Formation setting Lake
+/// Formation's own `DataLakeSettings$CreateDatabaseDefaultPermissions` states the admitted
+/// values of: "a value that assigns ALL to IAM_ALLOWED_PRINCIPALS indicates access control by
+/// IAM permissions … The only permitted values are an empty array or an array that contains a
+/// single JSON object that grants ALL to IAM_ALLOWED_PRINCIPALS". The two values are the two
+/// governance decisions the setting expresses — "whoever IAM already allows", written as the
+/// single grant ([`IAM_ALLOWED_PRINCIPALS`], [`PERMISSION_ALL`]), and "nobody until Lake
+/// Formation grants it", written as the empty list — and a grant to any other principal, of
+/// any other permission, or beside another grant states neither.
+///
+/// A write that states no list at all states nothing about the setting, which is not a value
+/// outside it — Glue applies the default the account's own Data Catalog carries. An UPDATE is
+/// the exception, because it states the catalog's WHOLE definition and so would leave the
+/// setting holding no value at all
+/// ([`update_leaves_create_database_default_permissions_outside_the_setting`]).
+pub fn create_database_default_permissions_outside_the_setting(
+    stated: Option<&[PrincipalPermissions]>,
+) -> bool {
+    stated.is_some_and(|grants| !admitted_database_default_permissions(grants))
+}
+
+/// Whether an `UpdateCatalog` would leave the catalog's DATABASE default-permission setting
+/// outside the values it admits: the same verdict as for a create
+/// ([`create_database_default_permissions_outside_the_setting`]), plus the case of stating no
+/// list at all.
+///
+/// `UpdateCatalogRequest$CatalogInput` is "a `CatalogInput` object specifying the new
+/// properties of an existing catalog" — the whole client-settable definition, so a member it
+/// omits is one the write states nothing for ([`CatalogDefinition::apply_input`]). For this
+/// SETTING that is not an option: it holds one of two values, and a write that leaves it
+/// holding neither states no governance decision at all, so it is refused exactly as a list
+/// outside the setting is.
+///
+/// The member is OPTIONAL on the wire, as the model marks it, and the model documents no such
+/// requirement: what pins it is the RECORDED refusal of an update that stated no list at all
+/// ([`messages::CREATE_DATABASE_DEFAULT_UNSUPPORTED`]) — both values the setting admits would
+/// have been served, so the only thing that update could have been refused for is stating
+/// neither. The CREATE is not held to it
+/// ([`create_database_default_permissions_outside_the_setting`]): a create that states no list
+/// leaves Glue's own default in place rather than clearing a setting.
+pub fn update_leaves_create_database_default_permissions_outside_the_setting(
+    stated: Option<&[PrincipalPermissions]>,
+) -> bool {
+    stated.is_none_or(|grants| !admitted_database_default_permissions(grants))
+}
+
+/// Whether `grants` is one of the two values the Lake Formation default-permission setting
+/// admits: the empty list, or exactly one grant of `ALL` to [`IAM_ALLOWED_PRINCIPALS`].
+fn admitted_database_default_permissions(grants: &[PrincipalPermissions]) -> bool {
+    match grants {
+        [] => true,
+        [only] => grants_all_to_iam_allowed_principals(only),
+        _ => false,
+    }
+}
+
+/// Whether `grant` is the one grant the Lake Formation default-permission setting admits: ALL
+/// to [`IAM_ALLOWED_PRINCIPALS`], and nothing else beside it.
+fn grants_all_to_iam_allowed_principals(grant: &PrincipalPermissions) -> bool {
+    let principal = grant
+        .principal
+        .as_ref()
+        .and_then(|principal| principal.data_lake_principal_identifier.as_deref());
+    let permissions = grant.permissions.as_deref().unwrap_or_default();
+    principal == Some(IAM_ALLOWED_PRINCIPALS)
+        && matches!(permissions, [only] if only == PERMISSION_ALL)
 }
 
 /// The stored `CatalogProperties` as a read REPORTS them, in the output shape of the same
