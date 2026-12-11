@@ -216,14 +216,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // The DECRYPTED key: the token is opened, and what it reports is what the
-        // token itself carries — the definition the key was minted over — because the
-        // key value IS that definition sealed, and "in decrypted form" is what the
-        // value decrypts to. Only a token this service sealed, in THIS scope, is a key
-        // it can report anything for. A key the scope holds whose token this service
-        // cannot open is a system problem, not a bad parameter.
-        let Some(decrypted) = crate::state::decrypt_api_key(&entry.api_key)
-            .filter(|decrypted| decrypted.scope == entry.scope)
-        else {
+        // token itself carries — the record the key was minted with — because the
+        // key value IS that record sealed, and "in decrypted form" is what the
+        // value decrypts to. Only a token this service sealed, in THIS scope and at
+        // the version the record it names was written with, is a key it can report
+        // anything for. A key the scope holds whose token this service cannot open is
+        // a system problem, not a bad parameter.
+        let Some(decrypted) = crate::state::decrypt_api_key(&entry.api_key).filter(|decrypted| {
+            decrypted.scope == entry.scope && decrypted.version == entry.version
+        }) else {
             return Err(GetDecryptedAPIKeyErrorModeled::WAFInternalErrorException(
                 WAFInternalErrorException {
                     message: Some("the API key could not be decrypted".to_string()),

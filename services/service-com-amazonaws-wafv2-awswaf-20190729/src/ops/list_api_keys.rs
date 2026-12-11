@@ -244,12 +244,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // implementation": WAF hosts that integration per account and answers its
             // URL on every listing — a client reads it here to learn where to load the
             // script from, before it has a key to use with it — so it is reported
-            // whatever keys this scope holds, in the form WAF publishes it, composed
-            // from the account and the Region of the endpoint this request was signed
-            // for, and served here at the path it names
-            // (`crate::state::application_integration_url`).
+            // whatever keys this scope holds. A URL a client FETCHES leads back to this
+            // emulator: the address this request reached this process at, followed by
+            // the path WAF publishes the integration under, which is the path this
+            // service serves it at (`crate::state::application_integration_url`).
             application_integration_url: Some(crate::state::application_integration_url(
-                &crate::service::requests::request_region(ctx.parts()),
+                ctx.parts(),
+                ctx.endpoint().as_str(),
             )),
         })
     }

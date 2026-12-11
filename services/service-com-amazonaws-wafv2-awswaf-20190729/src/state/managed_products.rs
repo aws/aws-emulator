@@ -162,12 +162,15 @@ pub struct MarketplaceManagedProduct {
     /// Every published product carries one — the published catalogue states the member
     /// on every descriptor it publishes, and it is what a product picker renders beside
     /// the title — so the summary is carried like the title
-    /// ([`Self::product_title`]): cited, never composed. Where a source available here
-    /// states the seller's own summary of the listing, that is what this carries; where
-    /// none does, the listing carries its own published TITLE, that seller's own short
-    /// words for the product ([`unsummarised_listing`]), because a product its publisher
-    /// publishes is reported rather than dropped from the catalogue for want of one of
-    /// its texts.
+    /// ([`Self::product_title`]): cited, never composed, and the seller's own summary of
+    /// THIS product rather than any other text of the same listing. The member is a
+    /// DISTINCT one from the title beside it — `ProductTitle` is "the display name for
+    /// the managed rule group" and `ProductDescription` "a short description of the
+    /// managed rule group" — so a listing is catalogued with the summary its seller
+    /// publishes for it, and a listing no source available here states a summary of is
+    /// absent from this catalogue rather than reported with its display name standing in
+    /// for a summary: a picker that renders or searches the summary would read the title
+    /// twice and never learn what the product does.
     pub product_description: &'static str,
     /// The link to this listing's product page on Amazon Web Services Marketplace
     /// (`ProductLink`), exactly as the catalogue publishes it.
@@ -318,12 +321,11 @@ const F5: MarketplaceSeller = MarketplaceSeller {
 /// [`unannounced_listing`]). Nothing here is invented: every member a listing reports
 /// is a published value of that same listing, and a member the catalogue publishes no
 /// value of carries what it publishes in place of one — the no-topic value for a
-/// product nobody announces ([`NO_PUBLISHED_NOTIFICATION_TOPIC`]), the listing's own
-/// published title for a product whose seller-authored summary no source states
-/// ([`unsummarised_listing`]). So a product a publisher publishes is catalogued once a
-/// source available here states the identity it is published under, and adding a
-/// seller's listing is a data change in this one list. Listed in the order the
-/// service's catalogue publishes them.
+/// product nobody announces ([`NO_PUBLISHED_NOTIFICATION_TOPIC`]). No text of a
+/// listing stands in for another: a product is catalogued once a source available here
+/// states both the identity it is published under and the texts the descriptor carries,
+/// and adding a seller's listing is a data change in this one list. Listed in the order
+/// the service's catalogue publishes them.
 pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = &[
     listing(
         &CYBER_SECURITY_CLOUD,
@@ -414,25 +416,30 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
          spoof IP geolocation.",
         "https://aws.amazon.com/marketplace/pp/prodview-j4k2eobt6aaf6",
     ),
-    // Two further sellers, each publishing one listing whose seller-authored SUMMARY
-    // no source available here states: catalogued on the identity its publisher
-    // publishes it under — the vendor name and group name that identify it, the
-    // identifier that seller assigns the product and the address of its product page —
-    // and reported with that listing's own published title in place of a summary
-    // nobody here states ([`unsummarised_listing`]). Published with no topic their
+    // Two further sellers, each publishing one listing: catalogued on the identity its
+    // publisher publishes it under — the vendor name and group name that identify it,
+    // the identifier that seller assigns the product and the address of its product
+    // page — and each with the seller's own SUMMARY of that product, which is a
+    // different text from the display name beside it. Published with no topic their
     // changes are announced on and in no named versions a web ACL can pin.
-    unsummarised_listing(
+    unannounced_listing(
         &IMPERVA,
         "Imperva-IP-Reputation",
         Some("fc714dc4-09c5-4a5d-bbf5-122d55785bc0"),
         "Imperva - Managed Rules for IP Reputation on AWS WAF",
+        "Imperva's Managed Rules for IP Reputation allow you to take a proactive \
+         approach to threat prevention and security management by providing an \
+         extensive IP whitelist/blacklist that is regularly monitored and updated.",
         "https://aws.amazon.com/marketplace/pp/B07784QN39",
     ),
-    unsummarised_listing(
+    unannounced_listing(
         &F5,
         "API_Managed",
         Some("1229839b-ff6a-4a50-9e78-45d5721120c4"),
         "API Security Rules",
+        "Protects against API attacks, web attacks (such as XML external entity \
+         attacks) and server-side request forgery. The rule set includes support for \
+         XML and JSON payloads, and common web API frameworks.",
         "https://aws.amazon.com/marketplace/pp/B07M948X2H",
     ),
 ];
@@ -500,42 +507,6 @@ const fn unannounced_listing(
         notification_topic: None,
         is_versioning_supported: false,
     }
-}
-
-/// One [`MARKETPLACE_MANAGED_PRODUCT_CATALOGUE`] entry whose seller's own SUMMARY of
-/// the listing no source available here states, published like an
-/// [`unannounced_listing`] in every other way: with no topic its changes are announced
-/// on and in no named versions a web ACL can pin.
-///
-/// A product is its publisher's publication, identified by the
-/// `(VendorName, ManagedRuleSetName)` pair that publisher states for it, and
-/// `DescribeAllManagedProducts` reports every such product of either vendor family —
-/// so a listing is catalogued on the identity, identifier and product page its seller
-/// publishes it under, and is not dropped because one of its texts is stated nowhere
-/// here: a client that filters the report by `VendorName`, resolves a `ProductId` to a
-/// subscribable product or follows a `ProductLink` to the seller's product page has to
-/// find every product the seller publishes.
-///
-/// `ProductDescription` is "a short description of the managed rule group" and the
-/// published catalogue states it on every descriptor it publishes, so the member is
-/// carried here too — with the listing's own published TITLE, which is that seller's
-/// own short words for that one product, rather than a summary this emulator worded on
-/// a vendor's behalf (see [`MarketplaceManagedProduct::product_description`]).
-const fn unsummarised_listing(
-    seller: &'static MarketplaceSeller,
-    managed_rule_set_name: &'static str,
-    product_id: Option<&'static str>,
-    product_title: &'static str,
-    product_link: &'static str,
-) -> MarketplaceManagedProduct {
-    unannounced_listing(
-        seller,
-        managed_rule_set_name,
-        product_id,
-        product_title,
-        product_title,
-        product_link,
-    )
 }
 
 /// Every managed product this service publishes, in published order: the Amazon Web

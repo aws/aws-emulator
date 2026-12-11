@@ -13,10 +13,9 @@
 //! WHERE that URL is answered, and that the integration is served at the path it
 //! names, is the sibling suite `crate::captcha_integration_endpoint`'s subject; this
 //! one asserts the published FORM through that suite's own reading of it, so the two
-//! cannot disagree: the account's TWELVE-character lowercase hex integration id as the
-//! authority's leading label, the Region of the endpoint the call was signed for behind
-//! it, the integration domain behind that, and the same id as the single path segment
-//! with its trailing slash.
+//! cannot disagree: the address this emulator is served at, carrying the account's
+//! TWELVE-character lowercase hex integration id as the single path segment with its
+//! trailing slash.
 //!
 //! Each suite asserts that over a TABLE spanning the class: both scopes (and so both
 //! endpoint regions), a scope with no keys, with one and with several, and every way
@@ -27,7 +26,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_wafv2_awswaf_20190729::state::{SCOPE_CLOUDFRONT, SCOPE_REGIONAL};
 
 use crate::captcha_integration_endpoint::asserted_published_form;
-use crate::web_acl_lifecycle::{Waf, CLOUDFRONT_ENDPOINT_REGION, TEST_REGION};
+use crate::web_acl_lifecycle::Waf;
 
 /// How many lowercase hex characters the integration id WAF publishes the CAPTCHA
 /// integration under carries: the recorded `ApplicationIntegrationURL` carries a
@@ -36,24 +35,16 @@ use crate::web_acl_lifecycle::{Waf, CLOUDFRONT_ENDPOINT_REGION, TEST_REGION};
 /// one and is spelled out here independently of the service's own constant.
 const INTEGRATION_ID_LENGTH: usize = 12;
 
+/// The address the emulator of every row here is served at, and so the address every
+/// published integration URL is composed on — the one a client that read the URL out of
+/// a listing then fetches it at.
+const SERVED_BASE: &str = "https://127.0.0.1:38103";
+
 /// The bounds `PaginationLimit` allows
 /// (`smithy_query(query="shape",shape="PaginationLimit")` → `range 1..100`).
 const MIN_PAGE_LIMIT: i64 = 1;
 /// See [`MIN_PAGE_LIMIT`].
 const MAX_PAGE_LIMIT: i64 = 100;
-
-/// The region the endpoint a call for `scope` goes to is in: the CLOUDFRONT scope is
-/// served from `us-east-1` ("To work with CloudFront, you must also specify the
-/// Region US East (N. Virginia)" — `Scope`'s own doc), every other from the test
-/// region. It is the Region label the published URL carries, since the URL names the
-/// integration of the endpoint the call reached.
-fn endpoint_region(scope: &str) -> &'static str {
-    if scope == SCOPE_CLOUDFRONT {
-        CLOUDFRONT_ENDPOINT_REGION
-    } else {
-        TEST_REGION
-    }
-}
 
 /// One `ListAPIKeys` call, as a 200.
 async fn list(waf: &Waf, scope: &str, limit: Option<i64>, marker: Option<&str>) -> Value {
@@ -78,9 +69,10 @@ fn integration_url(page: &Value, case: &str) -> String {
 }
 
 /// The integration id a URL of the published form carries, asserting that form through
-/// the sibling suite's reading of it for a call signed for the endpoint of `region`.
-fn asserted_integration_id(url: &str, region: &str, case: &str) -> String {
-    let id = asserted_published_form(url, region, case);
+/// the sibling suite's reading of it for a call answered by an emulator served at
+/// [`SERVED_BASE`].
+fn asserted_integration_id(url: &str, case: &str) -> String {
+    let id = asserted_published_form(url, SERVED_BASE, case);
     assert_eq!(
         id.chars().count(),
         INTEGRATION_ID_LENGTH,
@@ -101,16 +93,15 @@ async fn mint_keys(waf: &Waf, scope: &str, count: usize) {
     }
 }
 
-/// Every listing carries the integration URL, in the documented form, for every
-/// scope and whatever the scope holds: no keys, one, or several.
+/// Every listing carries the integration URL, composed on the address this emulator is
+/// served at, for every scope and whatever the scope holds: no keys, one, or several.
 #[tokio::test]
 async fn every_listing_reports_the_integration_url() {
     for scope in [SCOPE_REGIONAL, SCOPE_CLOUDFRONT] {
-        let region = endpoint_region(scope);
         for keys in [0_usize, 1, 4] {
-            let case = format!("{scope} at {region} with {keys} key(s)");
+            let case = format!("{scope} with {keys} key(s)");
             // A fresh service per row, so the row's key count is the scope's.
-            let waf = Waf::new();
+            let waf = Waf::served_at(SERVED_BASE);
             mint_keys(&waf, scope, keys).await;
 
             let page = list(&waf, scope, None, None).await;
@@ -120,12 +111,11 @@ async fn every_listing_reports_the_integration_url() {
                 "case {case:?}: the listing must report the scope's keys, got {page}"
             );
             let url = integration_url(&page, &case);
-            let id = asserted_integration_id(&url, region, &case);
+            let id = asserted_integration_id(&url, &case);
 
             // The URL is the account's, not the listing's: the same value on every
-            // call to the same endpoint, and the same integration id on the listing of
-            // the other scope's own endpoint region, whose URL names that endpoint's
-            // Region instead.
+            // call, and the same integration id on the listing of the other scope,
+            // whose calls reach the same emulator.
             let again = integration_url(&list(&waf, scope, None, None).await, &case);
             assert_eq!(
                 again, url,
@@ -138,8 +128,7 @@ async fn every_listing_reports_the_integration_url() {
                 SCOPE_REGIONAL
             };
             let other_url = integration_url(&list(&waf, other, None, None).await, &case);
-            let other_id =
-                asserted_integration_id(&other_url, endpoint_region(other), &case);
+            let other_id = asserted_integration_id(&other_url, &case);
             assert_eq!(
                 other_id, id,
                 "case {case:?}: the integration id is the account's, so both scopes \
@@ -154,7 +143,7 @@ async fn every_listing_reports_the_integration_url() {
 /// the end.
 #[tokio::test]
 async fn every_page_of_a_listing_reports_the_integration_url() {
-    let waf = Waf::new();
+    let waf = Waf::served_at(SERVED_BASE);
     let scope = SCOPE_REGIONAL;
     mint_keys(&waf, scope, 3).await;
     let expected = integration_url(&list(&waf, scope, None, None).await, "the whole listing");
@@ -172,7 +161,7 @@ async fn every_page_of_a_listing_reports_the_integration_url() {
                 expected,
                 "case {case:?}: every page must carry the account's integration URL"
             );
-            asserted_integration_id(&expected, TEST_REGION, &case);
+            asserted_integration_id(&expected, &case);
             pages += 1;
             assert!(
                 pages <= 5,

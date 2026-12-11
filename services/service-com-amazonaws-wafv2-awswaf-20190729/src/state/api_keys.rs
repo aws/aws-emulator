@@ -11,12 +11,15 @@
 //! set of token domains" (`CreateAPIKey`'s own doc), and `GetDecryptedAPIKey`
 //! "returns your API key in decrypted form" so a caller "can check the token domains
 //! that you have defined for the key". So the value is an ENCODING OVER THE KEY'S
-//! DEFINITION, sealed under a key only this service holds: the key's definition — the
-//! scope it was minted in, the set of token domains it was minted over and the instant
-//! it was minted at — is written into a document, the document is encrypted, and the
-//! encrypted document IS the key value. Decrypting a key therefore recovers the
-//! definition from the value itself, which is what "in decrypted form" names and what
-//! lets a caller check the token domains defined for a key by holding the key.
+//! RECORD, sealed under a key only this service holds: the key's definition — the
+//! scope it was minted in, the set of token domains it was minted over, the version
+//! WAF manages it by and the instant it was minted at — is written into a document,
+//! the document is encrypted, and the encrypted document IS the key value. Decrypting
+//! a key therefore recovers the record from the value itself, which is what "in
+//! decrypted form" names and what lets a caller check the token domains defined for a
+//! key by holding the key. It is also why a key is DECRYPTED rather than read: the
+//! value a client copies carries the record sealed, so nothing but this service reads
+//! the record out of it.
 //!
 //! The value is also one a client COPIES — "you can copy this for use in your JavaScript
 //! CAPTCHA integration" — and what it is copied into carries it onward: a script
@@ -68,7 +71,7 @@ pub const API_KEY_ENVELOPE_OVERHEAD_LEN: usize = API_KEY_NONCE_LEN + API_KEY_TAG
 
 /// The layout of the sealed document this build writes and reads, so a value sealed
 /// under a layout this build does not know is not read as though it were this one.
-const API_KEY_DOCUMENT_LAYOUT: i64 = 4;
+const API_KEY_DOCUMENT_LAYOUT: i64 = 5;
 
 /// The document member carrying [`API_KEY_DOCUMENT_LAYOUT`].
 const API_KEY_LAYOUT_MEMBER: &str = "Layout";
@@ -86,6 +89,16 @@ const API_KEY_TOKEN_DOMAINS_MEMBER: &str = "TokenDomains";
 /// `APIKeySummary$CreationTimestamp`, in the milliseconds since the Unix epoch a
 /// modelled timestamp is compared at (see [`date_time_millis`]).
 const API_KEY_CREATION_TIMESTAMP_MEMBER: &str = "CreationTimestamp";
+
+/// The document member carrying the version WAF manages the key by, named after the
+/// member every read of a key reports it as (`APIKeySummary$Version`, "internal value
+/// used by WAF to manage the key" — [`MINTED_API_KEY_VERSION`]).
+///
+/// Part of the key's record, so it travels INSIDE the value like the rest of it: a
+/// value whose version is not the one the record beside it carries is not that key,
+/// which is what lets a read check the key it was handed against the key it holds
+/// rather than only against its own store.
+const API_KEY_VERSION_MEMBER: &str = "Version";
 
 /// The document member carrying the key's own fresh identifier.
 const API_KEY_IDENTIFIER_MEMBER: &str = "KeyId";
@@ -200,16 +213,16 @@ fn api_key_scope_word(scope: &str) -> Option<&'static str> {
     }
 }
 
-/// The document an API key's envelope seals: the key's DEFINITION — the scope it was
+/// The document an API key's envelope seals: the key's RECORD — the scope it was
 /// minted in, the token domains it "contains" as the set they are
-/// ([`normalized_token_domains`]) and the instant it was minted at — beside the
-/// layout it is written under and the key's own fresh identifier.
+/// ([`normalized_token_domains`]), the version WAF manages it by and the instant it was
+/// minted — beside the layout it is written under and the key's own fresh identifier.
 ///
 /// `None` when `scope` names neither namespace, which is no key to seal at all.
 ///
 /// The document is written with the maintained JSON coder this crate already reads and
-/// writes documents with, so it is as wide as the definition it carries and no wider,
-/// and a key is an encoding OVER that definition rather than a bookkeeping record of
+/// writes documents with, so it is as wide as the record it carries and no wider,
+/// and a key is an encoding OVER that record rather than a bookkeeping record of
 /// fixed width beside it.
 fn api_key_document(
     scope: &str,
@@ -233,6 +246,13 @@ fn api_key_document(
     document.insert(
         API_KEY_CREATION_TIMESTAMP_MEMBER.to_string(),
         ::serde_json::Value::from(created_at_millis),
+    );
+    // The version a key WAF minted carries, which is the version its record is written
+    // with: nothing here re-versions a stored key, so the value and the record agree on
+    // it for the key's whole life.
+    document.insert(
+        API_KEY_VERSION_MEMBER.to_string(),
+        ::serde_json::Value::from(MINTED_API_KEY_VERSION),
     );
     document.insert(
         API_KEY_IDENTIFIER_MEMBER.to_string(),
@@ -293,7 +313,7 @@ pub fn new_api_key(
     Some(api_key_coder().encode(envelope))
 }
 
-/// What an API key's envelope carries: the DEFINITION the key was minted over, read
+/// What an API key's envelope carries: the RECORD the key was minted with, read
 /// back out of the key value itself.
 ///
 /// This is what `GetDecryptedAPIKey` reports — "your API key in decrypted form", so a
@@ -308,6 +328,9 @@ pub struct DecryptedApiKey {
     pub token_domains: Vec<String>,
     /// `APIKeySummary$CreationTimestamp` as milliseconds since the Unix epoch.
     pub created_at_millis: i64,
+    /// `APIKeySummary$Version`: the version WAF manages the key by, as the value
+    /// itself carries it (see [`MINTED_API_KEY_VERSION`]).
+    pub version: i32,
 }
 
 /// The envelope `value` decodes to, or `None` when it is not one at all: not unpadded
@@ -370,9 +393,9 @@ pub fn decrypt_api_key(value: &str) -> Option<DecryptedApiKey> {
     decrypted_definition(&document)
 }
 
-/// The definition the sealed `document` spells, or `None` for a document this build
+/// The record the sealed `document` spells, or `None` for a document this build
 /// does not read as one: another layout, a scope naming no namespace, a member missing
-/// or carrying something else than the definition's own type.
+/// or carrying something else than the record's own type.
 fn decrypted_definition(document: &[u8]) -> Option<DecryptedApiKey> {
     let document: ::serde_json::Value = ::serde_json::from_slice(document).ok()?;
     if document.get(API_KEY_LAYOUT_MEMBER)?.as_i64()? != API_KEY_DOCUMENT_LAYOUT {
@@ -380,6 +403,7 @@ fn decrypted_definition(document: &[u8]) -> Option<DecryptedApiKey> {
     }
     let scope = api_key_scope_word(document.get(API_KEY_SCOPE_MEMBER)?.as_str()?)?.to_string();
     let created_at_millis = document.get(API_KEY_CREATION_TIMESTAMP_MEMBER)?.as_i64()?;
+    let version = i32::try_from(document.get(API_KEY_VERSION_MEMBER)?.as_i64()?).ok()?;
     // The identifier is read even though no reader reports it: a document without one
     // is not a document this service sealed.
     document.get(API_KEY_IDENTIFIER_MEMBER)?.as_str()?;
@@ -391,5 +415,6 @@ fn decrypted_definition(document: &[u8]) -> Option<DecryptedApiKey> {
         scope,
         token_domains,
         created_at_millis,
+        version,
     })
 }

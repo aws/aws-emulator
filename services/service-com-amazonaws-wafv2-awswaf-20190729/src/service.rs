@@ -279,8 +279,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // integration from, it carries no credential and names no modelled operation, so
         // nothing else would claim it. The path is the one this service publishes, under a
         // segment that is the ACCOUNT's own integration id, claimed at whatever authority
-        // the fetch arrived at — the published integration host, or this emulator's own
-        // endpoint — and only a read of it is claimed. See [`captcha_integration`].
+        // the fetch arrived at — the address the published URL was composed on, or any
+        // other address this emulator answers on — and only a read of it is claimed. See
+        // [`captcha_integration`].
         captcha_integration::claimed(parts)
     }
 

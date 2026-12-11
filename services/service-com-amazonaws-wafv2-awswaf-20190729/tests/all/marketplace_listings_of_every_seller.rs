@@ -16,29 +16,28 @@
 //! seller assigns it, and with the published no-topic value where its seller announces
 //! no changes for it. A published product is never dropped for want of one of its
 //! texts: `ProductDescription` is "a short description of the managed rule group" and
-//! is carried on every descriptor — the seller's own summary where the catalogue states
-//! one, and otherwise that listing's own published title, the seller's own short words
-//! for it. Members and their docs are the model's
+//! is carried on every descriptor — the seller's own summary of that product, which is a
+//! DISTINCT text from the `ProductTitle` display name beside it. Members and their docs
+//! are the model's
 //! (`smithy_query(query="shape",shape="ManagedProductDescriptor")`).
 //!
 //! The tables are a CITED descriptor per row — written out here rather than read back
 //! out of the catalogue under test — spanning what the rule generalises over: three
-//! sellers; a listing published with its seller's own summary and two published with
-//! none; a seller that announces its changes on its own topic and sellers the catalogue
-//! publishes no topic of; a product offered in named versions and products offered in
-//! none; both forms a published product page takes (the `http` listing-code form and
-//! the `https` one); and a vendor-assigned identifier shaped as a UUID beside one
-//! shaped as a Marketplace product code. The Amazon Web Services Managed Rules family
-//! is the contrast row, carrying no product link at all. Two of the rows are listings
-//! no issue of this catalogue cited.
+//! sellers; a seller that announces its changes on its own topic and sellers the
+//! catalogue publishes no topic of; a product offered in named versions and products
+//! offered in none; both forms a published product page takes (the `http` listing-code
+//! form and the `https` one); and a vendor-assigned identifier shaped as a UUID beside
+//! one shaped as a Marketplace product code. The Amazon Web Services Managed Rules
+//! family is the contrast row, carrying no product link at all. Two of the rows are
+//! listings no issue of this catalogue cited.
 //!
 //! The sibling suites assert the SHAPE of the whole report
 //! ([`crate::managed_products`]), what one descriptor carries
 //! ([`crate::managed_product_catalog_data`]) and the per-seller view
 //! ([`crate::marketplace_seller_families`]); what this one adds is that every seller
-//! the catalogue publishes a listing for is reported — including the sellers whose own
-//! summary of a listing the catalogue states none of — and that such a listing is a
-//! subscribable product like any other seller's.
+//! the catalogue publishes a listing for is reported — with the summary its seller
+//! publishes for that product — and that such a listing is a subscribable product like
+//! any other seller's.
 //!
 //! Every call goes through the router's front door (the `Waf` harness in
 //! [`crate::web_acl_lifecycle`]), the same door an SDK uses.
@@ -80,13 +79,12 @@ async fn products_of_vendor(waf: &Waf, scope: &str, vendor: &str) -> Vec<Value> 
 
 /// The whole descriptor each cited listing is published with, one row per seller.
 ///
-/// The first row is a listing published with its seller's own summary, on that seller's
-/// own notification topic and in named versions a web ACL can pin. The other two are
-/// listings whose seller-authored summary the catalogue states none of: each is
-/// reported with its own published title in place of one, with the published no-topic
-/// value, and in no named versions — and each belongs to a seller that publishes no
+/// The first row is a listing published on its seller's own notification topic and in
+/// named versions a web ACL can pin. The other two are published with the no-topic
+/// value and in no named versions — and each belongs to a seller that publishes no
 /// other listing, so a catalogue that dropped either would report that seller not at
-/// all.
+/// all. Every row carries the summary its seller publishes for that product, which
+/// reads nothing like the display name beside it.
 fn cited_listings() -> Vec<Value> {
     vec![
         json!({
@@ -108,7 +106,10 @@ fn cited_listings() -> Vec<Value> {
             "ProductId": "fc714dc4-09c5-4a5d-bbf5-122d55785bc0",
             "ProductLink": "https://aws.amazon.com/marketplace/pp/B07784QN39",
             "ProductTitle": "Imperva - Managed Rules for IP Reputation on AWS WAF",
-            "ProductDescription": "Imperva - Managed Rules for IP Reputation on AWS WAF",
+            "ProductDescription": "Imperva's Managed Rules for IP Reputation allow you \
+                 to take a proactive approach to threat prevention and security \
+                 management by providing an extensive IP whitelist/blacklist that is \
+                 regularly monitored and updated.",
             "SnsTopicArn": "n/a",
             "IsVersioningSupported": false,
             "IsAdvancedManagedRuleSet": false,
@@ -119,7 +120,10 @@ fn cited_listings() -> Vec<Value> {
             "ProductId": "1229839b-ff6a-4a50-9e78-45d5721120c4",
             "ProductLink": "https://aws.amazon.com/marketplace/pp/B07M948X2H",
             "ProductTitle": "API Security Rules",
-            "ProductDescription": "API Security Rules",
+            "ProductDescription": "Protects against API attacks, web attacks (such as \
+                 XML external entity attacks) and server-side request forgery. The rule \
+                 set includes support for XML and JSON payloads, and common web API \
+                 frameworks.",
             "SnsTopicArn": "n/a",
             "IsVersioningSupported": false,
             "IsAdvancedManagedRuleSet": false,
@@ -128,8 +132,7 @@ fn cited_listings() -> Vec<Value> {
 }
 
 /// Every cited seller's listing is reported with the whole descriptor it is published
-/// with, by both describes and in both namespaces — a listing whose seller-authored
-/// summary the catalogue states none of included.
+/// with, by both describes and in both namespaces.
 ///
 /// The rows are the cited descriptors crossed with the two scopes and the two
 /// operations that report a managed product.
@@ -173,32 +176,28 @@ async fn every_cited_sellers_listing_is_reported_with_its_whole_descriptor() {
 }
 
 /// Every product the catalogue publishes is reported, of either vendor family, each
-/// carrying a non-empty summary — and a Marketplace listing carrying the link to its
-/// product page, which a product of the Amazon Web Services Managed Rules family
-/// carries none of.
+/// carrying a non-empty summary that is not its display name — and a Marketplace
+/// listing carrying the link to its product page, which a product of the Amazon Web
+/// Services Managed Rules family carries none of.
 ///
 /// The rows are the WHOLE catalogue, one per published product, crossed with both
-/// scopes: they span the sellers whose own summary of a listing the catalogue states
-/// and the sellers it states none of, so no entry of either kind may be missing.
+/// scopes: they span every seller the catalogue publishes a listing for and the Amazon
+/// Web Services Managed Rules family, so no entry of either kind may be missing.
 #[tokio::test]
 async fn every_published_product_is_reported_with_a_summary() {
     let listings = MARKETPLACE_MANAGED_PRODUCT_CATALOGUE;
-    // A summary stated by the listing's seller reads differently from that listing's
-    // title; one the catalogue states none of is reported with the title itself. The
-    // table spans the class only if the catalogue publishes listings of both kinds.
-    let stated = listings
-        .iter()
-        .filter(|listing| listing.product_description != listing.product_title)
-        .count();
-    let unstated = listings
+    // A summary is the seller's own words about the rule group and the title its
+    // display name, so no listing's summary is its own title.
+    let titled = listings
         .iter()
         .filter(|listing| listing.product_description == listing.product_title)
-        .count();
+        .map(|listing| listing.managed_rule_set_name)
+        .collect::<Vec<&str>>();
     assert!(
-        stated > 0 && unstated > 0 && !MANAGED_RULE_GROUP_CATALOGUE.is_empty(),
-        "the catalogue must publish listings whose seller's own summary it states and \
-         listings it states none of, beside the Amazon Web Services Managed Rules \
-         family, for this table to span the class, got {stated} and {unstated}"
+        titled.is_empty() && !listings.is_empty() && !MANAGED_RULE_GROUP_CATALOGUE.is_empty(),
+        "every published listing carries its seller's own summary beside its display \
+         name, and the Amazon Web Services Managed Rules family is published too, got \
+         the listings {titled:?} summarised by their own title"
     );
 
     let waf = Waf::new();
@@ -282,9 +281,9 @@ async fn every_published_product_is_reported_with_a_summary() {
 /// `WAFSubscriptionNotFoundException`, because nothing subscribes this account to a
 /// seller, and `ListAvailableManagedRuleGroups` lists no seller's group at all.
 ///
-/// The rows are the cited sellers — the one whose listing the catalogue states a
-/// summary of and the two it states none of — so a listing catalogued without a stated
-/// summary is one published product and not a describe-only entry.
+/// The rows are the cited sellers — one that announces its changes on its own topic
+/// and two the catalogue publishes no topic of — so a listing of either kind is one
+/// published product and not a describe-only entry.
 #[tokio::test]
 async fn a_cited_sellers_group_is_published_but_not_available_to_run() {
     let waf = Waf::new();
