@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateMembership
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateMembership`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateMembership::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a membership: allocates a `membershipId`, mints its `MembershipArn` in the
+//! requesting region, stores every submitted member verbatim, and answers with the
+//! stored id. The membership is `Active` at once — `MembershipStatus` models no
+//! transient state — and `GetMembership` and `GetFindingMetrics` read the record this
+//! handler wrote.
 //!
 //! ## Shape of an operation
 //!
@@ -93,9 +90,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityir-securityinci
 // here — hence the `CreateMembershipError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityir#CreateMembership")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityir#CreateMembership",
+    extra_errors = ["ServiceQuotaExceededException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreateMembershipErrorModeled {
+    /// This emulator's membership store is full (HTTP 402). Widened in from the
+    /// service's common errors, which `CreateMembership` does not list
+    /// operation-locally.
+    ServiceQuotaExceededException(ServiceQuotaExceededException),
+    /// The service's common server error, widened in for the same reason. Answered only
+    /// when this service's store is unreachable.
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -149,18 +156,105 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateMembership` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateMembershipErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateMembership"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(store_unreachable)?;
+        let mut state = state.lock();
+
+        // Replay an `@idempotencyToken`: the same token must answer with the id minted
+        // the first time, and must not mint a second membership.
+        let replay_key = input
+            .client_token
+            .as_deref()
+            .map(|token| crate::state::idempotency_key(Self::NAME, "", token));
+        if let Some(membership_id) = replay_key
+            .as_ref()
+            .and_then(|key| state.idempotency.get(key))
+            .cloned()
+        {
+            return Ok(CreateMembershipOutput { membership_id });
+        }
+
+        if !state.accepts_another_membership() {
+            return Err(store_full());
+        }
+
+        let membership_id = state.allocate_membership_id();
+        let region = crate::state::request_region(ctx);
+        let membership = crate::state::Membership {
+            membership_arn: ::engine::emulator_arn(
+                crate::state::ARN_NAMESPACE,
+                &region,
+                &format!("membership/{membership_id}"),
+            ),
+            membership_id: membership_id.clone(),
+            membership_name: input.membership_name,
+            account_id: ::engine::emulator_account_id().to_string(),
+            // `region` is modelled as the `AwsRegion` enum, so a region that enum does
+            // not name is reported as unset rather than as a value outside it.
+            region: AWS_REGION_VALUES
+                .contains(&region.as_str())
+                .then_some(region),
+            membership_status: crate::state::MEMBERSHIP_STATUS_ACTIVE.to_string(),
+            // A membership covering the whole organization is an organization customer;
+            // one covering only the account that asked for it is standalone.
+            customer_type: if input.cover_entire_organization {
+                crate::state::CUSTOMER_TYPE_ORGANIZATION.to_string()
+            } else {
+                crate::state::CUSTOMER_TYPE_STANDALONE.to_string()
+            },
+            incident_response_team: input.incident_response_team,
+            opt_in_features: input.opt_in_features,
+            cover_entire_organization: input.cover_entire_organization,
+            // The accounts the membership covers are the ones this emulator presents,
+            // which is its own single account — whether coverage is organization-wide or
+            // not, there is no second account here to cover.
+            covered_accounts: vec![::engine::emulator_account_id().to_string()],
+            activation_timestamp: crate::state::now(),
+            // A membership deactivates when something cancels or terminates it; creating
+            // one sets no deactivation.
+            deactivation_timestamp: None,
+            tags: input.tags.unwrap_or_default().into_iter().collect(),
+            // Findings reach a membership from AWS Security Hub and Amazon GuardDuty, so
+            // a new membership has no day tallied yet.
+            finding_tallies: ::std::collections::BTreeMap::new(),
+        };
+        state.memberships.insert(membership_id.clone(), membership);
+        if let Some(key) = replay_key {
+            state.record_idempotency(key, &membership_id);
+        }
+
+        Ok(CreateMembershipOutput { membership_id })
     }
+}
+
+/// The modelled server error for a store this handler cannot reach. Unreachable in a
+/// running emulator — the engine every operation is constructed from IS the store — but
+/// it is the honest answer if that ever stops holding.
+fn store_unreachable() -> CreateMembershipError {
+    CreateMembershipErrorModeled::InternalServerException(InternalServerException {
+        message: "the Security IR membership store is unavailable".to_string(),
+        retry_after_seconds: None,
+    })
+    .into()
+}
+
+/// The modelled refusal for a store already holding
+/// [`crate::state::MAX_STORED_MEMBERSHIPS`] memberships: this emulator will not grow its
+/// membership store further, so the request is refused rather than served by allocating
+/// more.
+///
+/// `quotaCode` and `serviceCode` name the limit that was actually reached — this
+/// emulator's own storage bound and this service's code — rather than an AWS quota code,
+/// which only AWS can assign.
+fn store_full() -> CreateMembershipError {
+    CreateMembershipErrorModeled::ServiceQuotaExceededException(ServiceQuotaExceededException {
+        message: format!(
+            "this emulator stores at most {} memberships",
+            crate::state::MAX_STORED_MEMBERSHIPS
+        ),
+        resource_id: ::engine::emulator_account_id().to_string(),
+        resource_type: "membership".to_string(),
+        service_code: crate::state::ARN_NAMESPACE.to_string(),
+        quota_code: "MembershipsPerAccount".to_string(),
+    })
+    .into()
 }

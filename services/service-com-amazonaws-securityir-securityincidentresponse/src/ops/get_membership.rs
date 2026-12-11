@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetMembership
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetMembership`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetMembership::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Projects a stored membership: the record `CreateMembership` wrote, read back by
+//! `membershipId`. A `membershipId` nothing is stored under is answered 404
+//! `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -107,9 +102,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityir-securityinci
 // here — hence the `GetMembershipError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityir#GetMembership")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityir#GetMembership",
+    extra_errors = ["ResourceNotFoundException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetMembershipErrorModeled {
+    /// No membership is stored under the requested `membershipId` (HTTP 404). Widened in
+    /// from the service's common errors, which `GetMembership` does not list
+    /// operation-locally.
+    ResourceNotFoundException(ResourceNotFoundException),
+    /// The service's common server error (HTTP 500). Answered only when this service's
+    /// store is unreachable.
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -163,18 +168,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetMembership` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetMembershipErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetMembership"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetMembershipErrorModeled::InternalServerException(InternalServerException {
+                message: "the Security IR membership store is unavailable".to_string(),
+                retry_after_seconds: None,
+            })
+        })?;
+        let state = state.lock();
+        let membership = state
+            .memberships
+            .get(&input.membership_id)
+            .ok_or_else(|| not_found(&input.membership_id))?;
+
+        Ok(GetMembershipOutput {
+            membership_id: membership.membership_id.clone(),
+            account_id: Some(membership.account_id.clone()),
+            region: membership.region.clone(),
+            membership_name: Some(membership.membership_name.clone()),
+            membership_arn: Some(membership.membership_arn.clone()),
+            membership_status: Some(membership.membership_status.clone()),
+            membership_activation_timestamp: Some(membership.activation_timestamp),
+            membership_deactivation_timestamp: membership.deactivation_timestamp,
+            customer_type: Some(membership.customer_type.clone()),
+            // The accounts the membership actually covers in this emulator, counted —
+            // never a number no stored account backs.
+            number_of_accounts_covered: Some(membership.covered_accounts.len() as i64),
+            incident_response_team: Some(membership.incident_response_team.clone()),
+            opt_in_features: membership.opt_in_features.clone(),
+            membership_accounts_configurations: Some(MembershipAccountsConfigurations {
+                cover_entire_organization: Some(membership.cover_entire_organization),
+                // Organizational units are configured through `UpdateMembership`, which
+                // is still scaffolded, so no membership carries one yet.
+                organizational_units: None,
+            }),
+        })
     }
+}
+
+/// The modelled refusal for a `membershipId` this store holds nothing under, worded the
+/// way this service words a missing resource: the member that was looked up and the
+/// value the request carried.
+fn not_found(membership_id: &str) -> GetMembershipError {
+    GetMembershipErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: format!("No membership found with membershipId {membership_id}"),
+    })
+    .into()
 }

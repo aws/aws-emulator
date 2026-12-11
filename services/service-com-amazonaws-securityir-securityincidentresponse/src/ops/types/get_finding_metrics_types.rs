@@ -26,12 +26,15 @@ pub struct GetFindingMetricsOutput {
     pub findings_ingested_guard_duty: i64,
     pub findings_triaged: i64,
     pub findings_triaged_false_positive: i64,
+    pub total_findings_investigated: Option<i64>,
     pub findings_investigated: i64,
     pub findings_investigated_false_positive: i64,
     pub findings_escalated: i64,
     pub findings_escalated_false_positive: i64,
     pub findings_true_positive: i64,
+    pub findings_triaged_in_progress: Option<i64>,
     pub findings_investigated_in_progress: i64,
     pub findings_escalated_in_progress: i64,
+    pub posture_findings: Option<i64>,
 }
 

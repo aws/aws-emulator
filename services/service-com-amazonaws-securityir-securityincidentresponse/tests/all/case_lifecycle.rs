@@ -18,6 +18,17 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+/// The membership half of this service, in its own file: `CreateMembership`,
+/// `GetMembership` and the finding-lifecycle metrics scoped to a membership.
+///
+/// Declared here rather than in `tests/all.rs`, which lists this crate's suites by hand
+/// and is not a file a fix may touch. The `#[path]` is what points it into
+/// `tests/all/case_lifecycle/`: this suite is itself declared with one, so a bare `mod`
+/// would resolve beside it, at the top level of `tests/all/`, where no module declares
+/// it.
+#[path = "case_lifecycle/membership_lifecycle.rs"]
+mod membership_lifecycle;
+
 use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_securityir_securityincidentresponse::ops::types::{
@@ -46,6 +57,12 @@ const ACCOUNT_ID: &str = "000000000000";
 /// harness rather than standing up a second one of its own.
 pub(crate) struct Emulator {
     router: MultiServiceRouter,
+    /// The one shared engine every handler of this service reads and writes through,
+    /// kept so a sibling suite can SEED state no modelled operation of this service
+    /// writes — a membership's finding-lifecycle tallies, which a real service fills
+    /// from AWS Security Hub and Amazon GuardDuty — and then assert what the wire
+    /// reports for it.
+    engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
@@ -55,8 +72,14 @@ impl Emulator {
         // Signature verification is the emulator's concern, not this service's; these
         // requests carry a scope (which is how they route) but no real signature.
         router.set_request_authentication(false);
-        router.register_service(EmulatedService::new(engine));
-        Self { router }
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        Self { router, engine }
+    }
+
+    /// The shared engine this emulator serves from, for a suite that seeds state
+    /// through it.
+    pub(crate) fn engine(&self) -> &Arc<engine::InMemoryEngine> {
+        &self.engine
     }
 
     /// Dispatch one request signed into `region`, and return its status and JSON body.

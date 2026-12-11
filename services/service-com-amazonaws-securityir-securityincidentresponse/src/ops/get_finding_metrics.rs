@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetFindingMetrics
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetFindingMetrics`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetFindingMetrics::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Projects a membership's finding-lifecycle metrics over the requested day-aligned UTC
+//! window: the sum of every stored day tally the window covers. Reporting only — it
+//! writes nothing. A `membershipId` nothing is stored under is answered 404
+//! `ResourceNotFoundException`, and a window whose end precedes its start 400
+//! `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -81,8 +78,17 @@
 //!   requested date range.
 //! * `findingsTriagedFalsePositive` (Long) **required** — The number of triaged findings that
 //!   were closed as false positives during the requested date range.
+//! * `findingsTriagedInProgress` (Long) — The number of findings whose triage was in progress
+//!   during the requested date range. These are findings that have been triaged but do not
+//!   yet have a triage outcome: they have not been sent to investigation, classified as
+//!   posture, or closed as a triage false positive.
 //! * `findingsTruePositive` (Long) **required** — The number of findings confirmed as true
 //!   positives during the requested date range.
+//! * `postureFindings` (Long) — The number of findings triaged as posture or low-fidelity
+//!   during the requested date range.
+//! * `totalFindingsInvestigated` (Long) — The total number of findings attached to an
+//!   investigation during the requested date range, before deduplicating to origin findings.
+//!   `findingsInvestigated` is the deduplicated (origin-finding) subset.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -98,9 +104,22 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-securityir-securityinci
 // here — hence the `GetFindingMetricsError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.securityir#GetFindingMetrics")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.securityir#GetFindingMetrics",
+    extra_errors = ["ResourceNotFoundException", "ValidationException", "InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum GetFindingMetricsErrorModeled {
+    /// No membership is stored under the requested `membershipId` (HTTP 404). Widened in
+    /// from the service's common errors, which `GetFindingMetrics` does not list
+    /// operation-locally.
+    ResourceNotFoundException(ResourceNotFoundException),
+    /// The requested window is not a date range (HTTP 400), widened in for the same
+    /// reason.
+    ValidationException(ValidationException),
+    /// The service's common server error (HTTP 500). Answered only when this service's
+    /// store is unreachable.
+    InternalServerException(InternalServerException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -154,18 +173,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetFindingMetrics` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetFindingMetricsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetFindingMetrics"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetFindingMetricsErrorModeled::InternalServerException(InternalServerException {
+                message: "the Security IR membership store is unavailable".to_string(),
+                retry_after_seconds: None,
+            })
+        })?;
+        let state = state.lock();
+        let membership = state
+            .memberships
+            .get(&input.membership_id)
+            .ok_or_else(|| not_found(&input.membership_id))?;
+
+        // Both bounds are inclusive and day-aligned in UTC, so the window is the whole
+        // span of days the two timestamps fall in — the time of day they carry does not
+        // narrow it. A window whose last day precedes its first spans nothing, which is
+        // not a date range at all.
+        let start_day = crate::state::utc_day(input.start_date);
+        let end_day = crate::state::utc_day(input.end_date);
+        if end_day < start_day {
+            return Err(end_before_start());
+        }
+
+        let metrics = membership.finding_metrics(start_day, end_day);
+        Ok(GetFindingMetricsOutput {
+            findings_ingested_security_hub: metrics.ingested_security_hub,
+            findings_ingested_guard_duty: metrics.ingested_guard_duty,
+            findings_triaged: metrics.triaged,
+            findings_triaged_false_positive: metrics.triaged_false_positive,
+            // The three members the model declares optional are additive: a producer
+            // that tallies them reports them, and this one does.
+            findings_triaged_in_progress: Some(metrics.triaged_in_progress),
+            posture_findings: Some(metrics.posture),
+            total_findings_investigated: Some(metrics.total_investigated),
+            findings_investigated: metrics.investigated,
+            findings_investigated_false_positive: metrics.investigated_false_positive,
+            findings_investigated_in_progress: metrics.investigated_in_progress,
+            findings_escalated: metrics.escalated,
+            findings_escalated_false_positive: metrics.escalated_false_positive,
+            findings_escalated_in_progress: metrics.escalated_in_progress,
+            findings_true_positive: metrics.true_positive,
+        })
     }
 }
+
+/// The modelled refusal for a `membershipId` this store holds nothing under, worded the
+/// way this service words a missing resource: the member that was looked up and the
+/// value the request carried.
+fn not_found(membership_id: &str) -> GetFindingMetricsError {
+    GetFindingMetricsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: format!("No membership found with membershipId {membership_id}"),
+    })
+    .into()
+}
+
+/// The modelled refusal for a window whose `endDate` falls in an earlier UTC day than
+/// its `startDate`: the pair cannot bound a date range, so the request is refused on the
+/// member that broke the rule rather than served with the metrics of an empty span.
+fn end_before_start() -> GetFindingMetricsError {
+    let message = "endDate must be greater than or equal to startDate".to_string();
+    GetFindingMetricsErrorModeled::ValidationException(ValidationException {
+        message: message.clone(),
+        reason: VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: "endDate".to_string(),
+            message,
+        }]),
+    })
+    .into()
+}
+
+/// The `ValidationExceptionReason` for a request refused because one of its members
+/// broke a rule. One of [`VALIDATION_EXCEPTION_REASON_VALUES`].
+const VALIDATION_REASON_FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";

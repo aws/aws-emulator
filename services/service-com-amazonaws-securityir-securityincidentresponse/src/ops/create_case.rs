@@ -193,8 +193,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let created = crate::state::now();
         let case = crate::state::Case {
             case_arn: ::engine::emulator_arn(
-                ARN_NAMESPACE,
-                &signing_region(ctx),
+                crate::state::ARN_NAMESPACE,
+                &crate::state::request_region(ctx),
                 &format!("case/{case_id}"),
             ),
             case_id: case_id.clone(),
@@ -230,41 +230,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This service's ARN namespace (`awsService.arnNamespace`), the third ARN segment of
-/// `CaseArn`'s `^arn:aws:security-ir:...` pattern.
-const ARN_NAMESPACE: &str = "security-ir";
-
-/// The region an emulated resource is created in when the request carries no usable
-/// one. Every generated emulator defaults here.
-const DEFAULT_REGION: &str = "us-east-1";
-
-/// The region segment for a minted `CaseArn`: the request's own SigV4 credential-scope
-/// region, or [`DEFAULT_REGION`] when the request is unsigned or scoped to something
-/// `CaseArn`'s `\w+?-\w+?-\d+` region segment cannot express.
-fn signing_region(ctx: &smithy_server_runtime::OperationContext<'_>) -> String {
-    ::emulator_server::sigv4_credential_scope(&ctx.parts().headers)
-        .map(|scope| scope.region)
-        .filter(|region| is_case_arn_region(region))
-        .unwrap_or_else(|| DEFAULT_REGION.to_string())
-}
-
-/// Whether `region` satisfies `CaseArn`'s region segment, `\w+?-\w+?-\d+`: two
-/// word-character groups and a numeric group, separated by hyphens.
-fn is_case_arn_region(region: &str) -> bool {
-    let mut segments = region.split('-');
-    let (Some(area), Some(direction), Some(index), None) = (
-        segments.next(),
-        segments.next(),
-        segments.next(),
-        segments.next(),
-    ) else {
-        return false;
-    };
-    let word =
-        |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    word(area) && word(direction) && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
-}
-
 /// The modelled server error for a store this handler cannot reach. Unreachable in a
 /// running emulator — the engine every operation is constructed from IS the store — but
 /// it is the honest answer if that ever stops holding.
@@ -291,7 +256,7 @@ fn store_full() -> CreateCaseError {
         ),
         resource_id: ::engine::emulator_account_id().to_string(),
         resource_type: "case".to_string(),
-        service_code: ARN_NAMESPACE.to_string(),
+        service_code: crate::state::ARN_NAMESPACE.to_string(),
         quota_code: "CasesPerAccount".to_string(),
     })
     .into()
