@@ -185,6 +185,20 @@ pub const NO_CONTENT_SUCCESS_STATUS: u16 = 204;
 /// well above what a client script needs.
 pub const MAX_MONITOR_RESOURCES: usize = 100;
 
+/// The fewest entries one monitor's `localResources` list holds — the model's own
+/// minimum, from `CreateMonitor`'s `localResources`
+/// (`@required` plus `@length(min: 1)`:
+/// `smithy_query(query="operation",operation="CreateMonitor")`): a create naming
+/// fewer is refused by the boundary validator before a handler runs, and this is
+/// what keeps an UPDATE from leaving a stored monitor outside the same bound. A
+/// monitor with no local resource has nowhere the agent runs, so it is not a
+/// monitor the create could have minted.
+///
+/// `remoteResources` has NO counterpart: it is optional on the create and carries
+/// no `@length`, so emptying the remote list leaves a monitor the create could
+/// have minted and stays allowed.
+pub const MIN_MONITOR_LOCAL_RESOURCES: usize = 1;
+
 /// The most targets one scope's `targets` list holds, and the most targets one
 /// request may name in either of `UpdateScope`'s two lists.
 ///
@@ -395,12 +409,14 @@ impl Monitor {
     /// naming one resource in BOTH an add and a remove list never reaches here —
     /// it is refused as a contradiction before the monitor is read.
     ///
-    /// A request that would leave a stored list past [`MAX_MONITOR_RESOURCES`] is
-    /// refused: the answer is the member to name in a `ValidationException` and
-    /// the reason, and NOTHING is applied, so a refused update leaves the record
-    /// exactly as it was. The request's own list lengths are refused earlier, by
-    /// [`request_overflow`], before this monitor is touched or the request is
-    /// fingerprinted.
+    /// A request that would leave a stored list outside the bounds the create's
+    /// members carry is refused: past [`MAX_MONITOR_RESOURCES`], or below
+    /// [`MIN_MONITOR_LOCAL_RESOURCES`] for the local list, whose model minimum the
+    /// update path has to keep for itself. The answer is the member to name in a
+    /// `ValidationException` and the reason, and NOTHING is applied, so a refused
+    /// update leaves the record exactly as it was. The request's own list lengths
+    /// are refused earlier, by [`request_overflow`], before this monitor is touched
+    /// or the request is fingerprinted.
     pub fn apply_update(
         &mut self,
         input: &UpdateMonitorInput,
@@ -419,6 +435,9 @@ impl Monitor {
         let local = merged_resources(&self.local_resources, local_to_remove, local_to_add);
         if local.len() > MAX_MONITOR_RESOURCES {
             return Err(("localResourcesToAdd", too_many_resources(local.len())));
+        }
+        if local.len() < MIN_MONITOR_LOCAL_RESOURCES {
+            return Err(("localResourcesToRemove", no_local_resources_left()));
         }
         let remote = merged_resources(&self.remote_resources, remote_to_remove, remote_to_add);
         if remote.len() > MAX_MONITOR_RESOURCES {
@@ -795,6 +814,18 @@ pub fn too_many_resources(named: usize) -> String {
     format!(
         "{named} resources, more than the {MAX_MONITOR_RESOURCES} one monitor list \
          holds in this emulator"
+    )
+}
+
+/// The reason text of the modelled 400 for an update that would leave a monitor
+/// with no local resource: `localResources` is `@required` with `@length(min: 1)`
+/// on the create, so a monitor without one is not a monitor a create could have
+/// minted. The text is a constant for the condition — the request named no bad
+/// value, it asked for a result the resource cannot be left in.
+pub fn no_local_resources_left() -> String {
+    format!(
+        "a monitor has at least {MIN_MONITOR_LOCAL_RESOURCES} local resource, so \
+         its last one cannot be removed"
     )
 }
 
