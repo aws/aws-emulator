@@ -26,7 +26,14 @@ pub struct ListGatewayRulesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#GatewayRuleDetail")]
+/// `GatewayRuleDetail`, the row `ListGatewayRules` carries. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `updatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")` (`smithy_query(query="shape",shape="GatewayRuleDetail")`),
+/// and the derive does not put that trait on a member schema — see
+/// `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct GatewayRuleDetail {
     pub rule_id: String,
@@ -40,4 +47,22 @@ pub struct GatewayRuleDetail {
     pub system: Option<SystemManagedBlock>,
     pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
+
+agentcore_schema_and_codec!(
+    GatewayRuleDetail,
+    GATEWAY_RULE_DETAIL_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#GatewayRuleDetail",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "GatewayRuleDetail",
+    (M_RULE_ID, rule_id, "ruleId", 0, req, string),
+    (M_GATEWAY_ARN, gateway_arn, "gatewayArn", 1, req, string),
+    (M_PRIORITY, priority, "priority", 2, req, integer),
+    (M_CONDITIONS, conditions, "conditions", 3, opt, list_of_union(Condition)),
+    (M_ACTIONS, actions, "actions", 4, req, list_of_union(Action)),
+    (M_DESCRIPTION, description, "description", 5, opt, string),
+    (M_CREATED_AT, created_at, "createdAt", 6, req, date_time),
+    (M_STATUS, status, "status", 7, req, string),
+    (M_SYSTEM, system, "system", 8, opt, struct_of(SystemManagedBlock)),
+    (M_UPDATED_AT, updated_at, "updatedAt", 9, opt, date_time),
+);
 

@@ -243,13 +243,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // provider's own default when the request names none: "Netskope and Rubrik
         // have no default URL, so you must specify it", so registering a provider
         // that has no default without a URL names an endpoint the engine could
-        // never call. Resolved here, before an id is minted, so a refused create
-        // leaves nothing behind; the record builder below applies the same rule.
+        // never call. The built-in provider is not registrable at all: "Amazon
+        // Bedrock Guardrails (BedrockGuardrails) is a built-in provider on every
+        // policy engine. You can't include it in this map." Resolved here, before
+        // an id is minted, so a refused create leaves nothing behind; the record
+        // builder below applies the same rules.
         for (provider, configuration) in input
             .policy_information_provider_configuration
             .iter()
             .flatten()
         {
+            if provider == crate::state::BUILT_IN_POLICY_INFORMATION_PROVIDER {
+                return Err(CreatePolicyEngineErrorModeled::ValidationException(
+                    crate::state::policy_information_provider_is_built_in(provider),
+                )
+                .into());
+            }
             if crate::state::resolved_policy_information_provider_url(
                 provider,
                 configuration.url.as_deref(),

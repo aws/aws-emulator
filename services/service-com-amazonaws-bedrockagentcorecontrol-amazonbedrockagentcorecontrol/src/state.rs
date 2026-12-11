@@ -1727,6 +1727,10 @@ pub mod payment_credential_providers;
 /// The policy plane: the policy engine, the policies created in it, their ARNs
 /// and the refusals a missing one is reported with.
 pub mod policies;
+/// The guardrail providers a policy engine reports: the built-in one every engine
+/// carries and the checks it offers. Re-exported, so a handler names
+/// `crate::state::…` for it exactly as it does for the engine that reports it.
+pub mod policy_information_providers;
 /// Every lookup and mutation the handlers drive this service's state struct through:
 /// the inherent methods of
 /// [`ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState`], which a
@@ -1929,6 +1933,7 @@ pub use payment_credential_providers::*;
 pub use payment_manager_deletion::*;
 pub use payment_managers::*;
 pub use policies::*;
+pub use policy_information_providers::*;
 pub use registry_entitlement::*;
 pub use resource_policies::*;
 pub use runtime_logs::*;

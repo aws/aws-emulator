@@ -25,6 +25,10 @@ use crate::ops::types::{
     UpdatedPolicyInformationProviderConfiguration, ValidationException,
 };
 
+use super::policy_information_providers::{
+    built_in_policy_information_provider, policy_information_provider_is_built_in,
+    BUILT_IN_POLICY_INFORMATION_PROVIDER,
+};
 use super::{sorted_map, timestamp, VALIDATION_REASON_FIELD_VALIDATION_FAILED};
 
 /// The ARN resource type a policy engine carries (`PolicyEngineArn`'s
@@ -101,6 +105,9 @@ fn registered_policy_information_providers(
 ) -> Result<BTreeMap<String, PolicyInformationProviderRecord>, ValidationException> {
     let mut registered = BTreeMap::new();
     for (provider, configuration) in requested.unwrap_or_default() {
+        if provider == BUILT_IN_POLICY_INFORMATION_PROVIDER {
+            return Err(policy_information_provider_is_built_in(&provider));
+        }
         let url = resolved_policy_information_provider_url(&provider, configuration.url.as_deref())
             .ok_or_else(|| policy_information_provider_url_required(&provider))?;
         registered.insert(
@@ -411,6 +418,12 @@ fn status_reasons_for(status: &str) -> Vec<String> {
 pub struct PolicyEngineRecord {
     pub policy_engine_id: String,
     pub policy_engine_arn: String,
+    /// The Region the create was signed for: the one the ARN above was built with,
+    /// kept as its own field because this record is also read for the endpoint the
+    /// engine calls its built-in guardrail provider at, and parsing a Region back out
+    /// of an ARN to answer that would make every read depend on the ARN's grammar.
+    /// Both are written once, by the create, from this one value.
+    pub region: String,
     pub name: String,
     pub description: Option<String>,
     pub encryption_key_arn: Option<String>,
@@ -472,6 +485,7 @@ impl PolicyEngineRecord {
         Ok(Self {
             policy_engine_arn: policy_engine_arn(region, &policy_engine_id),
             policy_engine_id,
+            region: region.to_string(),
             name: requested.name,
             description: requested.description,
             encryption_key_arn: requested.encryption_key_arn,
@@ -565,6 +579,12 @@ impl PolicyEngineRecord {
         // refuses leaves no half-applied registry behind.
         let mut registrations: Vec<(String, Option<PolicyInformationProviderRecord>)> = Vec::new();
         for (provider, entry) in providers.into_iter().flatten() {
+            if provider == BUILT_IN_POLICY_INFORMATION_PROVIDER {
+                // "You can't include the built-in `BedrockGuardrails` provider in
+                // this map": neither registering it nor removing it is a change
+                // this engine can be asked for.
+                return Err(policy_information_provider_is_built_in(provider));
+            }
             let Some(configuration) = entry.provider_configuration.as_ref() else {
                 registrations.push((provider.clone(), None));
                 continue;
@@ -625,37 +645,45 @@ impl PolicyEngineRecord {
     }
 
     /// The guardrail providers registered on this engine, as every read of it
-    /// reports them: the credential provider and the URL the engine calls each
-    /// one through.
+    /// reports them: the built-in provider this account's every engine carries,
+    /// beside the credential provider and the URL the engine calls each
+    /// request-registered provider through.
+    ///
+    /// "The guardrail providers registered on this policy engine, keyed by
+    /// provider ID, including the built-in `BedrockGuardrails` provider", which is
+    /// why the map is never empty and never absent: the built-in provider belongs
+    /// to the engine rather than to any request, so it is projected here (see
+    /// [`super::policy_information_providers`]) rather than stored on the record a
+    /// create wrote.
     ///
     /// `settings` and `providerCapabilities` are the provider's own published
     /// catalogs — "the provider settings, keyed by setting name" and "the checks
-    /// that the provider offers, keyed by check name" — which nothing of this
-    /// control plane registers or computes, so each is reported empty (both maps
-    /// are modelled with a minimum length of zero) rather than filled with entries
-    /// no provider of this emulator offers.
+    /// that the provider offers, keyed by check name". The built-in provider's are
+    /// the ones that module publishes; a third-party provider of this emulator
+    /// offers no check of its own, so its catalogs stay empty (both maps are
+    /// modelled with a minimum length of zero) rather than being filled with
+    /// entries nothing offers.
     pub fn policy_information_provider_configuration(
         &self,
     ) -> Option<std::collections::HashMap<String, PolicyInformationProviderConfiguration>> {
-        if self.policy_information_providers.is_empty() {
-            return None;
-        }
-        Some(
-            self.policy_information_providers
-                .iter()
-                .map(|(provider, held)| {
-                    (
-                        provider.clone(),
-                        PolicyInformationProviderConfiguration {
-                            credential_provider: held.credential_provider.clone(),
-                            url: held.url.clone(),
-                            settings: std::collections::HashMap::new(),
-                            provider_capabilities: std::collections::HashMap::new(),
-                        },
-                    )
-                })
-                .collect(),
-        )
+        let mut reported = std::collections::HashMap::from([(
+            BUILT_IN_POLICY_INFORMATION_PROVIDER.to_string(),
+            built_in_policy_information_provider(&self.region),
+        )]);
+        reported.extend(self.policy_information_providers.iter().map(
+            |(provider, held)| {
+                (
+                    provider.clone(),
+                    PolicyInformationProviderConfiguration {
+                        credential_provider: held.credential_provider.clone(),
+                        url: held.url.clone(),
+                        settings: std::collections::HashMap::new(),
+                        provider_capabilities: std::collections::HashMap::new(),
+                    },
+                )
+            },
+        ));
+        Some(reported)
     }
 
     /// This engine as `CreatePolicyEngine`'s response envelope.

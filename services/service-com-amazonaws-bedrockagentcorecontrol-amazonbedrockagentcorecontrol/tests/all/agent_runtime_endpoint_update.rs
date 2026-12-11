@@ -30,6 +30,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use aws_smithy_types::date_time::Format;
+use aws_smithy_types::DateTime;
 use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -131,9 +133,18 @@ fn text(body: &Value, pointer: &str) -> String {
     at(body, pointer).as_str().unwrap_or_default().to_string()
 }
 
-/// A timestamp member, as `restJson1` renders `DateTimestamp` on the wire.
+/// A timestamp member as the instant it names.
+///
+/// `AgentRuntimeEndpoint`'s timestamps target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`, so restJson1 renders each as an RFC 3339 string: the
+/// text is parsed back here, because what the rows below compare is one instant against
+/// another and not the rendering.
 fn instant(body: &Value, pointer: &str) -> f64 {
-    at(body, pointer).as_f64().unwrap_or(f64::NAN)
+    let value = at(body, pointer);
+    value
+        .as_str()
+        .and_then(|text| DateTime::from_str(text, Format::DateTime).ok())
+        .map_or(f64::NAN, |parsed| parsed.as_secs_f64())
 }
 
 /// The error code `restJson1` puts in `__type`.

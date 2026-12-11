@@ -21,7 +21,14 @@ pub struct UpdateAgentRuntimeEndpointInput {
     pub client_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#UpdateAgentRuntimeEndpointResponse")]
+/// `UpdateAgentRuntimeEndpointResponse`. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` and `lastUpdatedAt` target `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="UpdateAgentRuntimeEndpoint")`), and the
+/// derive does not put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct UpdateAgentRuntimeEndpointOutput {
     pub live_version: Option<String>,
@@ -32,4 +39,26 @@ pub struct UpdateAgentRuntimeEndpointOutput {
     pub created_at: ::aws_smithy_types::DateTime,
     pub last_updated_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_codec!(
+    UpdateAgentRuntimeEndpointOutput,
+    UPDATE_AGENT_RUNTIME_ENDPOINT_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#UpdateAgentRuntimeEndpointResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "UpdateAgentRuntimeEndpointResponse",
+    (M_LIVE_VERSION, live_version, "liveVersion", 0, opt, string),
+    (M_TARGET_VERSION, target_version, "targetVersion", 1, opt, string),
+    (
+        M_AGENT_RUNTIME_ENDPOINT_ARN,
+        agent_runtime_endpoint_arn,
+        "agentRuntimeEndpointArn",
+        2,
+        req,
+        string
+    ),
+    (M_AGENT_RUNTIME_ARN, agent_runtime_arn, "agentRuntimeArn", 3, req, string),
+    (M_STATUS, status, "status", 4, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 5, req, date_time),
+    (M_LAST_UPDATED_AT, last_updated_at, "lastUpdatedAt", 6, req, date_time),
+);
 

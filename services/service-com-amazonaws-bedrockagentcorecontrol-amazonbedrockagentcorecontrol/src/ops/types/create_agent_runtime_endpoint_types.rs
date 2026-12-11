@@ -22,7 +22,14 @@ pub struct CreateAgentRuntimeEndpointInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcorecontrol#CreateAgentRuntimeEndpointResponse")]
+/// `CreateAgentRuntimeEndpointResponse`. Its schema and codec come from
+/// [`agentcore_schema_and_codec!`] rather than `#[smithy_macros::smithy(shape = ...)]`
+/// because `createdAt` targets `DateTimestamp`, which carries
+/// `@timestampFormat("date-time")`
+/// (`smithy_query(query="operation",operation="CreateAgentRuntimeEndpoint")`), and the
+/// derive does not put that trait on a member schema — see `types/date_time_wire.rs`.
+///
+/// The member list below is the model's, member for member.
 #[derive(Debug, Clone)]
 pub struct CreateAgentRuntimeEndpointOutput {
     pub target_version: String,
@@ -33,4 +40,26 @@ pub struct CreateAgentRuntimeEndpointOutput {
     pub status: String,
     pub created_at: ::aws_smithy_types::DateTime,
 }
+
+agentcore_schema_and_codec!(
+    CreateAgentRuntimeEndpointOutput,
+    CREATE_AGENT_RUNTIME_ENDPOINT_OUTPUT_SCHEMA,
+    "com.amazonaws.bedrockagentcorecontrol#CreateAgentRuntimeEndpointResponse",
+    "com.amazonaws.bedrockagentcorecontrol",
+    "CreateAgentRuntimeEndpointResponse",
+    (M_TARGET_VERSION, target_version, "targetVersion", 0, req, string),
+    (
+        M_AGENT_RUNTIME_ENDPOINT_ARN,
+        agent_runtime_endpoint_arn,
+        "agentRuntimeEndpointArn",
+        1,
+        req,
+        string
+    ),
+    (M_AGENT_RUNTIME_ARN, agent_runtime_arn, "agentRuntimeArn", 2, req, string),
+    (M_AGENT_RUNTIME_ID, agent_runtime_id, "agentRuntimeId", 3, opt, string),
+    (M_ENDPOINT_NAME, endpoint_name, "endpointName", 4, opt, string),
+    (M_STATUS, status, "status", 5, req, string),
+    (M_CREATED_AT, created_at, "createdAt", 6, req, date_time),
+);
 
