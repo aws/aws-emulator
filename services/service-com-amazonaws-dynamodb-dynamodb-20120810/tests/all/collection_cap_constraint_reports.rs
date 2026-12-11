@@ -17,9 +17,10 @@
 //! It states nothing the emulator computed
 //! about the request: not the element count, not a byte total, not the operation
 //! that refused it. What it DOES state of the collection follows the member: the batched
-//! WRITE's own request map is quoted back as the object rendering this service states a
-//! refused structure value in, while the batched read's key list, the two transactional
-//! action lists and every EMPTY collection state the member and the bound alone.
+//! WRITE's own request map and the two transactional action lists past their maximum are
+//! quoted back as the object rendering this service states a refused structure value in,
+//! while the batched read's key list and every EMPTY collection state the member and the
+//! bound alone.
 //! At the bound the request is
 //! not refused as a constraint violation at all.
 //!
@@ -148,8 +149,10 @@ fn key(index: usize) -> Value {
 
 /// Nothing the emulator computed about the request may reach a caller through a
 /// constraint clause: an element or entry count, a byte total, or the name of
-/// the operation that refused it.
-const INTERNAL_DETAIL: [&str; 10] = [
+/// the operation that refused it. What the request CARRIED is a different question — the
+/// members whose clause QUOTES the submitted collection state it, which is what each row's
+/// own expected message pins.
+const INTERNAL_DETAIL: [&str; 8] = [
     "101 items",
     "150 items",
     "26 items",
@@ -158,8 +161,6 @@ const INTERNAL_DETAIL: [&str; 10] = [
     "emulator",
     "TransactGetItems",
     "BatchWriteItem",
-    "TransactWriteItem(",
-    "AttributeValue",
 ];
 
 #[tokio::test]
@@ -174,13 +175,13 @@ async fn a_collection_outside_its_modelled_length_bound_is_reported_against_that
             "a transactional read one past the 100-action cap",
             "TransactGetItems",
             json!({"TransactItems": transact_gets(101)}),
-            report("TransactItems", &at_most(100)),
+            crate::transact_items_cap_refusal::expected_cap_message(&transact_gets(101)),
         ),
         (
             "a transactional write one past the same cap",
             "TransactWriteItems",
             json!({"TransactItems": transact_puts(101)}),
-            report("TransactItems", &at_most(100)),
+            crate::transact_items_cap_refusal::expected_cap_message(&transact_puts(101)),
         ),
         (
             "an empty transactional read, one below the same member's minimum",

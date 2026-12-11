@@ -16,10 +16,11 @@
 //! an `ExpressionAttributeValues` entry, a legacy `Expected` value, an item attribute) and
 //! both forms.
 //!
-//! RULE 2 — a COLLECTION member outside the `@length` bound the model declares for it is
-//! reported by the member and the bound, with NO value clause at all: for a collection member
-//! AWS states the member path and the constraint and quotes nothing of what the request
-//! carried. The bound comes from the model
+//! RULE 2 — a COLLECTION member PAST the `@length` maximum the model declares for it is
+//! reported by the member path the request validator builds with the submitted list QUOTED
+//! back in the object form this service renders a refused structure value in, while the
+//! EMPTY list at the other end of that bound is reported by the member and the bound alone.
+//! The bound comes from the model
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactGetItemList")` and
 //! `TransactWriteItemList` are `@length{min:1,max:100}`). The rows span both transactional
 //! surfaces, the action their elements state, how far past the cap the list went, and both
@@ -242,7 +243,7 @@ struct CappedList {
 }
 
 #[tokio::test]
-async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
+async fn a_capped_action_list_is_reported_by_the_member_the_bound_and_the_quoted_list() {
     let router = seeded().await;
 
     // The rows: both surfaces, the action their elements state, and how far past the cap the
@@ -282,6 +283,7 @@ async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
     } in rows
     {
         let actions: Vec<Value> = (0..count).map(element).collect();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let stated = refusal(
             &router,
             case,
@@ -289,17 +291,13 @@ async fn a_capped_action_list_is_reported_by_the_member_and_the_bound_alone() {
             json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        let expected = validation_envelope(&[format!(
-            "Value at 'TransactItems' failed to satisfy constraint: Member must \
-             have length less than or equal to {CAP}"
-        )]);
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected the message {expected:?}, got {stated:?}"
         );
-        // The clause states no value: neither what this emulator COUNTED about the request
-        // nor anything the request carried reaches the caller.
-        for leaked in ["101 items", "150 items", " bytes", "emulator", "AttributeValue"] {
+        // What this emulator COUNTED about the request does not reach the caller: the walk's
+        // own summary of the collection above all.
+        for leaked in ["101 items", "150 items", " bytes", "emulator"] {
             assert!(
                 !stated.contains(leaked),
                 "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"

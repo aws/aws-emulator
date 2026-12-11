@@ -22,7 +22,7 @@
 //!
 //! * IAM ANSWERED that this account holds no profile of that name (`NoSuchEntity`) — a fact
 //!   about `instanceProfileName`, so the create is refused as that parameter's value, in the
-//!   words Image Builder states an unresolvable instance profile in
+//!   one sentence this service states a refused parameter value in
 //!   ([`missing_instance_profile_message`]);
 //! * nothing answered the lookup at all — this emulator was assembled with no IAM to ask —
 //!   so nothing about the profile is established and the create proceeds rather than
@@ -39,33 +39,22 @@ pub const INSTANCE_PROFILE_NAME_MEMBER: &str = "instanceProfileName";
 /// Why a create or an update naming an instance profile this account holds none of is
 /// refused.
 ///
-/// Stated the way Image Builder states THIS refusal — `Invalid parameter value for <member>:
-/// <requirement>` ([`invalid_parameter_value_message`]) — the member the value arrived in
-/// followed by the requirement that value had to satisfy. The member is the only variable
-/// part: nothing of the name the request carried, and no id, ARN or timestamp, appears in it,
-/// and the value itself is WITHHELD.
+/// Stated in the ONE sentence this service words a refused parameter value in — `The value
+/// supplied for parameter '<member>' is not valid. <requirement>`
+/// (`::service_common::validation_message::parameter_value_mismatch`, which every other
+/// refusal of a value this service turns down keeps, whatever established it: a modelled
+/// constraint, a document the request carried, an opaque token, or a resolution of the value
+/// against another service's state like this one) — the member the value arrived in followed
+/// by the requirement that value had to satisfy. The member is the only variable part:
+/// nothing of the name the request carried, and no id, ARN or timestamp, appears in it, and
+/// the value itself is WITHHELD.
 #[must_use]
 pub fn missing_instance_profile_message(member: &str) -> String {
-    invalid_parameter_value_message(
+    ::service_common::validation_message::parameter_value_mismatch(
         member,
         "The provided instance profile does not exist. Please specify a different instance \
          profile and try again.",
     )
-}
-
-/// What this service states for a parameter whose well-formed value names an IAM instance
-/// profile the account does not hold: the member the value arrived in, then the requirement
-/// it had to satisfy, behind the `Invalid parameter value for <member>: ` prefix.
-///
-/// It is a DIFFERENT statement from the sentence a value its model or a document it carries
-/// does not admit is refused in (`The value supplied for parameter '<member>' is not valid.
-/// <requirement>`, `::service_common::validation_message::parameter_value_mismatch`, which
-/// every such refusal of this service keeps): the two refusal classes are worded differently,
-/// and this prefix form is the one Image Builder states when a profile the account has to
-/// already hold cannot be resolved.
-#[must_use]
-pub fn invalid_parameter_value_message(member: &str, requirement: &str) -> String {
-    format!("Invalid parameter value for {member}: {requirement}")
 }
 
 /// What a lookup of the instance profile a request named established.

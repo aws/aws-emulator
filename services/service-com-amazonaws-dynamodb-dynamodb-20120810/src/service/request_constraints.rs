@@ -234,26 +234,28 @@ fn transact_items_clauses(document: &Value) -> Vec<String> {
 // in (`super`'s "Which form a constraint clause takes") — which is what the batched read's
 // key list past its own cap states.
 //
-// A LIST OF STATEMENT OBJECTS is quoted back in full: the recorded refusal of the PartiQL
-// transaction's statement list states `Value '[ParameterizedStatement(statement=…, …)]' at
-// 'transactStatements' …` — the same object rendering a refused `BatchWriteItem` request map is
-// quoted in, under the path the request validator reports, with the rejected list echoed. The
-// walk hands [`super::EmulatedService::override_refusal`] its own summary of the collection
-// (`<n> items`) rather than the collection, so there is nothing there to render from. A capped
-// list of SCALARS — the batched read's key list past its own cap — and the two transactional
-// `TransactItems` lists state the member and the
+// A LIST OF STRUCTURE OBJECTS is quoted back in full: the recorded refusals of the PartiQL
+// transaction's statement list and of the two transactional action lists state `Value
+// '[ParameterizedStatement(statement=…, …)]' at 'transactStatements' …` and `Value
+// '[TransactGetItem(get=Get(key={…}, tableName=…, …))]' at 'transactItems' …` — the same
+// object rendering a refused `BatchWriteItem` request map is quoted in, under the path the
+// request validator reports, with the rejected list echoed. The walk hands
+// [`super::EmulatedService::override_refusal`] its own summary of the collection (`<n>
+// items`) rather than the collection, so there is nothing there to render from. A capped
+// list of SCALARS — the batched read's key list past its own cap — states the member and the
 // bound with nothing echoed, in the form the served operation states its clauses in.
 //
 // That list is therefore read HERE, where the request still is: decoded by the
 // framework's OWN deserializer for the served operation's input — the same protocol, the
 // same input schema and the same generated reader the dispatch that follows uses, so this
-// layer cannot disagree with it — and rendered by the renderer this crate states that form
-// with (`crate::state::rendered_parameterized_statements`).
+// layer cannot disagree with it — and rendered by the renderers this crate states that form
+// with (`crate::state::rendered_parameterized_statements`,
+// `crate::state::rendered_transact_get_items`, `crate::state::rendered_transact_write_items`).
 // The BOUND is read off the same generated input schema the walk reads it off, never off a
 // second transcription of the model.
 //
-// Only a list past the MAXIMUM is stated this way, which is the class that recorded
-// refusal carries. A list below the member's minimum is the empty list, whose recorded
+// Only a list past the MAXIMUM is stated this way, which is the class those recorded
+// refusals carry. A list below the member's minimum is the empty list, whose recorded
 // refusal states the member and the bound alone, so it keeps the walk's own clause
 // (`tests/all/collection_cap_constraint_reports.rs` pins both ends).
 // =============================================================================
@@ -263,6 +265,9 @@ const EXECUTE_TRANSACTION: &str = "ExecuteTransaction";
 
 /// The list member of `ExecuteTransaction`, as the model spells it on the wire.
 const TRANSACT_STATEMENTS_MEMBER: &str = "TransactStatements";
+
+/// The transactional READ, whose own action list is quoted back the same way.
+const TRANSACT_GET_ITEMS: &str = "TransactGetItems";
 
 /// The clause one capped list earns, beside the member path the walk reports that list
 /// under — so the refusal substitutes it for the walk's own clause about THAT member and
@@ -302,6 +307,34 @@ pub fn capped_list_clause(
                 requirement,
             )
         }
+        TRANSACT_GET_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_GET_ITEMS_INPUT_SCHEMA;
+            let requirement = past_declared_maximum(
+                schema,
+                TRANSACT_ITEMS_MEMBER,
+                submitted_elements(req, TRANSACT_ITEMS_MEMBER)?,
+            )?;
+            let input: crate::ops::types::TransactGetItemsInput = decoded(protocol, req, schema)?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                crate::state::rendered_transact_get_items(&input.transact_items),
+                requirement,
+            )
+        }
+        TRANSACT_WRITE_ITEMS => {
+            let schema = crate::ops::types::TRANSACT_WRITE_ITEMS_INPUT_SCHEMA;
+            let requirement = past_declared_maximum(
+                schema,
+                TRANSACT_ITEMS_MEMBER,
+                submitted_elements(req, TRANSACT_ITEMS_MEMBER)?,
+            )?;
+            let input: crate::ops::types::TransactWriteItemsInput = decoded(protocol, req, schema)?;
+            (
+                crate::state::TRANSACT_ITEMS_MEMBER_PATH,
+                crate::state::rendered_transact_write_items(&input.transact_items),
+                requirement,
+            )
+        }
         _ => return None,
     };
     // The member is named by the path the request VALIDATOR reports it under and the
@@ -326,6 +359,20 @@ fn decoded<I: DeserializableStruct>(
 ) -> Option<I> {
     let mut deserializer = protocol.deserialize_input(req, schema).ok()?;
     I::deserialize(&mut *deserializer).ok()
+}
+
+/// How many elements `req`'s body carries under the list `member`, read off the document the
+/// body was already read into ([`super::request_body_document`]) — `None` when the body
+/// carries no list there.
+///
+/// It is the COUNT alone, asked before the body is read into the operation's input: a list
+/// inside its declared bound is every well-formed request of these operations, and such a
+/// request has no clause to word, so only one past the bound pays for a second reading of
+/// what it carried.
+fn submitted_elements(req: &RtRequest, member: &str) -> Option<usize> {
+    let body = req.body().bytes()?;
+    let document = super::request_body_document::document(body)?;
+    Some(document.get(member)?.as_array()?.len())
 }
 
 /// The requirement phrase for the `@length` MAXIMUM `member` of `input` declares, when

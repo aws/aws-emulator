@@ -23,10 +23,12 @@
 //! bound parameter) and drive the quota AT its documented depth, which is accepted, and one
 //! level past it.
 //!
-//! RULE 3 — a constraint clause about a COLLECTION member outside its declared `@length`
-//! bound names the member and the bound and quotes NO value: AWS emits no value clause for a
-//! collection. The rows span both transactional operations, the actions their elements state,
-//! how far past the maximum the list went, and the empty list at the other end of the bound.
+//! RULE 3 — a constraint clause about a transactional action list PAST its declared
+//! `@length` maximum names the member by the path the request validator builds and quotes
+//! the submitted list back, while the EMPTY list at the other end of that bound names the
+//! member as the API spells it and quotes nothing. The rows span both transactional
+//! operations, the actions their elements state, how far past the maximum the list went, and
+//! the empty list at the other end of the bound.
 //!
 //! RULE 4 — a value outside the legacy comparator's value set is refused with the constraint
 //! clause BARE on the reads that narrow their result with such a condition map, and inside the
@@ -358,7 +360,7 @@ async fn the_nesting_quota_states_its_fixed_sentence_on_every_surface() {
 }
 
 #[tokio::test]
-async fn a_collection_outside_its_bound_names_the_member_and_quotes_no_value() {
+async fn a_collection_outside_its_bound_states_the_clause_its_end_of_the_bound_earns() {
     let router = seeded().await;
 
     // Each row: the operation, the elements its list carries, and how many of them — one past
@@ -372,57 +374,64 @@ async fn a_collection_outside_its_bound_names_the_member_and_quotes_no_value() {
                        "Item": {"pk": {"S": "p"}, "sk": {"N": index.to_string()},
                                 "note": {"S": "written"}}}})
     };
-    let rows: Vec<(&str, &str, Value, &str)> = vec![
+    // Each row: the case, the operation, the elements, and the whole message they earn — the
+    // quoted clause past the maximum, and the member and the bound alone for the empty list.
+    let rows: Vec<(&str, &str, Vec<Value>)> = vec![
         (
             "a transactional read one past the cap",
             "TransactGetItems",
-            Value::Array((0..CAP + 1).map(get).collect()),
-            "Member must have length less than or equal to 100",
+            (0..CAP + 1).map(get).collect(),
         ),
         (
             "a transactional read half again past the cap",
             "TransactGetItems",
-            Value::Array((0..CAP + CAP / 2).map(get).collect()),
-            "Member must have length less than or equal to 100",
+            (0..CAP + CAP / 2).map(get).collect(),
         ),
         (
             "a transactional write one past the cap",
             "TransactWriteItems",
-            Value::Array((0..CAP + 1).map(put).collect()),
-            "Member must have length less than or equal to 100",
-        ),
-        (
-            "an empty transactional read",
-            "TransactGetItems",
-            json!([]),
-            "Member must have length greater than or equal to 1",
-        ),
-        (
-            "an empty transactional write",
-            "TransactWriteItems",
-            json!([]),
-            "Member must have length greater than or equal to 1",
+            (0..CAP + 1).map(put).collect(),
         ),
     ];
 
-    for (case, operation, elements, requirement) in rows {
+    for (case, operation, elements) in rows {
         let stated = refused(
             &router,
             case,
             operation,
-            json!({"TransactItems": elements}),
+            json!({"TransactItems": Value::Array(elements.clone())}),
         )
         .await;
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&elements);
+        assert_eq!(
+            stated, expected,
+            "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"
+        );
+        // Nothing the emulator counted about the list reaches the clause.
+        for leaked in ["101 items", "150 items", " entries", "emulator"] {
+            assert!(
+                !stated.contains(leaked),
+                "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"
+            );
+        }
+    }
+
+    // The EMPTY list is the other end of the same bound: the member and the bound alone,
+    // there being no element to render.
+    for (case, operation) in [
+        ("an empty transactional read", "TransactGetItems"),
+        ("an empty transactional write", "TransactWriteItems"),
+    ] {
+        let stated = refused(&router, case, operation, json!({"TransactItems": []})).await;
         let expected = format!(
-            "{ENVELOPE}Value at 'TransactItems' failed to satisfy constraint: {requirement}"
+            "{ENVELOPE}Value at 'TransactItems' failed to satisfy constraint: Member must have \
+             length greater than or equal to 1"
         );
         assert_eq!(
             stated, expected,
             "case {case:?} ({operation}): expected {expected:?}, got {stated:?}"
         );
-        // Nothing of the submitted list, and nothing the emulator counted about it, reaches
-        // the clause.
-        for leaked in ["TransactWriteItem(", "AttributeValue", "101 items", TABLE, "written"] {
+        for leaked in ["TransactWriteItem(", "AttributeValue", TABLE, "written"] {
             assert!(
                 !stated.contains(leaked),
                 "case {case:?} ({operation}): the clause must not state {leaked:?}, got {stated:?}"

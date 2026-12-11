@@ -18,7 +18,8 @@
 //!   write states its intent through is counted in the
 //!   `<N> validation error(s) detected: ` envelope;
 //! * a transactional action list past its `@length` maximum states the member path AWS names
-//!   it by and the bound it broke, with nothing of the submitted list quoted.
+//!   it by and the bound it broke, with the submitted list quoted back in the object form
+//!   this service renders a refused structure value in.
 //!
 //! The rows vary the operand's type, the operator, the operation carrying it, the member the
 //! clause is about and the element count, so no row is the shape of one recorded request.
@@ -358,7 +359,7 @@ async fn the_combining_member_states_the_requirement_alone_outside_the_single_it
 }
 
 #[tokio::test]
-async fn a_transactional_action_list_past_its_cap_names_the_member_and_the_bound() {
+async fn a_transactional_action_list_past_its_cap_quotes_the_list_it_carried() {
     let router = seeded().await;
 
     // Both transaction operations declare the same `@length` maximum on the same member, and
@@ -381,10 +382,7 @@ async fn a_transactional_action_list_past_its_cap_names_the_member_and_the_bound
                 }
             })
             .collect();
-        let expected = format!(
-            "{ENVELOPE}Value at 'TransactItems' failed to satisfy constraint: \
-             Member must have length less than or equal to {cap}"
-        );
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let (status, body) = call(
             &router,
             operation,

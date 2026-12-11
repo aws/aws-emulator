@@ -14,8 +14,9 @@
 //! it. The rows span HOW the token
 //! fails to be that key, the schema being paged and the read carrying it.
 //!
-//! RULE B — a constraint clause about a capped list of request OBJECTS states the member AWS
-//! names it by and the bound from the model, and quotes NOTHING of the rejected list
+//! RULE B — a constraint clause about a capped list of request OBJECTS states the member the
+//! request validator names it by, the bound from the model, and QUOTES the rejected list in
+//! the object form this service renders a refused structure value in
 //! (`smithy_query(query="shape", shape="com.amazonaws.dynamodb#TransactWriteItemList")` is
 //! `@length{min:1,max:100}`). The rows span the four actions a transactional write carries
 //! and the members each of them states.
@@ -69,9 +70,6 @@ const INVALID_PARAMETER: &str = "One or more parameter values were invalid";
 /// The invalid-token sentence every refusal of an unusable resume token opens with, and
 /// which is the WHOLE message for a token that is no key of the schema being paged.
 const START_KEY_INVALID: &str = "The provided starting key is invalid";
-
-/// The member path AWS names the transactional action list by.
-const TRANSACT_ITEMS_MEMBER: &str = "TransactItems";
 
 /// The clause the schema states for a key member that is not the table's primary key, which
 /// a resume token's refusal never carries: the token names no key, so there is no mismatch
@@ -225,7 +223,7 @@ async fn an_unusable_resume_token_states_the_invalid_token_sentence_alone() {
 }
 
 // ===========================================================================
-// RULE B. A capped action list names the member and the bound, and no value
+// RULE B. A capped action list names the member and the bound, and quotes the list
 // ===========================================================================
 
 /// One `TransactWriteItems` element per action the model declares, each stating every member
@@ -264,7 +262,7 @@ fn one_of_each_action(index: usize) -> Value {
 type CappedRow = (&'static str, usize, fn(usize) -> Value);
 
 #[tokio::test]
-async fn a_capped_action_list_is_reported_by_its_member_and_bound_alone() {
+async fn a_capped_action_list_is_reported_by_its_member_its_bound_and_the_list_it_carried() {
     let router = seeded().await;
 
     // The rows differ along how far past the cap the list went and along the actions it
@@ -281,6 +279,7 @@ async fn a_capped_action_list_is_reported_by_its_member_and_bound_alone() {
 
     for (case, count, element) in rows {
         let actions: Vec<Value> = (0..count).map(element).collect();
+        let expected = crate::transact_items_cap_refusal::expected_cap_message(&actions);
         let stated = refused(
             &router,
             case,
@@ -288,13 +287,9 @@ async fn a_capped_action_list_is_reported_by_its_member_and_bound_alone() {
             json!({"TransactItems": Value::Array(actions)}),
         )
         .await;
-        let expected = format!(
-            "{ONE_VIOLATION}Value at '{TRANSACT_ITEMS_MEMBER}' failed to satisfy constraint: \
-             Member must have length less than or equal to {CAP}"
-        );
         assert_eq!(
             stated, expected,
-            "case {case:?}: expected the member and the bound alone, got {stated:?}"
+            "case {case:?}: expected the member, the bound and the quoted list, got {stated:?}"
         );
     }
 
