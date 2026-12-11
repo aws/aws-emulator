@@ -48,7 +48,11 @@ const STEPS: u32 = 2;
 /// The rows span the intervals such clients actually wait on — the recorded clients poll
 /// a maintenance action every 5 s and a domain every 30 s — down to the tightest one a
 /// client written against a minutes-long service bothers with, a single second.
-const CLIENT_POLL_GAPS: [Duration; 3] = [
+///
+/// `pub(crate)` because the SEQUENCE a maintenance client runs is measured against the same
+/// gaps ([`super::waiter_poll_gap_cost`]): one statement of which cadences those clients
+/// poll on, rather than a second copy of it.
+pub(crate) const CLIENT_POLL_GAPS: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(5),
     Duration::from_secs(30),
@@ -80,7 +84,10 @@ fn the_whole_run_is_owed_inside_the_gap_between_two_of_a_clients_polls() {
 ///
 /// Read off the RECORD rather than off the wall clock, so the case asserts what the call
 /// wrote and not how fast the host ran between two calls.
-fn owed_run(
+///
+/// `pub(crate)` for the same reason [`CLIENT_POLL_GAPS`] is: [`super::waiter_poll_gap_cost`]
+/// measures the run this start owed as one leg of the whole sequence, and reads it here.
+pub(crate) fn owed_run(
     emulator: &Emulator,
     domain: &str,
     maintenance_id: &str,

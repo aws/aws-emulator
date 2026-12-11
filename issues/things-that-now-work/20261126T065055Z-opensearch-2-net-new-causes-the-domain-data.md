@@ -107,3 +107,58 @@ Cause 2:
    "PENDING"; the action only settles to its terminal status after two further wall-clock spans, so
    a poller on a realistic interval never reads SUCCESS before its budget expires.
 5. Replay: opensearch.domain-maintenance-lifecycle.
+
+## Resolution
+
+Cause 1 (`script_fields`) is FIXED and pinned. A `_search` body declaring `script_fields` is
+parsed and retained, each named script is evaluated per matching hit by the contained script
+engine, and every hit of every page carries the `fields` object beside its `_source`
+(`src/service/domain_rest/script_fields.rs`, reached from the hit serializer in
+`src/service/domain_rest/scan.rs`). `tests/all/search_script_fields.rs` pins the rule over a
+table — several script shapes, `_source` filtering alongside the computed fields, a sorted
+`from`/`size` walk, several named fields at once, and the refusals an unreadable script and
+more fields than `index.max_script_fields` allow get. The recorded unit no longer reaches that
+assertion: it is now cut at its FIRST data-plane call, because the host the control plane
+publishes for a domain's endpoint is refused by the harness
+(`simparity.published.PublishedUrlRejected`). That is a different cause, in the tree-wide
+`services/common` data-plane addressing convention rather than in this service's search path,
+and it is filed on its own — e.g.
+`20261210T235357Z-kms-opensearch-opensearch-domainstatus-endpoint-is-published-on-an-es.md`,
+`20261211T015037Z-opensearch-sts-a-domain-s-published-endpoint-is.md` and the
+`logs__opensearch` / `cloudformation` siblings beside them. Nothing about `script_fields` is
+left to do.
+
+Cause 2 (the pacing of the transient windows) is DECLINED: the pacing is already the only one
+compatible with the statuses this service's model publishes, and what is left is the check's own
+poll cadence against its budget.
+
+* The maintenance walk costs a polling client ONE poll gap in total: an accepted action is
+  written `PENDING` with `IN_PROGRESS` owed one `MAINTENANCE_STEP` (250 ms) later and the
+  terminal status one step after that, so a client reads the action under way on the read that
+  follows the start and reads it finished on the NEXT poll it issues, whatever interval it
+  polls on (`src/state/domains.rs`, `tests/all/maintenance_walk_observability.rs`).
+* The domain's provisioning costs one poll gap for the same reason, and cannot cost less
+  without erasing the state it holds: `DomainStatus$Processing` ("True if OpenSearch Service is
+  processing configuration changes. False if the configuration is active"),
+  `DomainProcessingStatusType$Creating`, the per-option `Processing` state, the withheld
+  endpoint, the empty node census and the refusals a domain with work in flight answers a
+  second change or a maintenance start with are all states the first call after a create must
+  be able to read. A window shorter than the gap between the create and that call is
+  effectively zero and removes them; the window is `DOMAIN_PROVISIONING` = 3 s, which the
+  crate's own contract pins (`tests/all/clock_owed_readiness.rs`,
+  `tests/all/provisioning_is_observable_after_a_create.rs`,
+  `tests/all/readiness_on_the_next_call.rs`).
+* Diagnostic, for the trail only and NOT kept: with `DOMAIN_PROVISIONING` set to
+  `Duration::ZERO` the replayed check passes, which localises the whole residual to the one
+  poll interval its first wait spends — `opensearch.domain-maintenance-lifecycle` waits for a
+  domain at 30 s and then for the action at 30 s against a 60 s cap, so the two transitions it
+  waits on exhaust the cap for ANY non-zero window. AWS's own provisioning takes many minutes,
+  so the same cadence and cap would not complete against the real service either. This is the
+  same residual two earlier resolutions in this family recorded —
+  `20261030T083920Z-opensearch-a-createdomain-updatedomainconfig-sequence-never-reaches-an.md`
+  and `20261109T052049Z-opensearch-the-server-managed-engine-upgrade-progression-never.md`.
+
+`tests/all/waiter_poll_gap_cost.rs` pins the rule the cause names, over both transitions of the
+sequence and over the cadences such clients poll on: each transition is owed a span that
+outlasts the call taken right after the one that started it, and falls due inside the gap
+between two of that client's polls.

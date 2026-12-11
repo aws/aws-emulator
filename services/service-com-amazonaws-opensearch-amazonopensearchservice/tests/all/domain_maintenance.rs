@@ -153,7 +153,11 @@ pub(crate) async fn census(emulator: &Emulator, name: &str) -> Vec<(String, Stri
 }
 
 /// The first node of `node_type` the census of `name` publishes.
-async fn node_of(emulator: &Emulator, name: &str, node_type: &str) -> String {
+///
+/// `pub(crate)` because a sibling suite names a node of a domain the same way
+/// ([`super::waiter_poll_gap_cost`]): one reading of "a node the census published", rather
+/// than a second copy of the filter.
+pub(crate) async fn node_of(emulator: &Emulator, name: &str, node_type: &str) -> String {
     census(emulator, name)
         .await
         .into_iter()
