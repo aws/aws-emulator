@@ -17,6 +17,7 @@
 //! the one the page ended on, a later one, or several at once.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_billing_awsbilling::state::MIN_SOURCE_VIEWS_PER_VIEW;
 use smithy_server_runtime::MultiServiceRouter;
 
 // The awsJson1_0 harness — a router over ONE shared engine, plus `call` and
@@ -31,37 +32,78 @@ use crate::billing_views::{call, emulator_with_engine, error_code, PRIMARY_ARN};
 use crate::source_view_disassociation::{create_view, source_arn};
 use crate::source_views::source_views;
 
-/// One page of the walk: its entries and the token that continues it.
-async fn page_of(
+/// What this read answers one page request: the page — its entries and the
+/// token that continues it — or `None` when the answer is the modelled refusal
+/// of a cursor the list has nothing left behind, the only other answer a walk of
+/// this list admits.
+///
+/// A page this read answers is one the model admits: at most the `maxResults`
+/// the request asked for, and at least the `@length` minimum of
+/// `BillingViewSourceViewsList`, which the `@required` `sourceViews` output
+/// targets. The suite that pins what a cursor with nothing left behind it is
+/// answered with (`source_view_page_past_the_last_entry.rs`) reads its pages
+/// through this one too, rather than carrying a second copy of it.
+pub(crate) async fn page_or_refusal(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    max_results: usize,
+    next_token: Option<&str>,
+) -> Option<(Vec<String>, Option<String>)> {
+    let mut request = json!({ "arn": arn, "maxResults": max_results });
+    if let Some(token) = next_token {
+        request["nextToken"] = json!(token);
+    }
+    let (status, page) = call(router, "ListSourceViewsForBillingView", &request).await;
+    if status != 200 {
+        assert_eq!(
+            (status, error_code(&page).as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected a page or the modelled refusal, got {status} {page:?}"
+        );
+        return None;
+    }
+    let entries = source_views(&page);
+    assert!(
+        entries.len() <= max_results,
+        "case {case:?}: a page holds at most maxResults entries, got {entries:?}"
+    );
+    assert!(
+        entries.len() >= MIN_SOURCE_VIEWS_PER_VIEW,
+        "case {case:?}: a page holds at least {MIN_SOURCE_VIEWS_PER_VIEW} entry, \
+         got {entries:?}"
+    );
+    let token = page
+        .get("nextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Some((entries, token))
+}
+
+/// One page of the walk, where the request is one this read owes a page:
+/// [`page_or_refusal`] with the refusal ruled out.
+pub(crate) async fn page_of(
     router: &MultiServiceRouter,
     case: &str,
     arn: &str,
     max_results: usize,
     next_token: Option<&str>,
 ) -> (Vec<String>, Option<String>) {
-    let mut request = json!({ "arn": arn, "maxResults": max_results });
-    if let Some(token) = next_token {
-        request["nextToken"] = json!(token);
-    }
-    let (status, page) = call(router, "ListSourceViewsForBillingView", &request).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected 200 from ListSourceViewsForBillingView, got {status} {page:?}"
-    );
-    let entries = source_views(&page);
-    assert!(
-        entries.len() <= max_results,
-        "case {case:?}: a page holds at most maxResults entries, got {entries:?}"
-    );
-    let token = page
-        .get("nextToken")
-        .and_then(Value::as_str)
-        .map(str::to_string);
-    (entries, token)
+    page_or_refusal(router, case, arn, max_results, next_token)
+        .await
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: expected a page of {arn}, got the pagination refusal")
+        })
 }
 
-/// Remove `sources` from the view `arn`'s association set.
-async fn disassociate(router: &MultiServiceRouter, case: &str, arn: &str, sources: &[String]) {
+/// Remove `sources` from the view `arn`'s association set, which the modelled
+/// minimum lets through only while the view keeps an entry.
+pub(crate) async fn disassociate(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+    sources: &[String],
+) {
     let (status, body) = call(
         router,
         "DisassociateSourceViews",

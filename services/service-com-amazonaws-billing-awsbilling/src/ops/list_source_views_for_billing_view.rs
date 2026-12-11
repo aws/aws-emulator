@@ -9,6 +9,14 @@
 //! pages cannot make the walk skip or repeat an entry, and a token minted while
 //! walking another view is refused with the modeled `ValidationException` (400)
 //! rather than taken as a cut point in this view's list.
+//! Every page this read answers carries at least one entry, because the modeled
+//! `sourceViews` output is `@required` and targets `BillingViewSourceViewsList`,
+//! whose `@length` minimum is one: the END of a walk is said by the ABSENCE of a
+//! `nextToken` and never by an empty page, so a token minted while entries still
+//! remained stops being a cut point of the list once every entry behind it has
+//! been disassociated, and resuming with it is refused with the same modeled
+//! `ValidationException` (400) rather than answered with a list the model admits
+//! no value of.
 //! A request that names no `maxResults` gets the largest page the
 //! model admits, not an unbounded one. The operation is `@readonly`: it only reads
 //! the view's record, so a caller can poll it without changing what the next
@@ -198,6 +206,22 @@ const PAGE_TOKEN_SEPARATOR: char = crate::state::PAGE_TOKEN_FIELD_SEPARATOR;
 /// billing view whose source views are paged — as the refusal of a token minted
 /// for another one words it.
 const SCOPE_BILLING_VIEW: &str = "billing view";
+
+/// Why a `nextToken` this read minted is refused once the entries it had not yet
+/// reported are no longer associated.
+///
+/// A page of this read carries at least
+/// [`crate::state::MIN_SOURCE_VIEWS_PER_VIEW`] entries: its `sourceViews` output
+/// is `@required` and targets `BillingViewSourceViewsList`, whose `@length` is
+/// 1..10, so there is no value of that member a walk could say "nothing is left"
+/// with — the walk says that by carrying no `nextToken` at all. A token is
+/// therefore only a cut point while the list still holds an entry behind it, and
+/// one whose whole unreported tail has since been disassociated names a position
+/// at the end of the list rather than a page: it is refused as the bad
+/// `nextToken` it has become, which leaves the stored view — still holding every
+/// entry the earlier pages reported — and a fresh walk of it untouched.
+const PAGE_TOKEN_PAST_THE_LAST_ENTRY: &str =
+    "the pagination token continues past the last source view this billing view holds";
 
 /// The `nextToken` for a page of the view `arn` after which the walk has
 /// reported `reported` — the source-view entries, in the order the view stores
@@ -435,6 +459,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => Vec::new(),
         };
         let (already_reported, remaining) = split_reported(&listed, &reported);
+        // A page of this read is never empty: `sourceViews` is `@required` and
+        // its list is `@length` 1..10, so the walk's end is the ABSENCE of a
+        // `nextToken` and not a page carrying nothing. A FIRST page cannot be
+        // empty — every writer of the stored set keeps it at or above
+        // [`crate::state::MIN_SOURCE_VIEWS_PER_VIEW`], and a managed view is
+        // reported as drawing from itself — so the one page that could be is a
+        // RESUMED one whose unreported entries have since been disassociated,
+        // and that token is refused rather than answered with a list the model
+        // admits no value of.
+        if input.next_token.is_some() && remaining.is_empty() {
+            return Err(invalid_field("nextToken", PAGE_TOKEN_PAST_THE_LAST_ENTRY));
+        }
 
         // `maxResults` is the page size; a request that names none gets the
         // largest page this read serves, so the answer is always a page and the
