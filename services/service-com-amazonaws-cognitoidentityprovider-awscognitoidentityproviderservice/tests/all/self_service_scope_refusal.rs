@@ -78,11 +78,11 @@ const ADDED_SCOPE: &str = "inventory.read";
 /// The attribute value and the password a REFUSED self-service write asks for, neither of
 /// which may reach the stored user.
 const REFUSED_EMAIL: &str = "refused-write@example.test";
-const REFUSED_PASSWORD: &str = "Ref0sed!Passw0rd";
+pub(crate) const REFUSED_PASSWORD: &str = "Ref0sed!Passw0rd";
 
 /// The self-service operations each row presents its token to: the reads and the writes
 /// alike, since a write refused at the token leaves the user exactly as it was.
-fn self_service_calls(token: &str) -> Vec<(&'static str, Value)> {
+pub(crate) fn self_service_calls(token: &str) -> Vec<(&'static str, Value)> {
     vec![
         ("GetUser", json!({ "AccessToken": token })),
         ("GetUserAuthFactors", json!({ "AccessToken": token })),
@@ -109,7 +109,7 @@ fn self_service_calls(token: &str) -> Vec<(&'static str, Value)> {
 
 /// The wire error code of an error body: the `__type` without the shape namespace an AWS
 /// JSON error carries it under.
-fn error_code(payload: &Value) -> &str {
+pub(crate) fn error_code(payload: &Value) -> &str {
     let raw = payload
         .get("__type")
         .and_then(Value::as_str)
@@ -118,7 +118,7 @@ fn error_code(payload: &Value) -> &str {
 }
 
 /// The `message` of an error body.
-fn error_message(payload: &Value) -> &str {
+pub(crate) fn error_message(payload: &Value) -> &str {
     payload
         .get("message")
         .and_then(Value::as_str)
@@ -162,7 +162,7 @@ fn carries_the_self_service_scope(scopes: &str) -> bool {
 }
 
 /// Sign `username` in through `client_id` and answer the access token the sign-in minted.
-async fn signed_in_access_token(
+pub(crate) async fn signed_in_access_token(
     router: &MultiServiceRouter,
     case: &str,
     client_id: &str,
