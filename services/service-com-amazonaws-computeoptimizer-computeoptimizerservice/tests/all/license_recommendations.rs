@@ -11,13 +11,14 @@
 //! against the license it would replace without this suite restating the handler's
 //! arithmetic.
 
-use std::time::Duration;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::ANALYSIS_DELAY;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, call_in_region, emulator, error_code, opt_in};
+use crate::harness::{
+    call, call_in_region, emulator_with_engine, error_code, make_analysis_due, opt_in,
+};
 
 /// The model's `LicenseFinding` values
 /// (`crate::ops::types::LICENSE_FINDING_VALUES`).
@@ -67,16 +68,21 @@ const CROSS_ACCOUNT_MESSAGE: &str = "Invalid permission to access another accoun
 /// distinguishes.
 const OVER_PROVISIONED_LICENSE_INCLUDED: &str = "i-0a1b2c3d4e5f70001";
 const ALREADY_OPTIMIZED: &str = "i-0a1b2c3d4e5f70002";
-const OVER_PROVISIONED_BRING_YOUR_OWN: &str = "i-0a1b2c3d4e5f70003";
+const BRING_YOUR_OWN_LICENSE: &str = "i-0a1b2c3d4e5f70003";
 const INSIGHTS_NOT_SET_UP: &str = "i-0a1b2c3d4e5f70004";
 const INSIGHTS_FAILING: &str = "i-0a1b2c3d4e5f70005";
+const ENTERPRISE_FEATURES_IN_USE: &str = "i-0a1b2c3d4e5f70006";
 
-/// Opt the account in and let the analysis its enrollment starts come due — the gate every
-/// recommendation reader of this service applies. The span is the service's own
-/// ([`ANALYSIS_DELAY`]); the extra margin covers scheduler jitter.
-async fn analysed(router: &MultiServiceRouter) {
+/// Opt the account in and make the analysis its enrollment starts DUE — the gate every
+/// recommendation reader of this service applies.
+///
+/// The instant that analysis becomes due is derived from the stored enrollment record, so the
+/// suite moves that record back a span ([`make_analysis_due`]) instead of waiting for the
+/// clock to reach it: the condition is then true however fast or loaded the host is, and
+/// nothing here depends on elapsed time.
+async fn analysed(router: &MultiServiceRouter, engine: &Arc<engine::InMemoryEngine>) {
     opt_in(router).await;
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    make_analysis_due(engine);
 }
 
 /// The ARN of one seeded licensed instance, in `region`.
@@ -381,7 +387,7 @@ fn assert_recommendation_invariants(recommendation: &Value) {
 /// exists; and opting back out takes them away again.
 #[tokio::test]
 async fn license_recommendations_need_an_opted_in_account_and_a_due_analysis() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
 
     let (status, body) = call(&router, "GetLicenseRecommendations", json!({})).await;
     assert_eq!(
@@ -403,10 +409,13 @@ async fn license_recommendations_need_an_opted_in_account_and_a_due_analysis() {
          to report, got {body}"
     );
 
-    tokio::time::sleep(ANALYSIS_DELAY + Duration::from_millis(100)).await;
+    // The analysis becomes due a span after the enrollment was written, and that stored
+    // instant is what every reader gates on, so the suite moves it back rather than waiting
+    // for the clock to pass it.
+    make_analysis_due(&engine);
     let body = recommendations(&router, json!({})).await;
     assert!(
-        reported(&body).len() >= 5,
+        reported(&body).len() >= 6,
         "once the analysis is due every observed license is reported, got {body}"
     );
 
@@ -431,18 +440,18 @@ async fn license_recommendations_need_an_opted_in_account_and_a_due_analysis() {
 
 /// Every reported recommendation is the observed license derived, and the inventory spans
 /// the cases that derivation distinguishes: a license-included license that can be
-/// downgraded (so the move saves money), one already at the edition its workload needs, a
-/// license the customer brings (which AWS charges nothing for, so its downgrade carries no
-/// savings figure), and two whose metric source the analysis could not read.
+/// downgraded (so the move saves money), one already at the edition its workload needs, one
+/// whose higher-edition features are in use, a license the customer brought (whose edition
+/// AWS bills no hour for), and two whose metric source the analysis could not read.
 #[tokio::test]
 async fn every_recommendation_is_the_observed_license_derived() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     let body = recommendations(&router, json!({})).await;
     let reported = reported(&body);
     assert!(
-        reported.len() >= 5,
+        reported.len() >= 6,
         "this suite needs the whole observed inventory to prove anything, got {body}"
     );
     for recommendation in &reported {
@@ -450,13 +459,20 @@ async fn every_recommendation_is_the_observed_license_derived() {
     }
 
     // Rows: the instance, the finding its observation yields, and whether its option (if
-    // any) carries a savings figure — a license AWS charges nothing for cannot report one.
-    let cases: [(&str, &str, bool); 5] = [
+    // any) carries a savings figure — a license with no edition to move to has no option at
+    // all, so nothing to save.
+    let cases: [(&str, &str, bool); 6] = [
         (OVER_PROVISIONED_LICENSE_INCLUDED, "NotOptimized", true),
         (ALREADY_OPTIMIZED, "Optimized", false),
-        (OVER_PROVISIONED_BRING_YOUR_OWN, "NotOptimized", false),
+        // A license AWS bills no hour for is one the customer brought, whose edition no
+        // record of the account states: `NoLicenseEditionFound` has no rank to move down
+        // from, so the analysis recommends nothing for it.
+        (BRING_YOUR_OWN_LICENSE, "Optimized", false),
         (INSIGHTS_NOT_SET_UP, "InsufficientMetrics", false),
         (INSIGHTS_FAILING, "InsufficientMetrics", false),
+        // The Enterprise features ARE in use, so every specification of the license meets
+        // the workload's requirements.
+        (ENTERPRISE_FEATURES_IN_USE, "Optimized", false),
     ];
     for (instance_id, expected_finding, saves) in cases {
         let recommendation = recommendation_for(&body, instance_id);
@@ -485,21 +501,17 @@ async fn every_recommendation_is_the_observed_license_derived() {
         "a metric source answering with an error is reported as an error, got {body}"
     );
 
-    // An instance observed for less than the look-back period is analysed over the period it
-    // has been observed, not over one the service never watched.
-    let shortest = number(
-        &recommendation_for(&body, ALREADY_OPTIMIZED),
-        "lookbackPeriodInDays",
-    );
-    let longest = number(
-        &recommendation_for(&body, OVER_PROVISIONED_LICENSE_INCLUDED),
-        "lookbackPeriodInDays",
-    );
-    assert!(
-        shortest < longest && longest == DEFAULT_LOOK_BACK_DAYS,
-        "an instance observed for less than the look-back period reports the shorter period: \
-         got {shortest} against {longest}"
-    );
+    // The period analysed is the look-back period in force for the account's licenses, which
+    // no preference here has moved off its default.
+    for recommendation in &reported {
+        let look_back = number(recommendation, "lookbackPeriodInDays");
+        assert_eq!(
+            look_back, DEFAULT_LOOK_BACK_DAYS,
+            "case {:?}: with no look-back preference stored the analysed period is the default \
+             {DEFAULT_LOOK_BACK_DAYS} days, got {look_back}",
+            text(recommendation, "resourceArn")
+        );
+    }
 }
 
 /// A license recommendation is REGIONAL: the ARNs it reports carry the region of the
@@ -507,8 +519,8 @@ async fn every_recommendation_is_the_observed_license_derived() {
 /// a recommendation for nothing.
 #[tokio::test]
 async fn recommendations_are_reported_for_the_region_the_request_addressed() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     // Rows: two regional endpoints, each of which reports its own region's ARNs.
     for region in ["us-east-1", "eu-west-2"] {
@@ -563,8 +575,8 @@ async fn recommendations_are_reported_for_the_region_the_request_addressed() {
 /// or more than one account id — is refused.
 #[tokio::test]
 async fn resource_arns_and_account_ids_select_what_is_reported() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     let all = reported_arns(&recommendations(&router, json!({})).await);
     let known = instance_arn(OVER_PROVISIONED_LICENSE_INCLUDED);
@@ -702,8 +714,8 @@ async fn resource_arns_and_account_ids_select_what_is_reported() {
 /// outside the model's vocabulary is refused rather than silently matching nothing.
 #[tokio::test]
 async fn filters_select_on_the_derived_recommendation() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     let unfiltered = reported(&recommendations(&router, json!({})).await);
 
@@ -844,8 +856,8 @@ fn matches_filters(recommendation: &Value, filters: &Value) -> bool {
 /// different selection — is refused.
 #[tokio::test]
 async fn paging_walks_the_same_recommendations_in_the_same_order() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     let unpaged = reported(&recommendations(&router, json!({})).await);
     assert!(
@@ -960,8 +972,8 @@ async fn paging_walks_the_same_recommendations_in_the_same_order() {
 /// classification and no recommended configuration of its own to price or rate.
 #[tokio::test]
 async fn the_summary_of_the_account_s_licenses_agrees_with_this_reader() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     let reported = reported(&recommendations(&router, json!({})).await);
     let (status, summaries) = call(&router, "GetRecommendationSummaries", json!({})).await;
@@ -1018,8 +1030,8 @@ async fn the_summary_of_the_account_s_licenses_agrees_with_this_reader() {
 /// the read moves neither the enrollment record nor the stored preferences.
 #[tokio::test]
 async fn reading_license_recommendations_changes_nothing_a_later_caller_sees() {
-    let router = emulator();
-    analysed(&router).await;
+    let (router, engine) = emulator_with_engine();
+    analysed(&router, &engine).await;
 
     let before = call(&router, "GetEnrollmentStatus", json!({})).await.1;
     let first = recommendations(&router, json!({})).await;

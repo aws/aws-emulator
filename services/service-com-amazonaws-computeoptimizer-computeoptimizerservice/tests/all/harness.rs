@@ -79,6 +79,7 @@ pub(crate) fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemor
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     register_analysed_volumes(&engine);
     record_analysed_instances(&engine, &analysed_instance_inventory());
+    record_licensed_instances(&engine, &licensed_instance_inventory());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -543,6 +544,7 @@ pub(crate) fn emulator_with_analysed_services_and_engine(
     register_analysed_network(&engine);
     register_analysed_volumes(&engine);
     record_analysed_instances(&engine, &analysed_instance_inventory());
+    record_licensed_instances(&engine, &licensed_instance_inventory());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
     router.register_service(EmulatedService::new(Arc::clone(&engine)));
@@ -2247,66 +2249,17 @@ pub(crate) fn record_analysed_instances(
             for program in &instance.programs {
                 guest_runtime.running.insert(program.clone());
             }
-            let private_ip = format!("10.0.0.{}", index + 10);
             store.instances.insert(
                 instance.instance_id.clone(),
-                ec2::state::InstanceRecord {
-                    instance_id: instance.instance_id.clone(),
-                    reservation_id: format!("r-{:017x}", index + 1),
-                    image_id: None,
-                    instance_type: instance.instance_type.clone(),
-                    key_name: None,
-                    subnet_id: None,
-                    security_groups: Vec::new(),
-                    private_dns_name: format!("ip-10-0-0-{}.ec2.internal", index + 10),
-                    private_ip,
-                    public_ip: None,
-                    mapped_public_ipv4: false,
-                    // A running instance: that is the state Compute Optimizer analyses the
-                    // workload of, and the clock owes it no further move.
-                    state: ec2::state::InstanceStateName::Running,
-                    pending_transition: None,
-                    state_transition_reason: None,
-                    state_reason: None,
-                    queued_reboots: 0,
-                    last_reboot_queued_at: None,
-                    boots: Vec::new(),
-                    guest_files: BTreeMap::new(),
+                stored_instance_record(
+                    &instance.instance_id,
+                    &instance.instance_type,
+                    index,
+                    None,
+                    ::std::time::SystemTime::now(),
+                    &instance.tags,
                     guest_runtime,
-                    managed_ssh_keys: Vec::new(),
-                    boot_due: None,
-                    diagnostic_interrupts: 0,
-                    last_diagnostic_interrupt_at: None,
-                    launch_time: ::std::time::SystemTime::now(),
-                    ami_launch_index: 0,
-                    user_data: None,
-                    placement_az: ANALYSED_INSTANCE_ZONE.to_string(),
-                    monitoring_state: "disabled".to_string(),
-                    monitoring_transition: None,
-                    detail: ec2::state::InstanceDetail::default(),
-                    architecture: ec2::state::architecture_for(&instance.instance_type),
-                    kernel_id: None,
-                    ramdisk_id: None,
-                    source_dest_check: true,
-                    ebs_optimized: false,
-                    sriov_net_support: None,
-                    ena_support: None,
-                    hibernation_configured: false,
-                    hibernated: false,
-                    root_block_device: None,
-                    data_block_devices: Vec::new(),
-                    disable_api_termination: false,
-                    tags: instance
-                        .tags
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
-                    launched_volume_tags: Vec::new(),
-                    launched_interface_tags: Vec::new(),
-                    client_token: None,
-                    spot_instance_request_id: None,
-                    cpu_credits: None,
-                },
+                ),
             );
         }
     }
@@ -2393,3 +2346,371 @@ fn run_report(log_format: &str, run: usize, used_mb: f64) -> String {
          Duration: 1 ms\tMemory Size: 128 MB\tMax Memory Used: {used_mb} MB\t"
     )
 }
+
+// ---------------------------------------------------------------------------
+// The account's own Amazon EC2 instance records, and the commercial software licenses
+// running on them.
+//
+// A Compute Optimizer license recommendation is computed over the instances Amazon EC2 holds
+// for the account and the CloudWatch Application Insights application that watches each
+// licensed workload, so a suite that reads one puts the instance in the store that OWNS it
+// and the application in Application Insights' own store.
+// ---------------------------------------------------------------------------
+
+/// One Amazon EC2 instance record as the stores that own it hold it, built in ONE place so
+/// every instance a suite records is the same kind of record: a RUNNING instance of
+/// [`ANALYSED_INSTANCE_ZONE`] the clock owes no further move, launched at `launch_time`, with
+/// the AMI `image_id` (none for an instance whose launch named no image), the tags Amazon EC2
+/// holds for it and the guest runtime its own programs left behind.
+fn stored_instance_record(
+    instance_id: &str,
+    instance_type: &str,
+    index: usize,
+    image_id: Option<String>,
+    launch_time: ::std::time::SystemTime,
+    tags: &[(String, String)],
+    guest_runtime: service_com_amazonaws_ec2_amazonec2::state::GuestRuntime,
+) -> service_com_amazonaws_ec2_amazonec2::state::InstanceRecord {
+    use service_com_amazonaws_ec2_amazonec2 as ec2;
+
+    ec2::state::InstanceRecord {
+        instance_id: instance_id.to_string(),
+        reservation_id: format!("r-{:017x}", index + 1),
+        image_id,
+        instance_type: instance_type.to_string(),
+        key_name: None,
+        subnet_id: None,
+        security_groups: Vec::new(),
+        private_dns_name: format!("ip-10-0-0-{}.ec2.internal", index + 10),
+        private_ip: format!("10.0.0.{}", index + 10),
+        public_ip: None,
+        mapped_public_ipv4: false,
+        // A running instance: that is the state Compute Optimizer analyses the workload of,
+        // and the clock owes it no further move.
+        state: ec2::state::InstanceStateName::Running,
+        pending_transition: None,
+        state_transition_reason: None,
+        state_reason: None,
+        queued_reboots: 0,
+        last_reboot_queued_at: None,
+        boots: Vec::new(),
+        guest_files: BTreeMap::new(),
+        guest_runtime,
+        managed_ssh_keys: Vec::new(),
+        boot_due: None,
+        diagnostic_interrupts: 0,
+        last_diagnostic_interrupt_at: None,
+        launch_time,
+        ami_launch_index: 0,
+        user_data: None,
+        placement_az: ANALYSED_INSTANCE_ZONE.to_string(),
+        monitoring_state: "disabled".to_string(),
+        monitoring_transition: None,
+        detail: ec2::state::InstanceDetail::default(),
+        architecture: ec2::state::architecture_for(instance_type),
+        kernel_id: None,
+        ramdisk_id: None,
+        source_dest_check: true,
+        ebs_optimized: false,
+        sriov_net_support: None,
+        ena_support: None,
+        hibernation_configured: false,
+        hibernated: false,
+        root_block_device: None,
+        data_block_devices: Vec::new(),
+        disable_api_termination: false,
+        tags: tags
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+        launched_volume_tags: Vec::new(),
+        launched_interface_tags: Vec::new(),
+        client_token: None,
+        spot_instance_request_id: None,
+        cpu_credits: None,
+    }
+}
+
+/// The `PlatformDetails`/`UsageOperation` billing pairs of an AMI, from Amazon's own
+/// billing-code table ("Understand AMI billing information", the Amazon EC2 User Guide): the
+/// hours that INCLUDE a SQL Server license of each edition, and the plain Windows hour that
+/// includes none, so a license running on such an instance is one the customer brought.
+pub(crate) const BILLING_SQL_SERVER_ENTERPRISE: (&str, &str) =
+    ("Windows with SQL Server Enterprise", "RunInstances:0102");
+/// See [`BILLING_SQL_SERVER_ENTERPRISE`].
+pub(crate) const BILLING_SQL_SERVER_STANDARD: (&str, &str) =
+    ("Windows with SQL Server Standard", "RunInstances:0006");
+/// See [`BILLING_SQL_SERVER_ENTERPRISE`].
+pub(crate) const BILLING_SQL_SERVER_WEB: (&str, &str) =
+    ("Windows with SQL Server Web", "RunInstances:0202");
+/// See [`BILLING_SQL_SERVER_ENTERPRISE`].
+pub(crate) const BILLING_WINDOWS: (&str, &str) = ("Windows", "RunInstances:0002");
+
+/// The `Tier` values of a CloudWatch Application Insights component the suites configure: the
+/// plain SQL Server workload, the one running availability groups, and a tier that names no
+/// licensed product at all (`Tier`, the model's own vocabulary).
+pub(crate) const TIER_SQL_SERVER: &str = "SQL_SERVER";
+/// See [`TIER_SQL_SERVER`].
+pub(crate) const TIER_SQL_SERVER_ALWAYSON: &str = "SQL_SERVER_ALWAYSON_AVAILABILITY_GROUP";
+/// See [`TIER_SQL_SERVER`].
+pub(crate) const TIER_DEFAULT: &str = "DEFAULT";
+
+/// One licensed Amazon EC2 instance of the account, as a suite declares it: the instance
+/// Amazon EC2 holds, the AMI billing pair that says which commercial software license its hour
+/// includes, and the CloudWatch Application Insights application that watches the workload —
+/// which is everything a license recommendation for it is computed from.
+#[derive(Debug, Clone)]
+pub(crate) struct LicensedInstanceSpec {
+    /// The instance id Amazon EC2 holds it under.
+    pub(crate) instance_id: String,
+    /// The instance type it runs, which is what its cores are read off.
+    pub(crate) instance_type: String,
+    /// The `PlatformDetails` and `UsageOperation` of the AMI it was launched from.
+    pub(crate) billing: (String, String),
+    /// The resource group of the Application Insights application that watches it.
+    pub(crate) resource_group: String,
+    /// The `Tier` that application's component for the instance is configured with.
+    pub(crate) tier: String,
+    /// Whether that component is MONITORED, which only a component configuration turns on.
+    pub(crate) monitored: bool,
+    /// The user-side issue the application records as blocking its monitoring, for an
+    /// application whose monitoring is answering with one.
+    pub(crate) remarks: Option<String>,
+    /// Whether the instance is RUNNING; a stopped instance runs no workload to analyse.
+    pub(crate) running: bool,
+    /// Whether Amazon EC2 holds the instance at all: an application may watch a resource the
+    /// service that owns it no longer has.
+    pub(crate) held_by_ec2: bool,
+    /// The Availability Zone Amazon EC2 placed it in, which is what says which REGION the
+    /// instance belongs to.
+    pub(crate) zone: String,
+    /// The tags Amazon EC2 holds for it, in order.
+    pub(crate) tags: Vec<(String, String)>,
+}
+
+impl LicensedInstanceSpec {
+    /// An instance of `instance_type` launched from an AMI whose hour `billing` prices,
+    /// watched by a monitored Application Insights component of `resource_group` in the plain
+    /// SQL Server tier, running and launched long enough ago for any look-back period.
+    pub(crate) fn new(
+        instance_id: &str,
+        instance_type: &str,
+        billing: (&str, &str),
+        resource_group: &str,
+    ) -> Self {
+        Self {
+            instance_id: instance_id.to_string(),
+            instance_type: instance_type.to_string(),
+            billing: (billing.0.to_string(), billing.1.to_string()),
+            resource_group: resource_group.to_string(),
+            tier: TIER_SQL_SERVER.to_string(),
+            monitored: true,
+            remarks: None,
+            running: true,
+            held_by_ec2: true,
+            zone: ANALYSED_INSTANCE_ZONE.to_string(),
+            tags: Vec::new(),
+        }
+    }
+
+    /// The same instance, watched by a component of `tier`.
+    pub(crate) fn in_tier(mut self, tier: &str) -> Self {
+        self.tier = tier.to_string();
+        self
+    }
+
+    /// The same instance, whose watching component nothing has configured for monitoring.
+    pub(crate) fn unmonitored(mut self) -> Self {
+        self.monitored = false;
+        self
+    }
+
+    /// The same instance, whose application records `remarks` blocking its monitoring.
+    pub(crate) fn with_remarks(mut self, remarks: &str) -> Self {
+        self.remarks = Some(remarks.to_string());
+        self
+    }
+
+    /// The same instance, STOPPED rather than running.
+    pub(crate) fn stopped(mut self) -> Self {
+        self.running = false;
+        self
+    }
+
+    /// The same watched resource, which Amazon EC2 does NOT hold: nothing is put in that
+    /// store for it, so only the application that watches it exists.
+    pub(crate) fn absent_from_ec2(mut self) -> Self {
+        self.held_by_ec2 = false;
+        self
+    }
+
+    /// The same instance, placed in `zone` — and so an instance of that zone's Region.
+    pub(crate) fn in_zone(mut self, zone: &str) -> Self {
+        self.zone = zone.to_string();
+        self
+    }
+
+    /// The same instance, carrying `tags`.
+    pub(crate) fn tagged(mut self, tags: &[(&str, &str)]) -> Self {
+        self.tags = tags
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        self
+    }
+}
+
+/// The licensed Amazon EC2 instances every emulator here starts with.
+///
+/// They span the cases a license recommendation distinguishes: a license-included Enterprise
+/// license whose workload stays inside Standard's feature set (so the license can be
+/// downgraded and the move saves money), one already at the edition its workload needs, one
+/// whose Enterprise features ARE in use (so there is nothing to downgrade to), a license the
+/// customer brought — whose edition AWS bills no hour for — an instance whose Application
+/// Insights component nothing has configured for monitoring, and one whose application is
+/// answering with an error. They differ in instance type (and so in cores) and in whether
+/// Amazon EC2 holds tags for them.
+pub(crate) fn licensed_instance_inventory() -> Vec<LicensedInstanceSpec> {
+    vec![
+        LicensedInstanceSpec::new(
+            "i-0a1b2c3d4e5f70001",
+            "r5.4xlarge",
+            BILLING_SQL_SERVER_ENTERPRISE,
+            "sql-reporting",
+        )
+        .tagged(&[("Owner", "TeamA"), ("Environment", "production")]),
+        LicensedInstanceSpec::new(
+            "i-0a1b2c3d4e5f70002",
+            "m5.2xlarge",
+            BILLING_SQL_SERVER_STANDARD,
+            "sql-orders",
+        )
+        .tagged(&[("Owner", "TeamB")]),
+        LicensedInstanceSpec::new(
+            "i-0a1b2c3d4e5f70003",
+            "m5.xlarge",
+            BILLING_WINDOWS,
+            "sql-analytics",
+        ),
+        LicensedInstanceSpec::new(
+            "i-0a1b2c3d4e5f70004",
+            "m5.large",
+            BILLING_SQL_SERVER_STANDARD,
+            "sql-staging",
+        )
+        .unmonitored()
+        .tagged(&[("Owner", "TeamB")]),
+        LicensedInstanceSpec::new(
+            "i-0a1b2c3d4e5f70005",
+            "c5.2xlarge",
+            BILLING_SQL_SERVER_ENTERPRISE,
+            "sql-billing",
+        )
+        .with_remarks("Amazon CloudWatch Application Insights could not read the workload."),
+        LicensedInstanceSpec::new(
+            "i-0a1b2c3d4e5f70006",
+            "r5.xlarge",
+            BILLING_SQL_SERVER_ENTERPRISE,
+            "sql-availability",
+        )
+        .in_tier(TIER_SQL_SERVER_ALWAYSON),
+    ]
+}
+
+/// How long ago the licensed instances a suite records were LAUNCHED: long enough ago that
+/// every look-back period a preference can put in force is a period the instance existed for.
+const LICENSED_INSTANCE_AGE: Duration = Duration::from_secs(120 * 24 * 60 * 60);
+
+/// Put `licensed` into the stores that OWN them: each instance (and the AMI whose billing pair
+/// says what its hour licenses) into Amazon EC2's own store, and the application that watches
+/// its workload into CloudWatch Application Insights' own store.
+///
+/// Instances Amazon EC2 already holds are LEFT in place, so a suite can record licensed
+/// instances beside the analysed inventory ([`record_analysed_instances`], which replaces it).
+pub(crate) fn record_licensed_instances(
+    engine: &Arc<engine::InMemoryEngine>,
+    licensed: &[LicensedInstanceSpec],
+) {
+    use service_com_amazonaws_applicationinsights_ec2windowsbarleyservice as insights;
+    use service_com_amazonaws_ec2_amazonec2 as ec2;
+
+    {
+        let ec2_state = ec2::state::service_state(&**engine)
+            .expect("the in-memory engine carries the account's Amazon EC2 store");
+        let mut store = ec2_state.lock();
+        for (index, instance) in licensed.iter().enumerate() {
+            if !instance.held_by_ec2 {
+                continue;
+            }
+            // The AMI the instance was launched from: AWS states the commercial software its
+            // hour pays for on the image's billing pair, which no client call writes.
+            let image_id = store.insert_image(ec2::state::ImageSpec {
+                name: format!("{}-image", instance.instance_id),
+                platform: Some(ec2::state::IMAGE_PLATFORM_WINDOWS.to_string()),
+                platform_details: instance.billing.0.clone(),
+                usage_operation: instance.billing.1.clone(),
+                ..ec2::state::ImageSpec::default()
+            });
+            let launched = ::std::time::SystemTime::now() - LICENSED_INSTANCE_AGE;
+            let mut record = stored_instance_record(
+                &instance.instance_id,
+                &instance.instance_type,
+                index + licensed.len(),
+                Some(image_id),
+                launched,
+                &instance.tags,
+                ec2::state::GuestRuntime::default(),
+            );
+            record.placement_az = instance.zone.clone();
+            if !instance.running {
+                record.state = ec2::state::InstanceStateName::Stopped;
+            }
+            store
+                .instances
+                .insert(instance.instance_id.clone(), record);
+        }
+    }
+
+    let insights_state = insights::state::service_state(&**engine)
+        .expect("the in-memory engine carries the account's Application Insights store");
+    let mut store = insights_state.lock();
+    for instance in licensed {
+        let resource_arn = instance_arn(&instance.instance_id);
+        let component = insights::state::Component {
+            component_name: resource_arn.clone(),
+            resource_list: vec![resource_arn.clone()],
+            resource_type: Some(insights::state::RESOURCE_TYPE_EC2_INSTANCE.to_string()),
+            os_type: None,
+            tier: instance.tier.clone(),
+            monitor: instance.monitored,
+            component_remarks: None,
+            component_configuration: None,
+            origin: insights::state::ComponentOrigin::Discovered,
+        };
+        let application = store
+            .applications
+            .entry(instance.resource_group.clone())
+            .or_insert_with(|| insights::state::Application {
+                resource_group_name: instance.resource_group.clone(),
+                account_id: ACCOUNT.to_string(),
+                ops_center_enabled: None,
+                cwe_monitor_enabled: None,
+                auto_config_enabled: None,
+                ops_item_sns_topic_arn: None,
+                sns_notification_arn: None,
+                attach_missing_permission: None,
+                discovery_type: Some(
+                    insights::state::DISCOVERY_TYPE_RESOURCE_GROUP_BASED.to_string(),
+                ),
+                remarks: instance.remarks.clone(),
+                tags: Vec::new(),
+                components: BTreeMap::new(),
+                // Onboarded: the span the create owes has already passed, so the application
+                // is as configured as its components are.
+                onboarded_at: ::std::time::SystemTime::now()
+                    - insights::state::ONBOARDING_SPAN,
+            });
+        application.components.insert(resource_arn, component);
+    }
+}
+

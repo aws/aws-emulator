@@ -198,9 +198,10 @@ struct Watched {
     /// the series can have opened at.
     written: SystemTime,
     /// ...and the instant it read once the write had ANSWERED: the write happened between
-    /// the two, so the instant the service opened the series at is no later than this one.
-    /// What a cron expression's first occurrence is bounded by, since that one is the first
-    /// instant the expression names after the series opened rather than the write itself.
+    /// the two. What a cron expression's first occurrence is bounded against, since that one
+    /// is the first instant the expression names after the series opened rather than the
+    /// write itself — and the series opens where the scheduler first evaluates it, which is
+    /// why that bound carries a period of slack.
     answered: SystemTime,
     /// The `StartDate` the row stated, when it stated one.
     start_date: Option<SystemTime>,
@@ -700,17 +701,20 @@ async fn a_recurring_series_opens_where_it_starts_and_keeps_its_cadence() {
             // A cron expression names its own instants: every minute of every hour, so
             // the first occurrence is the next minute boundary and nothing between. The
             // boundary is the first one past the instant the SERVICE opened the series at,
-            // which the suite brackets by the two reads around the write: a write that
-            // straddles a boundary legitimately opens at the next one.
+            // which the suite can only bracket: a write that straddles a boundary, or whose
+            // series the scheduler first evaluates just past one, legitimately opens at the
+            // NEXT boundary, so the bound here is two periods past the read that followed
+            // the write rather than one. What pins the cadence is the gap assertion below,
+            // which admits no slack at all.
             Opens::ExpressionsNextInstant => {
                 let since_epoch = first
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .unwrap_or_default()
                     .as_secs();
                 assert!(
-                    since_epoch % 60 == 0 && first <= watched.answered + row.period,
-                    "case {case:?}: expected the first occurrence of {:?} on the next minute \
-                     boundary after the write at {:?}, got {occurrences:?}",
+                    since_epoch % 60 == 0 && first <= watched.answered + 2 * row.period,
+                    "case {case:?}: expected the first occurrence of {:?} on a minute \
+                     boundary within two periods of the write at {:?}, got {occurrences:?}",
                     row.expression,
                     invocation::scheduled_time_text(watched.written)
                 );

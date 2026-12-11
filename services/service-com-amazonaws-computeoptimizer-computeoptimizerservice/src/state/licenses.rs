@@ -3,6 +3,11 @@
 //! The commercial software licenses Compute Optimizer observes on Amazon EC2 instances, and
 //! the license recommendation a reader derives from that observation.
 //!
+//! WHICH instances hold one is not stated here: it is read from the account's own live
+//! inventory and the metric source that watches it ([`super::license_inventory`]), the way
+//! every other resource type of this service is read from the service that owns it. What
+//! lives here is the OBSERVATION and everything a reader DERIVES from it.
+//!
 //! Part of [`super`]'s one state module, in its own file so one concern lives in one place.
 
 use super::*;
@@ -160,9 +165,6 @@ pub struct ObservedLicensedInstance {
     /// The `LicenseModel` the license is held under: a license AWS includes in the
     /// instance's price, or one the customer brings.
     pub license_model: String,
-    /// "The version of the license for the application that runs on the instance"
-    /// (`LicenseConfiguration$licenseVersion`).
-    pub license_version: String,
     /// What the metric source reports for this instance, which is what decides whether the
     /// analysis can reach a finding about the license at all.
     pub application_insights: ApplicationInsights,
@@ -176,10 +178,6 @@ pub struct ObservedLicensedInstance {
     /// Compared against [`Self::license_edition`], this is what makes a license
     /// over-provisioned or optimized.
     pub edition_in_use: String,
-    /// How many days Compute Optimizer has been observing this instance's license. A
-    /// look-back preference longer than this cannot be honoured, so the analysed period is
-    /// the shorter of the two.
-    pub days_observed: f64,
     /// "A list of tags assigned to an EC2 instance" (`LicenseRecommendation$tags`), as
     /// key/value pairs in the order EC2 reports them.
     pub tags: Vec<(String, String)>,
@@ -207,11 +205,12 @@ impl ObservedLicensedInstance {
     }
 
     /// "The number of days for which utilization metrics were analyzed for an instance that
-    /// runs on a license" (`LicenseRecommendation$lookbackPeriodInDays`): the preferred
-    /// look-back period ([`look_back_period_in_days`]), or however long this instance has
-    /// been observed when that is shorter.
+    /// runs on a license" (`LicenseRecommendation$lookbackPeriodInDays`): the look-back period
+    /// in force for the account's licenses ([`look_back_period_in_days`]), which is the window
+    /// the metric source was read over — the same figure the Amazon EBS volume and Lambda
+    /// function analyses of this service report for their own look-back.
     pub fn analysed_days(&self, look_back_period: &str) -> f64 {
-        look_back_period_in_days(look_back_period).min(self.days_observed)
+        look_back_period_in_days(look_back_period)
     }
 
     /// "The list of metric sources required to generate recommendations for commercial
@@ -345,6 +344,11 @@ impl ObservedLicensedInstance {
     /// "An object that describes the current configuration of an instance that runs on a
     /// license" (`LicenseRecommendation$currentLicenseConfiguration`), as the endpoint in
     /// `region` reports it.
+    ///
+    /// Every member is the observation's own. "The version of the license for the application
+    /// that runs on the instance" (`LicenseConfiguration$licenseVersion`) is NOT: no record of
+    /// the account states which release of the licensed product an instance runs, so the
+    /// member is absent rather than carrying a version nothing observed.
     pub fn current_license_configuration(&self, region: &str) -> LicenseConfiguration {
         LicenseConfiguration {
             number_of_cores: self.number_of_cores,
@@ -353,7 +357,7 @@ impl ObservedLicensedInstance {
             license_edition: Some(self.license_edition.clone()),
             license_name: Some(self.license_name.clone()),
             license_model: Some(self.license_model.clone()),
-            license_version: Some(self.license_version.clone()),
+            license_version: None,
             metrics_source: self.metrics_source(region),
         }
     }
@@ -526,130 +530,4 @@ pub fn license_recommendation_matches_filters(
     })
 }
 
-/// The licensed Amazon EC2 instances this emulator observes, generated once when the store
-/// is created.
-///
-/// The emulator watches no real workload, so WHICH instances run a commercial software
-/// license, and what their metric source reports, is a fixed observation rather than
-/// something derived from traffic. Everything a license recommendation reports is
-/// nevertheless computed from what is stored here — the finding and its reason code from the
-/// metric source and the observed feature set, the recommended edition from that feature
-/// set, and every cost from [`license_core_monthly_price`] — so a reader cannot report a
-/// figure the observation does not support.
-///
-/// The set spans the cases a license recommendation distinguishes: a license-included
-/// Enterprise license whose workload stays inside Standard's features (so the move saves
-/// money), one already at the edition its workload needs, a license the customer brings
-/// (which AWS charges nothing for, so its downgrade carries no savings figure), an instance
-/// whose metric source is not set up, and one whose metric source is answering with an
-/// error.
-pub(super) fn observed_licensed_instances() -> Vec<ObservedLicensedInstance> {
-    let account_id = ::engine::emulator_account_id().to_string();
-    let instance = |instance_id: &str,
-                    instance_type: &str,
-                    number_of_cores: i32,
-                    license_edition: &str,
-                    license_model: &str,
-                    application_insights: ApplicationInsights,
-                    application_insights_resource_group: Option<&str>,
-                    edition_in_use: &str,
-                    days_observed: f64,
-                    tags: &[(&str, &str)]| ObservedLicensedInstance {
-        instance_id: instance_id.to_string(),
-        account_id: account_id.clone(),
-        instance_type: instance_type.to_string(),
-        number_of_cores,
-        // The `OperatingSystem` member is a free-form string in the model; this is the
-        // platform EC2 reports for a Windows instance that runs SQL Server.
-        operating_system: "Windows".to_string(),
-        license_name: LICENSE_NAME_SQL_SERVER.to_string(),
-        license_edition: license_edition.to_string(),
-        license_model: license_model.to_string(),
-        license_version: "2019".to_string(),
-        application_insights,
-        application_insights_resource_group: application_insights_resource_group
-            .map(ToString::to_string),
-        edition_in_use: edition_in_use.to_string(),
-        days_observed,
-        tags: tags
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
-            .collect(),
-    };
 
-    vec![
-        // Enterprise, license-included, on 16 cores — and the workload was never observed
-        // using a feature outside Standard's set, so the license can be downgraded and the
-        // move saves the difference between the two editions' per-core prices.
-        instance(
-            "i-0a1b2c3d4e5f70001",
-            "r5.4xlarge",
-            16,
-            LICENSE_EDITION_ENTERPRISE,
-            LICENSE_MODEL_LICENSE_INCLUDED,
-            ApplicationInsights::Reporting,
-            Some("sql-reporting"),
-            LICENSE_EDITION_STANDARD,
-            93.0,
-            &[("Owner", "TeamA"), ("Environment", "production")],
-        ),
-        // Standard, license-included, running a workload that needs Standard: every
-        // specification of the license meets the workload's requirements, so there is
-        // nothing to move to. Observed for a week only, so that week is the period analysed
-        // however long a look-back period the account prefers.
-        instance(
-            "i-0a1b2c3d4e5f70002",
-            "m5.2xlarge",
-            8,
-            LICENSE_EDITION_STANDARD,
-            LICENSE_MODEL_LICENSE_INCLUDED,
-            ApplicationInsights::Reporting,
-            Some("sql-orders"),
-            LICENSE_EDITION_STANDARD,
-            7.0,
-            &[("Owner", "TeamB")],
-        ),
-        // Enterprise brought by the customer, on a workload that stays inside the free
-        // edition: the license can be downgraded, but AWS charges nothing for a license the
-        // customer brings, so the option carries no savings figure.
-        instance(
-            "i-0a1b2c3d4e5f70003",
-            "m5.xlarge",
-            4,
-            LICENSE_EDITION_ENTERPRISE,
-            LICENSE_MODEL_BRING_YOUR_OWN,
-            ApplicationInsights::Reporting,
-            Some("sql-analytics"),
-            LICENSE_EDITION_FREE,
-            93.0,
-            &[],
-        ),
-        // No CloudWatch Application Insights application watches this instance, so the
-        // analysis has no license metrics at all.
-        instance(
-            "i-0a1b2c3d4e5f70004",
-            "m5.large",
-            2,
-            LICENSE_EDITION_STANDARD,
-            LICENSE_MODEL_LICENSE_INCLUDED,
-            ApplicationInsights::InvalidSetup,
-            None,
-            LICENSE_EDITION_STANDARD,
-            93.0,
-            &[("Owner", "TeamB")],
-        ),
-        // Watched, but the metric source is answering with an error.
-        instance(
-            "i-0a1b2c3d4e5f70005",
-            "c5.2xlarge",
-            8,
-            LICENSE_EDITION_ENTERPRISE,
-            LICENSE_MODEL_LICENSE_INCLUDED,
-            ApplicationInsights::Failing,
-            Some("sql-billing"),
-            LICENSE_EDITION_ENTERPRISE,
-            93.0,
-            &[],
-        ),
-    ]
-}

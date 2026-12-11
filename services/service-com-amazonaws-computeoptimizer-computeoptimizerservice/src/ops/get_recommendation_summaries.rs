@@ -346,6 +346,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &account_id,
                 crate::state::now_secs(),
             );
+        // The commercial software licenses the account runs, by the crate's one rule for it
+        // ([`crate::state::analysed_licenses`]): a summary of the account's licenses counts
+        // exactly the licenses `GetLicenseRecommendations` reports at this endpoint, at the
+        // findings it reports for them, so the two cannot disagree about how many there are
+        // or about any one's classification. The licenses are the ones of the region the
+        // request was signed for, which is the region that reader analyses.
+        let licenses: Vec<crate::state::AnalysedResource> = crate::state::analysed_licenses(
+            &*self.engine,
+            &guard,
+            &crate::state::request_region(ctx),
+            &account_id,
+            crate::state::now_secs(),
+        )
+        .iter()
+        .map(crate::state::ObservedLicensedInstance::to_analysed_resource)
+        .collect();
         // The Amazon EC2 instances the account runs, by the crate's one rule for it
         // ([`crate::state::analysed_instances`]): a summary of the account's instances counts
         // exactly the instances `GetEC2InstanceRecommendations` reports at this endpoint, at
@@ -413,6 +429,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         analysed.insert(
             crate::state::SOURCE_TYPE_EC2_INSTANCE,
             instances.iter().collect(),
+        );
+        // The license rows are the analysed licenses above, for the same reason: a license
+        // runs on an instance the account's Amazon EC2 inventory holds and is read through
+        // the metric source that watches it, so the catalog records none.
+        analysed.insert(
+            crate::state::SOURCE_TYPE_LICENSE,
+            licenses.iter().collect(),
         );
         // The Auto Scaling group rows are the analysed groups above, for the same reason: the
         // analysis of a group is this store's own, but what a reader prices of it follows the

@@ -5,7 +5,9 @@
 //! Returns license recommendations for Amazon EC2 instances that run on a specific license.
 //!
 //! A REPORTING operation: it selects, filters and pages over the licensed EC2 instances this
-//! service OBSERVES ([`crate::state::ObservedLicensedInstance`]) and derives every
+//! service analyses from the account's own inventory
+//! ([`crate::state::analysed_licenses`], [`crate::state::ObservedLicensedInstance`]) and
+//! derives every
 //! recommendation it reports from that observation — the finding and its reason code from
 //! what the instance's CloudWatch Application Insights metric source reports and the license
 //! feature set the workload was observed using, the recommendation option from that feature
@@ -317,11 +319,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::Enrollment::last_analysis_refresh`]).
         let last_refresh_timestamp = guard.enrollment.last_analysis_refresh();
 
-        // The account's observed licenses in this Region, each with the ARN it is reported
-        // under, built ONCE. A caller sees the observation only once the analysis its
-        // enrollment started is due.
-        let observed: Vec<(&crate::state::ObservedLicensedInstance, String)> = guard
-            .visible_licenses()
+        // The account's licensed instances in this Region, each with the ARN it is reported
+        // under, resolved through the ONE rule every license surface of this service reads
+        // them by ([`crate::state::analysed_licenses`]): the instances Amazon EC2 holds for
+        // the account that a CloudWatch Application Insights application watches as a
+        // licensed workload, built ONCE. A caller sees them only once the analysis its
+        // enrollment started is due, the same gate that rule applies for every reader.
+        let analysed = crate::state::analysed_licenses(
+            &*self.engine,
+            &guard,
+            &region,
+            &account_id,
+            crate::state::now_secs(),
+        );
+        let observed: Vec<(&crate::state::ObservedLicensedInstance, String)> = analysed
+            .iter()
             .filter(|license| license.account_id == account_id)
             .map(|license| (license, license.instance_arn(&region)))
             .collect();
@@ -368,9 +380,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // analysis REJECTED, not the ones it has not reached. An ARN this service holds
             // no license recommendation for is one Compute Optimizer has not analysed yet,
             // which is the steady state of a newly enrolled account, so it is simply absent
-            // from the answer and reported as no failure of this request. This emulator
-            // observes the licensed instances in `crate::state` and classifies none of them
-            // as unsupported, so it reports no error.
+            // from the answer and reported as no failure of this request. This service
+            // analyses the account's licensed instances from its own inventory and
+            // classifies none of them as unsupported, so it reports no error.
             errors: Some(Vec::new()),
         })
     }

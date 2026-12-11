@@ -55,6 +55,11 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # this emulator presents manages an organization, and the member accounts of it whose Compute
 # Optimizer enrollment this service reports, enrolls and counts.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
+# The CloudWatch Application Insights applications that watch the account's licensed
+# workloads: the metric source "required to generate recommendations for commercial software
+# licenses", which is what says WHICH Amazon EC2 instances run one and what it reports about
+# each of them.
+service-com-amazonaws-applicationinsights-ec2windowsbarleyservice = { workspace = true }
 # The comma-separated-values codec the export file is written with.
 csv = "1.3"
 
@@ -62,6 +67,8 @@ csv = "1.3"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# One module per `tests/all/<name>.rs` suite, so the test target's root declares none by hand.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # Amazon VPC's own records: an ECS service of the `awsvpc` network mode is placed in

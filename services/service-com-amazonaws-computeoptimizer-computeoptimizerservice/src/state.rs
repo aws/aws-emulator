@@ -35,8 +35,8 @@
 //! ([`AnalysedResource::arn_in`], [`request_region`]). Idle resource recommendations have their own store
 //! ([`IdleRecommendationStore`]): no operation of this API creates one — Compute Optimizer's
 //! own analysis of an observed workload does — so that analysis is part of the store's INITIAL
-//! VALUE ([`seed_idle_resource_analyses`]), exactly as the group and license observations
-//! are, and `GetIdleRecommendations` filters, orders and pages over it. Every
+//! VALUE ([`seed_idle_resource_analyses`]), exactly as the group observation
+//! is, and `GetIdleRecommendations` filters, orders and pages over it. Every
 //! member of a reported recommendation is DERIVED from the stored analysis
 //! ([`IdleResourceAnalysis::to_recommendation`]), and the rules a reader applies to it (the
 //! filter vocabulary, the sort dimensions, the ARN -> resource-type catalog) are stated once,
@@ -44,8 +44,10 @@
 //! inventory, the utilization published for them and the run reports their invocations left
 //! ([`analysed_functions`], [`ObservedFunction`]), from which
 //! `GetLambdaFunctionRecommendations` DERIVES every recommendation it reports, and so are the
-//! licensed Amazon EC2 instances
-//! ([`ObservedLicensedInstance`]), from which `GetLicenseRecommendations` DERIVES every
+//! licensed Amazon EC2 instances — read from Amazon EC2's own inventory and the CloudWatch
+//! Application Insights application that watches each of them
+//! ([`analysed_licenses`], [`ObservedLicensedInstance`]), from which
+//! `GetLicenseRecommendations` DERIVES every
 //! license recommendation it reports. The Amazon EC2 instances the account RUNS are analysed
 //! the same way the volumes are, from Amazon EC2's own inventory and the utilization published
 //! for them ([`analysed_instances`], [`ObservedInstance`]), and from that one observation
@@ -87,6 +89,10 @@ mod ec2_inventory;
 // The Lambda function versions the account HOLDS, analysed from the AWS Lambda inventory that
 // holds them, the utilization published for them and the run reports their invocations left.
 mod lambda_inventory;
+// The commercial software licenses the account RUNS, analysed from the Amazon EC2 inventory
+// that holds the instances and the CloudWatch Application Insights application that watches
+// each licensed workload.
+mod license_inventory;
 // WHICH organization the account belongs to and which accounts it holds, read from the AWS
 // Organizations store that records membership.
 mod organization_inventory;
@@ -104,6 +110,7 @@ pub use rds_inventory::*;
 pub use ebs_inventory::*;
 pub use ec2_inventory::*;
 pub use lambda_inventory::*;
+pub use license_inventory::*;
 pub use idle::*;
 pub use idle_inventory::*;
 pub use functions::*;
@@ -4128,13 +4135,14 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// Scaling group rows a findings reader aggregates are projected from it when that read
     /// asks for them ([`Self::analysed_auto_scaling_group_resources`]).
     pub auto_scaling_group_analyses: Vec<AnalyzedAutoScalingGroup>,
-    /// The resources Compute Optimizer has analysed, in catalog order. Part of the
-    /// store's initial value rather than something a reader writes on first use, so every
-    /// findings reader serves the same rows and none of them mutates the store. A resource
-    /// type whose analysis this service holds elsewhere — or computes from another service's
-    /// inventory — has no row here at all and is projected from that analysis when a read asks
-    /// for it ([`seed_analysed_resources`]), so no two readers of one resource can disagree
-    /// about its finding, its risk or what it costs.
+    /// The resources Compute Optimizer has analysed that this emulator reads no inventory
+    /// of, in catalog order. A resource type whose analysis this service holds elsewhere — or
+    /// computes from another service's inventory — has no row here at all and is projected
+    /// from that analysis when a read asks for it, so no two readers of one resource can
+    /// disagree about its finding, its risk or what it costs. Every resource type this
+    /// service reports today is such a type, so the catalog starts EMPTY: nothing a findings
+    /// reader aggregates is fixed when the store is built, and none of those readers mutates
+    /// the store.
     pub analysed_resources: Vec<AnalysedResource>,
     /// The resources Compute Optimizer's analysis found IDLE that this emulator reads no
     /// inventory of, which `GetIdleRecommendations` reports beside the idle resources of the
@@ -4143,14 +4151,6 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// reader writes on first use: that reader REPORTS this analysis and must not mutate the
     /// store (see [`IdleRecommendationStore`] and [`seed_idle_resource_analyses`]).
     pub idle_recommendations: IdleRecommendationStore,
-    /// The licensed Amazon EC2 instances Compute Optimizer observes, by instance id, so a
-    /// page boundary is stable across calls and the iteration order is the order a reader
-    /// reports them in. Part of the store's initial value rather than something a reader
-    /// writes on first use: `GetLicenseRecommendations` REPORTS this observation and must
-    /// not mutate the store (see [`observed_licensed_instances`]). It is the SINGLE source
-    /// for a license: the `License` rows of [`Self::analysed_resources`] are projected from
-    /// it.
-    pub licenses: BTreeMap<String, ObservedLicensedInstance>,
     /// The recommendation export jobs the account has created, which every
     /// `Export*Recommendations` operation writes to and
     /// `DescribeRecommendationExportJobs` reports. See [`ExportJobStore`].
@@ -4159,73 +4159,47 @@ pub struct ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 
 impl Default for ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// The store's initial value: the account is not opted in, this API has written no member
-    /// account enrollment, nobody has written a preference, the EBS
-    /// volume observation, the Auto Scaling group analysis, the findings catalog and the
-    /// idle resource analysis this emulator analysed — which a reader only sees once the
-    /// account is enrolled — and no export job (only an export call creates one).
+    /// account enrollment, nobody has written a preference, the Auto Scaling group analysis
+    /// and the idle resource analysis this emulator analysed — which a reader only sees once
+    /// the account is enrolled — an EMPTY findings catalog, since every resource type this
+    /// service reports is analysed from the inventory of the service that owns it, and no
+    /// export job (only an export call creates one).
     fn default() -> Self {
         Self {
             enrollment: Enrollment::default(),
             organization_members: OrganizationMemberStore::default(),
             preferences: BTreeMap::new(),
             auto_scaling_group_analyses: seed_auto_scaling_group_analyses(),
-            analysed_resources: seed_analysed_resources(),
+            analysed_resources: Vec::new(),
             idle_recommendations: seed_idle_resource_analyses().into_iter().collect(),
-            licenses: observed_licensed_instances()
-                .into_iter()
-                .map(|license| (license.instance_id.clone(), license))
-                .collect(),
             export_jobs: ExportJobStore::default(),
         }
     }
 }
 
-/// The findings catalog, built once when the store is created.
-///
-/// This emulator observes no real workloads, so WHICH resources it holds is a fixed set
-/// rather than something derived from traffic; every figure a summary reports is
-/// nevertheless computed from the costs, findings, reason codes and risks stored here, so
-/// the counts, the savings and the percentage always agree with each other and with the
-/// rows a per-resource findings reader would report.
-///
-/// The catalog spans the finding, reason-code, performance-risk and inferred-workload
-/// vocabularies of several resource types so an aggregate over it is not a single row
-/// restated: it holds a resource whose recommendation saves money, one the analysis would
-/// GROW (so it saves none), and one it leaves alone.
-///
-/// A row records a resource's REGION-FREE identity (its service namespace and resource
-/// part): Compute Optimizer is regional, so the region a reported ARN names is the region
-/// of the endpoint the request addressed ([`AnalysedResource::arn_in`]).
-///
-/// A resource type whose analysis this service computes from ANOTHER service's inventory has
-/// no row here at all: an Amazon Aurora or RDS database, an Amazon EBS volume, an Amazon EC2
-/// instance, a Lambda
-/// function version and an Amazon ECS service are resources the account owns elsewhere, so
-/// those rows are projected from the inventory that holds them and the utilization published
-/// for them when a read asks for them ([`rds_inventory::analysed_databases`],
-/// [`ebs_inventory::analysed_volumes`], [`ec2_inventory::analysed_instances`],
-/// [`lambda_inventory::analysed_functions`] and
-/// [`ecs_recommendations::analysed_ecs_service_resources`]) rather than seeded here, which is
-/// what keeps a summary of such a group counting exactly what its reader reports.
-///
-/// An Auto Scaling group has no row here either, for the same reason one step further in: its
-/// analysis IS this store's ([`Self::auto_scaling_group_analyses`]), but what a reader prices
-/// of it depends on the preferences in force when the read happens, so the row is projected
-/// then ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::analysed_auto_scaling_group_resources`])
-/// rather than fixed when the store is built — a row fixed then could never move with a
-/// preference stored later.
-fn seed_analysed_resources() -> Vec<AnalysedResource> {
-    // The commercial software license rows are the SAME observation
-    // `GetLicenseRecommendations` reports, projected onto the findings row
-    // ([`ObservedLicensedInstance::to_analysed_resource`]) rather than stated a second time
-    // here, so a summary of the account's licenses counts exactly the licenses that reader
-    // reports and agrees with it on each one's finding, whichever of the three
-    // `LicenseFinding` classifications that reader reports for it.
-    observed_licensed_instances()
-        .iter()
-        .map(ObservedLicensedInstance::to_analysed_resource)
-        .collect()
-}
+// The FINDINGS CATALOG starts empty, and nothing seeds it.
+//
+// A row of it records a resource's REGION-FREE identity (its service namespace and resource
+// part): Compute Optimizer is regional, so the region a reported ARN names is the region of
+// the endpoint the request addressed ([`AnalysedResource::arn_in`]).
+//
+// Every resource type this service reports is analysed from the inventory of the service that
+// OWNS the resource: an Amazon Aurora or RDS database, an Amazon EBS volume, an Amazon EC2
+// instance, a commercial software license on one of those instances, a Lambda function
+// version and an Amazon ECS service are resources the account owns elsewhere, so those rows
+// are projected from the inventory that holds them and what was observed for them when a read
+// asks for them ([`rds_inventory::analysed_databases`], [`ebs_inventory::analysed_volumes`],
+// [`ec2_inventory::analysed_instances`], [`license_inventory::analysed_licenses`],
+// [`lambda_inventory::analysed_functions`] and
+// [`ecs_recommendations::analysed_ecs_service_resources`]) rather than fixed when the store is
+// built, which is what keeps a summary of such a group counting exactly what its reader
+// reports.
+//
+// An Auto Scaling group has no row for the same reason one step further in: its analysis IS
+// this store's ([`ComAmazonawsComputeoptimizerComputeoptimizerserviceState::auto_scaling_group_analyses`]),
+// but what a reader prices of it depends on the preferences in force when the read happens, so
+// the row is projected then — a row fixed when the store was built could never move with a
+// preference stored later.
 
 /// The `FindingReasonCode` values (`crate::ops::types::FINDING_REASON_CODE_VALUES`) — the
 /// only two `ReasonCodeSummary$name` can carry.
@@ -4346,21 +4320,6 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     ) -> bool {
         self.effective_preferences_for(resource_arn, resource_type, account_id)
             .after_discounts()
-    }
-
-    /// The licensed Amazon EC2 instances whose observation a caller can read, in instance-id
-    /// order.
-    ///
-    /// The same gate [`visible_auto_scaling_group_analyses`] applies: Compute Optimizer reports recommendations
-    /// for an ENROLLED account only, and only once the analysis that enrollment starts is
-    /// due ([`ANALYSIS_DELAY`]), so an account that never opted in, one that opted out, and
-    /// one that has just opted in all read the empty set rather than an analysis nothing has
-    /// produced yet.
-    ///
-    /// [`visible_auto_scaling_group_analyses`]: Self::visible_auto_scaling_group_analyses
-    pub fn visible_licenses(&self) -> impl Iterator<Item = &ObservedLicensedInstance> {
-        let visible = self.enrollment.analysis_visible();
-        self.licenses.values().filter(move |_| visible)
     }
 
     /// The idle resource analysis this store HOLDS that a caller can read, in record order:

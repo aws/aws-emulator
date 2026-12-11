@@ -320,7 +320,7 @@ fn analysed_candidates(
 /// The Region one stored instance is in: the Region of the Availability Zone it was placed in
 /// ([`ec2::state::region_of_zone_name`], Amazon EC2's own reading of which Region a zone belongs
 /// to) — the same reading the Amazon EBS analysis of this service takes of a volume's zone.
-fn instance_region(record: &ec2::state::InstanceRecord) -> &str {
+pub(super) fn instance_region(record: &ec2::state::InstanceRecord) -> &str {
     ec2::state::region_of_zone_name(&record.placement_az)
 }
 
@@ -330,7 +330,7 @@ fn instance_region(record: &ec2::state::InstanceRecord) -> &str {
 ///
 /// Read rather than materialised: the move belongs to the store that owns the instance, and a
 /// reporting operation of THIS service writes to no store at all.
-fn instance_state(
+pub(super) fn instance_state(
     record: &ec2::state::InstanceRecord,
     live: ::std::time::Instant,
 ) -> ec2::state::InstanceStateName {

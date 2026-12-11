@@ -249,6 +249,15 @@ pub struct ExportPlan {
     /// utilization). Empty for every other resource type's export, which no instance row
     /// belongs to.
     pub analysed_instances: Vec<ObservedInstance>,
+    /// The commercial software licenses the account held an analysis for when the export was
+    /// created ([`super::analysed_licenses`]): the licensed instances of its own Amazon EC2
+    /// inventory, each with what the metric source watching it reported. They are resolved
+    /// with the plan, for the same reason the databases are, so an exported file holds exactly
+    /// the licenses `GetLicenseRecommendations` reported at that moment. The OBSERVATION is
+    /// held rather than a findings-catalog projection of it, because a license's recommendation
+    /// carries members such a row does not (its license configuration and its option's
+    /// edition). Empty for every other resource type's export, which no license row belongs to.
+    pub analysed_licenses: Vec<ObservedLicensedInstance>,
     /// The idle resource analysis the account held when the export was created
     /// ([`super::analysed_idle_resources`]): the resources of its own live inventory the
     /// analysis found idle, beside the records this service holds for the resource kinds it
@@ -718,6 +727,21 @@ pub fn create_export_job<Eng: Send + Sync + 'static, F: ExportFilter>(
         } else {
             Vec::new()
         },
+        // The commercial software licenses the account holds an analysis for, resolved through
+        // the ONE rule every license surface of this service reads them by, so an export and a
+        // read of the same moment cannot differ on which licenses the account holds or on what
+        // the analysis found for each.
+        analysed_licenses: if request.resource_type == RESOURCE_TYPE_LICENSE {
+            super::analysed_licenses(
+                &**engine,
+                &guard,
+                &region,
+                ::engine::emulator_account_id(),
+                now,
+            )
+        } else {
+            Vec::new()
+        },
         // The idle resources the account holds, resolved through the ONE idle analysis of this
         // service, so an export and a read of the same moment cannot differ on which resources
         // are idle. An export of the idle resources themselves is of these records; an export
@@ -1152,7 +1176,9 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
             RESOURCE_TYPE_IDLE => {
                 self.idle_export_rows(&plan.analysed_idle, &plan.region, last_refresh)
             }
-            RESOURCE_TYPE_LICENSE => self.license_export_rows(&plan.region, last_refresh),
+            RESOURCE_TYPE_LICENSE => {
+                self.license_export_rows(&plan.analysed_licenses, &plan.region, last_refresh)
+            }
             RESOURCE_TYPE_EC2_INSTANCE => self.instance_export_rows(
                 &plan.analysed_instances,
                 &plan.analysed_idle,
@@ -1512,9 +1538,20 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
     /// instance the analysis observes, from the SAME observation
     /// `GetLicenseRecommendations` reports ([`ObservedLicensedInstance`]) rather than from the
     /// findings catalog, which records no license configuration.
-    fn license_export_rows(&self, region: &str, last_refresh: Option<f64>) -> Vec<ExportRow> {
+    ///
+    /// `licenses` are the observed licenses the plan resolved
+    /// ([`ExportPlan::analysed_licenses`]), which is the SAME selection that reader reports
+    /// from ([`super::analysed_licenses`]), so a file and a read of that moment hold the same
+    /// licenses with the same analysis behind every cell.
+    fn license_export_rows(
+        &self,
+        licenses: &[ObservedLicensedInstance],
+        region: &str,
+        last_refresh: Option<f64>,
+    ) -> Vec<ExportRow> {
         let account_id = ::engine::emulator_account_id();
-        self.visible_licenses()
+        licenses
+            .iter()
             .filter(|license| license.account_id == account_id)
             .map(|license| {
                 let arn = license.instance_arn(region);
@@ -2819,11 +2856,10 @@ fn license_row(
         "CurrentLicenseConfigurationLicenseModel",
         license.license_model.clone(),
     );
-    put(
-        &mut row,
-        "CurrentLicenseConfigurationLicenseVersion",
-        license.license_version.clone(),
-    );
+    // "The version of the license for the application that runs on the instance" is a member
+    // no record of the account states ([`ObservedLicensedInstance::current_license_configuration`]),
+    // so the column a request asks for stays empty rather than carrying a version nothing
+    // observed — the same cell the reader's absent member leaves.
     put(
         &mut row,
         "CurrentLicenseConfigurationNumberOfCores",
