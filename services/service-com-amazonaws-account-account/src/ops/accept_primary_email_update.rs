@@ -246,12 +246,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `PrimaryEmailAddress`'s `@length(min: 5, max: 64)` and `Otp`'s
         // `^[a-zA-Z0-9]{6}$` were already enforced at the boundary. Nothing of
         // this call's own has been written by the time this refusal is answered.
-        if let Err(refusal) = crate::state::validated_email_address(
+        // That expression wraps the address in optional whitespace, so an
+        // admitted value may carry padding that is no part of the mailbox it
+        // names: what is compared below is the normalised address the check
+        // answers with, which is the form the start of this update stored.
+        let presented = match crate::state::validated_email_address(
             crate::state::PRIMARY_EMAIL_MEMBER,
             &input.primary_email,
         ) {
-            return Err(AcceptPrimaryEmailUpdateErrorModeled::ValidationException(refusal).into());
-        }
+            Ok(address) => address,
+            Err(refusal) => {
+                return Err(
+                    AcceptPrimaryEmailUpdateErrorModeled::ValidationException(refusal).into(),
+                )
+            }
+        };
 
         let Some(update) = account.primary_email_update.as_mut() else {
             // Nothing originated from `StartPrimaryEmailUpdate` for this
@@ -280,8 +289,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // StartPrimaryEmailUpdate API call". `@length(min: 5, max: 64)` on the
         // address and `^[a-zA-Z0-9]{6}$` on `Otp` were already enforced at the
         // boundary, and the address's syntax above, so reaching here means both
-        // are well formed.
-        if input.primary_email != update.requested_email {
+        // are well formed. It is the MAILBOX the presented value names that has
+        // to match the one the start requested, so both sides are normalised:
+        // one address padded with the whitespace the expression admits and the
+        // same address without it are one address, not two.
+        if presented != update.requested_email {
             return Err(AcceptPrimaryEmailUpdateErrorModeled::ValidationException(
                 crate::state::primary_email_does_not_match_request(),
             )

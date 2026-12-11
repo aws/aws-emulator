@@ -25,6 +25,12 @@
 //! address is asked for BEFORE the record that would be seeded with it exists —
 //! and assert, over every flow, that no two records the store holds end up
 //! carrying one primary email address.
+//!
+//! One address is also one MAILBOX rather than one string of bytes: the
+//! expression this service holds an address to admits whitespace around it, so
+//! the last suites below span that whitespace and assert that a value carrying
+//! it is the address it names — stored as that address, matched against the
+//! request as that address, and refused when that address is in use.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -921,5 +927,228 @@ async fn an_account_may_ask_for_the_root_address_its_own_id_names() {
 
         complete_update(&router, &case, account_id, &address).await;
         assert_each_address_held_once(&case, &router);
+    }
+}
+
+/// The whitespace forms the model's own email-address expression admits AROUND
+/// an address: its `^[\s]*…[\s]*$`, from
+/// `smithy_query(query="shape", shape="EmailAddress")`, whose `\s` is the
+/// Unicode whitespace property. A value carrying any of them is one the
+/// boundary admits, and it names the same mailbox as the address alone — so
+/// each row below is a DIFFERENT value for the SAME address.
+const PADDINGS: [(&str, &str, &str); 4] = [
+    ("a leading space", " ", ""),
+    ("a trailing space", "", " "),
+    ("a space on either side", " ", " "),
+    ("a leading tab", "\t", ""),
+];
+
+/// `address` carrying the whitespace `padding` names.
+fn padded(padding: (&str, &str, &str), address: &str) -> String {
+    format!("{}{address}{}", padding.1, padding.2)
+}
+
+/// Assert `value` is one the boundary admits for `PrimaryEmail`, so what a
+/// refusal of it answers is the mailbox rather than the modelled `@length`.
+fn assert_inside_the_published_bounds(case: &str, value: &str) {
+    let length = value.chars().count();
+    assert!(
+        (PRIMARY_EMAIL_MIN..=PRIMARY_EMAIL_MAX).contains(&length),
+        "case {case:?}: the value under test must sit inside the published \
+         {PRIMARY_EMAIL_MIN}..={PRIMARY_EMAIL_MAX} bound, got {length} characters"
+    );
+}
+
+/// Padding an address that is already in use with the whitespace the expression
+/// admits does not make it free: what is in use is the MAILBOX, so a start for
+/// any value naming it earns the same modelled HTTP 409 `ConflictException` and
+/// records nothing.
+///
+/// The rows differ in how the address came to be in use, in the whitespace and
+/// where it sits, and in the address's own length and form; the last row's
+/// padded value sits on `PrimaryEmailAddress`'s published maximum, so every row
+/// is a value the boundary admits.
+#[tokio::test]
+async fn padding_an_address_in_use_does_not_make_it_free() {
+    let rows = vec![
+        (
+            PADDINGS[0],
+            Row {
+                case: "the seeded root address of another record",
+                holder: MEMBER_ACCOUNTS[0],
+                held_because: HeldBecause::SeededRootAddress,
+                address: initial_primary_email(MEMBER_ACCOUNTS[0]),
+                rival: MEMBER_ACCOUNTS[1],
+            },
+        ),
+        (
+            PADDINGS[1],
+            Row {
+                case: "an ordinary address a completed flow put on another account",
+                holder: MEMBER_ACCOUNTS[2],
+                held_because: HeldBecause::AnUpdateCompleted,
+                address: "ada@example.com".to_string(),
+                rival: MEMBER_ACCOUNTS[3],
+            },
+        ),
+        (
+            PADDINGS[2],
+            Row {
+                case: "the shortest address the bound admits, held by a completed flow",
+                holder: MEMBER_ACCOUNTS[4],
+                held_because: HeldBecause::AnUpdateCompleted,
+                address: "a@b.c".to_string(),
+                rival: MEMBER_ACCOUNTS[5],
+            },
+        ),
+        (
+            PADDINGS[3],
+            Row {
+                case: "an address owed to another account's accepted update",
+                holder: MEMBER_ACCOUNTS[6],
+                held_because: HeldBecause::AnUpdateIsOwedIt,
+                address: address_of_length(PRIMARY_EMAIL_MAX - 1),
+                rival: MEMBER_ACCOUNTS[7],
+            },
+        ),
+    ];
+
+    for (padding, row) in rows {
+        // Each row gets its own emulator, so the accounts it names are fresh.
+        let router = Emulator::new();
+        let case = format!("{} around {}", padding.0, row.case);
+        put_in_use(&router, &case, &row).await;
+
+        let asked_for = padded(padding, &row.address);
+        assert_inside_the_published_bounds(&case, &asked_for);
+        let refused = start(&router, row.rival, &asked_for).await;
+        assert_conflict(&case, &refused, &row.address);
+
+        // The refused start recorded nothing — not even the account record a
+        // stored update would have created — so the rival is still an account
+        // this emulator has never been told about.
+        let read = status_read(&router, row.rival).await;
+        assert_eq!(
+            read.status, 403,
+            "case {case:?}: a refused start must record nothing, got {} with {:?}",
+            read.status, read.body
+        );
+
+        // The refusal is the MAILBOX and not the padding: the very same
+        // whitespace around an address nobody holds is admitted for that very
+        // account.
+        let free_address = padded(padding, &format!("free-{}@example.com", row.rival));
+        assert_inside_the_published_bounds(&case, &free_address);
+        assert_started_pending(&case, &start(&router, row.rival, &free_address).await);
+
+        assert_each_address_held_once(&case, &router);
+    }
+}
+
+/// And the same for the half of the question about an account whose record this
+/// emulator has not materialised yet: the root address such an id is owed is in
+/// use by it however a rival spells the value, so the first touch of that
+/// account cannot seed a second record with the address somebody else was
+/// handed meanwhile.
+#[tokio::test]
+async fn padding_the_root_address_an_account_is_owed_does_not_make_it_free() {
+    for (index, padding) in PADDINGS.into_iter().enumerate() {
+        let router = Emulator::new();
+        let owner = UNTOUCHED_ACCOUNTS[index % UNTOUCHED_ACCOUNTS.len()];
+        let rival = MEMBER_ACCOUNTS[index];
+        let case = format!("{} around the root address {owner} is owed", padding.0);
+        let address = initial_primary_email(owner);
+
+        let asked_for = padded(padding, &address);
+        assert_inside_the_published_bounds(&case, &asked_for);
+        let refused = start(&router, rival, &asked_for).await;
+        assert_conflict(&case, &refused, &address);
+
+        // The owner keeps the address its id names, unpadded, and no second
+        // record carries it.
+        bring_into_existence(&router, &case, owner).await;
+        assert_eq!(
+            held_address(&router, owner).await,
+            address,
+            "case {case:?}: {owner} must hold the root address its own id names"
+        );
+        assert_each_address_held_once(&case, &router);
+    }
+}
+
+/// Where the padding a row tests sits in the flow.
+#[derive(Debug, Clone, Copy)]
+enum PaddingSits {
+    /// On the value the start asks for.
+    TheStart,
+    /// On the value the acceptance presents.
+    TheAcceptance,
+    /// On both values.
+    BothValues,
+}
+
+/// The whole flow run with a padded value names the mailbox the value names:
+/// the acceptance matches the request whichever side carries the padding, the
+/// address the account ends up holding is the mailbox alone, and that mailbox is
+/// in use from then on — however the next caller spells it.
+#[tokio::test]
+async fn a_padded_address_is_stored_and_matched_as_the_mailbox_it_names() {
+    for (index, padding) in PADDINGS.into_iter().enumerate() {
+        for sits in [
+            PaddingSits::TheStart,
+            PaddingSits::TheAcceptance,
+            PaddingSits::BothValues,
+        ] {
+            let router = Emulator::new();
+            let case = format!("{} on {sits:?}", padding.0);
+            let taker = MEMBER_ACCOUNTS[index];
+            let rival = MEMBER_ACCOUNTS[index + 4];
+            let mailbox = format!("ada+{index}@example.com");
+            let asked_for = match sits {
+                PaddingSits::TheAcceptance => mailbox.clone(),
+                _ => padded(padding, &mailbox),
+            };
+            let presented = match sits {
+                PaddingSits::TheStart => mailbox.clone(),
+                _ => padded(padding, &mailbox),
+            };
+            assert_inside_the_published_bounds(&case, &asked_for);
+            assert_inside_the_published_bounds(&case, &presented);
+
+            assert_started_pending(&case, &start(&router, taker, &asked_for).await);
+            let accepted = accept(&router, taker, &presented).await;
+            assert_eq!(
+                accepted.reported_status(),
+                ACCEPTED,
+                "case {case:?}: an acceptance presenting the same mailbox must answer \
+                 {ACCEPTED}, got {:?}",
+                accepted.body
+            );
+            assert_eq!(
+                settled_status(&router, &case, taker, ACCEPTED).await,
+                COMPLETED,
+                "case {case:?}: the update must settle to {COMPLETED}"
+            );
+
+            // What the account holds is the MAILBOX: the padding is no part of
+            // the address, so nothing of it is stored or reported.
+            assert_eq!(
+                held_address(&router, taker).await,
+                mailbox,
+                "case {case:?}: the account must hold the mailbox the value named"
+            );
+
+            // And that mailbox is in use, whichever value another account names
+            // it with.
+            for (form, asked_by_the_rival) in [
+                ("the mailbox alone", mailbox.clone()),
+                ("the padded form", padded(padding, &mailbox)),
+            ] {
+                let rival_case = format!("{case}, asked for as {form}");
+                let refused = start(&router, rival, &asked_by_the_rival).await;
+                assert_conflict(&rival_case, &refused, &mailbox);
+            }
+            assert_each_address_held_once(&case, &router);
+        }
     }
 }

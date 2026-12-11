@@ -10,7 +10,11 @@
 //! the modelled 400 `ValidationException` and records nothing: the address
 //! becomes the root user email address of the account, and the syntax it is held
 //! to is the email-address expression this service's model declares
-//! ([`crate::state::validated_email_address`]). An address another account
+//! ([`crate::state::validated_email_address`]). That expression admits
+//! whitespace around the address, which is no part of the mailbox the value
+//! names, so what is recorded — and what the conflict below is decided about —
+//! is the normalised address ([`crate::state::normalized_email_address`]). An
+//! address another account
 //! already holds, is already owed by its accepted update, or is owed to it as
 //! the root address its own id names, is refused with the modelled 409
 //! `ConflictException` and records nothing — the conflict this
@@ -215,12 +219,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so a value that is not an email address is refused here rather than
         // recorded: the syntax is this model's own email-address expression, the
         // `@pattern` it declares for an email-address member.
-        if let Err(refusal) = crate::state::validated_email_address(
+        // That expression wraps the address in optional whitespace, so an
+        // admitted value may carry padding that is no part of the mailbox it
+        // names: the address this call compares and stores is the normalised
+        // one the check answers with, never the padding a caller happened to
+        // send.
+        let primary_email = match crate::state::validated_email_address(
             crate::state::PRIMARY_EMAIL_MEMBER,
             &input.primary_email,
         ) {
-            return Err(StartPrimaryEmailUpdateErrorModeled::ValidationException(refusal).into());
-        }
+            Ok(address) => address.to_string(),
+            Err(refusal) => {
+                return Err(
+                    StartPrimaryEmailUpdateErrorModeled::ValidationException(refusal).into(),
+                )
+            }
+        };
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -242,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // every half of the test: asking again for the address it already
         // holds, is already owed, or is owed as the root address its own id
         // names, takes that address from nobody.
-        if store.primary_email_in_use_by_other(&input.primary_email, &account_id) {
+        if store.primary_email_in_use_by_other(&primary_email, &account_id) {
             return Err(StartPrimaryEmailUpdateErrorModeled::ConflictException(
                 crate::state::primary_email_already_in_use(),
             )
@@ -283,7 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the status only, exactly as `SendPhoneNumberVerification` keeps the
         // passcode it mints out of its own answer.
         let update = crate::state::PrimaryEmailUpdate::started(
-            input.primary_email,
+            primary_email,
             crate::state::new_otp(),
             now,
         );

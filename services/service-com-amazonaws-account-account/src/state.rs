@@ -1467,7 +1467,13 @@ impl ComAmazonawsAccountAccountState {
     /// instant that completion came due. An address a PENDING update merely
     /// asked for is NOT in use — nothing has been changed for it yet, and the
     /// passcode it waits for may never arrive.
+    /// Asked about the MAILBOX the address names, never about the bytes one
+    /// caller sent: every address on both sides of the question is the
+    /// normalised one ([`normalized_email_address`]), so padding an address
+    /// with the whitespace this service's email-address expression admits
+    /// cannot carry it past a half of the test.
     pub fn primary_email_in_use_by_other(&self, address: &str, account_id: &str) -> bool {
+        let address = normalized_email_address(address);
         if self
             .seeded_primary_email_owed(address)
             .is_some_and(|owed_to| owed_to != account_id)
@@ -1478,9 +1484,10 @@ impl ComAmazonawsAccountAccountState {
             .values()
             .filter(|account| account.account_id != account_id)
             .any(|account| {
-                account.primary_email == address
+                normalized_email_address(&account.primary_email) == address
                     || account.primary_email_update.as_ref().is_some_and(|update| {
-                        update.is_accepted() && update.requested_email == address
+                        update.is_accepted()
+                            && normalized_email_address(&update.requested_email) == address
                     })
             })
     }
@@ -1900,8 +1907,30 @@ impl ::aws_smithy_schema::serde::SerializableStruct for CheckedAddress<'_> {
     }
 }
 
+/// The mailbox `value` names: the submitted value with the whitespace that
+/// surrounds it removed.
+///
+/// The expression this service's model declares for an email address wraps the
+/// address itself in optional whitespace (`^[\s]*…[\s]*$`), so a submitted
+/// value may carry whitespace on either side of the mailbox it names — and that
+/// whitespace is no part of the mailbox: padding an address with it names the
+/// same mailbox as the address alone. Two values differing only in it are
+/// therefore ONE address, and every address this service stores or compares is
+/// the normalised one, which is what keeps the question of whether an address
+/// is already in use a question about the mailbox rather than about the bytes
+/// one caller happened to send.
+///
+/// `str::trim` removes exactly the characters that expression's `\s` matches
+/// (`char::is_whitespace`, the Unicode whitespace property), so this strips the
+/// same padding the expression admits and nothing else: whitespace anywhere
+/// INSIDE an address leaves it outside the expression, which refuses it.
+pub fn normalized_email_address(value: &str) -> &str {
+    value.trim()
+}
+
 /// Refuse `value` for the member named `member` unless it is an email address by
-/// that expression, or pass it through.
+/// that expression, or answer the address it names
+/// ([`normalized_email_address`]) — the form every caller stores and compares.
 ///
 /// `PrimaryEmailAddress` carries only `@length(min: 5, max: 64)`, so WHICH
 /// strings of that size name a mailbox is a rule this service enforces itself:
@@ -1916,10 +1945,13 @@ impl ::aws_smithy_schema::serde::SerializableStruct for CheckedAddress<'_> {
 /// refused value is echoed there exactly as the boundary echoes it. `reason` is
 /// `fieldValidationFailed` and `fieldList` names the member, which a refusal the
 /// boundary raises carries no room for.
-pub fn validated_email_address(member: &str, value: &str) -> Result<(), ValidationException> {
+pub fn validated_email_address<'a>(
+    member: &str,
+    value: &'a str,
+) -> Result<&'a str, ValidationException> {
     let violations = validate(&CheckedAddress { value }, &CHECKED_ADDRESS_SCHEMA);
     let Some(stated) = crate::service::constraint_refusal_message(&violations) else {
-        return Ok(());
+        return Ok(normalized_email_address(value));
     };
     Err(ValidationException {
         message: stated.clone(),

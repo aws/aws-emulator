@@ -213,11 +213,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the modelled authorization refusal, decided before anything is
         // written. The record is built first so nothing but that decision
         // stands between the lock and the write.
+        //
+        // The address is stored as the MAILBOX it names: `EmailAddress`'s own
+        // modelled expression wraps the address in optional whitespace, which
+        // the boundary already admitted and which is no part of that mailbox,
+        // so what this record carries is the normalised address
+        // (`state::normalized_email_address`) — the same form a root user email
+        // address is stored in.
         let now = ::std::time::SystemTime::now();
+        let email_address =
+            crate::state::normalized_email_address(&input.email_address).to_string();
         let record = crate::state::AlternateContactRecord {
             name: input.name,
             title: input.title,
-            email_address: input.email_address,
+            email_address,
             phone_number: input.phone_number,
             contact_type,
         };
