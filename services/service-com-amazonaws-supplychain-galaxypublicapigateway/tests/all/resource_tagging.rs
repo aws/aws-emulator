@@ -20,7 +20,11 @@
 //!   values were, and leaves every other tag of that resource alone; a key the resource
 //!   does not carry takes nothing off and is still a success;
 //! * a well-formed `AscResourceArn` naming a resource the store does not hold is a
-//!   `ResourceNotFoundException` (404) rather than a tag held against nothing.
+//!   `ResourceNotFoundException` (404) rather than a tag held against nothing;
+//! * a call addressed to a resource INSIDE an instance is answered about the instance first:
+//!   an ARN naming a resource within an instance that is no instance of the calling account
+//!   is `AccessDeniedException` (403) carrying the gateway's authorization-failure sentence,
+//!   the same refusal a read of that very resource answers with.
 //!
 //! The role, its policies and the session live in the IAM and STS stores of the SAME
 //! shared engine — the stores those services' own handlers write — so the documents under
@@ -79,6 +83,23 @@ const INSTANCE_NOT_FOUND_SENTENCE: &str = "Instance not found.";
 /// " not exist" with the name from the request.
 fn namespace_not_found_sentence(name: &str) -> String {
     format!("Namespace {name} not exist")
+}
+
+/// The dataset half of that family names the dataset AND the namespace it was looked for in.
+fn dataset_not_found_sentence(name: &str, namespace: &str) -> String {
+    format!("Dataset {name} not exist in namespace {namespace}")
+}
+
+/// The sentence this service's gateway refuses a call addressed to a resource inside an
+/// instance that is no instance of the calling account with, written out HERE rather than
+/// read from the crate: its fixed text is "Authorization Failed (Public). The instanceId "
+/// and " does not exist, or does not belong to the account ", with the `instanceId` from the
+/// request and the account the request was served for.
+fn instance_authorization_failure_sentence(instance_id: &str) -> String {
+    format!(
+        "Authorization Failed (Public). The instanceId {instance_id} does not exist, or does \
+         not belong to the account {ACCOUNT}"
+    )
 }
 
 /// This service beside the IAM and STS services on one shared engine, so the policies and
@@ -991,4 +1012,161 @@ async fn a_tag_removal_is_decided_against_the_callers_identity_policies() {
             }
         }
     }
+}
+
+/// RULE: a call addressed to a resource INSIDE an AWS Supply Chain instance is answered
+/// about the instance first — an `instanceId` naming no instance of the calling account is
+/// `AccessDeniedException` (403) carrying the gateway's authorization-failure sentence,
+/// before the resource within that instance is looked up — and a tagging call carries that
+/// `instanceId` in the `resourceArn` it addresses, so it is answered exactly as a read of
+/// that very resource is.
+///
+/// Rows differ along which resource inside the instance the ARN names (a namespace, a
+/// dataset), which name it gives it (one the live instance holds, one nothing ever held),
+/// which ARN form the modelled pattern admits carries it (the full `arn:aws:scn:<region>:
+/// <account>:instance/<id>…` and the account-less `arn:aws:scn/<id>…`), and — as the
+/// contrast rows — the cases that address no resource inside an instance and keep their own
+/// not-found: the instance ARN itself, and a namespace or dataset of an instance the account
+/// DOES hold.
+#[tokio::test]
+async fn an_arn_inside_an_instance_the_account_does_not_hold_is_the_instance_refusal() {
+    let emulator = Emulator::new();
+    let live = emulator.given_instance("tag-instance-authorization").await;
+    emulator.given_namespace(&live, "orders").await;
+
+    // Two values of the modelled `UUID` form that name no instance of this account, so the
+    // refusal is about the instance and not about the shape of the id.
+    let absent = "00000000-0000-4000-8000-000000000000";
+    let also_absent = "ffffffff-ffff-4fff-bfff-ffffffffffff";
+
+    // (case, the ARN a tagging call addresses, the URI a READ of that same resource takes,
+    //  the status, the error code and the sentence both must answer with)
+    let rows: Vec<(&str, String, String, u16, &str, String)> = vec![
+        (
+            "a namespace of an instance no store holds",
+            format!("{}/namespaces/orders", instance_arn(absent)),
+            format!("/api/datalake/instance/{absent}/namespaces/orders"),
+            403,
+            "AccessDeniedException",
+            instance_authorization_failure_sentence(absent),
+        ),
+        (
+            "a namespace nothing ever held, of an instance no store holds",
+            format!("{}/namespaces/never_created", instance_arn(absent)),
+            format!("/api/datalake/instance/{absent}/namespaces/never_created"),
+            403,
+            "AccessDeniedException",
+            instance_authorization_failure_sentence(absent),
+        ),
+        (
+            "a dataset of an instance no store holds",
+            format!(
+                "{}/namespaces/default/datasets/shipments",
+                instance_arn(also_absent)
+            ),
+            format!("/api/datalake/instance/{also_absent}/namespaces/default/datasets/shipments"),
+            403,
+            "AccessDeniedException",
+            instance_authorization_failure_sentence(also_absent),
+        ),
+        (
+            "a namespace of an absent instance, in the account-less ARN form",
+            format!("arn:aws:{ACTION_PREFIX}/{absent}/namespaces/orders"),
+            format!("/api/datalake/instance/{absent}/namespaces/orders"),
+            403,
+            "AccessDeniedException",
+            instance_authorization_failure_sentence(absent),
+        ),
+        (
+            "the absent instance itself, which IS the resource addressed",
+            instance_arn(absent),
+            format!("/api/instance/{absent}"),
+            404,
+            "ResourceNotFoundException",
+            INSTANCE_NOT_FOUND_SENTENCE.to_string(),
+        ),
+        (
+            "a namespace the live instance does not hold",
+            format!("{}/namespaces/never_created", instance_arn(&live)),
+            format!("/api/datalake/instance/{live}/namespaces/never_created"),
+            404,
+            "ResourceNotFoundException",
+            namespace_not_found_sentence("never_created"),
+        ),
+        (
+            "a dataset the live instance does not hold",
+            format!(
+                "{}/namespaces/default/datasets/never_created",
+                instance_arn(&live)
+            ),
+            format!("/api/datalake/instance/{live}/namespaces/default/datasets/never_created"),
+            404,
+            "ResourceNotFoundException",
+            dataset_not_found_sentence("never_created", "default"),
+        ),
+    ];
+
+    for (case, arn, read_path, status, code, sentence) in rows {
+        for (what, actual_status, body) in [
+            (
+                "TagResource",
+                emulator
+                    .tag_as(ACCOUNT_KEY_ID, &arn, json!({ "team": "sim2real" }))
+                    .await,
+            ),
+            (
+                "ListTagsForResource",
+                emulator.list_tags_as(ACCOUNT_KEY_ID, &arn).await,
+            ),
+            (
+                "UntagResource",
+                emulator
+                    .untag_as(ACCOUNT_KEY_ID, &arn, &["team".to_string()])
+                    .await,
+            ),
+        ]
+        .map(|(what, (actual_status, body))| (what, actual_status, body))
+        {
+            assert_eq!(
+                (actual_status, error_code(&body).as_str()),
+                (status, code),
+                "case {case:?}: {what} expected {status} {code}, got {actual_status} with {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                sentence,
+                "case {case:?}: {what} must carry the sentence a read of that resource \
+                 carries, got {body}"
+            );
+        }
+
+        // The READ of the same resource answers the same way: one refusal per resource,
+        // whichever operation addresses it.
+        let (read_status, read_body) = emulator.send("GET", &read_path, None).await;
+        assert_eq!(
+            (read_status, error_code(&read_body).as_str(), error_message(&read_body)),
+            (status, code, sentence.clone()),
+            "case {case:?}: the read of the same resource must answer {status} {code} \
+             {sentence:?}, got {read_status} with {read_body}"
+        );
+    }
+
+    // Every refused call above left the live instance's own records alone.
+    assert!(
+        emulator
+            .tags_of("the live instance", &instance_arn(&live))
+            .await
+            .is_empty(),
+        "case \"the live instance\": a refused tag call must persist nothing"
+    );
+    assert!(
+        emulator
+            .tags_of(
+                "the live namespace",
+                &format!("{}/namespaces/orders", instance_arn(&live))
+            )
+            .await
+            .is_empty(),
+        "case \"the live namespace\": a refused tag call must persist nothing"
+    );
 }

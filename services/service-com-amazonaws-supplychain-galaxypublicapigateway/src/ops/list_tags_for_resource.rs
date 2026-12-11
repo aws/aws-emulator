@@ -5,8 +5,10 @@
 //! carries ([`crate::state`]) — exactly what the tag writes persisted, and nothing when it
 //! carries none. IAM decides the call first, so a principal whose identity-based policies
 //! do not allow `scn:ListTagsForResource` on that ARN is refused `AccessDeniedException`
-//! (403) and is told nothing about the resource; a well-formed ARN naming a resource the
-//! store does not hold is a `ResourceNotFoundException` (404).
+//! (403) and is told nothing about the resource; an ARN naming a resource inside an instance
+//! that is no instance of the account is the gateway's instance-authorization failure
+//! (`AccessDeniedException`, 403), as a read of that same resource is, and a well-formed ARN
+//! naming a resource the store does not hold is a `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -181,6 +183,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The only write a read performs: the instance transitions the clock owed at
         // `now`, which were due whether or not anybody read anything.
         store.materialize_due_transitions(now);
+
+        // The ARN addresses a resource INSIDE an instance, so the instance is authorized
+        // before the resource within it is looked up — the same step, in the same order,
+        // every instance-scoped read of this service asks.
+        if let Some(refusal) = crate::service::instance_authorization::arn_instance_refusal(
+            &store,
+            input.resource_arn.as_str(),
+        ) {
+            return Err(ListTagsForResourceErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
 
         match store.resource_tags(input.resource_arn.as_str()) {
             Some(tags) => Ok(ListTagsForResourceOutput {

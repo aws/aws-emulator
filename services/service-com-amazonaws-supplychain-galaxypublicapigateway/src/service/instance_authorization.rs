@@ -54,6 +54,12 @@
 //! name labels after it. A route whose only labels are identifiers the service mints (an
 //! `instanceId`, an `executionId`, an `eventId`) has no name to hold back.
 //!
+//! The TAGGING routes address their resource by an `AscResourceArn` rather than by URI
+//! labels, and an ARN of this service spells the instance the resource lives in — so they
+//! ask the same step 2 about that instance ([`arn_instance_refusal`]) before they look the
+//! addressed resource up, which is what makes a tag call and a read of the same resource
+//! report one refusal.
+//!
 //! A route carrying SEVERAL name labels judges them together ([`resource_name_refusals`]),
 //! in the order the model declares its members, so a request breaking more than one of them
 //! is refused with the same clauses in the same envelope the boundary walk would have
@@ -88,6 +94,38 @@ pub(crate) fn instance_refusal(
     Some(crate::state::instance_authorization_failure_message(
         instance_id,
     ))
+}
+
+/// The same step 2, for a call that addresses its resource by ARN rather than by an
+/// `instanceId` label: the sentence it is refused with when the ARN names a resource WITHIN
+/// an instance that is no instance of the calling account, or `None` when there is nothing
+/// to refuse about the instance.
+///
+/// An `AscResourceArn` of this service spells the instance the resource lives in
+/// ([`crate::state::tagged_resource`]), so a call carrying one is addressed to a resource
+/// inside an instance exactly as an instance-scoped route is, and the order above is the
+/// same: the instance is authorized before the resource within it is looked up. Which is
+/// why a namespace or dataset ARN under an instance the store does not hold is the
+/// authorization failure, not the namespace's or the dataset's own not-found — the refusal
+/// the read of that very resource answers with.
+///
+/// An ARN naming the INSTANCE ITSELF addresses no resource inside an instance: the instance
+/// IS the resource the call addresses, and this service reports an id no instance of the
+/// account holds as that resource's own not-found ([`crate::ops::get_instance`]), so such an
+/// ARN has nothing refused here. Neither has an ARN whose resource portion names no resource
+/// kind this service mints, nor one of another account, which names no resource this
+/// emulator holds at all; both stay with the caller's not-found
+/// ([`crate::state::resource_not_found_message`]).
+pub(crate) fn arn_instance_refusal(
+    store: &ComAmazonawsSupplychainGalaxypublicapigatewayState,
+    resource_arn: &str,
+) -> Option<String> {
+    let instance_id = match crate::state::tagged_resource(resource_arn)? {
+        crate::state::TaggedResource::Instance(_) => return None,
+        crate::state::TaggedResource::Namespace((instance_id, _))
+        | crate::state::TaggedResource::Dataset((instance_id, _, _)) => instance_id,
+    };
+    instance_refusal(store, &instance_id)
 }
 
 /// The modelled constraint a resource NAME label is held to once its instance is

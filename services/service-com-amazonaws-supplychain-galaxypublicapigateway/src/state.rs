@@ -1556,6 +1556,12 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 200;
 /// ([`tagged_resource`] reads none) gets the same sentence stated for the resource it
 /// failed to name, which keeps the family's form — a fixed sentence naming the resource and
 /// echoing nothing from the request.
+///
+/// Which is why the instance half of the key is not read here: a resource-WITHIN-an-instance
+/// ARN is reached only once the addressed instance is authorized
+/// ([`crate::service::instance_authorization::arn_instance_refusal`]), exactly as a read of
+/// that resource is, so by the time this states a sentence the instance is one of this
+/// account's and what is missing is the namespace or the dataset the sentence names.
 pub fn resource_not_found_message(arn: &str) -> String {
     match tagged_resource(arn) {
         Some(TaggedResource::Instance(_)) => INSTANCE_NOT_FOUND_MESSAGE.to_string(),

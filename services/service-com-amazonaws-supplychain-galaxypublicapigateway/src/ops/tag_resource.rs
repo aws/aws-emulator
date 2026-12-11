@@ -5,8 +5,11 @@
 //! resource `resourceArn` names ([`crate::state`]), merging them into the tags it already
 //! carries. IAM decides the call first, so a principal whose identity-based policies do
 //! not allow `scn:TagResource` on that ARN is refused `AccessDeniedException` (403) and no
-//! tag is written; a well-formed ARN naming a resource the store does not hold is a
-//! `ResourceNotFoundException` (404), and a write that would push the resource past
+//! tag is written; an ARN naming a resource inside an instance that is no instance of the
+//! account is the gateway's instance-authorization failure (`AccessDeniedException`, 403),
+//! as a read of that same resource is; a well-formed ARN naming a resource the store does
+//! not hold is a `ResourceNotFoundException` (404), and a write that would push the resource
+//! past
 //! [`crate::state::MAX_TAGS_PER_RESOURCE`] is refused `ValidationException` (400) — the
 //! one class this operation declares for an input the service cannot satisfy.
 //!
@@ -181,6 +184,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // instance whose deletion has settled, so a tag is not written onto a resource
         // that no longer exists.
         store.materialize_due_transitions(now);
+
+        // The ARN addresses a resource INSIDE an instance, so the instance is authorized
+        // before the resource within it is looked up — the same step, in the same order,
+        // every instance-scoped handler of this service asks.
+        if let Some(refusal) = crate::service::instance_authorization::arn_instance_refusal(
+            &store,
+            input.resource_arn.as_str(),
+        ) {
+            return Err(TagResourceErrorModeled::AccessDeniedException(AccessDeniedException {
+                message: Some(refusal),
+            })
+            .into());
+        }
 
         let not_found = crate::state::resource_not_found_message(input.resource_arn.as_str());
         let Some(tags) = store.resource_tags_mut(input.resource_arn.as_str()) else {
