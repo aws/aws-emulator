@@ -2828,11 +2828,26 @@ pub(super) struct EndpointServiceOffering {
     /// cell's number — and for none of the first-party services the recordings cover, so this
     /// is catalogued per published service like everything else above.
     pub(super) service_owner_pays: bool,
+    /// Whether a connection to the service has to be ACCEPTED by whoever offers it before an
+    /// endpoint to it comes into service ("indicates whether VPC endpoint connection requests
+    /// to the service must be accepted by the service owner",
+    /// `ServiceDetail$AcceptanceRequired`).
+    ///
+    /// A first-party service of the Region takes the endpoints consumers create to it without
+    /// anyone acting on them, so the default is false; a service whose estate admits a consumer
+    /// only once its operator has accepted the request — the Apache Kafka API of Amazon MSK,
+    /// which a recorded `DescribeVpcEndpointServices` reports with the member set — is
+    /// catalogued here, like every other fact of a published service. It is the SAME fact one
+    /// of the account's own configurations carries
+    /// ([`account_endpoint_service_record`]), so an endpoint created to either waits for that
+    /// acceptance the same way ([`endpoint_service_requires_acceptance`]).
+    pub(super) acceptance_required: bool,
 }
 
 /// What a published service offers unless the catalogue says otherwise: an endpoint policy, a
 /// default public DNS name under its own label's host form, a FIPS endpoint and both address
-/// families, which is what the PrivateLink guide describes for the services it lists.
+/// families, taking the endpoints consumers create to it without anyone accepting them, which
+/// is what the PrivateLink guide describes for the services it lists.
 pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering = EndpointServiceOffering {
     policy: true,
     private_dns: true,
@@ -2841,6 +2856,7 @@ pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering = Endpoi
     dns_host: None,
     published_dns_hosts: &[],
     service_owner_pays: false,
+    acceptance_required: false,
 };
 
 /// The published services whose offering is NOT [`OFFERS_POLICY_AND_PRIVATE_DNS`], by the label
@@ -2863,8 +2879,12 @@ pub(super) const OFFERS_POLICY_AND_PRIVATE_DNS: EndpointServiceOffering = Endpoi
 /// endpoint families it answers on. The services whose published name is not their label's host
 /// form carry that name here too (the Kinesis Data Streams and Firehose services, and the
 /// CloudWatch RUM and Evidently data planes, which the PrivateLink guide lists with the private
-/// DNS name of the plane rather than of the endpoint service label). A label this table does not
-/// name keeps the default, so this is the one place a service's offering differs from it.
+/// DNS name of the plane rather than of the endpoint service label). The Apache Kafka API of
+/// Amazon MSK and the FIPS endpoint of that API are here for a different fact: a recorded
+/// `DescribeVpcEndpointServices` reports the API with `AcceptanceRequired` set, a connection to
+/// a cluster's API reaching it only once the operator of that estate has accepted the request.
+/// A label this table does not name keeps the default, so this is the one place a service's
+/// offering differs from it.
 pub(super) const ENDPOINT_SERVICE_OFFERINGS: &[(&str, EndpointServiceOffering)] = &[
     (
         "appstream.streaming",
@@ -2898,6 +2918,21 @@ pub(super) const ENDPOINT_SERVICE_OFFERINGS: &[(&str, EndpointServiceOffering)] 
             fips: false,
             ..OFFERS_POLICY_AND_PRIVATE_DNS
         },
+    ),
+    (
+        // The Apache Kafka API of Amazon MSK: a consumer's connection to the API of a cluster
+        // reaches it only once the operator of that estate has accepted the request, which is
+        // what a recorded `DescribeVpcEndpointServices` reports for the service
+        // (`ServiceDetail$AcceptanceRequired`).
+        "kafka-api",
+        EndpointServiceOffering { acceptance_required: true, ..OFFERS_POLICY_AND_PRIVATE_DNS },
+    ),
+    (
+        // The FIPS 140 endpoint of that same API, published as an endpoint service of its own
+        // and reached on the same terms. Its own label already names a FIPS endpoint, so there
+        // is no second `-fips` name beside it ([`published_private_dns_names`]).
+        "kafka-api-fips",
+        EndpointServiceOffering { acceptance_required: true, ..OFFERS_POLICY_AND_PRIVATE_DNS },
     ),
     (
         "kinesis-firehose",
@@ -2982,6 +3017,9 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "airflow.env", types: INTERFACE_ONLY },
     AwsEndpointService { label: "airflow.ops", types: INTERFACE_ONLY },
     AwsEndpointService { label: "amplify", types: INTERFACE_ONLY },
+    // Amazon OpenSearch SERVERLESS, published under the label its API is reached by, beside
+    // the OpenSearch Service (`es`) and OpenSearch Ingestion (`osis`) labels.
+    AwsEndpointService { label: "aoss", types: INTERFACE_ONLY },
     AwsEndpointService { label: "aps", types: INTERFACE_ONLY },
     AwsEndpointService { label: "aps-workspaces", types: INTERFACE_ONLY },
     AwsEndpointService { label: "appconfig", types: INTERFACE_ONLY },
@@ -2999,6 +3037,9 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "autoscaling-plans", types: INTERFACE_ONLY },
     AwsEndpointService { label: "b2bi", types: INTERFACE_ONLY },
     AwsEndpointService { label: "backup", types: INTERFACE_ONLY },
+    // The AWS Backup GATEWAY an on-premises hypervisor is backed up through, published beside
+    // the plain `backup` API service.
+    AwsEndpointService { label: "backup-gateway", types: INTERFACE_ONLY },
     AwsEndpointService { label: "batch", types: INTERFACE_ONLY },
     AwsEndpointService { label: "bedrock", types: INTERFACE_ONLY },
     AwsEndpointService { label: "bedrock-agent", types: INTERFACE_ONLY },
@@ -3061,12 +3102,18 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     // to, which the guide publishes beside the plain `elasticbeanstalk` API service.
     AwsEndpointService { label: "elasticbeanstalk-health", types: INTERFACE_ONLY },
     AwsEndpointService { label: "elasticfilesystem", types: INTERFACE_ONLY },
+    // The FIPS 140 endpoint of Amazon EFS, published as an endpoint service of its own beside
+    // the plain `elasticfilesystem` one, the way the `kms-fips` one is.
+    AwsEndpointService { label: "elasticfilesystem-fips", types: INTERFACE_ONLY },
     AwsEndpointService { label: "elasticloadbalancing", types: INTERFACE_ONLY },
     AwsEndpointService { label: "elasticmapreduce", types: INTERFACE_ONLY },
     AwsEndpointService { label: "email-smtp", types: INTERFACE_ONLY },
     AwsEndpointService { label: "emr-containers", types: INTERFACE_ONLY },
     AwsEndpointService { label: "emr-serverless", types: INTERFACE_ONLY },
     AwsEndpointService { label: "entityresolution", types: INTERFACE_ONLY },
+    // Amazon OpenSearch Service, which the guide publishes under the `es` label the API is
+    // reached by.
+    AwsEndpointService { label: "es", types: INTERFACE_ONLY },
     AwsEndpointService { label: "events", types: INTERFACE_ONLY },
     AwsEndpointService { label: "evidently", types: INTERFACE_ONLY },
     // The DATA plane an Amazon CloudWatch Evidently evaluation is served from, published
@@ -3101,11 +3148,18 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     // build instance needs.
     AwsEndpointService { label: "imagebuilder", types: INTERFACE_ONLY },
     AwsEndpointService { label: "inspector2", types: INTERFACE_ONLY },
+    // The CREDENTIAL provider of AWS IoT Core, which hands a device temporary credentials for
+    // the Amazon Web Services APIs it calls: an endpoint service of its own beside the data
+    // plane's `iot.data` one.
+    AwsEndpointService { label: "iot.credentials", types: INTERFACE_ONLY },
     AwsEndpointService { label: "iot.data", types: INTERFACE_ONLY },
     AwsEndpointService { label: "iotsitewise.api", types: INTERFACE_ONLY },
     // The DATA plane of AWS IoT SiteWise, published beside its API service.
     AwsEndpointService { label: "iotsitewise.data", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kafka", types: INTERFACE_ONLY },
+    // Amazon MSK CONNECT, published under its own label beside the `kafka` one of the cluster
+    // API.
+    AwsEndpointService { label: "kafkaconnect", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kendra", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kinesis-firehose", types: INTERFACE_ONLY },
     AwsEndpointService { label: "kinesis-streams", types: INTERFACE_ONLY },
@@ -3130,7 +3184,16 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "models-v2-lex", types: INTERFACE_ONLY },
     AwsEndpointService { label: "monitoring", types: INTERFACE_ONLY },
     AwsEndpointService { label: "mq", types: INTERFACE_ONLY },
+    // The Amazon CloudWatch Observability Access Manager, through which one account's
+    // telemetry is shared with a monitoring account: a recorded `DescribeVpcEndpointServices`
+    // reports it in the Region's catalogue.
+    AwsEndpointService { label: "oam", types: INTERFACE_ONLY },
+    // The Amazon CloudWatch observability ADMINISTRATION API, published beside the `oam` one
+    // and likewise reported by a recorded `DescribeVpcEndpointServices`.
+    AwsEndpointService { label: "observabilityadmin", types: INTERFACE_ONLY },
     AwsEndpointService { label: "omics", types: INTERFACE_ONLY },
+    // Amazon OpenSearch INGESTION, published under the label its API is reached by.
+    AwsEndpointService { label: "osis", types: INTERFACE_ONLY },
     AwsEndpointService { label: "personalize", types: INTERFACE_ONLY },
     // Performance Insights, which the guide publishes under the `pi` label the API uses.
     AwsEndpointService { label: "pi", types: INTERFACE_ONLY },
@@ -3153,6 +3216,9 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "refactor-spaces", types: INTERFACE_ONLY },
     AwsEndpointService { label: "rekognition", types: INTERFACE_ONLY },
     AwsEndpointService { label: "resource-groups", types: INTERFACE_ONLY },
+    // AWS Identity and Access Management Roles Anywhere, which hands a workload outside Amazon
+    // Web Services temporary credentials for a role.
+    AwsEndpointService { label: "rolesanywhere", types: INTERFACE_ONLY },
     AwsEndpointService { label: "route53resolver", types: INTERFACE_ONLY },
     AwsEndpointService { label: "rum", types: INTERFACE_ONLY },
     // The DATA plane a CloudWatch RUM web client posts to, published beside the `rum` API
@@ -3198,6 +3264,10 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     AwsEndpointService { label: "storagegateway", types: INTERFACE_ONLY },
     AwsEndpointService { label: "sts", types: INTERFACE_ONLY },
     AwsEndpointService { label: "swf", types: INTERFACE_ONLY },
+    // The SYNCHRONOUS execution endpoint of AWS Step Functions, which a client runs an Express
+    // workflow through and waits for its result on: an endpoint service of its own beside the
+    // `states` one of the API.
+    AwsEndpointService { label: "sync-states", types: INTERFACE_ONLY },
     AwsEndpointService { label: "synthetics", types: INTERFACE_ONLY },
     // The DEDICATED regional service a CloudWatch Logs syslog ingestion endpoint is created
     // to, which the PrivateLink guide publishes beside the plain `logs` API service: the two
@@ -3210,6 +3280,9 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
     // The STREAMING transcription service, published beside the batch `transcribe` one.
     AwsEndpointService { label: "transcribestreaming", types: INTERFACE_ONLY },
     AwsEndpointService { label: "transfer", types: INTERFACE_ONLY },
+    // The SERVER plane of AWS Transfer Family, which a file-transfer client connects to (its
+    // host form being `server.transfer.<region>.…`), published beside the `transfer` API one.
+    AwsEndpointService { label: "transfer.server", types: INTERFACE_ONLY },
     AwsEndpointService { label: "translate", types: INTERFACE_ONLY },
     AwsEndpointService { label: "verifiedpermissions", types: INTERFACE_ONLY },
     AwsEndpointService { label: "voiceid", types: INTERFACE_ONLY },
@@ -3235,6 +3308,9 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
 /// Amazon EMR's session endpoint service is one: a client that runs Spark Connect sessions
 /// on a cluster reaches them through an interface endpoint to
 /// `aws.api.<region>.emr-service-cell01`, the service cell EMR publishes sessions under.
+/// The Apache Kafka API of Amazon MSK is another, published as `aws.api.<region>.kafka-api`
+/// with its FIPS endpoint beside it — a recorded `DescribeVpcEndpointServices` naming that
+/// API answers both — beside the cluster API's own `com.amazonaws.<region>.kafka`.
 /// Sorted by label, the same way [`AWS_ENDPOINT_SERVICES`] is.
 ///
 /// The family has further members, and each is added here under the label Amazon Web
@@ -3244,8 +3320,11 @@ pub(super) const AWS_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
 /// ([`endpoint_service_name_is_offered`]), so a member it does not list is refused by the
 /// create exactly as `DescribeVpcEndpointServices` refuses it — the two cannot disagree
 /// about which services exist.
-pub(super) const AWS_API_ENDPOINT_SERVICES: &[AwsEndpointService] =
-    &[AwsEndpointService { label: "emr-service-cell01", types: INTERFACE_ONLY }];
+pub(super) const AWS_API_ENDPOINT_SERVICES: &[AwsEndpointService] = &[
+    AwsEndpointService { label: "emr-service-cell01", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "kafka-api", types: INTERFACE_ONLY },
+    AwsEndpointService { label: "kafka-api-fips", types: INTERFACE_ONLY },
+];
 
 /// The scope an endpoint service name carries for a service Amazon Web Services answers from
 /// ONE global estate rather than per Region: `aws.api.global.<label>`.
@@ -3523,10 +3602,16 @@ pub fn endpoint_services_in_region(region: &str) -> Vec<EndpointServiceRecord> {
             // both kinds of endpoint to a service of this catalog take one, unless the service
             // itself supports no endpoint policy.
             vpc_endpoint_policy_supported: offering.policy,
-            // Nothing has to accept a connection to a service Amazon Web Services offers,
-            // and it does not manage the endpoints consumers create to it: the endpoint a
-            // caller creates is the caller's.
-            acceptance_required: false,
+            // "Indicates whether VPC endpoint connection requests to the service must be
+            // accepted by the service owner" (`ServiceDetail$AcceptanceRequired`): a fact of
+            // the published SERVICE, catalogued per service like its other facts
+            // ([`EndpointServiceOffering::acceptance_required`]) — most take the endpoints
+            // consumers create to them without anyone acting on the request, and one whose
+            // estate admits a consumer only once its operator has accepted it reports so, which
+            // is the state the create answers with ([`endpoint_service_requires_acceptance`]).
+            acceptance_required: offering.acceptance_required,
+            // A service Amazon Web Services offers does not manage the endpoints consumers
+            // create to it: the endpoint a caller creates is the caller's.
             manages_vpc_endpoints: false,
             // "The payer responsibility" (`ServiceDetail$PayerResponsibility`) says which side
             // of a connection was made to pay for the data it carries, which is something the
@@ -4099,6 +4184,38 @@ pub fn endpoint_service_supports_endpoint_policy(
         .into_iter()
         .find(|service| service.service_name == service_name)
         .map(|service| service.vpc_endpoint_policy_supported)
+}
+
+/// Whether a connection to the service called `service_name` has to be ACCEPTED before an
+/// endpoint to it comes into service, or `None` for a name this service holds no catalogue entry
+/// for — a service another account or a Marketplace partner offers, whose terms are not
+/// enumerable here.
+///
+/// "Indicates whether VPC endpoint connection requests to the service must be accepted by the
+/// service owner" (`ServiceDetail$AcceptanceRequired`), read from the same two sources, in the
+/// same order, as [`endpoint_service_supports_endpoint_policy`]: the account's own
+/// configurations, where the owner decided it, and the Region's published services, where the
+/// catalogue records it ([`EndpointServiceOffering::acceptance_required`]). So the state
+/// `CreateVpcEndpoint` answers with is the one `DescribeVpcEndpointServices` reports for that
+/// service, whichever of the two it came from, and the two cannot disagree about whether an
+/// endpoint waits.
+pub fn endpoint_service_requires_acceptance(
+    store: &ComAmazonawsEc2Amazonec2State,
+    service_name: &str,
+) -> Option<bool> {
+    let parsed = parse_endpoint_service_name(service_name)?;
+    if let Some(service) = store
+        .vpc_endpoint_services
+        .values()
+        .filter_map(account_endpoint_service_record)
+        .find(|service| service.service_name == service_name)
+    {
+        return Some(service.acceptance_required);
+    }
+    endpoint_services_in_region(&parsed.region)
+        .into_iter()
+        .find(|service| service.service_name == service_name)
+        .map(|service| service.acceptance_required)
 }
 
 /// Refuse an endpoint of a type the service it names is not reachable through: HTTP 400

@@ -1139,9 +1139,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint has is reported as a list — the ids the request named for it, empty where it
         // named none — while a member that is not a list is set only for a type that has one,
         // so a gateway endpoint does not report an address type it has none of.
-        let acceptance_required = account_service
-            .as_ref()
-            .is_some_and(|service| service.acceptance_required);
+        //
+        // Whether the endpoint WAITS is a fact of the service it was created to, read off
+        // whichever of the two catalogues holds it ([`state::endpoint_service_requires_acceptance`]) —
+        // the account's own configurations and the Region's published services, the same two
+        // sources `DescribeVpcEndpointServices` reports `AcceptanceRequired` from — so a service
+        // reported as requiring acceptance is one whose endpoints wait for it. A service neither
+        // catalogue holds, one another account or a Marketplace partner offers, states no such
+        // term here, and an endpoint to it is not held back on a term this emulator cannot read.
+        let acceptance_required =
+            state::endpoint_service_requires_acceptance(&store, service_name).unwrap_or(false);
         let created_state = created_state(gateway, acceptance_required);
         let endpoint = VpcEndpoint {
             vpc_endpoint_type: Some(endpoint_type.clone()),
