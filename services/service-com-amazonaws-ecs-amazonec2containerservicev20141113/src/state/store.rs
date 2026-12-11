@@ -2626,6 +2626,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             &service_tasks,
             &service.deployment_id,
             circuit_breaker_resets_on_healthy_task(&service.deployment_configuration),
+            &|task| self.task_reached_healthy_state_at(task),
         );
         let deployment = Deployment {
             id: Some(service.deployment_id.clone()),
@@ -3050,6 +3051,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             service_tasks,
             &superseded.id,
             circuit_breaker_resets_on_healthy_task(&service.deployment_configuration),
+            &|task| self.task_reached_healthy_state_at(task),
         );
         Deployment {
             id: Some(superseded.id.clone()),

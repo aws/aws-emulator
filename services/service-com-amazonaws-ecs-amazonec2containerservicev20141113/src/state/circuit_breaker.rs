@@ -376,16 +376,23 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             &self.service_tasks(service),
             deployment_id,
             resets_on_healthy_task,
+            &|task| self.task_reached_healthy_state_at(task),
         )
     }
 
     /// The same, over a service's tasks that have ALREADY been collected — the form every
     /// reported deployment of one service shares, so describing a service costs one pass over
     /// the task map rather than one per deployment.
+    ///
+    /// `reached_healthy_state` is WHEN one task reached the healthy state the reset is keyed on
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_healthy_state_at`]),
+    /// which for a service that uses a load balancer is a reading of that balancer's own verdict
+    /// and so belongs to the store rather than to the task record.
     pub(super) fn launch_failures_of(
         tasks: &[&TaskRecord],
         deployment_id: &str,
         resets_on_healthy_task: bool,
+        reached_healthy_state: &dyn Fn(&TaskRecord) -> Option<SystemTime>,
     ) -> LaunchFailures {
         let placed: Vec<&TaskRecord> = tasks
             .iter()
@@ -394,16 +401,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             .collect();
         // The instant that RESET the count: `DeploymentCircuitBreaker$resetOnHealthyTask`
         // resets it on "a task that reaches a healthy state", which `Deployment$failedTasks`
-        // states as the deployment having "one or more successfully running tasks"
-        // ([`TaskRecord::reached_healthy_state_at`]) — so a task of this rollout that is
-        // merely up, and whose checks have not spoken yet, resets nothing: it has not shown
-        // that the revision runs. A task that started and failed anyway is the failure it is
-        // counted as, not the healthy task that clears one.
+        // states as the deployment having "one or more successfully running tasks" — read
+        // against the LOAD BALANCER's own verdict where the service uses one
+        // ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_healthy_state_at`])
+        // — so a task of this rollout that is merely up, and whose checks have not spoken yet,
+        // resets nothing: it has not shown that the revision runs. A task that started and
+        // failed anyway is the failure it is counted as, not the healthy task that clears one.
         let healthy_at = resets_on_healthy_task
             .then(|| {
                 placed
                     .iter()
-                    .filter_map(|task| task.reached_healthy_state_at())
+                    .filter_map(|task| reached_healthy_state(task))
                     .max()
             })
             .flatten();

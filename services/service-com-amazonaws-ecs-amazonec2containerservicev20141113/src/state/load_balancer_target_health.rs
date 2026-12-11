@@ -108,6 +108,15 @@ pub struct TaskTargetHealth {
     /// The verdict a group reached AGAINST one of this task's registrations, and `None` while
     /// none has.
     pub unhealthy: Option<UnhealthyTargetRegistration>,
+    /// The instant this reading FIRST found every group holding one of this task's
+    /// registrations returning a healthy status for it, kept for as long as that stands —
+    /// `None` for a task some group has yet to return one for, and for one a group reached a
+    /// verdict AGAINST.
+    ///
+    /// What a task "successfully running" is DATED by for a service that uses a load balancer
+    /// ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::task_reached_healthy_state_at`]):
+    /// the status was returned by then, whether or not anybody called.
+    pub healthy_since: Option<SystemTime>,
 }
 
 /// One registration of a task that the load balancer's own health checks found `unhealthy`:
@@ -254,6 +263,20 @@ fn read_target_health<Eng: Send + Sync + 'static>(
             // `healthy`, and every state no check of this group decided: nothing to wait for.
             _ => {}
         }
+    }
+    // WHEN the load balancer returned a healthy status for the whole of what a task owes: the
+    // instant this reading first found every group it is registered in reporting it so, kept
+    // for as long as that stands. A task some group has not spoken about yet, and one a group
+    // reached a verdict against, is dated by nothing.
+    for (task_arn, entry) in &mut read {
+        if entry.registered.is_empty() || entry.undetermined || entry.unhealthy.is_some() {
+            continue;
+        }
+        entry.healthy_since = Some(
+            held.get(task_arn)
+                .and_then(|task| task.healthy_since)
+                .unwrap_or(now),
+        );
     }
     read
 }
@@ -420,8 +443,39 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         })
     }
 
-    /// Whether `task` is one of the tasks a service's `minimumHealthyPercent` floor COUNTS:
-    /// one that has reached `RUNNING` and that the load balancer — where the service uses one
+    /// WHEN `task` reached the healthy state a rollout's failure count is RESET on, and `None`
+    /// for a task that has reached none.
+    ///
+    /// `DeploymentCircuitBreaker$resetOnHealthyTask` resets that count on "a task that reaches a
+    /// healthy state", and for a service that uses a LOAD BALANCER the state is one the load
+    /// balancer returned: `DeploymentConfiguration$minimumHealthyPercent` is explicit that "if a
+    /// task has no essential containers with a health check defined, the service scheduler will
+    /// wait for the load balancer target group health check to return a healthy status before
+    /// counting the task towards the minimum healthy percent total", and that where such a
+    /// container does declare one "the service scheduler will wait for both the task to reach a
+    /// healthy status and the load balancer target group health check to return a healthy
+    /// status". So a task of such a service is one that has reached that state only once BOTH
+    /// have spoken — being kept RUNNING is not it — and the instant it reached it is the later
+    /// of the two ([`TaskRecord::reached_healthy_state_at`], [`TaskTargetHealth::healthy_since`]).
+    ///
+    /// A task nothing was read about owes no verdict: a task of a service that uses no load
+    /// balancer, and one whose groups are checking nothing, reach the state their own reading
+    /// gives them.
+    pub(super) fn task_reached_healthy_state_at(&self, task: &TaskRecord) -> Option<SystemTime> {
+        let reached = task.reached_healthy_state_at()?;
+        let Some(held) = self.load_balancer_target_health.get(&task.task_arn) else {
+            return Some(reached);
+        };
+        if held.undetermined || held.unhealthy.is_some() {
+            return None;
+        }
+        Some(
+            held.healthy_since
+                .map_or(reached, |since| reached.max(since)),
+        )
+    }
+
+    /// Whether `task` is one of the tasks a service's `minimumHealthyPercent` floor COUNTS:    /// one that has reached `RUNNING` and that the load balancer — where the service uses one
     /// — has returned a healthy status for.
     ///
     /// `DeploymentConfiguration$minimumHealthyPercent` states both halves: the floor is "a
