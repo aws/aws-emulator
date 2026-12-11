@@ -159,6 +159,14 @@ pub const DEFAULT_POSITIONING_CONFIG_STATUS: &str = "Disabled";
 /// [`crate::ops::types::DEVICE_PROFILE_TYPE_VALUES`] lists them.
 pub use crate::ops::types::DEVICE_PROFILE_TYPE_VALUES as DEVICE_PROFILE_TYPES;
 
+/// `WirelessGatewayTaskDefinitionType`'s modelled values, as the model-generated
+/// [`crate::ops::types::WIRELESS_GATEWAY_TASK_DEFINITION_TYPE_VALUES`] lists them.
+pub use crate::ops::types::WIRELESS_GATEWAY_TASK_DEFINITION_TYPE_VALUES as WIRELESS_GATEWAY_TASK_DEFINITION_TYPES;
+
+/// The `WirelessGatewayTaskDefinitionType` of a definition that describes a gateway
+/// firmware transfer: the kind [`WIRELESS_GATEWAY_TASK_DEFINITION_TYPES`] names.
+pub const WIRELESS_GATEWAY_TASK_DEFINITION_TYPE_UPDATE: &str = "UPDATE";
+
 /// The characters a resource name may not carry, as every `Name` member's model doc
 /// states it ("The following special characters aren't accepted: <>^#~$").
 pub const FORBIDDEN_NAME_CHARS: &[char] = &['<', '>', '^', '#', '~', '$'];
@@ -1115,6 +1123,19 @@ pub struct WirelessGatewayTaskDefinition {
     pub auto_create_tasks: bool,
     pub update: Option<UpdateWirelessGatewayTaskCreate>,
     pub tags: Vec<Tag>,
+}
+
+impl WirelessGatewayTaskDefinition {
+    /// The `WirelessGatewayTaskDefinitionType` this stored definition is — what a task
+    /// built from it asks its gateway to do, which is what a list filters on.
+    ///
+    /// A definition exists to describe the `Update` payload a gateway firmware transfer
+    /// applies, and that firmware update is the one kind
+    /// [`WIRELESS_GATEWAY_TASK_DEFINITION_TYPES`] names, so every definition this service
+    /// stores reports it.
+    pub fn definition_type(&self) -> &'static str {
+        WIRELESS_GATEWAY_TASK_DEFINITION_TYPE_UPDATE
+    }
 }
 
 /// The `ResourceNotFoundException` body for a resource kind this service addresses by an

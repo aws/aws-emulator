@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListWirelessGatewayTaskDefinitions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListWirelessGatewayTaskDefinitions`'s real behaviour. Implement it here — this is
+//! IMPLEMENTED: pages the wireless gateway task definitions this service stores, in one
+//! stable id order, narrowed by the `TaskDefinitionType` the request filters on. This is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListWirelessGatewayTaskDefinitions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -149,20 +143,111 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListWirelessGatewayTaskDefinitions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListWirelessGatewayTaskDefinitionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListWirelessGatewayTaskDefinitions"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListWirelessGatewayTaskDefinitionsError::from(
+                ListWirelessGatewayTaskDefinitionsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the iotwireless store is unavailable".to_string()),
+                    },
+                ),
+            )
+        })?;
+
+        // `TaskDefinitionType` reaches this handler as the raw query parameter, so a
+        // value the model does not name is refused here rather than quietly matching
+        // nothing.
+        if let Some(task_definition_type) = input.task_definition_type.as_deref() {
+            if !crate::state::WIRELESS_GATEWAY_TASK_DEFINITION_TYPES
+                .contains(&task_definition_type)
+            {
+                return Err(
+                    ListWirelessGatewayTaskDefinitionsErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(format!(
+                                "TaskDefinitionType must be one of {:?}, got \
+                                 {task_definition_type:?}",
+                                crate::state::WIRELESS_GATEWAY_TASK_DEFINITION_TYPES
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // An empty `nextToken` query parameter is "no token", the same as omitting it;
+        // a non-empty one must be a token this service minted.
+        let resume_after = match input.next_token.as_deref().filter(|t| !t.is_empty()) {
+            None => None,
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(key) => Some(key),
+                None => {
+                    return Err(
+                        ListWirelessGatewayTaskDefinitionsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: Some(
+                                    "NextToken is not a token this service issued".to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+            },
+        };
+
+        // `MaxResults` is modelled with a default of 0 and a range of 0..250; 0 is "no
+        // caller-supplied page size", so the whole remaining list is returned.
+        let store = state.lock();
+        // `wireless_gateway_task_definitions` is a `BTreeMap`, so this walks the
+        // definitions in one stable id order — which is what lets the shared paginator's
+        // resume key name an exact position. The request's filter narrows the walk before
+        // it pages, so a page is full whenever enough matching definitions remain.
+        let (page, next_token) = crate::state::page_of(
+            store
+                .wireless_gateway_task_definitions
+                .values()
+                .filter(|definition| {
+                    input
+                        .task_definition_type
+                        .as_deref()
+                        .is_none_or(|requested| requested == definition.definition_type())
+                }),
+            resume_after.as_deref(),
+            input.max_results,
+            |definition| definition.id.as_str(),
+            listed,
+        );
+
+        Ok(ListWirelessGatewayTaskDefinitionsOutput {
+            next_token,
+            task_definitions: Some(page),
+        })
+    }
+}
+
+/// The `UpdateWirelessGatewayTaskEntry` view of a stored definition: its identity, and
+/// the two gateway firmware versions the update moves a gateway between, projected from
+/// the same record `GetWirelessGatewayTaskDefinition` returns in full.
+///
+/// The entry's own shape carries neither the update's data source and role nor the
+/// signature material `LoRaWANUpdateGatewayTaskCreate` holds, so none of those are
+/// projected here.
+fn listed(
+    definition: &crate::state::WirelessGatewayTaskDefinition,
+) -> UpdateWirelessGatewayTaskEntry {
+    UpdateWirelessGatewayTaskEntry {
+        id: Some(definition.id.clone()),
+        arn: Some(definition.arn.clone()),
+        lo_ra_wan: definition
+            .update
+            .as_ref()
+            .and_then(|update| update.lo_ra_wan.as_ref())
+            .map(|lorawan| LoRaWANUpdateGatewayTaskEntry {
+                current_version: lorawan.current_version.clone(),
+                update_version: lorawan.update_version.clone(),
+            }),
     }
 }
