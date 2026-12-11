@@ -214,6 +214,12 @@ pub use authentication_providers::*;
 mod log_config;
 pub use log_config::*;
 
+/// The Amazon Cognito user-pool configuration a GraphQL API is created or updated with: the
+/// default action it takes for an unmatched request, and the refusal a value outside that
+/// member's declared set takes.
+mod user_pool_config;
+pub use user_pool_config::*;
+
 /// The data source introspections this service has run, and how the schema one read is
 /// reported.
 mod data_source_introspection;

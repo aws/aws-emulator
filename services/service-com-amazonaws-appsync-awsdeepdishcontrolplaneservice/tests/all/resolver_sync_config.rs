@@ -22,8 +22,10 @@
 //!    (`CreateResolverRequest$syncConfig`), and a data source is configured for versioned
 //!    items by its DynamoDB settings ("Set to TRUE to use Conflict Detection and
 //!    Resolution with this data source", `DynamodbDataSourceConfig$versioned`), so a
-//!    resolver configuring conflict resolution against any other data source — or against
-//!    none at all — is refused 400 with AppSync's sentence for that pairing.
+//!    resolver configuring conflict resolution is refused 400 by the precondition it broke
+//!    — a data source of another type, or none at all, by the TYPE a sync configuration can
+//!    be specified for, and a data source of that type with versioning off by the VERSIONS
+//!    it keeps none of.
 //!
 //! Rules 1 and 2 are over the members of `SyncConfig`, so they are asserted on a call that
 //! writes a RESOLVER (create and update both) and on one that writes a FUNCTION; rule 3 is
@@ -63,10 +65,15 @@ const INVALID_LAMBDA_ARN: &str =
     "LambdaConflictHandlerArn is not a valid Lambda Arn in the calling account.";
 
 /// AppSync's sentence for a resolver that configures conflict resolution against a data
-/// source that keeps no versioned items.
+/// source OF the type that keeps item versions whose versioning is off.
 const UNVERSIONED_DATA_SOURCE: &str =
     "Data source must be configured for versioned items when specifying SyncConfig on the \
      resolver.";
+
+/// AppSync's sentence for a resolver (or a function) that configures conflict resolution
+/// against a data source of another TYPE, or against none at all.
+const SYNC_CONFIG_WITHOUT_DYNAMODB: &str =
+    "SyncConfig can only be specified for a resolver attached to a DynamoDB data source.";
 
 /// AppSync's fixed text for a field that carries no resolver.
 const NO_RESOLVER: &str = "No resolver found.";
@@ -441,7 +448,8 @@ async fn a_resolver_configures_conflict_resolution_only_against_versioned_items(
 
     // Beside the versioned data source the API is seeded with, one DynamoDB data source
     // that does NOT keep versioned items and one of a type that keeps no items at all, so
-    // the rule is read on the `versioned` member rather than on the data source's type.
+    // the two preconditions — the data source's TYPE and that type's `versioned` setting —
+    // are read apart from each other.
     let created = call(
         &router,
         "POST",
@@ -471,11 +479,15 @@ async fn a_resolver_configures_conflict_resolution_only_against_versioned_items(
         (
             "a data source that keeps no items at all",
             Some(ITEMLESS_DATA_SOURCE),
-            Some(UNVERSIONED_DATA_SOURCE),
+            Some(SYNC_CONFIG_WITHOUT_DYNAMODB),
         ),
         // A pipeline resolver resolves through its functions, so it names no data source
         // whose items could carry a version.
-        ("a resolver naming no data source", None, Some(UNVERSIONED_DATA_SOURCE)),
+        (
+            "a resolver naming no data source",
+            None,
+            Some(SYNC_CONFIG_WITHOUT_DYNAMODB),
+        ),
     ];
 
     for (index, (case, data_source, refusal)) in cases.iter().enumerate() {

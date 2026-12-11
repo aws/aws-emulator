@@ -156,6 +156,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
 
+        // The cursor has to be one `PaginationToken` admits. A token is OPAQUE, so a value
+        // this service did not write is diagnosed by the token READER below — but only a
+        // value the member's declared FORM admits ever reaches that reader: a token outside
+        // its `@length` or its expression is input the model rules out, so it is refused
+        // here, in the same voice the page size takes on this surface
+        // (`crate::state::pagination_token_form_refusal`).
+        if let Some(message) =
+            crate::state::pagination_token_form_refusal(input.next_token.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListApisErrorModeled::InternalFailureException(
                 InternalFailureException {

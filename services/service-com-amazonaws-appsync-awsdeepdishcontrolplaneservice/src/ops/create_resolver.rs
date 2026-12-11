@@ -379,9 +379,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Conflict detection and resolution work on the item versions a data source
         // keeps, so a resolver that configures them has to resolve against a data source
-        // configured for versioned items: `syncConfig` is "The SyncConfig for a resolver
-        // attached to a versioned data source" (`CreateResolverRequest$syncConfig`), and
-        // nothing is written for a resolver that configures them against anything else
+        // of the one type that keeps versions, configured for them: `syncConfig` is "The
+        // SyncConfig for a resolver attached to a versioned data source"
+        // (`CreateResolverRequest$syncConfig`). Nothing is written for a resolver that
+        // configures them against anything else, and each of the two preconditions is
+        // stated in the sentence AppSync states for IT
         // (`crate::state::versioned_data_source_refusal`).
         if let Some(message) = crate::state::versioned_data_source_refusal(
             input.sync_config.as_ref(),

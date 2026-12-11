@@ -175,19 +175,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // anything is written: a definition GraphQL cannot read, or one that declares no
         // single type, names no definition to store and is refused.
         //
-        // `definition` is an OPTIONAL member, so a request that carries none states no new
-        // definition: the stored one stays and the call reports the type as it is.
-        let parsed = match input.definition.as_deref() {
-            Some(definition) => {
-                Some(crate::state::parse_type_definition(definition).map_err(|refusal| {
-                    UpdateTypeErrorModeled::BadRequestException(BadRequestException {
-                        message: Some(refusal.message()),
-                        ..Default::default()
-                    })
-                })?)
-            }
-            None => None,
+        // `definition` is an OPTIONAL member of the model, but this update is the statement
+        // of a NEW definition — there is nothing else for it to change — so a request that
+        // states none supplies nothing to update the type with and is refused as the member
+        // not specified, the sentence this service states an unsupplied value in
+        // (`crate::state::name_not_specified_message`). A value that IS supplied is judged
+        // on its content, which is what tells an unsupplied definition from an unreadable
+        // one.
+        let Some(definition) = input.definition.as_deref() else {
+            return Err(UpdateTypeErrorModeled::BadRequestException(BadRequestException {
+                message: Some(crate::state::name_not_specified_message(
+                    crate::state::TYPE_DEFINITION_SUBJECT,
+                )),
+                ..Default::default()
+            })
+            .into());
         };
+        let parsed =
+            crate::state::parse_type_definition(definition).map_err(|refusal| {
+                UpdateTypeErrorModeled::BadRequestException(BadRequestException {
+                    message: Some(refusal.message()),
+                    ..Default::default()
+                })
+            })?;
+
+        // The name a definition declares is what identifies the type it defines, and this
+        // call addresses one type by name, so a definition declaring a different type
+        // defines nothing this request can update. The two members that disagree are the
+        // REQUEST's own — the label it addresses and the definition it carries — so the
+        // disagreement is judged here, with the request's form, ahead of resolving anything:
+        // a request whose label names no type of the API is still answered on the
+        // disagreement, which is what makes it a malformed request rather than a missing
+        // resource.
+        if parsed.name != input.type_name {
+            return Err(UpdateTypeErrorModeled::BadRequestException(BadRequestException {
+                message: Some(crate::state::TYPE_NAME_MISMATCH_MESSAGE.to_string()),
+                ..Default::default()
+            })
+            .into());
+        }
 
         let now = std::time::SystemTime::now();
         let mut guard = state.lock();
@@ -232,24 +258,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The name a definition declares is what identifies the type it defines, and this
-        // call addresses one type by name, so a definition declaring a different type
-        // defines nothing this request can update: it is refused before the stored
-        // definition is replaced, rather than renaming a type behind its own name.
-        if let Some(other) = parsed
-            .as_ref()
-            .filter(|parsed| parsed.name != input.type_name)
-        {
-            return Err(UpdateTypeErrorModeled::BadRequestException(BadRequestException {
-                message: Some(crate::state::type_name_mismatch_message(
-                    &input.type_name,
-                    &other.name,
-                )),
-                ..Default::default()
-            })
-            .into());
-        }
-
         // The update replaces the type's DEFINITION; everything that identifies the
         // record — the name it is addressed by, its ARN and its place in the API's
         // creation order — is kept, so an update is not a delete followed by a create.
@@ -258,17 +266,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: stored.arn.clone(),
             // The SDL the caller wrote is kept as it arrived, so an SDL report answers
             // the definition that was stored rather than a re-spelling of it.
-            definition: input
-                .definition
-                .clone()
-                .unwrap_or_else(|| stored.definition.clone()),
-            parsed: parsed.unwrap_or_else(|| stored.parsed.clone()),
+            definition: definition.to_string(),
+            parsed,
         };
         api.types.insert(input.type_name.clone(), record);
 
         // Answer from the STORED record, with the definition in the format the request
-        // asked for — the definition as this request stated it (or, for a request that
-        // stated none, the one that was already stored); a later read answers the
+        // asked for — the definition as this request stated it; a later read answers the
         // service's own rendering of it. The `Type` an update reports carries no `name`
         // (`crate::state::TypeRecord::to_updated_type`).
         let answered = UpdateTypeOutput {

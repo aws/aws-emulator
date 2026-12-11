@@ -195,7 +195,7 @@ async fn assert_update_omits_the_name(
 }
 
 /// An update's `Type` carries no `name`, whatever kind of definition it replaces, in
-/// either format, and whether or not the request states a new definition.
+/// either format.
 #[tokio::test]
 async fn an_update_reports_the_type_without_a_name() {
     let router = router();
@@ -210,9 +210,8 @@ async fn an_update_reports_the_type_without_a_name() {
                 row.name
             );
 
-            // An update that states the definition again, and one that states none at all
-            // (`definition` is an optional member): the projection is the operation's, so
-            // neither carries a name.
+            // An update that states the definition again: the projection is the
+            // operation's, so the answer carries no name.
             assert_update_omits_the_name(
                 &router,
                 &api_id,
@@ -220,15 +219,6 @@ async fn an_update_reports_the_type_without_a_name() {
                 Some(row.definition),
                 format,
                 &format!("{:?} updated with its definition ({format})", row.name),
-            )
-            .await;
-            assert_update_omits_the_name(
-                &router,
-                &api_id,
-                &row,
-                None,
-                format,
-                &format!("{:?} updated with no definition ({format})", row.name),
             )
             .await;
         }

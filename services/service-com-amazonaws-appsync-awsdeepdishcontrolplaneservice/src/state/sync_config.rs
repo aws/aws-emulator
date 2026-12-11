@@ -38,19 +38,23 @@
 //!   (`CreateResolverRequest$syncConfig`), and a data source is configured for versioned
 //!   items by its DynamoDB settings ("Set to TRUE to use Conflict Detection and Resolution
 //!   with this data source", `DynamodbDataSourceConfig$versioned`), so a resolver
-//!   configuring conflict resolution against any other data source — or against none —
-//!   detects conflicts on nothing ([`UNVERSIONED_DATA_SOURCE_MESSAGE`]).
+//!   configuring conflict resolution detects conflicts on nothing unless it resolves
+//!   against a data source of that type with that setting on. Each of those two
+//!   preconditions is stated in the sentence AppSync states for IT:
+//!   [`SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE`] for a data source of another type (or none at
+//!   all), [`UNVERSIONED_DATA_SOURCE_MESSAGE`] for one of that type whose versioning is off
+//!   ([`versioned_data_source_refusal`]).
 //!
 //! The first two rules are over the MEMBERS of `SyncConfig` rather than over one request's
 //! values, so they hold for every operation that writes a sync configuration
 //! (`CreateResolver`, `UpdateResolver`, `CreateFunction`, `UpdateFunction`); the third is
 //! about the data source a RESOLVER resolves against, which is the pairing AppSync's own
-//! sentence states, so it holds on the two calls that write a resolver. A FUNCTION's own
-//! write states that same pairing in AppSync's sentence for a function
-//! ([`function_sync_config_refusal`]), which names the data-source TYPE that keeps the
-//! versions instead of the versioning that type is configured for. A refused call leaves the
-//! resolver or function it named exactly as it was — which is what a later read and a later
-//! listing report.
+//! sentences state, so it holds on the two calls that write a resolver. A FUNCTION's own
+//! write reads the data-source TYPE alone ([`function_sync_config_refusal`]): that is the
+//! one precondition its recordings show, so a function against a data source of the
+//! versioned-items type is written whatever that type's versioning says. A refused call
+//! leaves the resolver or function it named exactly as it was — which is what a later read
+//! and a later listing report.
 
 use crate::ops::types::SyncConfig;
 
@@ -124,8 +128,13 @@ pub fn sync_config_refusal(sync_config: Option<&SyncConfig>) -> Option<String> {
 }
 
 /// The text a `BadRequestException` (HTTP 400) carries for a resolver that carries a sync
-/// configuration while resolving against a data source that keeps no versioned items:
-/// AppSync's fixed sentence, which names nothing of the request that broke the rule.
+/// configuration while resolving against a data source OF the versioned-items type that is
+/// not configured for those versions: AppSync's fixed sentence, which names nothing of the
+/// request that broke the rule.
+///
+/// The sentence a caller acts on by turning versioning ON for the data source they already
+/// named, which is why it is reserved for a data source of the type that HAS that setting
+/// ([`versioned_data_source_refusal`]).
 pub const UNVERSIONED_DATA_SOURCE_MESSAGE: &str =
     "Data source must be configured for versioned items when specifying SyncConfig on the \
      resolver.";
@@ -147,10 +156,21 @@ fn keeps_versioned_items(data_source: &DataSourceRecord) -> bool {
 ///
 /// `syncConfig` is "The `SyncConfig` for a resolver attached to a VERSIONED data source"
 /// (`CreateResolverRequest$syncConfig`): conflict detection and resolution work on the
-/// item versions the data source keeps, so a resolver that configures them has to resolve
-/// against a data source configured for versioned items ([`keeps_versioned_items`]) — and
-/// a resolver that names no data source at all (one whose data source is not this API's,
-/// or a pipeline resolver, which resolves through its functions) names none that could be.
+/// item versions the data source keeps, and only a data source of the one type that
+/// declares versioning keeps any ([`VERSIONED_ITEMS_DATA_SOURCE_TYPE`]), which that type
+/// then has to be configured for ([`keeps_versioned_items`]).
+///
+/// Two distinct preconditions, each stated by the one AppSync states for it, because a
+/// caller acts on them differently — the first says to change the data source's TYPE, the
+/// second to turn versioning on for the type it already has:
+///
+/// * a resolver resolving against a data source that is not of that type — or against none
+///   at all, which a resolver whose data source is not this API's and a pipeline resolver
+///   that resolves through its functions both are — is told which type a sync configuration
+///   can be specified for at all ([`SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE`]);
+/// * a resolver resolving against a data source OF that type that is not configured for
+///   versioned items is told that the versions are what is missing
+///   ([`UNVERSIONED_DATA_SOURCE_MESSAGE`]).
 ///
 /// `data_source` is the data source the resolver resolves against as the API holds it, or
 /// `None` when the resolver names none.
@@ -159,8 +179,12 @@ pub fn versioned_data_source_refusal(
     data_source: Option<&DataSourceRecord>,
 ) -> Option<String> {
     sync_config?;
-    (!data_source.is_some_and(keeps_versioned_items))
-        .then(|| UNVERSIONED_DATA_SOURCE_MESSAGE.to_string())
+    let Some(data_source) =
+        data_source.filter(|held| held.r#type == VERSIONED_ITEMS_DATA_SOURCE_TYPE)
+    else {
+        return Some(SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE.to_string());
+    };
+    (!keeps_versioned_items(data_source)).then(|| UNVERSIONED_DATA_SOURCE_MESSAGE.to_string())
 }
 
 /// The `DataSourceType` whose items carry VERSIONS, i.e. the one type conflict detection and
@@ -170,24 +194,29 @@ pub fn versioned_data_source_refusal(
 /// `DataSourceType` enum (`smithy_query(query="shape", shape="DataSourceType")`).
 pub const VERSIONED_ITEMS_DATA_SOURCE_TYPE: &str = "AMAZON_DYNAMODB";
 
-/// The text a `BadRequestException` (HTTP 400) carries for a FUNCTION that carries a sync
-/// configuration while resolving against a data source of another type: AppSync's fixed
-/// sentence, which names nothing of the request that broke the rule.
+/// The text a `BadRequestException` (HTTP 400) carries for a resolver or a function that
+/// carries a sync configuration while resolving against a data source of another TYPE — or
+/// against none at all: AppSync's fixed sentence, which names nothing of the request that
+/// broke the rule.
+///
+/// The sentence a caller acts on by changing the data source's TYPE, which is the
+/// precondition a data source outside the versioned-items type breaks
+/// ([`versioned_data_source_refusal`], [`function_sync_config_refusal`]).
 pub const SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE: &str =
     "SyncConfig can only be specified for a resolver attached to a DynamoDB data source.";
 
 /// The refusal text for a FUNCTION whose sync configuration has nothing to detect a conflict
 /// ON, or `None` when it has.
 ///
-/// The same pairing [`versioned_data_source_refusal`] states for a resolver, judged where a
-/// function's write judges it: conflict detection and resolution work on the item versions a
-/// data source keeps, and only a data source of the type that declares versioning keeps any
+/// The data-source TYPE alone, which is where a function's write differs from a resolver's
+/// ([`versioned_data_source_refusal`] reads the type and then the versioning): conflict
+/// detection and resolution work on the item versions a data source keeps, and only a data
+/// source of the type that declares versioning keeps any
 /// ([`VERSIONED_ITEMS_DATA_SOURCE_TYPE`]) — so a function configuring them against a data
-/// source of any other type, or against none, detects conflicts on nothing. The two calls that
-/// write a function state it with AppSync's own sentence for a function
-/// ([`SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE`]), which names the data-source TYPE the
-/// configuration needs, where the two that write a resolver state the sentence naming the
-/// versioning that type is configured for.
+/// source of any other type, or against none, is refused with AppSync's sentence for that
+/// precondition ([`SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE`]), and one against a data source of
+/// that type is written whatever its versioning says, which is what this surface's
+/// recordings show.
 ///
 /// `data_source` is the data source the function resolves against as its API holds it, and
 /// `None` where that API holds none under the name the request gave.
@@ -362,45 +391,62 @@ mod tests {
         }
     }
 
+    /// RULE: a RESOLVER's sync configuration is refused by the precondition the request
+    /// actually broke — a data source outside the versioned-items TYPE by its type, and one
+    /// of that type with versioning off by its versioning — and a data source of that type
+    /// configured for versions is served.
+    ///
+    /// The rows span EVERY `DataSourceType` the model declares, the versioned-items type
+    /// with its setting both ways, and a resolver naming no data source at all.
     #[test]
     fn a_sync_configuration_needs_a_data_source_that_keeps_versioned_items() {
-        let versioned = data_source("AMAZON_DYNAMODB", Some(dynamodb(true)));
-        let unversioned = data_source("AMAZON_DYNAMODB", Some(dynamodb(false)));
-        // A type with no versioning member of its own
-        // (`smithy_query(query="shape", shape="DataSourceType")`).
-        let lambda = data_source("AWS_LAMBDA", None);
         let sync_config = config(Some("OPTIMISTIC_CONCURRENCY"), None);
-        // The rows differ along the DATA SOURCE the resolver resolves against, with and
-        // without a sync configuration asked for.
-        let refused: &[(&str, Option<&DataSourceRecord>)] = &[
-            ("an unversioned DynamoDB data source", Some(&unversioned)),
-            ("a data source of another type", Some(&lambda)),
-            ("no data source at all", None),
-        ];
-        for (case, data_source) in refused {
-            let refusal = versioned_data_source_refusal(Some(&sync_config), *data_source);
-            assert_eq!(
-                refusal.as_deref(),
-                Some(UNVERSIONED_DATA_SOURCE_MESSAGE),
-                "case {case:?}: expected {UNVERSIONED_DATA_SOURCE_MESSAGE:?}, got {refusal:?}"
-            );
+        for r#type in DATA_SOURCE_TYPE_VALUES {
+            // Versioning is a setting of the DynamoDB configuration, so only the row that
+            // names that type carries one; it is read with the setting both ways, because
+            // the two preconditions differ exactly there.
+            let versioned_settings = *r#type == VERSIONED_ITEMS_DATA_SOURCE_TYPE;
+            for versioned in [false, true] {
+                let held = data_source(r#type, versioned_settings.then(|| dynamodb(versioned)));
+                let expected = if !versioned_settings {
+                    Some(SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE)
+                } else if versioned {
+                    None
+                } else {
+                    Some(UNVERSIONED_DATA_SOURCE_MESSAGE)
+                };
+                let refusal = versioned_data_source_refusal(Some(&sync_config), Some(&held));
+                assert_eq!(
+                    refusal.as_deref(),
+                    expected,
+                    "case a resolver configuring conflict resolution against a {type} data \
+                     source with versioning {versioned}: expected {expected:?}, got {refusal:?}"
+                );
+                let unasked = versioned_data_source_refusal(None, Some(&held));
+                assert!(
+                    unasked.is_none(),
+                    "case a resolver on a {type} data source asking for no conflict \
+                     resolution: expected no refusal, got {unasked:?}"
+                );
+            }
         }
-        let admitted: &[(&str, Option<&SyncConfig>, Option<&DataSourceRecord>)] = &[
-            (
-                "a versioned DynamoDB data source",
-                Some(&sync_config),
-                Some(&versioned),
-            ),
-            ("no sync configuration asked for", None, Some(&unversioned)),
-            ("neither of the two", None, None),
-        ];
-        for (case, sync_config, data_source) in admitted {
-            let refusal = versioned_data_source_refusal(*sync_config, *data_source);
-            assert!(
-                refusal.is_none(),
-                "case {case:?}: expected no refusal, got {refusal:?}"
-            );
-        }
+
+        // A resolver that names no data source at all — one whose data source is not this
+        // API's, and a pipeline resolver, which resolves through its functions — names none
+        // of the type a sync configuration can be specified for.
+        let nameless = versioned_data_source_refusal(Some(&sync_config), None);
+        assert_eq!(
+            nameless.as_deref(),
+            Some(SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE),
+            "case a resolver configuring conflict resolution against no data source: expected \
+             {SYNC_CONFIG_WITHOUT_DYNAMODB_MESSAGE:?}, got {nameless:?}"
+        );
+        let neither = versioned_data_source_refusal(None, None);
+        assert!(
+            neither.is_none(),
+            "case neither a sync configuration nor a data source: expected no refusal, got \
+             {neither:?}"
+        );
     }
 
     /// RULE: a FUNCTION's sync configuration needs a data source of the type that keeps item

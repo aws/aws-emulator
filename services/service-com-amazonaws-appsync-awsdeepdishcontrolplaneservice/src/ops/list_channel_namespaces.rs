@@ -147,6 +147,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A pure read: the page is cut from stored state only, so `ctx` is unused.
         let _ = ctx;
 
+        // The page size has to be one `MaxResults` admits, and the cursor one
+        // `PaginationToken` admits. Checked FIRST, before anything else of the request is
+        // read — the API this listing is addressed at included — because these are the
+        // request-form checks the boundary would have taken ahead of the handler; they are
+        // taken HERE, with the framework's own constraint report under its
+        // `ValidationException` (400), because this `/v2/apis…` surface's recordings show
+        // that error for these members where the v1 list operations answer the service's own
+        // sentences (`crate::state::page_size_refusal`,
+        // `crate::state::pagination_token_form_refusal`).
+        if let Some(message) = crate::state::page_size_refusal(i64::from(input.max_results)) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+        if let Some(message) =
+            crate::state::pagination_token_form_refusal(input.next_token.as_deref())
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListChannelNamespacesErrorModeled::InternalFailureException(
                 InternalFailureException {

@@ -531,7 +531,8 @@ async fn a_user_pool_configuration_is_judged_only_by_the_api_it_configures() {
     }
 
     // An API of the type the configuration DOES configure is judged on it: a value outside
-    // the declared set is the validating layer's report, with the rejected value withheld.
+    // the declared set is AppSync's own sentence for the member, naming the effect type the
+    // request submitted, under the client error the operation models.
     for action in ["PERMIT", "allow", ""] {
         let case = format!("AMAZON_COGNITO_USER_POOLS with defaultAction {action:?}");
         let answer = create(
@@ -541,20 +542,17 @@ async fn a_user_pool_configuration_is_judged_only_by_the_api_it_configures() {
             user_pool_config(action),
         )
         .await;
-        let expected = format!(
-            "1 validation error detected: Value at 'userPoolConfig.defaultAction' failed to \
-             satisfy constraint: Member must satisfy enum value set: [{}]",
-            DEFAULT_ACTIONS.join(", ")
-        );
+        let expected = format!("Invalid default effect type {action} given.");
         assert_eq!(
             (
                 answer.status,
                 answer.error_type.as_str(),
                 answer.message.as_str()
             ),
-            (BAD_REQUEST.0, VALIDATION_EXCEPTION, expected.as_str()),
-            "case {case:?}: expected {} {VALIDATION_EXCEPTION} {expected:?}, got {answer:?}",
-            BAD_REQUEST.0
+            (BAD_REQUEST.0, BAD_REQUEST.1, expected.as_str()),
+            "case {case:?}: expected {} {} {expected:?}, got {answer:?}",
+            BAD_REQUEST.0,
+            BAD_REQUEST.1
         );
     }
 

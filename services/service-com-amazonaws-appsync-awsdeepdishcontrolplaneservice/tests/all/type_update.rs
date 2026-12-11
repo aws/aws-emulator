@@ -13,8 +13,8 @@
 //! changes nothing — a definition it cannot read as one type definition is a 400
 //! `BadRequestException`, so is one that declares a type other than the addressed one, a
 //! type name the API does not hold and an `apiId` this account does not hold are 404s, an
-//! `apiId` that cannot name an API at all is a 400, and an update of a type system a
-//! schema creation is still modifying is a 409.
+//! `apiId` that cannot name an API at all is a 400, an update stating no definition at all
+//! is a 400, and an update of a type system a schema creation is still modifying is a 409.
 //!
 //! The rows span:
 //!
@@ -32,7 +32,7 @@
 //!    a type), a definition declaring another type, a never-created name, a name a delete
 //!    removed, a name another API holds, an `apiId` no API has, an `apiId` too long to be
 //!    one, and an API whose schema creation is still owed;
-//! 5. a request that carries NO definition, which states no new definition at all.
+//! 5. a request that carries NO definition, which states nothing to update the type with.
 //!
 //! The harness (`router`, `call`, `create_api`, `create_type`, `get_type`, the type
 //! catalog `rows()` and the projection assertion) is the `graphql_types` suite's, reused
@@ -58,13 +58,16 @@ const DEFINITION_NOT_READABLE: &str = "Unable to parse provided type definition.
 /// The text a `NotFoundException` carries for a type the addressed API does not hold.
 const TYPE_NOT_FOUND: &str = "Type not found.";
 
+/// The text a `BadRequestException` carries for an update that states no definition at all:
+/// fixed text naming the member that was not supplied. Spelled out here rather than read
+/// from the service, so a drift in the wording fails this suite.
+const TYPE_DEFINITION_NOT_SPECIFIED: &str = "Type definition not specified.";
+
 /// The text a `BadRequestException` carries for a definition that declares a type other
-/// than the one the request addresses: fixed text around the two type names the request
-/// itself names. Spelled out here rather than read from the service, so a drift in the
-/// wording fails this suite instead of agreeing with itself.
-fn mismatched_name_text(addressed: &str, declared: &str) -> String {
-    format!("Provided type definition must declare the type {addressed}, not {declared}.")
-}
+/// than the one the request addresses: fixed text that names neither type name. Spelled out
+/// here rather than read from the service, so a drift in the wording fails this suite
+/// instead of agreeing with itself.
+const TYPE_NAME_MISMATCH: &str = "Type name mismatch between type definition and request.";
 
 /// The text a `ConcurrentModificationException` carries for a call refused because the
 /// API's schema is already being altered. Spelled out here rather than read from the
@@ -371,10 +374,11 @@ async fn an_update_replaces_the_definition_of_the_addressed_type() {
     }
 }
 
-/// `definition` is an optional member, so an update that carries none states no new
-/// definition: the stored type is answered unchanged and stays readable as it was.
+/// This update is the statement of a NEW definition, so a request that states none supplies
+/// nothing to update the type with: it is refused as the member not specified, and the
+/// stored type is exactly where it was.
 #[tokio::test]
-async fn an_update_without_a_definition_leaves_the_type_as_it_is() {
+async fn an_update_without_a_definition_is_refused_and_replaces_nothing() {
     let router = router();
     let api_id = create_api(&router, "type-update-no-definition").await;
 
@@ -390,15 +394,34 @@ async fn an_update_without_a_definition_leaves_the_type_as_it_is() {
     for row in rows() {
         for format in FORMATS {
             let case = format!("{:?} ({}) updated with no definition, {format}", row.name, row.kind);
-            let answer = update_type(&router, &api_id, row.name, None, format).await;
+            let refused = update_type(&router, &api_id, row.name, None, format).await;
             assert_eq!(
-                answer.status, 200,
-                "case {case}: expected UpdateType 200, got {answer:?}"
+                (
+                    refused.status,
+                    refused.error_type.as_str(),
+                    message(&refused)
+                ),
+                (400, "BadRequestException", TYPE_DEFINITION_NOT_SPECIFIED),
+                "case {case}: expected 400 BadRequestException \
+                 {TYPE_DEFINITION_NOT_SPECIFIED:?}, got {refused:?}"
             );
-            assert_updates(&row, &api_id, format, &answer.body["type"], &case);
             assert_reads_back(&router, &api_id, &row, &case).await;
         }
     }
+
+    // A name the API holds no type under is answered on the definition it did not state,
+    // which is the member the request got wrong.
+    let refused = update_type(&router, &api_id, "NeverCreated", None, state::SDL_FORMAT).await;
+    assert_eq!(
+        (
+            refused.status,
+            refused.error_type.as_str(),
+            message(&refused)
+        ),
+        (400, "BadRequestException", TYPE_DEFINITION_NOT_SPECIFIED),
+        "case \"a label no type is held under, with no definition\": expected 400 \
+         BadRequestException {TYPE_DEFINITION_NOT_SPECIFIED:?}, got {refused:?}"
+    );
 }
 
 /// A definition the service cannot read as ONE type definition is refused, and the stored
@@ -507,13 +530,46 @@ async fn a_definition_that_declares_another_type_is_refused() {
         );
         assert_eq!(
             message(&refused),
-            mismatched_name_text(stored.name, declared),
+            TYPE_NAME_MISMATCH,
             "case {case}: expected the mismatched-name text, got {refused:?}"
         );
 
         // Neither the addressed type nor the declared name moved.
         assert_reads_back(&router, &api_id, &stored, &case).await;
         let read = get_type(&router, &api_id, declared, state::SDL_FORMAT).await;
+        assert_eq!(
+            read.status, 404,
+            "case {case}: expected the declared name to hold no type, got {read:?}"
+        );
+    }
+
+    // The disagreement is judged over the REQUEST, ahead of resolving the type the label
+    // addresses: a label the API holds no type under — one outside the expression
+    // `ResourceName` declares included, which no stored type's name can be — is answered on
+    // the disagreement rather than as an absent type or an ill-formed label.
+    for (case, addressed) in [
+        ("a label no type of the API is held under", "NeverCreated"),
+        ("a label starting with a digit", "9Kettle"),
+        ("a label carrying a hyphen", "kettle-1"),
+    ] {
+        let refused = update_type(
+            &router,
+            &api_id,
+            addressed,
+            Some("type Lamp {\n  id: ID!\n}\n"),
+            state::SDL_FORMAT,
+        )
+        .await;
+        assert_eq!(
+            (
+                refused.status,
+                refused.error_type.as_str(),
+                message(&refused)
+            ),
+            (400, "BadRequestException", TYPE_NAME_MISMATCH),
+            "case {case}: expected 400 BadRequestException {TYPE_NAME_MISMATCH:?}, got {refused:?}"
+        );
+        let read = get_type(&router, &api_id, "Lamp", state::SDL_FORMAT).await;
         assert_eq!(
             read.status, 404,
             "case {case}: expected the declared name to hold no type, got {read:?}"
@@ -550,7 +606,7 @@ async fn an_update_that_addresses_no_type_is_refused_and_creates_nothing() {
     );
 
     for (case, type_name, carried) in [
-        ("a never-created name", "NeverCreated", definition),
+        ("a never-created name", "NeverCreated", "type NeverCreated {\n  id: ID!\n}\n"),
         ("a name a delete removed", "Removed", doomed),
         ("a name only another API holds", "Widget", definition),
     ] {

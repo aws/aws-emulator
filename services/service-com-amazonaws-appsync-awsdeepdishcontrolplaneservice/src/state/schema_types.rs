@@ -458,6 +458,13 @@ pub enum TypeDefinitionError {
 /// diagnostic stays internal and every ground answers the same text.
 pub const DEFINITION_NOT_READABLE_MESSAGE: &str = "Unable to parse provided type definition.";
 
+/// The subject a refusal names a caller-supplied type DEFINITION by, as the service writes
+/// it at the start of a sentence — the subject the not-specified sentence is stated with
+/// (`crate::state::name_not_specified_message`), for a request that supplies no definition
+/// at all rather than one that cannot be read
+/// ([`DEFINITION_NOT_READABLE_MESSAGE`]).
+pub const TYPE_DEFINITION_SUBJECT: &str = "Type definition";
+
 impl TypeDefinitionError {
     /// The text a `BadRequestException` (HTTP 400) carries for this refusal.
     ///
@@ -1028,17 +1035,18 @@ pub fn type_exists_message(type_name: &str) -> String {
 }
 
 /// The text a `BadRequestException` (HTTP 400) carries for an update whose new definition
-/// declares a type other than the one the request addresses: both names, which are the two
-/// members the caller has to bring together.
+/// declares a type other than the one the request addresses: AppSync's fixed sentence, which
+/// names the two things that disagree — the definition and the request — and nothing of
+/// either value.
 ///
 /// A type is addressed by name within its API and its definition is the definition OF that
 /// type, so a definition declaring another name defines no type the request can update.
 /// This is a definition the service CAN read — so it is not the unreadable-definition
-/// refusal ([`DEFINITION_NOT_READABLE_MESSAGE`]) — and the sentence names the two type
-/// names the caller has to reconcile, taken from the request itself.
-pub fn type_name_mismatch_message(addressed: &str, declared: &str) -> String {
-    format!("Provided type definition must declare the type {addressed}, not {declared}.")
-}
+/// refusal ([`DEFINITION_NOT_READABLE_MESSAGE`]) — and the disagreement is judged over the
+/// REQUEST alone, before any type is resolved, which is why the sentence quotes neither
+/// name.
+pub const TYPE_NAME_MISMATCH_MESSAGE: &str =
+    "Type name mismatch between type definition and request.";
 
 /// One type a whole schema document declares: the SDL text the document writes it in
 /// and the definition that text parses to.

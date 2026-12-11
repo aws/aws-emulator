@@ -14,9 +14,11 @@
 //! carrying it, not of the constraint class: `code` is `Code`, `@length` 1..32768, on both
 //! the operations that STORE a definition and on the one that EVALUATES one, and only the
 //! second states the report (the first names the ceiling in the service's own words,
-//! `crate::service::code_length_refusal`). The same holds for `maxResults`, which every
-//! list operation carries off the one `MaxResults` shape: the `/v2/apis…` surface states
-//! the report where the v1 control plane states its own page-size sentence.
+//! `crate::service::code_length_refusal`). The same holds for `maxResults` and `nextToken`,
+//! which every list operation carries off the one `MaxResults` and the one
+//! `PaginationToken` shape: the `/v2/apis…` surface states the report where the v1 control
+//! plane states its own page-size sentence and its own fixed sentence for a cursor it cannot
+//! resume from.
 //!
 //! The ERROR the report travels under is the same per-operation reading: the `/v2/apis…`
 //! surface answers it under the validation layer's own `ValidationException` (400,
@@ -307,46 +309,68 @@ pub fn evaluated_template_refusal(template: &str) -> Option<String> {
     ))
 }
 
-/// The member path a refusal of an API's own user-pool configuration's default action is
-/// reported at: `userPoolConfig.defaultAction`, spelled as the framework's validating walk
-/// spells a member of a nested structure.
-pub const USER_POOL_DEFAULT_ACTION_MEMBER: &str = "userPoolConfig.defaultAction";
+/// The member every list operation carries its pagination cursor on: `nextToken`, targeting
+/// `PaginationToken` — `@length` 1..65536 with `@pattern` [`PAGINATION_TOKEN_PATTERN`]
+/// (`smithy_query(query="shape", shape="PaginationToken")`) — spelled as the framework's
+/// validating walk spells a member of an operation's input, because that is the member path
+/// the clause reports.
+pub const PAGINATION_TOKEN_MEMBER: &str = "nextToken";
 
-/// The values `DefaultAction` declares — "the action that you want your GraphQL API to take
-/// when a request that uses Amazon Cognito user pool authentication doesn't match the Amazon
-/// Cognito user pool configuration" (`smithy_query(query="shape",
-/// shape="DefaultAction,UserPoolConfig")`) — in the order the model declares them, which is
-/// the order a report recites them in.
-pub const USER_POOL_DEFAULT_ACTIONS: &[&str] = &["ALLOW", "DENY"];
+/// `PaginationToken`'s modelled minimum length.
+pub const PAGINATION_TOKEN_MIN_LEN: usize = 1;
 
-/// The constraint report for a `userPoolConfig.defaultAction` outside the value set
-/// `DefaultAction` declares, or `None` for a value inside it.
+/// `PaginationToken`'s modelled maximum length.
+pub const PAGINATION_TOKEN_MAX_LEN: usize = 65_536;
+
+/// `PaginationToken`'s modelled `@pattern`, as the model writes it — anchored at both ends,
+/// so the expression has to admit the WHOLE token, which is what rules out a value carrying
+/// whitespace. The clause a refusal states quotes the expression those anchors wrap rather
+/// than this text (`service_common::validation::unanchored`).
+pub const PAGINATION_TOKEN_PATTERN: &str = r"^[\S]+$";
+
+/// [`PAGINATION_TOKEN_PATTERN`] compiled, which is how it is EVALUATED: see
+/// [`super::declared_pattern`] for the one reading of a `@pattern` a handler checks itself.
+static PAGINATION_TOKEN_REGEX: super::declared_pattern::CompiledPattern =
+    ::std::sync::LazyLock::new(|| ::regex::Regex::new(PAGINATION_TOKEN_PATTERN).ok());
+
+/// The constraint report for a `nextToken` outside the FORM `PaginationToken` declares — its
+/// `@length` bounds or its expression — or `None` for a value inside it, a request carrying
+/// no token included.
 ///
-/// The check runs in the handler (`UserPoolConfig$defaultAction` carries `skip_validation`
-/// in `src/ops/types/shared_types.rs`) because WHETHER it runs at all depends on another
-/// member: the configuration configures the `AMAZON_COGNITO_USER_POOLS` authentication type,
-/// and an API that does not authenticate with that type is not judged on it — the
-/// configuration is neither validated nor stored (see `crate::ops::create_graphql_api`),
-/// which the boundary's walk cannot express.
+/// A token is OPAQUE, so a value the service did not write is diagnosed by the token READER
+/// (`crate::state::pagination_token`) — but only a value the member's own form ADMITS ever
+/// reaches that reader: a token outside the declared form is not a payload to read, it is
+/// input the model rules out, so it is refused as the broken constraint it is before the
+/// cursor is decoded.
 ///
-/// The REPORT is the one the validating layer builds for a value outside an enumerated set,
-/// with the rejected value withheld — it is precisely the value the set does not contain —
-/// under the code that layer answers with, which is what this member's refusals carry.
-pub fn user_pool_default_action_refusal(action: &str) -> Option<String> {
-    if USER_POOL_DEFAULT_ACTIONS.contains(&action) {
-        return None;
+/// Stated by the `/v2/apis…` surface, whose recordings show the framework-level constraint
+/// error for the members it checks (400 `ValidationException`,
+/// `crate::scaffolded::Scaffolded::validation`), the same voice its page size takes
+/// ([`page_size_refusal`]); the v1 control plane states its own fixed sentence for a token it
+/// cannot resume from (`crate::state::INVALID_PAGINATION_TOKEN_MESSAGE`), which is the
+/// answer its recordings show, so a token of any form reaches that reader there.
+///
+/// Both clauses in the order the framework's own walk checks them — the `@length` bound that
+/// was crossed, then the expression — so a token that breaks both is answered with both.
+pub fn pagination_token_form_refusal(token: Option<&str>) -> Option<String> {
+    let token = token?;
+    let mut violations = length_violation(
+        PAGINATION_TOKEN_MEMBER,
+        token,
+        PAGINATION_TOKEN_MIN_LEN,
+        PAGINATION_TOKEN_MAX_LEN,
+    );
+    if !super::declared_pattern::matches_declared_pattern(&PAGINATION_TOKEN_REGEX, token) {
+        violations.push(Violation {
+            path: PAGINATION_TOKEN_MEMBER.to_string(),
+            // Carried as the model WRITES it: the rendering that drops the whole-value
+            // anchors belongs to the report, not to the constraint.
+            kind: ViolationKind::Pattern(PAGINATION_TOKEN_PATTERN.to_string()),
+            value: None,
+            sensitive: false,
+        });
     }
-    constraint_report(vec![Violation {
-        path: USER_POOL_DEFAULT_ACTION_MEMBER.to_string(),
-        kind: ViolationKind::EnumValue(
-            USER_POOL_DEFAULT_ACTIONS
-                .iter()
-                .map(|value| (*value).to_string())
-                .collect(),
-        ),
-        value: None,
-        sensitive: false,
-    }])
+    constraint_report(violations)
 }
 
 #[cfg(test)]
@@ -413,6 +437,22 @@ mod tests {
             (
                 "the longest template the bound admits",
                 evaluated_template_refusal(&"t".repeat(EVALUATED_TEMPLATE_MAX_LEN)),
+            ),
+            (
+                "the shortest token the bound admits",
+                pagination_token_form_refusal(Some(&"t".repeat(PAGINATION_TOKEN_MIN_LEN))),
+            ),
+            (
+                "the longest token the bound admits",
+                pagination_token_form_refusal(Some(&"t".repeat(PAGINATION_TOKEN_MAX_LEN))),
+            ),
+            (
+                "a token of the characters a cursor is written in",
+                pagination_token_form_refusal(Some("eyJuYW1lIjoib3JkZXJzIn0=")),
+            ),
+            (
+                "a request carrying no token at all",
+                pagination_token_form_refusal(None),
             ),
         ] {
             assert!(
@@ -525,6 +565,75 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {refusal:?}"
             );
         }
+    }
+
+    /// `PaginationToken`'s modelled expression without the whole-value anchors the model
+    /// wraps it in, transcribed rather than computed so the cases state the published
+    /// expression independently of the code that strips them.
+    const STATED_TOKEN_EXPRESSION: &str = r"[\S]+";
+
+    /// RULE: a `nextToken` outside the FORM `PaginationToken` declares states the report,
+    /// naming the member and the requirement it broke and quoting nothing of the token — so
+    /// the cursor is never decoded for it.
+    ///
+    /// The rows differ along WHICH requirement the value breaks and WHERE the whitespace
+    /// sits: a token is one unbroken run of non-space characters, so a space anywhere in it
+    /// — and a value made of nothing but whitespace — breaks the expression, and a value
+    /// past the modelled ceiling breaks the bound.
+    #[test]
+    fn a_pagination_token_outside_the_declared_form_states_the_report() {
+        let pattern_clause =
+            format!("Member must satisfy regular expression pattern: {STATED_TOKEN_EXPRESSION}");
+        let over_long = "t".repeat(PAGINATION_TOKEN_MAX_LEN + 1);
+        let cases: Vec<(&str, String, String)> = vec![
+            (
+                "a space inside the token",
+                "not a token".to_string(),
+                expected(PAGINATION_TOKEN_MEMBER, &pattern_clause),
+            ),
+            (
+                "a trailing newline",
+                "eyJuYW1lIjoib3JkZXJzIn0=\n".to_string(),
+                expected(PAGINATION_TOKEN_MEMBER, &pattern_clause),
+            ),
+            (
+                "a tab on its own",
+                "\t".to_string(),
+                expected(PAGINATION_TOKEN_MEMBER, &pattern_clause),
+            ),
+            (
+                "a token one character past the maximum",
+                over_long,
+                expected(
+                    PAGINATION_TOKEN_MEMBER,
+                    &format!(
+                        "Member must have length less than or equal to {PAGINATION_TOKEN_MAX_LEN}"
+                    ),
+                ),
+            ),
+        ];
+        for (case, token, expected) in cases {
+            let refusal = pagination_token_form_refusal(Some(&token));
+            assert_eq!(
+                refusal.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {refusal:?}"
+            );
+        }
+
+        // A token SHORT of the floor is also outside the expression — there is no character
+        // for it to admit — so both clauses are stated, in the walk's own order.
+        let refusal = pagination_token_form_refusal(Some("")).unwrap_or_default();
+        let both = format!(
+            "2 validation errors detected: Value at '{PAGINATION_TOKEN_MEMBER}' failed to satisfy \
+             constraint: Member must have length greater than or equal to \
+             {PAGINATION_TOKEN_MIN_LEN}; Value at '{PAGINATION_TOKEN_MEMBER}' failed to satisfy \
+             constraint: {pattern_clause}"
+        );
+        assert_eq!(
+            refusal, both,
+            "case \"an empty token\": expected {both:?}, got {refusal:?}"
+        );
     }
 
     /// `Namespace`'s modelled expression without the whole-value anchors the model wraps it

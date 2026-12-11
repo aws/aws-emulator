@@ -203,13 +203,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // create succeeds, the stored API carries no user-pool configuration, and the
         // response echoes the configuration the request sent, which is the request this call
         // performed.
+        //
+        // A default action outside the set its member declares is refused with AppSync's own
+        // sentence for that member, under the client error this operation models
+        // (`crate::state::user_pool_config`).
         let configures_user_pool = input.authentication_type
             == crate::service::graphql_api::user_pool::USER_POOL_AUTH_TYPE;
         if configures_user_pool {
             if let Some(message) = input.user_pool_config.as_ref().and_then(|config| {
                 crate::state::user_pool_default_action_refusal(&config.default_action)
             }) {
-                return Err(crate::scaffolded::Scaffolded::validation(message));
+                return Err(CreateGraphqlApiErrorModeled::BadRequestException(
+                    BadRequestException {
+                        message: Some(message),
+                        ..Default::default()
+                    },
+                )
+                .into());
             }
         }
         let echoed_user_pool_config = input.user_pool_config.clone();

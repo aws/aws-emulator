@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.appsync#UpdateTypeRequest")]
+// `skip_validation = ["typeName"]`: the label only ADDRESSES a type of the API, so
+// `ResourceName`'s form is not read in front of the update — the same split the read and the
+// delete of a type take (see `crate::state::resource_name`, "An identifier that only
+// ADDRESSES a resource"). Recorded behaviour: a request whose label is outside that
+// expression is answered on the CONSISTENCY of the definition it carries with the name it
+// addresses, not on the label's characters, so the label's form is never what refuses the
+// call (`crate::ops::update_type`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.appsync#UpdateTypeRequest",
+    skip_validation = ["typeName"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct UpdateTypeInput {
     pub api_id: String,

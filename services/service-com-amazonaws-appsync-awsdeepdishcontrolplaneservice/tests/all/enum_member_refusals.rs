@@ -110,6 +110,10 @@ const DATA_SOURCE_BEHAVIORS: &[&str] =
 /// Source: `smithy_query(query="shape", shape="MergeType")`.
 const MERGE_TYPES: &[&str] = &["MANUAL_MERGE", "AUTO_MERGE"];
 
+/// `FieldLogLevel`'s whole declared value set.
+/// Source: `smithy_query(query="shape", shape="FieldLogLevel")`.
+const FIELD_LOG_LEVELS: &[&str] = &["NONE", "ERROR", "ALL", "INFO", "DEBUG"];
+
 /// Where a row carries the value under test: at a path of members inside the request body,
 /// or as a parameter of the request line (the members the model binds with `@httpQuery`).
 #[derive(Clone, Copy, Debug)]
@@ -586,6 +590,34 @@ fn rows(fixture: &Fixture) -> Vec<Row> {
             carried: Carried::Body(&["enhancedMetricsConfig", "resolverLevelMetricsBehavior"]),
             declared: RESOLVER_BEHAVIORS,
             sentence: "Invalid resolverLevelMetricBehavior given.",
+        },
+        Row {
+            label: "CreateGraphqlApi fieldLogLevel".to_string(),
+            method: "POST",
+            path: "/v1/apis".to_string(),
+            body: json!({
+                "name": "Api_enum_field_log_level",
+                "authenticationType": "API_KEY",
+                "logConfig": {"cloudWatchLogsRoleArn": ROLE_ARN},
+            }),
+            carried: Carried::Body(&["logConfig", "fieldLogLevel"]),
+            declared: FIELD_LOG_LEVELS,
+            sentence: "The fieldLogLevel is invalid. Please refer to the documentation for \
+                       more details.",
+        },
+        Row {
+            label: "UpdateGraphqlApi fieldLogLevel".to_string(),
+            method: "POST",
+            path: format!("/v1/apis/{api_id}"),
+            body: json!({
+                "name": "Api_enum_refusals",
+                "authenticationType": "API_KEY",
+                "logConfig": {"cloudWatchLogsRoleArn": ROLE_ARN},
+            }),
+            carried: Carried::Body(&["logConfig", "fieldLogLevel"]),
+            declared: FIELD_LOG_LEVELS,
+            sentence: "The fieldLogLevel is invalid. Please refer to the documentation for \
+                       more details.",
         },
         Row {
             label: "AssociateSourceGraphqlApi mergeType".to_string(),

@@ -18,7 +18,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcont
 // refusal seam, handed the broken clauses alone, cannot tell the two surfaces' `maxResults`
 // apart. See `crate::state::stated_constraints` for why the choice belongs to the
 // operation. `nextToken` carries it for the reason noted on `ListApiKeysInput`: a pagination
-// token is opaque, so the token READER diagnoses it in the handler.
+// token is opaque, so the token READER diagnoses it in the handler — behind the check of the
+// FORM `PaginationToken` declares (`crate::state::pagination_token_form_refusal`), which is
+// what the model rules out before any cursor is read.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#ListApisRequest",
     skip_validation = ["maxResults", "nextToken"]

@@ -29,6 +29,7 @@
 
 use serde_json::{json, Value};
 
+use crate::channel_namespaces::create_event_api;
 use crate::error_contract::{call, create_api, router, Answer};
 use crate::resource_tags::{encode_label, ACCOUNT};
 
@@ -859,13 +860,25 @@ async fn the_introspection_report_recites_every_broken_requirement_in_order() {
 // Rule 6: the page size of the `/v2/apis…` surface
 // =============================================================================
 
-/// RULE 6: a page size outside the range `MaxResults` declares is refused by `ListApis` with
-/// the constraint report under the validation layer's own error code, where the v1 list
-/// operations state the service's page-size sentence; each published bound — the member's
-/// own default of 0 included — is served.
+/// RULE 6: a page size outside the range `MaxResults` declares is refused by the
+/// `/v2/apis…` list operations with the constraint report under the validation layer's own
+/// error code, where the v1 list operations state the service's page-size sentence; each
+/// published bound — the member's own default of 0 included — is served.
+///
+/// Asserted on EVERY list operation of that surface, because the voice is a property of the
+/// surface rather than of one operation: the account's own API listing and the listing of one
+/// API's channel namespaces.
 #[tokio::test]
 async fn the_v2_page_size_states_the_constraint_report() {
     let router = router();
+    let api_id = create_event_api(&router, "EventApi_page_size_voice", &["API_KEY"]).await;
+    let listings = [
+        ("ListApis", "/v2/apis".to_string()),
+        (
+            "ListChannelNamespaces",
+            format!("/v2/apis/{api_id}/channelNamespaces"),
+        ),
+    ];
 
     // The rows differ along WHICH bound the value crosses and how far past it it is.
     let rows: Vec<(&str, i64, String)> = vec![
@@ -903,20 +916,27 @@ async fn the_v2_page_size_states_the_constraint_report() {
         ),
     ];
 
-    for (case, value, expected) in rows {
-        let answer = call(&router, "GET", &format!("/v2/apis?maxResults={value}"), None).await;
-        assert_refused(case, VALIDATION_EXCEPTION, &expected, &answer);
-    }
+    for (operation, path) in &listings {
+        for (case, value, expected) in &rows {
+            let answer = call(&router, "GET", &format!("{path}?maxResults={value}"), None).await;
+            assert_refused(
+                &format!("{operation} with a page size {case}"),
+                VALIDATION_EXCEPTION,
+                expected,
+                &answer,
+            );
+        }
 
-    // Each published bound, and a value between them, is served — the minimum included,
-    // which is the member's own default.
-    for value in [MAX_RESULTS_MIN, MAX_RESULTS_MAX, 7] {
-        let answer = call(&router, "GET", &format!("/v2/apis?maxResults={value}"), None).await;
-        assert_eq!(
-            answer.status, 200,
-            "case ListApis with maxResults {value}: expected the value inside the range to be \
-             served, got {answer:?}"
-        );
+        // Each published bound, and a value between them, is served — the minimum included,
+        // which is the member's own default.
+        for value in [MAX_RESULTS_MIN, MAX_RESULTS_MAX, 7] {
+            let answer = call(&router, "GET", &format!("{path}?maxResults={value}"), None).await;
+            assert_eq!(
+                answer.status, 200,
+                "case {operation} with maxResults {value}: expected the value inside the range \
+                 to be served, got {answer:?}"
+            );
+        }
     }
 
     // The EDGE: a v1 list operation's `maxResults` — the same shape, another surface —
@@ -935,6 +955,96 @@ async fn the_v2_page_size_states_the_constraint_report() {
             "maxResults must be greater than {MAX_RESULTS_MIN} and less than or equal to \
              {MAX_RESULTS_MAX}."
         ),
+        &answer,
+    );
+}
+
+// =============================================================================
+// Rule 7: the pagination cursor of the `/v2/apis…` surface
+// =============================================================================
+
+/// `PaginationToken`'s published expression WITHOUT the whole-value anchors the model wraps
+/// it in, transcribed from the model (`smithy_query(query="shape", shape="PaginationToken")`)
+/// rather than computed, so the suite states the published expression independently of the
+/// code that quotes it.
+const TOKEN_PATTERN: &str = r"[\S]+";
+
+/// RULE 7: a `nextToken` outside the FORM `PaginationToken` declares is refused by the
+/// `/v2/apis…` list operations with the constraint report under the validation layer's own
+/// error code — before any cursor is read, so the refusal names the member and the
+/// requirement rather than diagnosing a payload.
+///
+/// The rows differ along WHERE the whitespace the expression rules out sits, and the EDGE
+/// rows hold the voices apart: a token INSIDE the declared form that this service never wrote
+/// reaches the token reader and takes that reader's own diagnosis, and the same malformed
+/// token on a v1 list operation keeps the v1 control plane's one fixed sentence.
+#[tokio::test]
+async fn the_v2_cursor_form_states_the_constraint_report() {
+    let router = router();
+    let api_id = create_event_api(&router, "EventApi_cursor_voice", &["API_KEY"]).await;
+    let listings = [
+        ("ListApis", "/v2/apis".to_string()),
+        (
+            "ListChannelNamespaces",
+            format!("/v2/apis/{api_id}/channelNamespaces"),
+        ),
+    ];
+    let expected = report(
+        "nextToken",
+        &pattern_requirement(TOKEN_PATTERN),
+    );
+
+    // (what the row exercises, the token as it travels in the request line)
+    let rows: &[(&str, &str)] = &[
+        ("a space inside the token", "not%20a%20token"),
+        ("a leading space", "%20eyJuYW1lIjoib3JkZXJzIn0="),
+        ("a trailing newline", "eyJuYW1lIjoib3JkZXJzIn0=%0A"),
+        ("a tab on its own", "%09"),
+    ];
+
+    for (operation, path) in &listings {
+        for (case, token) in rows {
+            let answer = call(&router, "GET", &format!("{path}?nextToken={token}"), None).await;
+            assert_refused(
+                &format!("{operation} with {case}"),
+                VALIDATION_EXCEPTION,
+                &expected,
+                &answer,
+            );
+        }
+
+        // The EDGE: a token the declared form ADMITS is past this refusal — it reaches the
+        // reader, which diagnoses the payload it cannot resume from, under the service's own
+        // error code.
+        let answer = call(
+            &router,
+            "GET",
+            &format!("{path}?nextToken=not-a-token-this-service-wrote"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (answer.status, answer.error_type.as_str()),
+            (REFUSED, BAD_REQUEST),
+            "case {operation} with a well-formed token it never wrote: expected the reader's own \
+             refusal, got {answer:?}"
+        );
+        assert!(
+            answer.message.starts_with(&format!(
+                "Pagination token exception in operation '{operation}'"
+            )),
+            "case {operation} with a well-formed token it never wrote: expected the reader's \
+             diagnosis, got {answer:?}"
+        );
+    }
+
+    // The EDGE: the same malformed token on a v1 list operation — the same shape, another
+    // surface — keeps that surface's one fixed sentence for a cursor it cannot resume from.
+    let answer = call(&router, "GET", "/v1/apis?nextToken=not%20a%20token", None).await;
+    assert_refused(
+        "ListGraphqlApis with a space inside the token",
+        BAD_REQUEST,
+        "Invalid pagination token given.",
         &answer,
     );
 }

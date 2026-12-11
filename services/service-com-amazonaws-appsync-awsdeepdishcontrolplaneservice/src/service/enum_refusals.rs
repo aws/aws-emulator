@@ -93,7 +93,8 @@ const RUNTIME_WRITES: &[&str] = &[
 ///
 /// The members are the model's (`smithy_query(query="shape",
 /// shape="RelationalDatabaseDataSourceConfig,AppSyncRuntime,SyncConfig,
-/// SourceApiAssociationConfig,EnhancedMetricsConfig")` and the operation inputs above); the
+/// SourceApiAssociationConfig,EnhancedMetricsConfig,LogConfig")` and the operation inputs
+/// above); the
 /// SENTENCES are the service's own vocabulary, which nothing in the model states — AppSync
 /// words no two of them alike, so each is carried as the one sentence that member takes
 /// rather than derived from a pattern.
@@ -170,6 +171,18 @@ const WORDED: &[Worded] = &[
         operations: &[],
         sentence: "The AuthorizationType is invalid. Please refer to the documentation for \
                    more details.",
+    },
+    // The level at which an API's CloudWatch Logs configuration captures field-level logs
+    // (`LogConfig$fieldLogLevel`, reached alike by the create and the update of a GraphQL
+    // API), stated in the service's form for a member whose value it will not take — the
+    // member named in the service's own words and the documentation pointed at, the same
+    // sentence `crate::state::invalid_identifier_message` composes for every identifier
+    // this service refuses that way.
+    Worded {
+        path: "logConfig.fieldLogLevel",
+        operations: &[],
+        sentence: "The fieldLogLevel is invalid. Please refer to the documentation for more \
+                   details.",
     },
     // The KIND of backend a data source reaches (`DataSourceType`), stated as the kind
     // itself: scoped to the data-source operations, because another surface's `type`

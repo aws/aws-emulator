@@ -11,11 +11,18 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-appsync-awsdeepdishcontrolplaneservice.json");
 
+// `skip_validation = ["maxResults"]`: see the note on `ListApisInput` — `MaxResults`'s
+// `@range` is checked in the handler instead (`crate::state::page_size_refusal`), because
+// this `/v2/apis…` surface answers a page size outside it with the FRAMEWORK-level
+// constraint error (400 `ValidationException`) where the v1 list operations answer the
+// service's own page-size sentence, and the boundary's refusal seam, handed the broken
+// clauses alone, cannot tell the two surfaces' `maxResults` apart.
 // `skip_validation = ["nextToken"]`: see the note on `ListApiKeysInput` — a pagination
-// token is opaque, so the token READER diagnoses it in the handler.
+// token is opaque, so the token READER diagnoses it in the handler, behind the check of the
+// FORM the member declares (`crate::state::pagination_token_form_refusal`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.appsync#ListChannelNamespacesRequest",
-    skip_validation = ["nextToken"]
+    skip_validation = ["maxResults", "nextToken"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListChannelNamespacesInput {
