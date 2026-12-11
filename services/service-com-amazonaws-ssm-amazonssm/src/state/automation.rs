@@ -1162,6 +1162,16 @@ impl AutomationExecutionRecord {
     /// "The combination of … where you want to run the automation" is the parent's; what
     /// differs per child is the ONE value of the target parameter, so a child resolves its
     /// references against the parent's parameters with that value written over them.
+    ///
+    /// That binding is the child's OWN execution parameter as well as the value its
+    /// references resolve to: "The name of the parameter used as the target resource for the
+    /// rate-controlled execution" (`StartAutomationExecutionRequest$TargetParameterName`) is
+    /// a parameter of the runbook, and the child is the run of that runbook FOR one target —
+    /// so "the key-value map of execution parameters" the child reports
+    /// (`AutomationExecution$Parameters`) carries it at that child's own value, which is how
+    /// a client reading the children of a rate-controlled start tells which target each of
+    /// them ran for. Written beside [`Self::resolved_parameters`] from the one value, so what
+    /// a child reports and what it resolved its steps' inputs against cannot disagree.
     pub fn child(
         &self,
         execution_id: String,
@@ -1170,12 +1180,15 @@ impl AutomationExecutionRecord {
         runnable_at: Option<SystemTime>,
     ) -> Self {
         let mut resolved_parameters = self.resolved_parameters.clone();
+        let mut supplied_parameters = self.supplied_parameters.clone();
         if let Some(name) = &self.target_parameter_name {
             resolved_parameters.insert(name.clone(), vec![target.clone()]);
+            supplied_parameters.insert(name.clone(), vec![target.clone()]);
         }
         Self {
             execution_id,
             resolved_parameters,
+            supplied_parameters,
             target: Some(target),
             targets: Vec::new(),
             resolved_target_values: Vec::new(),
