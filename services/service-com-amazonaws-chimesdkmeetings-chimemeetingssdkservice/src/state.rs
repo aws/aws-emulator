@@ -1209,7 +1209,9 @@ pub fn attendee_listing_scope(meeting_id: &str) -> String {
 /// ones it offered, for the listing it offered them for. It is rendered hexadecimal, this
 /// service's spelling for every opaque value it hands out, which also travels unchanged in
 /// the `next-token` query string the operation binds the member to; 2 characters per byte
-/// keeps the result far inside the modelled length 0..4096.
+/// keeps the result far inside the modelled length 0..4096. The digits are the LOWER-CASE
+/// ones, which is the whole of this spelling: a token is read back only in the rendering
+/// it was handed out in ([`decode_page_token`]).
 pub fn encode_page_token(key: &PageTokenKey, scope: &str, next_id: &str) -> String {
     hex::encode(key.mint(&format!(
         "{}{CURSOR_SEPARATOR}{next_id}",
@@ -1220,15 +1222,27 @@ pub fn encode_page_token(key: &PageTokenKey, scope: &str, next_id: &str) -> Stri
 /// The position `token` resumes the listing of `scope` at, or `None` for any value that
 /// listing did not issue.
 ///
-/// Three ways a value names no boundary here, which is every way one can fail to be a
-/// token of this listing: it is not hexadecimal at all; it is not a token this store
-/// minted ([`PageTokenKey::cursor_of`] answers `None` — too short, tampered with, or
-/// minted under another store's key, which is what a caller assembling its own value
-/// cannot get past); or it was minted for ANOTHER listing, whose position means nothing
-/// here. The caller refuses such a token rather than seeking its own listing to a position
-/// the caller chose.
+/// Four ways a value names no boundary here, which is every way one can fail to be a
+/// token of this listing: it is not hexadecimal at all; it is hexadecimal in a SPELLING
+/// this listing never hands out; it is not a token this store minted
+/// ([`PageTokenKey::cursor_of`] answers `None` — too short, tampered with, or minted
+/// under another store's key, which is what a caller assembling its own value cannot get
+/// past); or it was minted for ANOTHER listing, whose position means nothing here. The
+/// caller refuses such a token rather than seeking its own listing to a position the
+/// caller chose.
+///
+/// The spelling is part of what makes a value one this listing issued, because a token is
+/// OPAQUE: the caller hands back the string it was given, so the only strings that name a
+/// boundary are the ones [`encode_page_token`] writes. Decoding hexadecimal reads the
+/// upper-case digits `A-F` as well as the lower-case ones the encoder emits, so the same
+/// bytes have renderings the encoder cannot produce; comparing `token` against the
+/// rendering of the bytes it decoded to admits exactly the one spelling this listing
+/// offered and leaves every other rendering of them a value it did not issue.
 pub fn decode_page_token(key: &PageTokenKey, scope: &str, token: &str) -> Option<String> {
     let bytes = hex::decode(token).ok()?;
+    if hex::encode(&bytes) != token {
+        return None;
+    }
     let cursor = key.cursor_of(&bytes)?;
     let (minted_for, position) = cursor.split_once(CURSOR_SEPARATOR)?;
     (minted_for == scope_digest(scope)).then(|| position.to_string())

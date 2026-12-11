@@ -1224,6 +1224,172 @@ async fn list_attendees_refuses_every_boundary_it_did_not_issue() {
     );
 }
 
+/// `token` with the hexadecimal digit at `index` upper-cased: a rendering of exactly the
+/// bytes the issued token carries, spelled the way this listing does not spell them.
+///
+/// Every character of a hexadecimal token is ASCII, so a character index is a byte index
+/// and re-casing one character leaves the length and every other character alone.
+fn with_digit_upper_cased(token: &str, index: usize) -> String {
+    token
+        .char_indices()
+        .map(|(at, character)| {
+            if at == index {
+                character.to_ascii_uppercase()
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// `token` with every SECOND hexadecimal letter upper-cased: a mixed-case rendering of the
+/// same bytes that no single re-cased character produces.
+///
+/// A token carrying fewer than two letters would come back unchanged, which is why the
+/// caller takes this row only when the issued token carries at least two of them.
+fn alternately_cased(token: &str) -> String {
+    let mut letters = 0usize;
+    let mut rendered = String::with_capacity(token.len());
+    for character in token.chars() {
+        if character.is_ascii_alphabetic() {
+            letters += 1;
+            if letters.is_multiple_of(2) {
+                rendered.push(character.to_ascii_uppercase());
+                continue;
+            }
+        }
+        rendered.push(character);
+    }
+    rendered
+}
+
+/// A `next-token` names a page boundary only in the SPELLING this listing handed it out
+/// in: the token is opaque, so a client passes back the string it was given, and a
+/// rendering of the same bytes this listing cannot write — a hexadecimal token with any of
+/// its digits re-cased — is a value it never issued, refused with the modelled
+/// `BadRequestException` (HTTP 400, `Message` "Invalid pagination token") like every other
+/// value it never issued.
+///
+/// The rows differ along WHICH of an issued token's characters are re-cased: every single
+/// letter position of it, one at a time — so the cases span the authenticator the token
+/// opens with and the cursor behind it alike — the whole token upper-cased, and its
+/// letters alternately cased. The token AS ISSUED is the row that must still be SERVED, so
+/// what the table pins is the spelling and not a refusal of the boundary itself.
+#[tokio::test]
+async fn list_attendees_reads_a_boundary_only_in_the_spelling_it_issued() {
+    // As above: more attendees than a page holds, so the listing hands out a boundary.
+    const ATTENDEES: usize = 3;
+    const PAGE_SIZE: i32 = 1;
+
+    let emulator = Emulator::new();
+    let (meeting_id, created) = meeting_with_attendees(&emulator, "spelling", ATTENDEES).await;
+    let (_, issued) = pages_of(&emulator, &meeting_id, PAGE_SIZE, ATTENDEES, "the spelling").await;
+    let genuine = issued
+        .first()
+        .cloned()
+        .expect("a listing of three attendees one per page issues a boundary");
+
+    // The one spelling this listing writes: hexadecimal with nothing of it upper case,
+    // which is what makes each re-cased row below a string it cannot produce.
+    assert_eq!(
+        genuine,
+        genuine.to_ascii_lowercase(),
+        "case the issued boundary: expected a lower-case hexadecimal token, got {genuine:?}"
+    );
+    let letter_positions: Vec<usize> = genuine
+        .char_indices()
+        .filter(|(_, character)| character.is_ascii_alphabetic())
+        .map(|(at, _)| at)
+        .collect();
+    assert!(
+        !letter_positions.is_empty(),
+        "case the issued boundary: a token carrying an authenticator and a cursor renders \
+         hexadecimal letters to re-case, got {genuine:?}"
+    );
+
+    let mut cases: Vec<(String, String)> = letter_positions
+        .iter()
+        .map(|index| {
+            (
+                format!("the digit at character {index} upper-cased"),
+                with_digit_upper_cased(&genuine, *index),
+            )
+        })
+        .collect();
+    cases.push((
+        "the whole token upper-cased".to_string(),
+        genuine.to_ascii_uppercase(),
+    ));
+    if letter_positions.len() >= 2 {
+        cases.push((
+            "every second letter of the token upper-cased".to_string(),
+            alternately_cased(&genuine),
+        ));
+    }
+
+    for (case, token) in &cases {
+        assert_ne!(
+            token, &genuine,
+            "case {case:?}: the row must be a spelling other than the issued one"
+        );
+        let reply = emulator
+            .list_attendees(&meeting_id, &format!("?next-token={token}"))
+            .await;
+        assert_eq!(
+            reply.status, 400,
+            "case {case:?}: expected HTTP 400 for {token:?}, got {} with {:?}",
+            reply.status, reply.body
+        );
+        assert_eq!(
+            reply.error_code.as_deref(),
+            Some("BadRequestException"),
+            "case {case:?}: expected the modelled BadRequestException, got {:?}",
+            reply.error_code
+        );
+        assert_eq!(
+            reply.message().as_deref(),
+            Some(UNISSUED_TOKEN_REFUSAL),
+            "case {case:?}: expected Message {UNISSUED_TOKEN_REFUSAL:?}, got {:?}",
+            reply.message()
+        );
+    }
+
+    // The spelling the listing DID issue still names its boundary, and the listing is
+    // whole: the refusals above are about the rendering, not about the position.
+    let resumed = emulator
+        .list_attendees(
+            &meeting_id,
+            &format!("?max-results={PAGE_SIZE}&next-token={genuine}"),
+        )
+        .await;
+    assert_eq!(
+        resumed.status, 200,
+        "case the issued boundary: expected HTTP 200, got {} with {:?}",
+        resumed.status, resumed.body
+    );
+    assert_eq!(
+        resumed
+            .member("Attendees")
+            .as_array()
+            .map(|page| page.iter().map(|a| string_member(a, "AttendeeId")).collect()),
+        Some(vec![created[1].clone()]),
+        "case the issued boundary: expected the first attendee not yet returned, got {:?}",
+        resumed.member("Attendees")
+    );
+    let (seen, _) = pages_of(
+        &emulator,
+        &meeting_id,
+        PAGE_SIZE,
+        ATTENDEES,
+        "after the re-cased spellings",
+    )
+    .await;
+    assert_eq!(
+        seen, created,
+        "case after the re-cased spellings: expected every attendee in id order, got {seen:?}"
+    );
+}
+
 /// A `next-token` resumes the listing that ISSUED it and no other, so a boundary taken in
 /// one meeting's attendees never truncates another meeting's listing — and reading a page
 /// twice with the same boundary answers the same page, because a listing reports and
