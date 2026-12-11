@@ -1961,6 +1961,10 @@ impl ComAmazonawsEc2Amazonec2State {
                         // a volume's Multi-Availability Zone configuration is asked for when
                         // the volume is created.
                         multi_availability_zone_configuration: None,
+                        // "Reserved for future use"
+                        // (`EbsBlockDevice$VolumePlacement`): the member decides nothing
+                        // about a device, and an image's own root mapping names none.
+                        volume_placement: None,
                     }),
                     no_device: None,
                     device_name: Some(spec.root_device_name.clone()),

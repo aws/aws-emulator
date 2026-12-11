@@ -1565,6 +1565,10 @@ impl ComAmazonawsEc2Amazonec2State {
             fast_restored: Some(false),
             // "Reserved for future use" (`Volume$SseType`).
             sse_type: None,
+            // "Reserved for future use" (`Volume$VolumePlacement`): the member decides
+            // nothing about a volume yet, so no volume this store mints carries a
+            // placement, whatever a creator named ([`VolumeSpec`] has no member for one).
+            volume_placement: None,
             // No service provider manages a volume of the account's own.
             operator: Some(unmanaged_operator()),
             // An Outpost volume is one created on an Outpost, which this emulator has none

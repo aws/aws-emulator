@@ -144,6 +144,7 @@ fn mapping(device_name: &str, snapshot_id: &str, size: i32, encrypted: bool) -> 
             availability_zone_id: None,
             ebs_card_index: None,
             multi_availability_zone_configuration: None,
+            volume_placement: None,
         }),
     }
 }

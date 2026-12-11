@@ -23,11 +23,11 @@ show a declared default for a handler to apply. A member whose type is a named
 shape (structure, union, or enum) carries that shape's name rather than its
 contents — read that shape in the model above when you need its own members.
 
-The list is split in two so that neither file runs past the project's
-file-length limit: the operations whose names sort from `MonitorInstances`
-onwards are in
-[`OPERATIONS/monitor-through-withdraw.md`](OPERATIONS/monitor-through-withdraw.md),
-linked again where they would otherwise appear below.
+The contract is split across two files so neither runs past the project's length
+limit: this one holds the wire protocol, the reading key above and every operation
+before `MonitorInstances`, and
+[`OPERATIONS/monitor-through-withdraw.md`](OPERATIONS/monitor-through-withdraw.md)
+holds the tail, linked again at the end.
 
 ## AcceptAddressTransfer
 
@@ -1099,8 +1099,8 @@ linked again where they would otherwise appear below.
 
 ## CreateVolume
 
-- **Input:** `AvailabilityZone` (string), `AvailabilityZoneId` (string), `Encrypted` (boolean), `Iops` (integer), `KmsKeyId` (string), `OutpostArn` (string), `Size` (integer), `SnapshotId` (string), `VolumeType` (VolumeType, one of: gp2 | gp3 | gp3a | io1 | io2 | io2a | sc1 | st1 | standard), `TagSpecifications` (list<TagSpecification>), `MultiAttachEnabled` (boolean), `Throughput` (integer), `ClientToken` (string, @idempotencyToken), `VolumeInitializationRate` (integer), `Operator` (OperatorRequest), `MultiAvailabilityZoneConfiguration` (MultiAvailabilityZoneVolumeConfigurationRequest), `TrimOnAttach` (TrimOnAttach, one of: disabled | enabled), `DryRun` (boolean)
-- **Output:** `AvailabilityZoneId` (string), `OutpostArn` (string), `SourceVolumeId` (string), `Iops` (integer), `Tags` (list<Tag>), `VolumeType` (VolumeType, one of: gp2 | gp3 | gp3a | io1 | io2 | io2a | sc1 | st1 | standard), `FastRestored` (boolean), `MultiAttachEnabled` (boolean), `Throughput` (integer), `SseType` (SSEType, one of: none | sse-ebs | sse-kms), `Operator` (OperatorResponse), `VolumeInitializationRate` (integer), `VolumeArn` (string), `OwnerId` (string), `MultiAvailabilityZoneConfiguration` (MultiAvailabilityZoneVolumeConfiguration), `TrimOnAttach` (TrimOnAttach, one of: disabled | enabled), `VolumeId` (string), `Size` (integer), `SnapshotId` (string), `AvailabilityZone` (string), `State` (VolumeState, one of: available | creating | deleted | deleting | error | in-use), `CreateTime` (timestamp), `Attachments` (list<VolumeAttachment>), `Encrypted` (boolean), `KmsKeyId` (string)
+- **Input:** `AvailabilityZone` (string), `AvailabilityZoneId` (string), `Encrypted` (boolean), `Iops` (integer), `KmsKeyId` (string), `OutpostArn` (string), `Size` (integer), `SnapshotId` (string), `VolumeType` (VolumeType, one of: gp2 | gp3 | gp3a | io1 | io2 | io2a | sc1 | st1 | standard), `TagSpecifications` (list<TagSpecification>), `MultiAttachEnabled` (boolean), `Throughput` (integer), `ClientToken` (string, @idempotencyToken), `VolumePlacement` (VolumePlacement), `VolumeInitializationRate` (integer), `Operator` (OperatorRequest), `MultiAvailabilityZoneConfiguration` (MultiAvailabilityZoneVolumeConfigurationRequest), `TrimOnAttach` (TrimOnAttach, one of: disabled | enabled), `DryRun` (boolean)
+- **Output:** `AvailabilityZoneId` (string), `OutpostArn` (string), `SourceVolumeId` (string), `Iops` (integer), `Tags` (list<Tag>), `VolumeType` (VolumeType, one of: gp2 | gp3 | gp3a | io1 | io2 | io2a | sc1 | st1 | standard), `FastRestored` (boolean), `MultiAttachEnabled` (boolean), `Throughput` (integer), `SseType` (SSEType, one of: none | sse-ebs | sse-kms), `Operator` (OperatorResponse), `VolumeInitializationRate` (integer), `VolumePlacement` (VolumePlacementResponse), `VolumeArn` (string), `OwnerId` (string), `MultiAvailabilityZoneConfiguration` (MultiAvailabilityZoneVolumeConfiguration), `TrimOnAttach` (TrimOnAttach, one of: disabled | enabled), `VolumeId` (string), `Size` (integer), `SnapshotId` (string), `AvailabilityZone` (string), `State` (VolumeState, one of: available | creating | deleted | deleting | error | in-use), `CreateTime` (timestamp), `Attachments` (list<VolumeAttachment>), `Encrypted` (boolean), `KmsKeyId` (string)
 - **Errors:** (none)
 
 ## CreateVpc
@@ -4918,7 +4918,8 @@ linked again where they would otherwise appear below.
 
 ## MonitorInstances … WithdrawByoipCidr
 
-The entries from `MonitorInstances` onwards are in
-[`OPERATIONS/monitor-through-withdraw.md`](OPERATIONS/monitor-through-withdraw.md).
-They are rendered from the same model, in the same form, and split off only so
-that neither file runs past the project's file-length limit.
+The tail of this contract — every bound operation whose name sorts from
+`MonitorInstances` onwards — is in
+[`OPERATIONS/monitor-through-withdraw.md`](OPERATIONS/monitor-through-withdraw.md),
+with the same per-operation entries read the same way. Split out so neither file runs
+past the project's length limit.

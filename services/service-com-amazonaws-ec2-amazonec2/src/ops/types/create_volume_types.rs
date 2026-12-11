@@ -27,6 +27,7 @@ pub struct CreateVolumeInput {
     pub multi_attach_enabled: Option<bool>,
     pub throughput: Option<i32>,
     pub client_token: Option<String>,
+    pub volume_placement: Option<VolumePlacement>,
     pub volume_initialization_rate: Option<i32>,
     pub operator: Option<OperatorRequest>,
     pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfigurationRequest>,

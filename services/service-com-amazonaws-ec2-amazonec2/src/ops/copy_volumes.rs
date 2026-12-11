@@ -519,6 +519,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 fast_restored: Some(false),
                 // "Reserved for future use" (`Volume$SseType`).
                 sse_type: None,
+                // "Reserved for future use" (`Volume$VolumePlacement`): the member decides
+                // nothing about a volume, and `CopyVolumes` has no member for one either.
+                volume_placement: None,
                 // No service provider manages a volume the caller created for itself, which
                 // is the answer every resource of this store gives for its `Operator`.
                 operator: Some(unmanaged_operator()),

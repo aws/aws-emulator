@@ -9,12 +9,17 @@
 
 use super::*;
 
-// Split into child modules so no file of this crate runs past the project's length limit.
-// Each child holds one concern's shapes and nothing else; the `pub use` globs re-export them
-// all, so every path that named one of these shapes still resolves through this module. A
-// shape whose declaration carries a hand-written exception to the boundary constraint walk
-// lives in the child named for its concern (`launch_template_shapes`), so the exception is
-// stated where the shape is.
+// The shapes this file declares are split across the child modules below, each named for
+// one concern, so neither this file nor any of them runs past the project's length limit.
+// Every child re-exports into this module, so a path that named one of these shapes
+// through `super::types` still resolves.
+//
+// A regeneration of this file re-emits every shape it was split of and drops these
+// declarations, which leaves each child orphaned and uncompiled — and with it any
+// hand-written exception a child carries on a shape it holds, such as the boundary
+// `skip_validation` on `RequestLaunchTemplateData` in `launch_template_shapes`
+// (`crate::service::launch_template_instance_types` is the test that pins it). After a
+// regeneration, re-split the file and restore those exceptions with it.
 mod launch_template_shapes;
 mod network_interface_shapes;
 mod reachability_analysis_shapes;
@@ -812,6 +817,7 @@ pub struct CreateVolumeOutput {
     pub sse_type: Option<String>,
     pub operator: Option<OperatorResponse>,
     pub volume_initialization_rate: Option<i32>,
+    pub volume_placement: Option<VolumePlacementResponse>,
     pub volume_arn: Option<String>,
     pub owner_id: Option<String>,
     pub multi_availability_zone_configuration: Option<MultiAvailabilityZoneVolumeConfiguration>,
@@ -833,6 +839,13 @@ pub struct OperatorResponse {
     pub managed: Option<bool>,
     pub principal: Option<String>,
     pub hidden_by_default: Option<bool>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VolumePlacementResponse")]
+#[derive(Debug, Clone, Default)]
+pub struct VolumePlacementResponse {
+    pub group_id: Option<String>,
+    pub partition_number: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#MultiAvailabilityZoneVolumeConfiguration")]
@@ -1793,6 +1806,14 @@ pub struct EbsBlockDevice {
     pub volume_initialization_rate: Option<i32>,
     pub availability_zone_id: Option<String>,
     pub ebs_card_index: Option<i32>,
+    pub volume_placement: Option<VolumePlacement>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ec2#VolumePlacement")]
+#[derive(Debug, Clone, Default)]
+pub struct VolumePlacement {
+    pub group_id: Option<String>,
+    pub partition_number: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ec2#Ec2InstanceConnectEndpoint")]

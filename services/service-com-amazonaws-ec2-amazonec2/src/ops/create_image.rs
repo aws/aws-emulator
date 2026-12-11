@@ -865,6 +865,9 @@ impl SourceDevice {
                 // is created, so a launch from this AMI gets one only where its own mapping
                 // asks for it.
                 multi_availability_zone_configuration: None,
+                // "Reserved for future use" (`EbsBlockDevice$VolumePlacement`): the member
+                // decides nothing about a device, and this request has none to carry.
+                volume_placement: None,
             }),
         }
     }

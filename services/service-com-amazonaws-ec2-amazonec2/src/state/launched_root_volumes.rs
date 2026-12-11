@@ -172,6 +172,13 @@ impl ComAmazonawsEc2Amazonec2State {
                     .multi_availability_zone_configuration
                     .clone()
                     .or_else(|| image_device.multi_availability_zone_configuration.clone()),
+                // "Reserved for future use" (`EbsBlockDevice$VolumePlacement`): the member
+                // decides nothing about the device, and it is carried across the same way
+                // every other member of it is rather than being dropped here.
+                volume_placement: named
+                    .volume_placement
+                    .clone()
+                    .or_else(|| image_device.volume_placement.clone()),
             },
         };
         Some((device_name, self.encrypted_by_default_in(ebs, region)))
@@ -455,6 +462,10 @@ impl ComAmazonawsEc2Amazonec2State {
             // image's snapshot, so it was not.
             fast_restored: Some(false),
             sse_type: None,
+            // "Reserved for future use" (`Volume$VolumePlacement`): the member decides
+            // nothing about a volume yet, so a volume a launch materialises carries no
+            // placement either, the same answer `CreateVolume`'s own mint gives.
+            volume_placement: None,
             operator: Some(unmanaged_operator()),
             outpost_arn: None,
             volume_initialization_rate: None,
@@ -533,6 +544,9 @@ fn default_root_device() -> (String, EbsBlockDevice) {
             // A Multi-Availability Zone volume is one a mapping asks for, and this device is
             // the image's own default.
             multi_availability_zone_configuration: None,
+            // "Reserved for future use" (`EbsBlockDevice$VolumePlacement`): the image's own
+            // default device names none.
+            volume_placement: None,
         },
     )
 }
@@ -580,6 +594,11 @@ pub fn template_block_device_mapping(
                 .multi_availability_zone_configuration
                 .as_ref()
                 .map(multi_az_configuration_reported),
+            // Left unset for the reason the Outpost and the Availability Zone above are: a
+            // launch template's own request shape has no member for it
+            // (`smithy_query(query="shape",shape="LaunchTemplateEbsBlockDeviceRequest")`),
+            // so a version says nothing about it.
+            volume_placement: None,
         }),
     }
 }
