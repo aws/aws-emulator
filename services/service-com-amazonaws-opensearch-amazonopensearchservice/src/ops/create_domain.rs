@@ -802,8 +802,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
             // The listener this emulator opens for the domain's own data plane is opened
             // once this store is released, and records its address on the stored record
-            // ([`crate::state::domain_plane`]): it is where the published name is served
-            // beside the front door, and no part of that name.
+            // ([`crate::state::domain_plane`]): it is a second address the same surface
+            // answers at, resolved by the front door and dialable by a caller in this
+            // process, and no part of what the control plane publishes.
             plane_authority: None,
             // Minted below by the store, which is the one place that decides a
             // VPC-access domain needs a host id of its own.

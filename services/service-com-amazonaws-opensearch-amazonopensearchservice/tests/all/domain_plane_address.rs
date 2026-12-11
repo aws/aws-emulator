@@ -168,7 +168,7 @@ fn cluster_name(answer: &Answer) -> String {
 /// RULE: every domain publishes an address of its own that this emulator answers, and the
 /// whole REST surface answers at the root of it — for the domain that published it.
 #[tokio::test]
-async fn each_domain_publishes_a_host_name_its_own_surface_answers_at() {
+async fn each_domain_publishes_an_address_its_own_surface_answers_at() {
     let emulator = Emulator::new();
     let mut addresses = Vec::new();
     for domain in DOMAINS {
@@ -221,7 +221,8 @@ async fn each_domain_publishes_a_host_name_its_own_surface_answers_at() {
     );
 
     // And each domain is ALSO answered on an open socket of its own: the `host:port` this
-    // emulator serves the domain at accepts a connection. The listener binds the interface the core chose
+    // emulator serves the domain at accepts a connection. The listener binds the interface
+    // the core chose
     // (loopback unless the operator asked otherwise), so the connection is made to the
     // loopback address of the served port.
     for (domain, _published) in &addresses {

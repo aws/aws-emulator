@@ -28,10 +28,10 @@ pub struct Domain {
     ///
     /// This is the PUBLIC host, which only a domain provisioned OUTSIDE a VPC is
     /// reachable on; a VPC-access domain is reached on the hosts
-    /// [`Self::vpc_access_endpoints`] publishes instead. It sits in a zone AWS serves, so it
-    /// is not what the control plane PUBLISHES: what it publishes is the same labels over the
-    /// zone this emulator announces its own names in ([`Self::published_endpoint`]), and this
-    /// host is served beside it, for a client that resolves AWS's own hosts.
+    /// [`Self::vpc_access_endpoints`] names instead. It sits in a zone AWS serves, so it is
+    /// not what the control plane PUBLISHES: what it publishes is the address this emulator
+    /// answers the domain at ([`Self::published_endpoint`]), and this host is SERVED beside
+    /// it, for a client that resolves AWS's own hosts.
     pub endpoint: String,
     /// The DNS zone this emulator may announce this domain's own names in, resolved once by
     /// the create that minted the domain ([`announced_zone`]) — the name of the host that
@@ -1230,13 +1230,12 @@ impl Domain {
     /// This domain as `DomainStatus` — what `CreateDomain`, `DescribeDomain` and
     /// `DeleteDomain` answer with.
     ///
-    /// The host it publishes for the domain's PUBLIC data plane is the NAME this emulator
-    /// answers that domain at ([`Self::published_endpoint`]), whoever is reading: every one of
-    /// these members targets `ServiceUrl`, a DNS host name a client resolves, signs as a host
-    /// and may point a `CNAME` at, so none of them carries a port or a path. `EndpointV2` and
-    /// the VPC-access hosts beside it are the names AWS gives the SAME cluster reached over
-    /// both address families or from INSIDE a VPC, and the data plane serves those hosts too,
-    /// for a caller that resolves AWS's own names.
+    /// The value it publishes for the domain's PUBLIC data plane is the ADDRESS this emulator
+    /// answers that domain at ([`Self::published_endpoint`]), whoever is reading, because that
+    /// member is a value a client opens a connection to. `EndpointV2` and the VPC-access hosts
+    /// beside it are the names AWS gives the SAME cluster reached over both address families
+    /// or from INSIDE a VPC, and the data plane serves those hosts too, for a caller that
+    /// resolves AWS's own names.
     pub fn to_status(&self) -> DomainStatus {
         // Where this domain is reachable decides which endpoint members it reports:
         // the map is present exactly for a VPC-access domain, and the public endpoint

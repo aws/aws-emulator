@@ -7,10 +7,11 @@
 //! client is CONFIGURED with. AWS publishes a bare HOST NAME there — no scheme, no port and no
 //! path — so a client takes that value as a name: it resolves it, it signs it, it hands it to
 //! an OpenSearch client as `hosts=[{'host': <endpoint>, …}]`, and it points a `CNAME` at it.
-//! What is published is therefore a name this emulator announces in its own zone
-//! ([`super::published_domain_host`]), and this module is one of the two places that name is
-//! ANSWERED at — the other being the front door, which resolves a request by the published
-//! host it carries ([`crate::service::domain_rest`]).
+//! What this emulator publishes instead is the address a client of it can really open a
+//! connection to ([`super::Domain::published_endpoint`]), and the name AWS's own labels form
+//! over the zone this emulator may announce in ([`super::Domain::announced_host`]) is ANSWERED
+//! beside it — here, and at the front door, which resolves a request by the host it carries
+//! ([`crate::service::domain_rest`]).
 //!
 //! A domain gets a listener of ITS OWN, opened through the core
 //! (`engine.listeners().tcp(..)`, which owns the socket, the bind interface, the TLS, the
@@ -18,10 +19,10 @@
 //! the domain and the whole path of a request stays the client's. The HTTP/1.1 the client then
 //! speaks on that connection is framed by the `hyper` server on the decrypted stream
 //! ([`http_wire`]), which is what lets this address ADMIT the requests a client sends it
-//! concurrently — a bulk load from several threads — rather than shedding them. The port the
-//! core assigned it is this emulator's own, which is why it stays out of the published member
-//! and is read off the domain's record ([`super::Domain::plane_authority`]) by a caller in
-//! this process that opens a connection.
+//! concurrently — a bulk load from several threads — rather than shedding them. The address
+//! the core assigned it is a SECOND address the same surface answers at, beside the one the
+//! control plane publishes, and it is read off the domain's record
+//! ([`super::Domain::plane_authority`]) by a caller in this process that opens a connection.
 //!
 //! The handle lives in
 //! [`super::ComAmazonawsOpensearchAmazonopensearchserviceState::domain_planes`] under the
@@ -80,12 +81,12 @@ impl DomainPlane {
         &self.authority
     }
 
-    /// Record `host` — the NAME `DomainStatus$Endpoint` publishes for this domain — as a host
-    /// this service answers, beside the socket's own address.
+    /// Record `host` — the NAME this emulator ALSO answers this domain at, beside the address
+    /// its control plane publishes — as a host this service answers.
     ///
-    /// A client in this process sends to the value the control plane handed it, which is that
-    /// name and carries no port; nothing about the name says which service answers for it, so
-    /// it is recorded here exactly as the address is, and withdrawn with it.
+    /// Nothing about such a name says which service answers for it, so it is recorded here
+    /// exactly as the address is, and withdrawn with it: a client in this process that
+    /// resolves it by other means reaches this domain.
     fn announcing(&mut self, host: &str) {
         if let Some(published) = &self.published {
             published.publish(host, super::ARN_NAMESPACE);

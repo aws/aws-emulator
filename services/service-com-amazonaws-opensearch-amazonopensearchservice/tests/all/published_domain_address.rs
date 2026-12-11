@@ -226,9 +226,9 @@ pub(crate) fn refusal_message(answer: &Answer) -> String {
 /// and hyphens a label is written with, joined by dots, with no port, no path, no scheme and
 /// no address literal.
 ///
-/// The form `ServiceUrl` documents for a domain's endpoint
+/// The form `ServiceUrl` documents for a host AWS gives a domain's endpoint
 /// (`search-imdb-movies-oopcnjfn6ugo.eu-west-1.es.amazonaws.com`) and the only form a client
-/// can use the member as what it is: hand it to a resolver, write it as the value of a
+/// can use such a value as what it is: hand it to a resolver, write it as the value of a
 /// `CNAME` or a Route 53 ALIAS record, place it in a URL host or a `Host` header, and sign it.
 pub(crate) fn names_a_host(value: &str) -> bool {
     let labels: Vec<&str> = value.split('.').collect();

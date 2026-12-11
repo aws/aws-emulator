@@ -436,7 +436,7 @@ pub fn published_domain_address(emulator_endpoint: &str, domain_name: &str) -> S
 }
 
 /// The DNS ZONE this emulator may announce a domain's own names in, for the request in `ctx`
-/// — the zone the host a domain publishes is written over ([`published_domain_host`]).
+/// — the zone the name a domain is served at is written over ([`published_domain_host`]).
 ///
 /// The tree's one reading of that question
 /// (`service_common::data_plane_addressing::announced_zone_of_authority`), applied to the
@@ -568,16 +568,16 @@ mod tests {
             );
             assert!(
                 !host.contains(':') && !host.contains('/'),
-                "case {case:?}: a published endpoint host carries no port and no path, got \
+                "case {case:?}: an announced endpoint host carries no port and no path, got \
                  {host:?}"
             );
             assert!(
                 host.parse::<::std::net::IpAddr>().is_err(),
-                "case {case:?}: a published endpoint host is no address literal, got {host:?}"
+                "case {case:?}: an announced endpoint host is no address literal, got {host:?}"
             );
             assert!(
                 !::service_common::data_plane_addressing::addresses_an_aws_endpoint(&host),
-                "case {case:?}: a zone Amazon Web Services serves is never published, got \
+                "case {case:?}: a zone Amazon Web Services serves is never announced, got \
                  {host:?}"
             );
         }
