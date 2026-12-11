@@ -80,7 +80,9 @@ pub(crate) fn emulator_with_template_services() -> MultiServiceRouter {
 ///
 /// WHO a request speaks for is a question about the account's identities, which IAM holds:
 /// a suite that asserts what a launch recorded about its caller must have those records
-/// there, so a request signed with a user's own access key resolves to that user.
+/// there, so a request signed with a user's own access key resolves to that user. So must a
+/// suite whose launch runs as a ROLE of the account — a deployment can only run as a role the
+/// account really holds, and these are the records that hold it.
 pub(crate) fn emulator_with_identity_services() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();

@@ -22,6 +22,13 @@
 //! The rows differ along what the rule generalises over: how the constraint names its
 //! accounts (by id, by the `self` keyword), how many Regions it names, whether the request
 //! narrows either list, and whether the path carries the constraint at all.
+//!
+//! A rollout runs as the ADMINISTRATION ROLE the constraint names, so every launch here is
+//! driven on an emulator whose account really holds that role
+//! ([`emulator_with_stackset_roles`]) — the administrator's prerequisite for a stack-set
+//! launch, created through IAM's own `CreateRole` like any other record this suite seeds.
+//! The account that holds no such role is its own case
+//! ([`a_rollout_runs_as_the_administration_role_the_constraint_names`]).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -57,6 +64,11 @@ const SUCCEEDED: &str = "SUCCEEDED";
 /// `StackInstanceStatus`'s value for an instance that is up to date with its stack set:
 /// "CURRENT: The stack is currently up to date with the stack set."
 const CURRENT: &str = "CURRENT";
+
+/// `StackInstanceStatus`'s value for an instance whose stack is not up to date with its stack
+/// set — among the documented causes, "the associated stack failed during a CreateStackSet or
+/// UpdateStackSet operation", which is what a rollout nothing could run leaves behind.
+const OUTDATED: &str = "OUTDATED";
 
 /// The `OutputKey` a stack-set launch reports its stack set under, and the one a
 /// single-stack launch reports its stack under.
@@ -348,7 +360,8 @@ fn record_output(described: &Value, key: &str) -> Option<String> {
 
 /// The `(account, Region, status)` triple of every stack instance
 /// `ListStackInstancesForProvisionedProduct` reports for `provisioned_product_id`, polled
-/// until the rollout the launch started has reached `expected` many of them.
+/// until the rollout the launch started has reached `expected` many of them, each reporting
+/// [`CURRENT`].
 ///
 /// The instances' synchronization with their stack set is owed by the clock, so this waits
 /// for the CONDITION — the rollout being complete — rather than for any fixed time.
@@ -357,6 +370,19 @@ async fn stack_instances(
     case: &str,
     provisioned_product_id: &str,
     expected: usize,
+) -> BTreeSet<(String, String, String)> {
+    stack_instances_reporting(router, case, provisioned_product_id, expected, CURRENT).await
+}
+
+/// The same read, polled until `expected` many instances all report `instance_status`: the
+/// outcome of a rollout is owed by the clock whether every target deployed or none could, so
+/// a case about either waits for its CONDITION the same way.
+async fn stack_instances_reporting(
+    router: &MultiServiceRouter,
+    case: &str,
+    provisioned_product_id: &str,
+    expected: usize,
+    instance_status: &str,
 ) -> BTreeSet<(String, String, String)> {
     let started = std::time::Instant::now();
     loop {
@@ -386,13 +412,15 @@ async fn stack_instances(
             })
             .collect();
         let settled = reported.len() == expected
-            && reported.iter().all(|(_, _, status)| status == CURRENT);
+            && reported
+                .iter()
+                .all(|(_, _, status)| status == instance_status);
         if settled {
             return reported;
         }
         assert!(
             started.elapsed() < POLL_DEADLINE,
-            "case {case:?}: expected {expected} {CURRENT} stack instances, last reported \
+            "case {case:?}: expected {expected} {instance_status} stack instances, last reported \
              {reported:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
@@ -613,6 +641,72 @@ async fn a_stackset_constraint_launches_the_product_as_a_stack_set() {
             })
             .collect();
         let reported = stack_instances(&router, case, &provisioned_product_id, expected.len()).await;
+        assert_eq!(
+            reported, expected,
+            "case {case:?}: expected the stack instances {expected:?}, got {reported:?}"
+        );
+    }
+}
+
+/// A rollout runs as the ADMINISTRATION ROLE the `STACKSET` constraint names, so a target's
+/// deployment can only stand its stack up in an account that really holds that role: the
+/// stack instances of a launch whose administrator account holds it report `CURRENT`, and the
+/// ones of an otherwise identical launch whose account holds no such role report `OUTDATED` —
+/// the status of an instance whose stack failed during the stack-set operation.
+///
+/// The two rows differ along the one thing the rule turns on: whether the account's own IAM
+/// records — the records `CreateRole` writes — hold the role the constraint names. Everything
+/// else about the two launches is equal, so nothing but the role can explain the difference.
+#[tokio::test]
+async fn a_rollout_runs_as_the_administration_role_the_constraint_names() {
+    /// The targets both launches below name, one stack instance each.
+    const TARGET_REGIONS: [&str; 2] = [DEFAULT_REGION, "us-west-2"];
+    // (the case, whether the account holds the role the constraint names, the status every
+    // stack instance of that launch must report)
+    let rows: [(&str, bool, &str); 2] = [
+        ("the account holds the administration role", true, CURRENT),
+        ("the account holds no administration role", false, OUTDATED),
+    ];
+    for (case, holds_the_role, expected_status) in rows {
+        // The account that holds the role is the one every other launch of this suite is
+        // driven on; the one that holds none is the same emulator without that one seeding
+        // step, so nothing else about the two launches differs.
+        let router = if holds_the_role {
+            emulator_with_stackset_roles().await
+        } else {
+            let router = emulator_with_identity_services();
+            create_template_bucket(&router).await;
+            router
+        };
+        let name = "stackset-admin-role";
+        let path = seed_path(
+            &router,
+            name,
+            Some((
+                "STACKSET",
+                stackset_parameters(&["self"], &TARGET_REGIONS),
+            )),
+        )
+        .await;
+        let (provisioned_product_id, _) = provision(&router, case, name, &path, None).await;
+        let expected: BTreeSet<(String, String, String)> = TARGET_REGIONS
+            .iter()
+            .map(|region| {
+                (
+                    ACCOUNT_ID.to_string(),
+                    (*region).to_string(),
+                    expected_status.to_string(),
+                )
+            })
+            .collect();
+        let reported = stack_instances_reporting(
+            &router,
+            case,
+            &provisioned_product_id,
+            expected.len(),
+            expected_status,
+        )
+        .await;
         assert_eq!(
             reported, expected,
             "case {case:?}: expected the stack instances {expected:?}, got {reported:?}"
