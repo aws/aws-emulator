@@ -2683,6 +2683,52 @@ pub fn predefined_metric_target_range(metric_type: &str) -> Option<(f64, f64)> {
     predefined_metric(metric_type).and_then(|metric| metric.target_range)
 }
 
+/// The series a provisioned-throughput service counts the requests its CURRENT provisioning
+/// TURNED DOWN into, by the consumption series those requests would have been counted into.
+///
+/// One row per half of a provisioned throughput, which between them cover every
+/// consumed-units row of the catalog above: both services whose scalable dimension IS a
+/// provisioned read/write throughput publish what their provisioning refused under these two
+/// names, in their own namespace and under the same dimensions as the consumption beside it —
+/// "`ReadThrottleEvents` — requests to DynamoDB that exceed the provisioned read capacity
+/// units for a table or a global secondary index" and the write mirror of it (Amazon
+/// CloudWatch metrics for DynamoDB).
+const REFUSED_REQUEST_METRICS: &[(&str, &str)] = &[
+    ("ConsumedReadCapacityUnits", "ReadThrottleEvents"),
+    ("ConsumedWriteCapacityUnits", "WriteThrottleEvents"),
+];
+
+/// The series the requests `config`'s tracked metric's owning service turned down for want of
+/// capacity are counted into, for a specification whose metric COUNTS consumed capacity units,
+/// and `None` for every other specification.
+///
+/// A consumed-units series measures what the resource SERVED, and a resource cannot serve past
+/// the capacity it is provisioned for: once the load reaches that ceiling the series reports
+/// the ceiling itself, whatever is being asked of the resource. So the load a control loop
+/// over such a series has to answer is what the resource was ASKED for over the period — the
+/// units it consumed plus the requests its provisioning refused, which the owning service
+/// publishes beside them ([`REFUSED_REQUEST_METRICS`]) — and a loop reading the served half
+/// alone could never ask for more than the current capacity divided by the target, so a
+/// saturated resource would creep up by that factor per evaluation instead of reaching the
+/// capacity the load implies.
+///
+/// A metric that is already the quantity the target names has no such ceiling (a utilisation
+/// percentage goes on rising with the load), and a customised specification names a series of
+/// the caller's own whose refusals this service knows nothing about.
+pub fn tracked_refused_metric(
+    config: &TargetTrackingScalingPolicyConfiguration,
+) -> Option<&'static str> {
+    let specification = config.predefined_metric_specification.as_ref()?;
+    let metric = predefined_metric(&specification.predefined_metric_type)?;
+    if !metric.consumed_units {
+        return None;
+    }
+    REFUSED_REQUEST_METRICS
+        .iter()
+        .find(|(consumed, _)| *consumed == metric.metric_name)
+        .map(|(_, refused)| *refused)
+}
+
 /// How this service refuses a target value outside the window its predefined metric
 /// publishes: the metric type, both bounds of that window and the value the request offered,
 /// every one of them read off the request and the catalog.

@@ -289,7 +289,12 @@ impl Breach {
     /// This is what makes a SATURATED resource — one whose consumed-capacity series is held
     /// down by its own throughput once its burst allowance is spent, so the newest window
     /// reports less load than the window the breach began in — scale out to what the breach
-    /// really asked for rather than creeping up one factor of the target per evaluation.
+    /// really asked for rather than creeping up one factor of the target per evaluation. What
+    /// ONE window of such a series stands for is the load the resource was ASKED for over it
+    /// rather than the part of it the current capacity let through ([`TrackedRead::fold`]),
+    /// for the same reason: a series of what was served reports the ceiling once the load has
+    /// reached it, and a loop reading that alone can never ask for more than the capacity
+    /// under it divided by the target.
     ///
     /// An alarm whose state was forced rather than evaluated graded no datapoint, so the
     /// difference is the smallest one in the direction it breached ([`breach_of`]) and this
@@ -349,6 +354,14 @@ struct TrackedReading {
 struct TrackedRead {
     /// The series to fold, as the metric store keys it.
     key: ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::MetricKey,
+    /// The series the owning service counts the requests its CURRENT provisioning TURNED DOWN
+    /// into, where the tracked metric counts the capacity units CONSUMED over the period
+    /// ([`super::tracked_refused_metric`]), and `None` for every other tracked metric.
+    ///
+    /// The load one window of such a series stands for is the load the resource was ASKED for
+    /// — what it served, plus what its provisioning refused — because what it served is capped
+    /// by the very capacity the policy is deciding ([`Self::fold`]).
+    refused: Option<::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::state::MetricKey>,
     /// The statistic each window is folded by, however the alarm spelled it.
     statistic: String,
     /// The unit the alarm selects datapoints by, where it selects one.
@@ -367,23 +380,36 @@ impl TrackedRead {
     /// read no single series of — one whose configuration is a query array rather than one metric,
     /// and one naming no statistic to fold its windows by.
     ///
+    /// `refused_metric` is the series the requests the resource's own provisioning turned down are
+    /// counted into, for a policy whose tracked metric counts consumed capacity units
+    /// ([`super::tracked_refused_metric`]): the owning service publishes it under the same
+    /// namespace and dimensions as the consumption, so the alarm's own identity names it too.
+    ///
     /// The number of windows is held at [`MAX_GRADED_WINDOWS`], so what one fold answers is
     /// bounded by this emulator whatever an alarm's own `EvaluationPeriods` says.
     fn of(
         alarm: &::service_com_amazonaws_cloudwatch_graniteserviceversion20100801::ops::types::MetricAlarm,
         at_secs: f64,
+        refused_metric: Option<&str>,
     ) -> Option<Self> {
         use ::service_com_amazonaws_cloudwatch_graniteserviceversion20100801 as cloudwatch;
 
         if !at_secs.is_finite() {
             return None;
         }
+        let key = cloudwatch::state::MetricKey {
+            namespace: alarm.namespace.clone()?,
+            metric_name: alarm.metric_name.clone()?,
+            dimensions: cloudwatch::state::dimension_set(alarm.dimensions.as_deref()),
+        };
+        let refused = refused_metric.map(|metric_name| cloudwatch::state::MetricKey {
+            namespace: key.namespace.clone(),
+            metric_name: metric_name.to_string(),
+            dimensions: key.dimensions.clone(),
+        });
         Some(Self {
-            key: cloudwatch::state::MetricKey {
-                namespace: alarm.namespace.clone()?,
-                metric_name: alarm.metric_name.clone()?,
-                dimensions: cloudwatch::state::dimension_set(alarm.dimensions.as_deref()),
-            },
+            key,
+            refused,
             // One of the basic five (`MetricAlarm$Statistic`) or the percentile
             // `MetricAlarm$ExtendedStatistic` names.
             statistic: alarm
@@ -408,6 +434,17 @@ impl TrackedRead {
     /// windows whose values the decision record lists, laid on the grid an alarm reads its series
     /// over — for a period no wider than the minute a regular-resolution series is aggregated
     /// into, the multiples of the period itself.
+    ///
+    /// For a tracked metric that COUNTS the capacity units consumed over the period, what one
+    /// window stands for is the load the resource was ASKED for rather than the part of it that
+    /// was served: a resource serves no more than the capacity it is provisioned for, so once the
+    /// load reaches that ceiling the consumption series reports the ceiling and nothing of the
+    /// load above it. What the ceiling turned down is published beside the consumption, by the
+    /// service that owns the resource and in the same window ([`Self::refused`]), each refusal
+    /// standing for at least the one unit the smallest request costs
+    /// ([`REFUSED_REQUEST_UNITS`]) — so a saturated resource asks for the capacity its load
+    /// implies instead of for the current capacity over the target, which is the most the served
+    /// half alone could ever ask for.
     ///
     /// `None` where the graded range holds no datapoint at all, which is the alarm whose state was
     /// FORCED rather than evaluated: nothing was measured for it ([`Breach::measured`] then
@@ -436,9 +473,39 @@ impl TrackedRead {
             end,
             self.at_secs,
         );
-        windows
+        // The refusals of the same window, folded over the same range and grid, so the two
+        // halves of one window's load are added window by window rather than across windows.
+        let refused = self.refused.as_ref().map_or_else(Vec::new, |key| {
+            cloudwatch::state::metric_query::folded_series(
+                store,
+                key,
+                // A tally of refusals, so the statistic is the one that counts them, and the
+                // unit a count carries is not the unit the tracked series is selected by.
+                REFUSED_REQUEST_STATISTIC,
+                None,
+                self.period,
+                start,
+                end,
+                self.at_secs,
+            )
+        });
+        // Both folds lay their windows on the same grid, so a window is identified by which
+        // multiple of the period it begins at.
+        let window_of = |at: f64| (at / period_secs).round() as i64;
+        let mut load: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+        for (at, value) in windows
             .into_iter()
             .filter(|(at, value)| at.is_finite() && value.is_finite())
+        {
+            load.entry(window_of(at)).or_insert((at, 0.0)).1 += value;
+        }
+        for (at, events) in refused
+            .into_iter()
+            .filter(|(at, events)| at.is_finite() && events.is_finite())
+        {
+            load.entry(window_of(at)).or_insert((at, 0.0)).1 += events * REFUSED_REQUEST_UNITS;
+        }
+        load.into_values()
             // The largest value of the range, and of two windows holding it the NEWER: the
             // reading is the one measured most recently at the load the whole range asks a
             // capacity for.
@@ -446,6 +513,22 @@ impl TrackedRead {
             .map(|(at_secs, value)| TrackedReading { value, at_secs })
     }
 }
+
+/// The statistic a window of a refusal series is folded by: the refusals are a COUNT of the
+/// requests a capacity ceiling turned down, so the figure one window stands for is their sum.
+const REFUSED_REQUEST_STATISTIC: &str = "Sum";
+
+/// What one refused request stands for, in the capacity units the tracked series is measured
+/// in: ONE unit, the least any request of a provisioned throughput costs — "one read request
+/// unit represents one strongly consistent read request […] for an item up to 4 KB in size"
+/// and the write mirror of it, so a request the provisioning turned down would have consumed
+/// at least this much of it.
+///
+/// It makes the load a saturated window stands for a LOWER bound on the load the resource was
+/// asked for, which is what the capacity resolved from it is: the refusals carry no size of
+/// their own — they consumed nothing, and the series that counts them counts requests rather
+/// than units — so nothing of a refused request's own draw is invented here.
+const REFUSED_REQUEST_UNITS: f64 = 1.0;
 
 /// The granularity a REGULAR-resolution series is aggregated at, in seconds: "Setting this to 60
 /// specifies this metric as regular resolution, which CloudWatch stores at 1-minute resolution."
@@ -1134,11 +1217,15 @@ fn unexecuted_breaches<Eng: Send + Sync + 'static>(
                 // alarm breach", which is the difference that record states, and the pair
                 // watching the provisioned capacity drives no capacity movement at all.
                 let read = match &policy.config {
-                    FiringConfig::TargetTracking(_)
+                    FiringConfig::TargetTracking(config)
                         if super::policy_alarm_kind(&policy.key, &alarm_name)
                             .is_some_and(|kind| !kind.watches_capacity()) =>
                     {
-                        TrackedRead::of(alarm, invoked_secs)
+                        TrackedRead::of(
+                            alarm,
+                            invoked_secs,
+                            super::tracked_refused_metric(config),
+                        )
                     }
                     _ => None,
                 };

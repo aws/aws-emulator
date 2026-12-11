@@ -38,7 +38,8 @@ use service_com_amazonaws_athena_amazonathena::ops::types::{
     QUERY_EXECUTION_DETAIL_SCHEMA, QUERY_EXECUTION_DETAIL_STATS_SCHEMA,
     QUERY_EXECUTION_DETAIL_STATUS_SCHEMA, QUERY_EXECUTION_SCHEMA, QUERY_EXECUTION_STATUS_SCHEMA,
     RECORDED_NAMESPACE, RESULT_ROW_SCHEMA, RESULT_SET_METADATA_SCHEMA, RESULT_SET_SCHEMA,
-    SYSTEM_TABLE_STATUS_SCHEMA, WORK_GROUP_CONFIGURATION_SCHEMA, WORK_GROUP_SUMMARY_SCHEMA,
+    SYSTEM_TABLE_STATUS_SCHEMA, UPGRADE_AGENT_CONFIGURATION_SCHEMA,
+    WORK_GROUP_CONFIGURATION_SCHEMA, WORK_GROUP_SUMMARY_SCHEMA,
 };
 
 /// The model this crate is built from: the very file `#[smithy_macros::smithy(shape = ...)]`
@@ -231,6 +232,11 @@ fn recorded_cases() -> Vec<Case> {
             local: "ResultRow",
             schema: RESULT_ROW_SCHEMA,
             recorded: &["Data"],
+        },
+        Case {
+            local: "UpgradeAgentConfiguration",
+            schema: UPGRADE_AGENT_CONFIGURATION_SCHEMA,
+            recorded: &["Status"],
         },
     ]
 }
