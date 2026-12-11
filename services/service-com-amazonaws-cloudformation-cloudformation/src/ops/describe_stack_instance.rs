@@ -199,7 +199,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     detailed_status: Some(stored.detailed_status.clone()),
                 }),
                 status_reason: stored.status_reason.clone(),
-                organizational_unit_id: stored.organizational_unit_id.clone(),
+                // The same reading `ListStackInstances` reports: an instance always HAS an
+                // `OrganizationalUnitId`, empty for one deployed with self-managed
+                // permissions, which target no organizational unit.
+                organizational_unit_id: Some(
+                    stored.organizational_unit_id.clone().unwrap_or_default(),
+                ),
                 drift_status: Some(stored.drift_status.clone()),
                 last_drift_check_timestamp: stored.last_drift_check.map(crate::state::timestamp),
                 last_operation_id: Some(stored.last_operation_id.clone()),

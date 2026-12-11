@@ -333,6 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             parameters,
             capabilities,
             tags,
+            administration_role_arn,
         ) = {
             let mut store = state.lock();
             store.settle(now);
@@ -496,6 +497,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stack_set.parameters.clone(),
                 stack_set.capabilities.clone(),
                 stack_set.tags.clone(),
+                stack_set.administration_role_arn.clone(),
             )
         };
 
@@ -519,6 +521,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|parameter| named.contains(&parameter.key))
             .cloned()
             .collect();
+        // A deployment runs as the StackSet's ADMINISTRATION ROLE, in the administrator
+        // account: a role that account holds no record of is one no stack instance of this
+        // StackSet can be deployed under, so each target's deployment FAILS and no stack is
+        // created for it ([`crate::state::stack_set_administration_role`]). The operation is
+        // STARTED either way — its id is what this call answers — and concludes FAILED,
+        // carrying the same diagnostic each instance reports.
+        if let Some(reason) = crate::state::stack_set_administration_role::missing_role_reason(
+            &*self.engine,
+            administration_role_arn.as_deref(),
+        ) {
+            let failed = i32::try_from(accounts.len().saturating_mul(regions.len()))
+                .unwrap_or(i32::MAX);
+            let mut store = state.lock();
+            // Re-asserted under the WRITING lock, the way the deploying path below does:
+            // between the read above and here another request may have taken the stack set
+            // away, and an instance of a stack set the store no longer holds is a record
+            // nothing points at.
+            let Some(stack_set) = store.resolve_stack_set_mut(&region, &stack_set_id) else {
+                return Err(CreateStackInstancesErrorModeled::StackSetNotFoundException(
+                    StackSetNotFoundException {
+                        message: Some(crate::state::stack_set_does_not_exist(
+                            &input.stack_set_name,
+                        )),
+                    },
+                )
+                .into());
+            };
+            for account in &accounts {
+                for target_region in &regions {
+                    let mut instance = StoredStackInstance::new(
+                        account.clone(),
+                        target_region.clone(),
+                        operation_id.clone(),
+                    );
+                    // The deployment of this target cannot run, and it is still in flight
+                    // until the operation performing it concludes: the instance is the
+                    // PENDING target `StoredStackInstance::new` records, carrying the failure
+                    // its conclusion reports ("OUTDATED"/"FAILED" with the explanation). It
+                    // carries NO stack either way: nothing was deployed in that account and
+                    // Region, so there is no stack to point at.
+                    instance.deployment_failure = Some(reason.clone());
+                    instance.parameter_overrides = declared_overrides.clone();
+                    stack_set.record_instance(instance);
+                }
+            }
+            let mut operation = crate::state::stack_sets::StoredStackSetOperation::running(
+                operation_id.clone(),
+                operation_action::CREATE,
+                now,
+            );
+            operation.preferences = preferences.clone();
+            operation.administration_role_arn = stack_set.administration_role_arn_in_force();
+            operation.execution_role_name = stack_set.execution_role_name.clone();
+            if let Some(pending) = operation.pending.as_mut() {
+                // "FAILED: The operation exceeded the specified failure tolerance" — every
+                // target of this one failed, which no tolerance absorbs.
+                pending.status = operation_status::FAILED.to_string();
+                pending.status_reason = Some(reason.clone());
+                pending.failed_stack_instances_count = Some(failed);
+            }
+            stack_set.record_operation(operation);
+            drop(store);
+            // What this operation owes the account's default event bus, exactly as the
+            // deploying path below leaves it: its start, and the conclusion the clock makes
+            // due ([`crate::state::stack_set_events`]).
+            crate::state::stack_set_events::settle_when_due(
+                ::std::sync::Arc::clone(&self.engine),
+                ctx.callback().clone(),
+                crate::state::stack_set_events::SettlingOperation {
+                    region: region.clone(),
+                    stack_set_id: stack_set_id.clone(),
+                    operation_id: operation_id.clone(),
+                },
+            );
+            return Ok(CreateStackInstancesOutput {
+                operation_id: Some(operation_id),
+            });
+        }
         // The ONE reading of "the StackSet's parameters with this instance's overrides
         // applied", shared with the operations that UPDATE an instance: a parameter the
         // request did not override keeps the value the StackSet holds for it rather than
@@ -796,7 +876,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 );
                 operation.preferences = preferences.clone();
-                operation.administration_role_arn = stack_set.administration_role_arn.clone();
+                operation.administration_role_arn = stack_set.administration_role_arn_in_force();
                 operation.execution_role_name = stack_set.execution_role_name.clone();
                 stack_set.record_operation(operation);
             }

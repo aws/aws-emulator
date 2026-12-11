@@ -558,6 +558,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect()
         };
 
+        // A redeployment runs as the StackSet's ADMINISTRATION ROLE, in the administrator
+        // account: a role that account holds no record of is one no stack instance can be
+        // deployed under, so each selected instance's update FAILS and its stack is left
+        // exactly as it stands ([`crate::state::stack_set_administration_role`]). Read with
+        // the store UNLOCKED below it, since resolving the role takes the IAM store's own
+        // lock.
+        let administration_role_missing = {
+            let named = state
+                .lock()
+                .resolve_stack_set(&region, &stack_set_id)
+                .and_then(|stack_set| stack_set.administration_role_arn.clone());
+            crate::state::stack_set_administration_role::missing_role_reason(
+                &*self.engine,
+                named.as_deref(),
+            )
+        };
+
         // The operation this call starts, and the instance records it owns, under ONE short
         // lock: no template is read and no stack is touched inside it, so the critical section
         // is a handful of field writes. The OPERATION goes in FIRST, so a concurrent request
@@ -605,7 +622,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The operation `DescribeStackSetOperation` monitors: RUNNING now, SUCCEEDED once
             // the clock makes its conclusion due — and that conclusion is what brings the
             // updated instances back up to date.
-            let administration_role_arn = stack_set.administration_role_arn.clone();
+            let administration_role_arn = stack_set.administration_role_arn_in_force();
             let execution_role_name = stack_set.execution_role_name.clone();
             if let Some(stack_set) = store.resolve_stack_set_mut(&region, &stack_set_id) {
                 let mut operation = StoredStackSetOperation::running(
@@ -619,6 +636,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(crate::state::stack_sets::stored_preferences);
                 operation.administration_role_arn = administration_role_arn;
                 operation.execution_role_name = execution_role_name;
+                // An update that cannot run as the StackSet's administration role fails in
+                // every target it selected, which no failure tolerance absorbs: "FAILED: The
+                // operation exceeded the specified failure tolerance". The conclusion is
+                // still to come, and the targets' own outcomes are counted where every other
+                // one is ([`crate::state::stack_set_instance_outcomes`]).
+                if let Some(reason) = &administration_role_missing {
+                    if let Some(pending) = operation.pending.as_mut() {
+                        pending.status = operation_status::FAILED.to_string();
+                        pending.status_reason = Some(reason.clone());
+                        pending.failed_stack_instances_count =
+                            Some(i32::try_from(planned.len()).unwrap_or(i32::MAX));
+                    }
+                }
                 stack_set.record_operation(operation);
                 // Each selected instance's own record: the overrides this update puts in
                 // force, and the update "currently in progress" in its account and Region
@@ -642,6 +672,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     instance.detailed_status = detailed_status::PENDING.to_string();
                     instance.status_reason = None;
                     instance.last_operation_id = operation_id.clone();
+                    // ...and the failure its deployment has already met, which this
+                    // operation's CONCLUSION reports on the instance
+                    // ([`crate::state::stack_sets::StoredStackInstance::deployment_failure`]).
+                    instance.deployment_failure = administration_role_missing.clone();
                 }
             }
         }
@@ -660,6 +694,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut computed: Option<Resolved> = None;
         let mut failed_instances: Vec<(String, String, String)> = Vec::new();
         for plan in &planned {
+            // A redeployment that cannot run as the StackSet's administration role asks
+            // nothing of any owning service and leaves the instance's stack exactly where it
+            // is: the instance is still a TARGET of this operation, carrying the failure its
+            // conclusion reports on it.
+            if administration_role_missing.is_some() {
+                continue;
+            }
             // An instance no deployment produced a stack for, and one whose stack a caller has
             // since deleted outright, have no stack to redeploy: the override set recorded
             // above is all this update owes them.

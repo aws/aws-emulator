@@ -36,6 +36,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::cloudformation_stackset_failed_instance_events::administration_role;
 use crate::query_wire::{elements, form_encode, opt_element};
 
 /// The Region every administrator call below is signed for, which is the Region the stack
@@ -523,7 +524,12 @@ async fn a_stack_set_lifecycle_publishes_every_status_change_onto_the_default_bu
         let queue = wired_queue(&router, case, row.stack_set).await;
 
         // The stack set itself: SELF_MANAGED, with the administration and execution roles
-        // such a stack set names.
+        // such a stack set names. The administration role is CREATED in IAM first, through
+        // the one helper the suites beside this one share: a deployment runs as the role the
+        // administrator account holds, and these rows are about what a deployment that really
+        // runs publishes (the service crate's `stack_set_administration_role.rs` pins what a
+        // stack set naming a role the account has no record of does instead).
+        let administration_role_arn = administration_role(&router, case, row.stack_set).await;
         let created = cloudformation(
             &router,
             case,
@@ -533,10 +539,7 @@ async fn a_stack_set_lifecycle_publishes_every_status_change_onto_the_default_bu
                 member("StackSetName", row.stack_set),
                 member("TemplateBody", &row.template),
                 member("PermissionModel", "SELF_MANAGED"),
-                member(
-                    "AdministrationRoleARN",
-                    &format!("arn:aws:iam::{ACCOUNT}:role/{}-admin", row.stack_set),
-                ),
+                member("AdministrationRoleARN", &administration_role_arn),
                 member("ExecutionRoleName", "StackSetExecutionRole"),
             ],
         )

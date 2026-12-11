@@ -107,8 +107,11 @@ fn cases() -> Vec<Case> {
                 // The documented defaults, spelled as the documentation spells them rather
                 // than read back out of the implementation's own constants: "The status of
                 // the StackSet" is ACTIVE for one that exists, "By default, SELF-MANAGED is
-                // specified", and "if you do not specify an execution role, CloudFormation
-                // uses the AWSCloudFormationStackSetExecutionRole role".
+                // specified", "if you do not specify an execution role, CloudFormation
+                // uses the AWSCloudFormationStackSetExecutionRole role", and "if you don't
+                // specify an administration role, CloudFormation uses the
+                // AWSCloudFormationStackSetAdministrationRole role" — whose ARN in this
+                // account is what a read of a self-managed StackSet reports.
                 ("Status", Some("ACTIVE")),
                 ("TemplateBody", Some(PLAIN_TEMPLATE)),
                 ("PermissionModel", Some("SELF_MANAGED")),
@@ -116,11 +119,17 @@ fn cases() -> Vec<Case> {
                     "ExecutionRoleName",
                     Some("AWSCloudFormationStackSetExecutionRole"),
                 ),
+                (
+                    "AdministrationRoleARN",
+                    Some(
+                        "arn:aws:iam::000000000000:role/\
+                         AWSCloudFormationStackSetAdministrationRole",
+                    ),
+                ),
                 // "When false (default), StackSets performs one operation at a time."
                 ("Active", Some("false")),
                 // Members this StackSet carries none of.
                 ("Description", None),
-                ("AdministrationRoleARN", None),
                 ("Enabled", None),
                 ("ParameterKey", None),
             ],

@@ -468,6 +468,43 @@ pub(crate) async fn settled_operation(
     }
 }
 
+/// The administration role a SELF_MANAGED stack set of these suites names, CREATED in IAM so
+/// the deployments under test really run: a deployment runs as the role the administrator
+/// account holds, so a stack set naming one the account has no record of deploys nothing (the
+/// service crate's `stack_set_administration_role.rs` is the suite that pins that), and these
+/// rows are about what a deployment that really runs publishes.
+///
+/// Answered with the role's ARN, which is what `CreateStackSet` names.
+pub(crate) async fn administration_role(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack_set: &str,
+) -> String {
+    let role_name = format!("{stack_set}-admin");
+    let (status, created) = query(
+        router,
+        "iam",
+        "2010-05-08",
+        "CreateRole",
+        &[
+            member("RoleName", &role_name),
+            member(
+                "AssumeRolePolicyDocument",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\
+                 \"Principal\":{\"Service\":\"cloudformation.amazonaws.com\"},\
+                 \"Action\":\"sts:AssumeRole\"}]}",
+            ),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected IAM to persist the administration role, got {status} with \
+         {created}"
+    );
+    format!("arn:aws:iam::{ACCOUNT}:role/{role_name}")
+}
+
 /// A SELF_MANAGED stack set created from `template` — with the administration and execution
 /// roles such a stack set names — and ONE stack instance deployed into the caller's own
 /// account and Region: the stack set's ARN and the `OperationId` that deployment answered,
@@ -478,6 +515,7 @@ pub(crate) async fn deployed_stack_set(
     stack_set: &str,
     template: &str,
 ) -> (String, String) {
+    let administration_role_arn = administration_role(router, case, stack_set).await;
     let created = cloudformation(
         router,
         case,
@@ -486,10 +524,7 @@ pub(crate) async fn deployed_stack_set(
             member("StackSetName", stack_set),
             member("TemplateBody", template),
             member("PermissionModel", "SELF_MANAGED"),
-            member(
-                "AdministrationRoleARN",
-                &format!("arn:aws:iam::{ACCOUNT}:role/{stack_set}-admin"),
-            ),
+            member("AdministrationRoleARN", &administration_role_arn),
             member("ExecutionRoleName", "StackSetExecutionRole"),
         ],
     )

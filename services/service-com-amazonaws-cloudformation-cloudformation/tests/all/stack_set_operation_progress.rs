@@ -519,10 +519,11 @@ async fn the_deployment_stage_reports_what_its_targets_reached() {
     }
 }
 
-/// RULE: the totals and the stages are reported once the operation has RESOLVED its targets —
-/// "CloudFormation populates this value after it resolves the target accounts / the target
-/// stack instances. Until then, this field is not present" — so an operation holding no target
-/// reports neither total, no stage detail and no per-Region detail, while the count its
+/// RULE: `TotalAccountsCount` is "the total number of accounts targeted by this StackSet
+/// operation", which an operation that resolved its targets HAS — zero for one that targeted
+/// no account — so every operation reports it, as the recorded responses of an operation over
+/// an empty StackSet carry it. The stage detail, the stack-instance total and the per-Region
+/// detail are the members an operation holding no target reports none of, while the count its
 /// conclusion recorded is reported all the same.
 #[tokio::test]
 async fn an_operation_with_no_resolved_target_reports_no_progress() {
@@ -550,17 +551,17 @@ async fn an_operation_with_no_resolved_target_reports_no_progress() {
         "case {case:?}: expected DescribeStackSetOperation to answer 200, got {status} with \
          {body}"
     );
-    for absent in [
-        "Stages",
-        "TotalAccountsCount",
-        "TotalStackInstancesCount",
-        "RegionalStatusDetails",
-    ] {
+    for absent in ["Stages", "TotalStackInstancesCount", "RegionalStatusDetails"] {
         assert!(
             xml_blocks(&body, absent).is_empty(),
             "case {case:?}: expected {absent} to be absent, got {body}"
         );
     }
+    assert_eq!(
+        xml_text(&body, "TotalAccountsCount").as_deref(),
+        Some("0"),
+        "case {case:?}: expected the accounts this operation targeted, got {body}"
+    );
     assert_eq!(
         xml_text(&body, "FailedStackInstancesCount").as_deref(),
         Some("0"),

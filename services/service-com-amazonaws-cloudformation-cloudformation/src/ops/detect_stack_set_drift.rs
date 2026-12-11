@@ -236,19 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Detect drift on a StackSet. When CloudFormation performs drift detection on
             // a StackSet, it performs drift detection on the stack associated with each
             // stack instance in the StackSet": a StackSet with no instance has no stack to
-            // detect drift on, which is the modelled `InvalidOperationException` rather
-            // than an operation that checked nothing.
-            if stack_set.instances.is_empty() {
-                return Err(DetectStackSetDriftErrorModeled::InvalidOperationException(
-                    InvalidOperationException {
-                        message: Some(format!(
-                            "StackSet {} has no stack instances to detect drift on",
-                            stack_set.stack_set_name
-                        )),
-                    },
-                )
-                .into());
-            }
+            // compare, so the detection covers nothing and concludes having found nothing —
+            // the detection is STARTED either way, which is what the operation id this call
+            // answers monitors.
             let stack_set_id = stack_set.stack_set_id.clone();
             // Every instance that HAS a stack: an instance a deployment never produced a
             // stack for has no actual configuration to compare, so there is nothing to read
@@ -297,7 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .operation_preferences
                     .as_ref()
                     .map(crate::state::stack_sets::stored_preferences);
-                operation.administration_role_arn = stack_set.administration_role_arn.clone();
+                operation.administration_role_arn = stack_set.administration_role_arn_in_force();
                 operation.execution_role_name = stack_set.execution_role_name.clone();
                 stack_set.record_operation(operation);
             }

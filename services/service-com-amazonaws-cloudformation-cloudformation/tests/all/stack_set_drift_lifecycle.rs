@@ -30,6 +30,7 @@ use service_com_amazonaws_cloudformation_cloudformation::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::harness::{SETTLE_DEADLINE, SETTLE_POLL_INTERVAL};
 use crate::stack_lifecycle::{
     call, member, router, sns, wait_for_the_transition, xml_blocks, xml_text, xml_texts,
     ACCOUNT_ID, REGION,
@@ -859,8 +860,9 @@ async fn the_stack_set_surface_refuses_a_stack_set_this_region_does_not_hold() {
         );
     }
 
-    // A StackSet with no instance has no stack to detect drift on: the modelled
-    // `InvalidOperationException`, not an operation that checked nothing.
+    // A StackSet with no instance has no stack to compare, so the detection covers nothing —
+    // and it is still STARTED: `DetectStackSetDrift` answers the `OperationId` of the
+    // detection it began, which is the operation `DescribeStackSetOperation` then monitors.
     let case = &stack_set_cases()[0];
     let (status, body) = create_stack_set(&router, case).await;
     assert_eq!(
@@ -874,16 +876,52 @@ async fn the_stack_set_surface_refuses_a_stack_set_this_region_does_not_hold() {
     )
     .await;
     assert_eq!(
-        status, 400,
-        "case {:?}: expected a StackSet with no instance to be refused with 400, got {status} \
+        status, 200,
+        "case {:?}: expected a StackSet with no instance to start a detection, got {status} \
          {body}",
         "detecting drift on a StackSet with no instance"
     );
-    assert!(
-        body.contains("InvalidOperationException"),
-        "case {:?}: expected InvalidOperationException, got {body}",
-        "detecting drift on a StackSet with no instance"
-    );
+    let operation_id = xml_text(&body, "OperationId").unwrap_or_else(|| {
+        panic!(
+            "case {:?}: expected the detection's OperationId, got {body}",
+            "detecting drift on a StackSet with no instance"
+        )
+    });
+    let case_name = "detecting drift on a StackSet with no instance";
+    let deadline = std::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = call(
+            &router,
+            "DescribeStackSetOperation",
+            &[
+                member("StackSetName", case.stack_set_name),
+                member("OperationId", &operation_id),
+            ],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case_name:?}: expected the detection to be monitored by its id, got \
+             {status} {body}"
+        );
+        assert_eq!(
+            xml_text(&body, "Action").as_deref(),
+            Some(operation_action::DETECT_DRIFT),
+            "case {case_name:?}: expected a DETECT_DRIFT operation, got {body}"
+        );
+        // Waited out as the CONDITION it is — a StackSet performs "one operation at a time",
+        // so the deployment below needs this detection to have ended, and the instant that
+        // conclusion is due is the service's to record.
+        let reported = xml_text(&body, "Status").unwrap_or_default();
+        if !operation_status::is_in_flight(&reported) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case_name:?}: expected the detection to conclude, it reports {reported:?}"
+        );
+        tokio::time::sleep(SETTLE_POLL_INTERVAL).await;
+    }
 
     // An account and Region pair carries at most ONE instance of a StackSet, so a second
     // deployment to the same pair is refused rather than leaving the first instance's stack

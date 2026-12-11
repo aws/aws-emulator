@@ -31,9 +31,9 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cloudformation_stackset_failed_instance_events::{
-    assert_envelope, cloudformation, collect_until, drain, member, router, settled_operation,
-    wired_queue, ACCOUNT, CREATE, INSTANCE_CHANGE, OPERATION_CHANGE, REGION, RUNNING, SOURCE,
-    SUCCEEDED,
+    administration_role, assert_envelope, cloudformation, collect_until, drain, member, router,
+    settled_operation, wired_queue, ACCOUNT, CREATE, INSTANCE_CHANGE, OPERATION_CHANGE, REGION,
+    RUNNING, SOURCE, SUCCEEDED,
 };
 use crate::query_wire::opt_element;
 
@@ -87,6 +87,7 @@ fn held_open_template() -> String {
 /// execution roles such a stack set names: the stack set's ARN, which every event about it
 /// states.
 async fn create_stack_set(router: &MultiServiceRouter, case: &str, stack_set: &str) -> String {
+    let administration_role_arn = administration_role(router, case, stack_set).await;
     let created = cloudformation(
         router,
         case,
@@ -95,10 +96,7 @@ async fn create_stack_set(router: &MultiServiceRouter, case: &str, stack_set: &s
             member("StackSetName", stack_set),
             member("TemplateBody", &held_open_template()),
             member("PermissionModel", "SELF_MANAGED"),
-            member(
-                "AdministrationRoleARN",
-                &format!("arn:aws:iam::{ACCOUNT}:role/{stack_set}-admin"),
-            ),
+            member("AdministrationRoleARN", &administration_role_arn),
             member("ExecutionRoleName", "StackSetExecutionRole"),
         ],
     )

@@ -579,13 +579,20 @@ async fn one_summary_carries_every_member_the_instance_record_holds() {
         Some(instance_status::OUTDATED),
         "case \"Status\": the record's own status, got {failed}"
     );
-    for tag in ["StackId", "LastDriftCheckTimestamp", "OrganizationalUnitId"] {
+    for tag in ["StackId", "LastDriftCheckTimestamp"] {
         assert_eq!(
             xml_text(&failed, tag),
             None,
             "case {tag:?}: absent for an instance that carries none, got {failed}"
         );
     }
+    // ...while `OrganizationalUnitId` is a member an instance always reports: the empty id of
+    // one deployed with self-managed permissions, which target no organizational unit.
+    assert_eq!(
+        xml_text(&failed, "OrganizationalUnitId").as_deref(),
+        Some(""),
+        "case \"OrganizationalUnitId\": empty for an instance under no OU, got {failed}"
+    );
 }
 
 #[tokio::test]

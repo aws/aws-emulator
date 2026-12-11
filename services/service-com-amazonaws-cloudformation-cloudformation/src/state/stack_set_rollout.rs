@@ -174,9 +174,30 @@ pub fn redeploy(
     });
     // "PENDING: The operation in the specified account and Region has yet to start", and the
     // operation that last touched this instance is this one — recorded whether or not the
-    // instance had a stack to redeploy, since the operation acted on it either way. The
-    // operation's own progression starts the work on a target, and its CONCLUSION is what
-    // reports the target updated, so a stop that arrives first still finds it unstarted.
+    // instance had a stack to redeploy, since the operation acted on it either way.
+    target_taken_on(store, stack_set_region, stack_set_id, operation_id, account, region);
+    rollout
+}
+
+/// Record that the operation `operation_id` has TAKEN ON the instance in `account` and
+/// `region` of the stack set `stack_set_id`.
+///
+/// "PENDING: The operation in the specified account and Region has yet to start", and "the
+/// last unique ID of a StackSet operation performed on a stack instance" is this one's. The
+/// operation's own progression starts the work on a target, and its CONCLUSION is what
+/// reports the target updated, so a stop that arrives first still finds it unstarted.
+///
+/// Called for every target an operation acts on, including one whose stack it never
+/// redeploys — a target of an operation that could not run at all is still a target it
+/// reports on.
+pub fn target_taken_on(
+    store: &mut ComAmazonawsCloudformationCloudformationState,
+    stack_set_region: &str,
+    stack_set_id: &str,
+    operation_id: &str,
+    account: &str,
+    region: &str,
+) {
     if let Some(stack_set) = store.resolve_stack_set_mut(stack_set_region, stack_set_id) {
         if let Some(instance) = stack_set
             .instances
@@ -188,7 +209,43 @@ pub fn redeploy(
             instance.last_operation_id = operation_id.to_string();
         }
     }
-    rollout
+}
+
+/// Record that the operation `operation_id` took on the instance in `account` and `region`
+/// and could NOT deploy it at all, for `reason`.
+///
+/// The target is taken on the way every other one is ([`target_taken_on`]) — the operation
+/// acted on it — and carries the failure its CONCLUSION reports on the instance
+/// ([`super::stack_sets::StoredStackInstance::deployment_failure`]): nothing was asked of any
+/// owning service for it, and the stack it deploys is left exactly as it stands.
+pub fn target_failed_before_deploying(
+    store: &mut ComAmazonawsCloudformationCloudformationState,
+    stack_set_region: &str,
+    stack_set_id: &str,
+    operation_id: &str,
+    account: &str,
+    region: &str,
+    reason: &str,
+) {
+    target_taken_on(
+        store,
+        stack_set_region,
+        stack_set_id,
+        operation_id,
+        account,
+        region,
+    );
+    if let Some(instance) = store
+        .resolve_stack_set_mut(stack_set_region, stack_set_id)
+        .and_then(|stack_set| {
+            stack_set
+                .instances
+                .iter_mut()
+                .find(|held| held.is_in(account, region))
+        })
+    {
+        instance.deployment_failure = Some(reason.to_string());
+    }
 }
 
 /// Bring each rollout's resources into step in the services that own them, with the store

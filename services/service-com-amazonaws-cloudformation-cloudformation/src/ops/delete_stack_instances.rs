@@ -324,7 +324,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let stack_set_id = stack_set.stack_set_id.clone();
             // The operation runs as the roles the stack set carries, the way every other
             // operation on it does.
-            let administration_role_arn = stack_set.administration_role_arn.clone();
+            let administration_role_arn = stack_set.administration_role_arn_in_force();
             let execution_role_name = stack_set.execution_role_name.clone();
             // The deletion acts on the pairs that really carry an instance of this StackSet.
             // A pair it holds no instance for has nothing to delete — the request asks for a

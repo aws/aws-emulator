@@ -384,12 +384,29 @@ pub fn preferences_view(
 ) -> crate::ops::types::StackSetOperationPreferences {
     crate::ops::types::StackSetOperationPreferences {
         region_concurrency_type: stored.region_concurrency_type.clone(),
-        region_order: crate::state::non_empty(stored.region_order.clone()),
+        region_order: Some(stored.region_order.clone()),
         failure_tolerance_count: stored.failure_tolerance_count,
         failure_tolerance_percentage: stored.failure_tolerance_percentage,
         max_concurrent_count: stored.max_concurrent_count,
         max_concurrent_percentage: stored.max_concurrent_percentage,
         concurrency_mode: stored.concurrency_mode.clone(),
+    }
+}
+
+/// The `OperationPreferences` one operation REPORTS, for an operation whose request named
+/// some, none or no preference member at all.
+///
+/// "The user-specified preferences for how CloudFormation performs a StackSet operation" are
+/// a member of the operation itself, so every operation reports them: the members its request
+/// named, and `RegionOrder` — the one list among them — as the empty order of an operation
+/// that asked for no particular one. A value the request did not state is absent rather than
+/// reported as a zero count or a concurrency mode nobody chose.
+pub fn reported_preferences(
+    stored: Option<&StoredOperationPreferences>,
+) -> crate::ops::types::StackSetOperationPreferences {
+    match stored {
+        Some(stored) => preferences_view(stored),
+        None => preferences_view(&StoredOperationPreferences::default()),
     }
 }
 
@@ -954,6 +971,21 @@ impl StoredStackSet {
             && (self.stack_set_name == name_or_id || self.stack_set_id == name_or_id)
     }
 
+    /// The administration role IN FORCE for this stack set: the one the call that set it
+    /// named, or the documented default for the permission model whose roles the
+    /// administrator account provides
+    /// ([`crate::state::stack_set_administration_role::in_force`]).
+    ///
+    /// This is what every read of the stack set and of its operations reports as
+    /// `AdministrationRoleARN`, so a describe-then-update round trip reads back the role the
+    /// stack set's deployments really run as.
+    pub fn administration_role_arn_in_force(&self) -> Option<String> {
+        super::stack_set_administration_role::in_force(
+            self.administration_role_arn.as_deref(),
+            &self.permission_model,
+        )
+    }
+
     /// `StackSet$Regions`: "a list of all Amazon Web Services Regions the given StackSet has
     /// stack instances deployed in" — read off the instances it holds, first-seen order,
     /// each Region once however many accounts it is deployed to there.
@@ -1191,6 +1223,31 @@ impl StoredStackSet {
                     {
                         instance.drift_status = drift.drift_status.clone();
                         instance.last_drift_check = Some(drift.checked_at);
+                    }
+                }
+            }
+            // A target whose deployment could not run AT ALL met its failure before any
+            // stack of its own was touched, and the deployment was still in flight until
+            // now: this conclusion is what reports that failure on the instance. "OUTDATED:
+            // The stack isn't currently up to date with the StackSet because the associated
+            // stack failed during a CreateStackSet or UpdateStackSet operation", with
+            // "FAILED: The operation in the specified account and Region failed" and the
+            // explanation of it
+            // ([`StoredStackInstance::deployment_failure`]). Taken as it is reported, so a
+            // later operation over the same instance starts from nothing owed. Only a
+            // DEPLOYMENT has such a target: a deletion and a detection conclude on their own
+            // terms, which the branches around this one state.
+            if concluded.action == operation_action::CREATE
+                || concluded.action == operation_action::UPDATE
+            {
+                for instance in &mut self.instances {
+                    if instance.last_operation_id != concluded.operation_id {
+                        continue;
+                    }
+                    if let Some(reason) = instance.deployment_failure.take() {
+                        instance.status = instance_status::OUTDATED.to_string();
+                        instance.detailed_status = detailed_status::FAILED.to_string();
+                        instance.status_reason = Some(reason);
                     }
                 }
             }
@@ -1538,6 +1595,18 @@ pub struct StoredStackInstance {
     /// have been overridden in this stack instance" — what the deployment that created it
     /// supplied, which is also what the instance's own stack was deployed with.
     pub parameter_overrides: Vec<StoredParameter>,
+    /// The failure this target's deployment met before any stack of its own was touched: the
+    /// administration role the deployment would have run as is one the administrator account
+    /// holds no record of
+    /// ([`crate::state::stack_set_administration_role::missing_role_reason`]).
+    ///
+    /// The deployment is still in flight until the operation performing it concludes, so this
+    /// is what that CONCLUSION reports on the instance — `StatusReason`, with the detailed
+    /// status FAILED ([`StoredStackSet::settle`]) — and what the operation's own outcome
+    /// counts this target as ([`super::stack_set_instance_outcomes`]). Taken by the
+    /// conclusion that reports it, so a later operation over the same instance starts from
+    /// nothing owed.
+    pub deployment_failure: Option<String>,
 }
 
 impl StoredStackInstance {
@@ -1561,6 +1630,7 @@ impl StoredStackInstance {
             last_operation_id: last_operation_id.into(),
             organizational_unit_id: None,
             parameter_overrides: Vec::new(),
+            deployment_failure: None,
         }
     }
 

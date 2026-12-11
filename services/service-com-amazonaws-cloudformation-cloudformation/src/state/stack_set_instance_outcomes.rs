@@ -282,8 +282,11 @@ fn apply_instance_outcomes(
         }
         .to_string();
         owed.failed_stack_instances_count =
-            Some(i32::try_from(reached.failed.len()).unwrap_or(i32::MAX));
-        owed.status_reason = reached.failed.first().map(|(_, _, reason)| reason.clone());
+            Some(i32::try_from(reached.every_failure().count()).unwrap_or(i32::MAX));
+        owed.status_reason = reached
+            .every_failure()
+            .next()
+            .map(|(_, _, reason)| reason.clone());
         owed.due_at = owed.due_at.min(now.max(not_before));
     }
 }
@@ -297,11 +300,25 @@ struct Reached {
     /// One entry per instance whose stack failed: the account, the Region and the reason the
     /// instance reports.
     failed: Vec<(String, String, String)>,
+    /// One entry per target whose deployment could not run AT ALL, so no stack of its own
+    /// reached anything
+    /// ([`super::stack_sets::StoredStackInstance::deployment_failure`]): counted towards the
+    /// operation's outcome here, while what the instance REPORTS is written by the conclusion
+    /// that materialises it ([`super::stack_sets::StoredStackSet::settle`]).
+    failed_before_deploying: Vec<(String, String, String)>,
     /// How many of those failed in each Region, which is where the tolerance is applied.
     failed_by_region: BTreeMap<String, usize>,
     /// How many instances the deployment acted on in each Region, which is what a tolerance
     /// stated as a PERCENTAGE is a percentage of.
     acted_on_by_region: BTreeMap<String, usize>,
+}
+
+impl Reached {
+    /// Every target this deployment failed in, however far it got with that target: the ones
+    /// its stacks failed on, and the ones it could not deploy at all.
+    fn every_failure(&self) -> impl Iterator<Item = &(String, String, String)> {
+        self.failed.iter().chain(self.failed_before_deploying.iter())
+    }
 }
 
 /// Read what the stacks of the instances `operation_id` acted on have reached.
@@ -324,6 +341,21 @@ fn reached_by(
             .acted_on_by_region
             .entry(instance.region.clone())
             .or_default() += 1;
+        // A target whose deployment could not run at all met its failure before any stack of
+        // its own was touched, so there is no stack to read an outcome off: the failure IS
+        // the outcome of this target, counted here against the operation's tolerance.
+        if let Some(reason) = instance.deployment_failure.as_deref() {
+            reached.failed_before_deploying.push((
+                instance.account.clone(),
+                instance.region.clone(),
+                reason.to_string(),
+            ));
+            *reached
+                .failed_by_region
+                .entry(instance.region.clone())
+                .or_default() += 1;
+            continue;
+        }
         // An instance no deployment produced a stack for has no stack to wait for and none
         // to read an outcome off.
         let Some(stack_id) = instance.stack_id.as_deref() else {

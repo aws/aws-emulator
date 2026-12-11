@@ -6,10 +6,15 @@
 //! Four rules, each asserted over a table of inputs rather than over one reported request:
 //!
 //! 1. **An `OperationId` the StackSet already holds an operation under is that operation**:
-//!    the request is refused `409 OperationIdAlreadyExistsException` ("Operation with Id
-//!    <id> already exists") whether that operation is still in flight or has concluded, and
-//!    that refusal comes BEFORE the single-flight one — `OperationInProgressException` is
-//!    the answer to a request carrying a DIFFERENT token while another operation holds the
+//!    once that operation has ENDED the token is spent and the request is refused
+//!    `409 OperationIdAlreadyExistsException` ("Operation with Id <id> already exists"); while
+//!    it is still IN FLIGHT, `UpdateStackSet` answers the RETRY with that operation's own id
+//!    — "the operation ID also functions as an idempotency token, to ensure that
+//!    CloudFormation performs the StackSet operation only once, even if you retry the request
+//!    multiple times" — which is what the recorded responses of a resent `UpdateStackSet`
+//!    carry, while the calls that DEPLOY instances are recorded refusing one. Either way the
+//!    answer comes BEFORE the single-flight one — `OperationInProgressException` is the
+//!    answer to a request carrying a DIFFERENT token while another operation holds the
 //!    StackSet, because the two prescribe opposite client actions. The rows span every call
 //!    that takes the token and is served by this suite's fixtures (`ImportStacksToStackSet`,
 //!    the fifth, is covered in `import_stacks_to_stack_set.rs`).
@@ -212,7 +217,10 @@ async fn summarise_stack_set(router: &MultiServiceRouter, stack_set_name: &str) 
 /// Let the conclusion a held-open operation still owes become due NOW, so the next call
 /// settles it: the complement of [`hold_the_operation_open`], and the only other thing a row
 /// reaches into the store for.
-fn let_the_operation_conclude(
+///
+/// `pub(crate)` because `stack_set_operation_start_and_retry.rs` lets an operation it held
+/// open conclude for the same reason, and one copy of this device is enough for the target.
+pub(crate) fn let_the_operation_conclude(
     engine: &Arc<engine::InMemoryEngine>,
     stack_set_name: &str,
     operation_id: &str,
@@ -252,6 +260,10 @@ struct TokenRow {
     /// The request members beside `OperationId`, which both the first call and the replay of
     /// it carry: a replay is the SAME request with the same token.
     members: Vec<(String, String)>,
+    /// Whether a retry of this call that arrives while the operation its token names is
+    /// still IN FLIGHT is answered with that operation (200 and its id) rather than refused:
+    /// what the recorded responses of each call show.
+    retry_in_flight_answers_the_operation: bool,
 }
 
 /// One row per call that takes an `OperationId` and is served against a StackSet holding one
@@ -268,6 +280,7 @@ fn token_rows() -> Vec<TokenRow> {
                 member("Accounts.member.1", ACCOUNT_A),
                 member("Regions.member.1", REGION),
             ],
+            retry_in_flight_answers_the_operation: false,
         },
         TokenRow {
             case: "an update of the pair the StackSet holds",
@@ -278,6 +291,7 @@ fn token_rows() -> Vec<TokenRow> {
                 member("Accounts.member.1", ACCOUNT_ID),
                 member("Regions.member.1", REGION),
             ],
+            retry_in_flight_answers_the_operation: false,
         },
         TokenRow {
             case: "a deletion of the pair the StackSet holds",
@@ -289,6 +303,7 @@ fn token_rows() -> Vec<TokenRow> {
                 member("Accounts.member.1", ACCOUNT_ID),
                 member("Regions.member.1", REGION),
             ],
+            retry_in_flight_answers_the_operation: false,
         },
         TokenRow {
             case: "an update of the StackSet itself",
@@ -298,6 +313,7 @@ fn token_rows() -> Vec<TokenRow> {
                 member("StackSetName", "tokens-update-set"),
                 member("UsePreviousTemplate", "true"),
             ],
+            retry_in_flight_answers_the_operation: true,
         },
     ]
 }
@@ -343,25 +359,36 @@ async fn a_replayed_operation_id_is_the_operation_it_names_not_the_single_flight
         hold_the_operation_open(&engine, row.stack_set, token);
 
         // The SAME token while that operation is in flight: the caller is re-sending its own
-        // request, and the work already happened.
+        // request, and the work already happened — answered with the operation that token
+        // names where the call is recorded doing so, refused as a token already used where
+        // it is recorded refusing one.
         let (http_status, body) = call(&router, row.starts, &named).await;
-        assert_eq!(
-            http_status, 409,
-            "case {case:?}: expected the replayed token to be refused with 409, got \
-             {http_status} {body}"
-        );
-        let (code, message) = refusal(&body);
-        assert_eq!(
-            code.as_deref(),
-            Some("OperationIdAlreadyExistsException"),
-            "case {case:?}: expected the idempotency refusal while in flight, got {body}"
-        );
         let expected = operation_id_already_exists(token);
-        assert_eq!(
-            message.as_deref(),
-            Some(expected.as_str()),
-            "case {case:?}: expected {expected:?}, got {message:?}"
-        );
+        if row.retry_in_flight_answers_the_operation {
+            let answered = operation_id_of(case, http_status, &body);
+            assert_eq!(
+                answered, token,
+                "case {case:?}: expected the retry to be answered with the operation it \
+                 names, got {answered:?}"
+            );
+        } else {
+            assert_eq!(
+                http_status, 409,
+                "case {case:?}: expected the replayed token to be refused with 409, got \
+                 {http_status} {body}"
+            );
+            let (code, message) = refusal(&body);
+            assert_eq!(
+                code.as_deref(),
+                Some("OperationIdAlreadyExistsException"),
+                "case {case:?}: expected the idempotency refusal while in flight, got {body}"
+            );
+            assert_eq!(
+                message.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        }
 
         // A DIFFERENT token while that operation is in flight: another operation holds the
         // StackSet, which is the retry-after signal rather than the idempotency one.

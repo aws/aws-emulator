@@ -84,16 +84,17 @@
 
 #[allow(unused_imports)]
 use super::types::*;
-use crate::state::stack_sets::{preferences_view, StoredStackSet, StoredStackSetOperation};
+use crate::state::stack_sets::{reported_preferences, StoredStackSet, StoredStackSetOperation};
 
 /// One stored operation as the modelled `StackSetOperationSummary`.
 ///
 /// Every member is read off the operation record and the stack set that holds it, so this
 /// read cannot disagree with the record about an operation's id, action, status, instants,
 /// progress or preferences. A member the record does not carry — the end instant of an
-/// operation that has not ended, a status with no reason, the details of one the service holds
-/// no counts for, the preferences of one whose request named none — is absent rather than
-/// reported empty.
+/// operation that has not ended, a status with no reason — is absent rather than reported
+/// empty; the preferences an operation ran under are a member of the operation itself, so
+/// they are reported for one whose request named none too
+/// ([`crate::state::stack_sets::reported_preferences`]).
 fn stack_set_operation_summary(
     stack_set: &StoredStackSet,
     stored: &StoredStackSetOperation,
@@ -109,8 +110,10 @@ fn stack_set_operation_summary(
         // ([`crate::state::stack_set_progress`]), so the listing and the detailed read cannot
         // disagree about how far an operation has got. What the summary leaves out is the
         // per-Region detail, which "is returned only by DescribeStackSetOperation".
-        status_details: crate::state::stack_set_progress::status_details(stack_set, stored),
-        operation_preferences: stored.preferences.as_ref().map(preferences_view),
+        status_details: Some(crate::state::stack_set_progress::status_details(
+            stack_set, stored,
+        )),
+        operation_preferences: Some(reported_preferences(stored.preferences.as_ref())),
     }
 }
 

@@ -440,7 +440,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let stack_set_id = stack_set.stack_set_id.clone();
-        let administration_role_arn = stack_set.administration_role_arn.clone();
+        let administration_role_arn = stack_set.administration_role_arn_in_force();
         let execution_role_name = stack_set.execution_role_name.clone();
         // The account and Region pairs this StackSet already holds an instance for, indexed in
         // ONE pass so the check below costs a lookup per imported stack rather than a scan.

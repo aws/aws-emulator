@@ -518,6 +518,11 @@ pub mod stack_set_events;
 /// deployed them.
 pub mod stack_set_instance_outcomes;
 
+/// The ADMINISTRATION ROLE a stack-set operation runs as: the role in force for a stack set,
+/// and what a deployment reports when the administrator account holds no such role
+/// ([`stack_set_administration_role`]).
+pub mod stack_set_administration_role;
+
 /// The DRIFT DETECTION status-change events this service publishes onto the account's
 /// default EventBridge bus: one per status a drift detection reaches ([`drift_events`]).
 pub mod drift_events;

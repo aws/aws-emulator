@@ -153,8 +153,10 @@ impl Selection {
 /// holds it, so this read and `DescribeStackInstance` cannot disagree about an instance's
 /// account, Region, stack, statuses, drift or last operation. A member the instance does not
 /// carry — the stack of a deployment that has not produced one, a status with no reason, the
-/// organizational unit of a self-managed StackSet, the drift-check instant of an instance no
-/// detection has run against — is absent rather than reported empty.
+/// drift-check instant of an instance no detection has run against — is absent rather than
+/// reported empty; `OrganizationalUnitId` is a member an instance always HAS, reported as the
+/// empty id of one deployed with self-managed permissions, which target no organizational
+/// unit.
 fn stack_instance_summary(
     stack_set_id: &str,
     stored: &StoredStackInstance,
@@ -169,7 +171,7 @@ fn stack_instance_summary(
         stack_instance_status: Some(StackInstanceComprehensiveStatus {
             detailed_status: Some(stored.detailed_status.clone()),
         }),
-        organizational_unit_id: stored.organizational_unit_id.clone(),
+        organizational_unit_id: Some(stored.organizational_unit_id.clone().unwrap_or_default()),
         drift_status: Some(stored.drift_status.clone()),
         last_drift_check_timestamp: stored.last_drift_check.map(crate::state::timestamp),
         last_operation_id: Some(stored.last_operation_id.clone()),

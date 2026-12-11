@@ -463,6 +463,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             previous_template,
             previous_parameters,
             parameters,
+            held_administration_role_arn,
         ) = {
             let mut store = state.lock();
             store.settle(now);
@@ -492,12 +493,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 regions.len(),
             )
             .map_err(crate::scaffolded::Scaffolded::validation_error)?;
-            // "The specified operation ID already exists": the id this request carries is
-            // THIS stack set's record of an operation already, so the work it asks for was
-            // already taken on under that id and is not performed a second time. Answered
-            // BEFORE the single-flight refusal below, since that one is about a DIFFERENT
-            // operation holding the stack set.
-            if stack_set.operation(&operation_id).is_some() {
+            // "The operation ID also functions as an idempotency token, to ensure that
+            // CloudFormation performs the StackSet operation only once, even if you retry the
+            // request multiple times": an id this stack set holds an operation under is that
+            // operation, so this request does not take the work on a second time. While that
+            // operation is still IN FLIGHT the request is the RETRY the token is there for,
+            // answered with the operation it names; once the operation has ENDED the token is
+            // spent, and "the specified operation ID already exists". Both are answered
+            // BEFORE the single-flight refusal below, which is about a DIFFERENT operation
+            // holding the stack set.
+            if let Some(held) = stack_set.operation(&operation_id) {
+                if crate::state::stack_sets::operation_status::is_in_flight(&held.status) {
+                    return Ok(UpdateStackSetOutput {
+                        operation_id: Some(operation_id),
+                    });
+                }
                 return Err(
                     UpdateStackSetErrorModeled::OperationIdAlreadyExistsException(
                         OperationIdAlreadyExistsException {
@@ -612,8 +622,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 stack_set.template_body.clone(),
                 stack_set.parameters.clone(),
                 parameters,
+                stack_set.administration_role_arn.clone(),
             )
         };
+
+        // A redeployment runs as the StackSet's ADMINISTRATION ROLE, in the administrator
+        // account — the role this update puts in force, which is the one it names or the one
+        // the StackSet already held. A role that account holds no record of is one no stack
+        // instance can be deployed under, so each selected instance's redeployment FAILS and
+        // its stack is left exactly as it stands
+        // ([`crate::state::stack_set_administration_role`]). The StackSet itself is still
+        // updated: "even if the StackSet operation created by updating the StackSet fails
+        // [...] the StackSet is updated with your changes".
+        let administration_role_missing =
+            crate::state::stack_set_administration_role::missing_role_reason(
+                &*self.engine,
+                input
+                    .administration_role_arn
+                    .as_deref()
+                    .or(held_administration_role_arn.as_deref()),
+            );
 
         // Applying the template's transforms is caller-sized work, so it happens HERE,
         // between the locks, and once for every instance this update redeploys.
@@ -661,8 +689,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // Re-asserted under the WRITING lock in the order the rule gives them: a token
             // this stack set already holds an operation under is that operation, whatever
-            // else is in flight.
-            if stack_set.operation(&operation_id).is_some() {
+            // else is in flight — the retry of one still in flight, and a spent token once
+            // it has ended.
+            if let Some(held) = stack_set.operation(&operation_id) {
+                if crate::state::stack_sets::operation_status::is_in_flight(&held.status) {
+                    return Ok(UpdateStackSetOutput {
+                        operation_id: Some(operation_id),
+                    });
+                }
                 return Err(
                     UpdateStackSetErrorModeled::OperationIdAlreadyExistsException(
                         OperationIdAlreadyExistsException {
@@ -747,7 +781,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let capabilities = stack_set.capabilities.clone();
             let tags = stack_set.tags.clone();
-            let administration_role_arn = stack_set.administration_role_arn.clone();
+            let administration_role_arn = stack_set.administration_role_arn_in_force();
             let execution_role_name = stack_set.execution_role_name.clone();
             // What a `Fn::ImportValue` in the template resolves against, per TARGET Region:
             // an instance's template resolves its imports against the Region the instance is
@@ -797,6 +831,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             let no_managed_names = crate::state::physical_name::ManagedNames::default();
             for (instance, in_force) in &rollout {
+                // A redeployment that cannot run at all asks nothing of any owning service
+                // and leaves the instance's stack exactly where it is: the instance is still
+                // a TARGET of this operation, carrying the failure that operation's
+                // conclusion reports on it
+                // ([`crate::state::stack_sets::StoredStackInstance::deployment_failure`]).
+                if let Some(reason) = &administration_role_missing {
+                    crate::state::stack_set_rollout::target_failed_before_deploying(
+                        &mut store,
+                        &region,
+                        &stack_set_id,
+                        &operation_id,
+                        &instance.account,
+                        &instance.region,
+                        reason,
+                    );
+                    continue;
+                }
                 let revision = crate::state::stack_set_rollout::Revision {
                     template_body: &template_body,
                     processed_template: &processed_template,
@@ -841,13 +892,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(crate::state::stack_sets::stored_preferences);
                 operation.administration_role_arn = administration_role_arn;
                 operation.execution_role_name = execution_role_name;
+                // An update that could not run as the StackSet's administration role failed
+                // in every target it selected, which no failure tolerance absorbs: "FAILED:
+                // The operation exceeded the specified failure tolerance". The conclusion is
+                // still to come — the targets' own outcomes are counted where every other
+                // one is ([`crate::state::stack_set_instance_outcomes`]) — so the outcome is
+                // recorded as the one the clock owes.
+                if let Some(reason) = &administration_role_missing {
+                    if let Some(pending) = operation.pending.as_mut() {
+                        pending.status =
+                            crate::state::stack_sets::operation_status::FAILED.to_string();
+                        pending.status_reason = Some(reason.clone());
+                        pending.failed_stack_instances_count =
+                            Some(i32::try_from(rollout.len()).unwrap_or(i32::MAX));
+                    }
+                }
                 stack_set.record_operation(operation);
             }
         }
 
         // Each instance's resources are brought into step in the services that own them, in
         // the instance's own Region, with the store unlocked — every one of those calls
-        // reaches another service's handler, which takes that service's lock.
+        // reaches another service's handler, which takes that service's lock. An update that
+        // could not run as the StackSet's administration role opened no redeployment at all,
+        // so there is nothing to ask them for.
         let failed = crate::state::stack_set_rollout::apply(ctx, &state, rollouts).await;
         crate::state::stack_set_rollout::record_failures(
             &mut state.lock(),

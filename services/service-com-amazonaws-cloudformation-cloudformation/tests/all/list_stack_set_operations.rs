@@ -430,13 +430,19 @@ async fn the_preferences_an_operation_ran_under_are_reported_back() {
             "case \"the percentage form\": {tag} as the operation ran under it, got {body}"
         );
     }
-    for tag in ["FailureToleranceCount", "MaxConcurrentCount", "RegionOrder"] {
+    for tag in ["FailureToleranceCount", "MaxConcurrentCount"] {
         assert_eq!(
             xml_text(&body, tag),
             None,
             "case \"the percentage form\": {tag} was never named, got {body}"
         );
     }
+    assert_eq!(
+        xml_text(&body, "RegionOrder").as_deref(),
+        Some(""),
+        "case \"the percentage form\": the empty order of an operation that named none, got \
+         {body}"
+    );
 
     let (status, body) = call(
         &router,
@@ -448,12 +454,32 @@ async fn the_preferences_an_operation_ran_under_are_reported_back() {
         status, 200,
         "case \"no preferences\": expected 200, got {status} {body}"
     );
-    assert_eq!(
-        xml_text(&body, "OperationPreferences"),
-        None,
-        "case \"no preferences\": an operation whose request named none reports none, got \
-         {body}"
+    // The preferences an operation ran under are a member of the operation itself, so an
+    // operation whose request named none still reports them, with the empty `RegionOrder` of
+    // one that asked for no particular order and nothing else.
+    assert!(
+        !xml_blocks(&body, "OperationPreferences").is_empty(),
+        "case \"no preferences\": every operation reports its preferences, got {body}"
     );
+    assert_eq!(
+        xml_text(&body, "RegionOrder").as_deref(),
+        Some(""),
+        "case \"no preferences\": the empty Region order, got {body}"
+    );
+    for tag in [
+        "RegionConcurrencyType",
+        "FailureToleranceCount",
+        "FailureTolerancePercentage",
+        "MaxConcurrentCount",
+        "MaxConcurrentPercentage",
+        "ConcurrencyMode",
+    ] {
+        assert_eq!(
+            xml_text(&body, tag),
+            None,
+            "case \"no preferences\": {tag} was never named, got {body}"
+        );
+    }
 }
 
 #[tokio::test]

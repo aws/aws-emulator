@@ -79,9 +79,12 @@ use crate::state::stack_sets::StoredStackSet;
 /// The configuration members are read off the record the call that created the StackSet
 /// wrote, and the three derived ones are counted off the instances it holds, so this read
 /// and `ListStackInstances` cannot disagree about where a StackSet is deployed. A member the
-/// StackSet does not carry — a description nobody gave it, a role a service-managed StackSet
-/// has none of, the auto-deployment settings of one that was created without them — is
-/// absent rather than reported empty.
+/// StackSet does not carry — a description nobody gave it, the auto-deployment settings of
+/// one that was created without them — is absent rather than reported empty. Its LIST members
+/// and the administration role it deploys under are members a StackSet always HAS: the lists
+/// are reported empty for a StackSet that carries no entry, and the role is the one in force
+/// ([`StoredStackSet::administration_role_arn_in_force`]), so a describe-then-update round
+/// trip reads back the configuration the StackSet really deploys under.
 fn stack_set_view(stored: &StoredStackSet) -> StackSet {
     StackSet {
         stack_set_name: Some(stored.stack_set_name.clone()),
@@ -94,11 +97,11 @@ fn stack_set_view(stored: &StoredStackSet) -> StackSet {
             .template_body
             .as_deref()
             .map(crate::state::stored_template_body),
-        parameters: crate::state::parameter_views(&stored.parameters),
-        capabilities: crate::state::non_empty(stored.capabilities.clone()),
+        parameters: Some(crate::state::parameter_views(&stored.parameters).unwrap_or_default()),
+        capabilities: Some(stored.capabilities.clone()),
         tags: crate::state::tag_views(&stored.tags),
         stack_set_arn: Some(stored.stack_set_arn.clone()),
-        administration_role_arn: stored.administration_role_arn.clone(),
+        administration_role_arn: stored.administration_role_arn_in_force(),
         execution_role_name: stored.execution_role_name.clone(),
         stack_set_drift_detection_details: Some(crate::state::stack_sets::drift_detection_details(
             stored,
@@ -111,11 +114,11 @@ fn stack_set_view(stored: &StoredStackSet) -> StackSet {
             }
         }),
         permission_model: Some(stored.permission_model.clone()),
-        organizational_unit_ids: crate::state::non_empty(stored.organizational_unit_ids()),
+        organizational_unit_ids: Some(stored.organizational_unit_ids()),
         managed_execution: Some(ManagedExecution {
             active: Some(stored.managed_execution_active),
         }),
-        regions: crate::state::non_empty(stored.deployed_regions()),
+        regions: Some(stored.deployed_regions()),
         // "The Amazon S3 bucket path where CloudFormation stores the execution role stack
         // template body. CloudFormation uses this bucket only when you specify a custom
         // execution role template." No stack set in this store carries such a template —

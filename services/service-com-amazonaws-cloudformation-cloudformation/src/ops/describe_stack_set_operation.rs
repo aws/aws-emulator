@@ -75,7 +75,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::stack_sets::{
-    drift_detection_details, drift_detection_status, operation_action, preferences_view,
+    drift_detection_details, drift_detection_status, operation_action, reported_preferences,
     StoredStackSet, StoredStackSetOperation,
 };
 
@@ -84,8 +84,10 @@ use crate::state::stack_sets::{
 /// Every member is read off the operation record and the stack set that holds it, so this
 /// read and `ListStackSetOperations` cannot disagree about an operation's action, status,
 /// instants or preferences. A member the record does not carry — the end instant of an
-/// operation that has not ended, a status with no reason, the preferences of one whose
-/// request named none — is absent rather than reported empty.
+/// operation that has not ended, a status with no reason — is absent rather than reported
+/// empty; the preferences an operation ran under are a member of the operation itself, so
+/// they are reported for one whose request named none too
+/// ([`crate::state::stack_sets::reported_preferences`]).
 fn stack_set_operation(
     stack_set: &StoredStackSet,
     stored: &StoredStackSetOperation,
@@ -95,7 +97,7 @@ fn stack_set_operation(
         stack_set_id: Some(stack_set.stack_set_id.clone()),
         action: Some(stored.action.clone()),
         status: Some(stored.status.clone()),
-        operation_preferences: stored.preferences.as_ref().map(preferences_view),
+        operation_preferences: Some(reported_preferences(stored.preferences.as_ref())),
         retain_stacks: stored.retain_stacks,
         administration_role_arn: stored.administration_role_arn.clone(),
         execution_role_name: stored.execution_role_name.clone(),
@@ -124,7 +126,9 @@ fn stack_set_operation(
         // over them — computed off the results this store holds for it
         // ([`crate::state::stack_set_progress`]), so this read and
         // `ListStackSetOperationResults` cannot disagree about what the operation did.
-        status_details: crate::state::stack_set_progress::status_details(stack_set, stored),
+        status_details: Some(crate::state::stack_set_progress::status_details(
+            stack_set, stored,
+        )),
         // "The progress detail for each Region of the operation, keyed by Region… This field
         // is returned only by DescribeStackSetOperation. It is not included in the
         // ListStackSetOperations summary", which is why the summary read builds none.

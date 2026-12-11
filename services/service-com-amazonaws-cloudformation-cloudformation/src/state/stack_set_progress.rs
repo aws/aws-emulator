@@ -237,30 +237,29 @@ fn targeted_accounts(results: &[StoredOperationResult]) -> usize {
         .len()
 }
 
-/// One operation's `StatusDetails`, or `None` for an operation this store holds no detail of
-/// at all.
+/// One operation's `StatusDetails`.
 ///
-/// The totals and the stages are reported once the operation has RESOLVED its targets, which
-/// is what the two totals' own documentation conditions them on ("CloudFormation populates
-/// this value after it resolves the target accounts / the target stack instances. Until then,
-/// this field is not present"); the failed-instance count is the one the operation's
-/// conclusion recorded, so an operation that concluded reports it whether or not it had
-/// targets.
+/// `TotalAccountsCount` is "the total number of accounts targeted by this StackSet operation",
+/// which an operation that has resolved its targets HAS — zero for one that targeted no
+/// account at all — so every operation this store holds reports it: the operations here
+/// resolve their targets in the call that starts them, so none is in the state the member's
+/// own documentation withholds it for ("CloudFormation populates this value after it resolves
+/// the target accounts. Until then, this field is not present").
+///
+/// The stages and the stack-instance total are reported once the operation resolved a target
+/// stack INSTANCE, which is what their own documentation conditions them on; the
+/// failed-instance count is the one the operation's conclusion recorded, so an operation that
+/// concluded reports it whether or not it had targets.
 pub fn status_details(
     stack_set: &StoredStackSet,
     operation: &StoredStackSetOperation,
-) -> Option<StackSetOperationStatusDetails> {
+) -> StackSetOperationStatusDetails {
     let results = stack_set.operation_results(operation);
     let resolved = !results.is_empty();
-    if !resolved && operation.failed_stack_instances_count.is_none() {
-        return None;
-    }
     let progress = Progress::of(&results, !operation_status::is_in_flight(&operation.status));
-    Some(StackSetOperationStatusDetails {
+    StackSetOperationStatusDetails {
         stages: resolved.then(|| stages(&operation.action, &progress)),
-        total_accounts_count: resolved
-            .then(|| Progress::counted(targeted_accounts(&results)))
-            .flatten(),
+        total_accounts_count: Progress::counted(targeted_accounts(&results)),
         total_stack_instances_count: resolved
             .then(|| Progress::counted(progress.total))
             .flatten(),
@@ -268,7 +267,7 @@ pub fn status_details(
         // operation's own record carries it — absent for one whose details the service holds
         // none of.
         failed_stack_instances_count: operation.failed_stack_instances_count,
-    })
+    }
 }
 
 /// One operation's `RegionalStatusDetails`: the deployment progress of each Region it acted

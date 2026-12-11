@@ -441,7 +441,12 @@ async fn each_import_brings_its_stacks_under_the_stack_set() {
                 ),
                 // Nothing has been drift checked by an import.
                 drift_status: Some(DRIFT_STATUS_NOT_CHECKED.to_string()),
-                organizational_unit_id: row.organizational_unit.map(str::to_string),
+                // An instance always reports an `OrganizationalUnitId`: the OU an import
+                // mapped it to, and the empty id of one deployed with self-managed
+                // permissions, which target no organizational unit.
+                organizational_unit_id: Some(
+                    row.organizational_unit.unwrap_or_default().to_string(),
+                ),
             })
             .collect();
         assert_eq!(
