@@ -35,6 +35,10 @@ aws-sdk-s3 = { version = "1", default-features = false, features = ["rt-tokio", 
 # (the same `ClientRequestToken` with the same request) from another submission that
 # reuses its token.
 sha2 = { workspace = true }
+# English plural inflection: the clinical lexicons are authored in the singular, and a
+# record writes a mention in either number, so every written form is read in the plural
+# the language gives it too rather than in a plural rule written here by hand.
+pluralizer = "0.6"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

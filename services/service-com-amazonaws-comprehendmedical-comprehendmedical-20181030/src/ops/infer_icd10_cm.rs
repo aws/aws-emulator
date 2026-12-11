@@ -1671,16 +1671,23 @@ pub(crate) const QUALITY_MODIFIERS: &[&str] = &[
 /// Shared, like the vocabularies above it: every pass whose model names a
 /// `SYSTEM_ORGAN_SITE` attribute reads this one list
 /// (`crate::ops::infer_snomedct`'s `modifier_type`), so the same note never has a site
-/// read as the site of a condition by one operation and not read at all by another.
+/// read as the site of a condition by one operation and not read at all by another. One
+/// record writes a structure with EITHER form, so both forms of a structure this list
+/// names are in it, and `crate::ops::infer_snomedct`'s lexicon links each of them to that
+/// structure's own SNOMED CT concepts. The NUMBER each of those forms is written in is read by
+/// the one rule that reads a number everywhere in this service ([`site_modifiers`], over
+/// [`plural_form`]), so no plural of a form is a row here.
 pub(crate) const SYSTEM_ORGAN_SITE_MODIFIERS: &[&str] = &[
     "chest",
+    "thorax",
+    "thoracic",
     "abdomen",
     "abdominal",
     "head",
+    "cranial",
     "neck",
     "back",
     "lung",
-    "lungs",
     "pulmonary",
     "heart",
     "cardiac",
@@ -1694,8 +1701,11 @@ pub(crate) const SYSTEM_ORGAN_SITE_MODIFIERS: &[&str] = &[
     "brain",
     "cerebral",
     "skin",
+    "cutaneous",
     "throat",
+    "pharyngeal",
     "eye",
+    "ocular",
     "ear",
     "arm",
     "leg",
@@ -1708,6 +1718,28 @@ pub(crate) const SYSTEM_ORGAN_SITE_MODIFIERS: &[&str] = &[
     "wrist",
     "elbow",
 ];
+
+/// The site vocabulary as the passes READ it: every form [`SYSTEM_ORGAN_SITE_MODIFIERS`] names,
+/// and the plural each of them is written in ([`plural_form`]) — so a record writing "rashes on
+/// both arms" has the site of the finding read by every pass whose model names a
+/// `SYSTEM_ORGAN_SITE` attribute, exactly as a lexicon mention is read in the number the record
+/// writes it in.
+///
+/// Built once per process, from this crate's own static list, so no request can grow it.
+pub(crate) fn site_modifiers() -> &'static HashSet<String> {
+    static SITES: OnceLock<HashSet<String>> = OnceLock::new();
+    SITES.get_or_init(|| {
+        let mut forms: HashSet<String> =
+            HashSet::with_capacity(SYSTEM_ORGAN_SITE_MODIFIERS.len() * 2);
+        for form in SYSTEM_ORGAN_SITE_MODIFIERS {
+            if let Some(plural) = plural_form(form) {
+                forms.insert(plural);
+            }
+            forms.insert((*form).to_string());
+        }
+        forms
+    })
+}
 
 /// The units a time expression is counted in.
 const TIME_UNITS: &[&str] = &[
@@ -1777,20 +1809,23 @@ pub(crate) const CONDITION_SYNONYMS: &[&[&str]] = &[
 ];
 
 /// `terms`, the lexicon a pass authored by condition, expanded over
-/// [`CONDITION_SYNONYMS`]: every form of a group names what the group's first form this
-/// pass holds an entry for names, and a form the pass already holds keeps its own entry.
+/// [`CONDITION_SYNONYMS`] and over the NUMBER each written form can be written in: every
+/// form of a group names what the group's first form this pass holds an entry for names,
+/// every form is read in the plural as well as in the singular ([`expand_plurals`]), and a
+/// form the pass already holds keeps its own entry.
 ///
 /// The answer is the longest form the expanded lexicon holds, in tokens, which is how far
 /// the matcher looks ahead for a mention.
-pub(crate) fn expand_synonyms<Entry: Copy>(terms: &mut HashMap<&'static str, Entry>) -> usize {
+pub(crate) fn expand_synonyms<Entry: Copy>(terms: &mut HashMap<String, Entry>) -> usize {
     for group in CONDITION_SYNONYMS {
         let Some(known) = group.iter().find_map(|form| terms.get(*form).copied()) else {
             continue;
         };
         for form in *group {
-            terms.entry(form).or_insert(known);
+            terms.entry((*form).to_string()).or_insert(known);
         }
     }
+    expand_plurals(terms);
     terms
         .keys()
         .map(|term| term.split(' ').count())
@@ -1798,9 +1833,68 @@ pub(crate) fn expand_synonyms<Entry: Copy>(terms: &mut HashMap<&'static str, Ent
         .unwrap_or(1)
 }
 
+/// `terms`, expanded over the NUMBER a record writes each of its forms in: every form is
+/// read in the plural the language gives it as well as in the singular it is authored in,
+/// and a form the lexicon already holds keeps its own entry.
+///
+/// A record writes a finding in whichever number it is stating — "reports headaches",
+/// "denies seizures", "rashes on both arms" — and the modelled `Text` of an entity is "the
+/// segment of input text extracted as this entity", so the plural span is the mention of
+/// the same concept that its singular is. The dose forms of
+/// `crate::ops::infer_rx_norm`'s sig vocabulary are authored in both numbers for exactly
+/// that reason; the clinical lexicons are authored in the singular, so the plural is
+/// derived here, once for every pass, rather than written out per row.
+///
+/// The plural is the language's, from the `pluralizer` crate, applied to the HEAD noun of
+/// the written form — the last word, which is the word that carries the number ("chest
+/// pain" -> "chest pains") — and only where the head is a word written in letters and not
+/// already written in the plural, so a form carrying a numeral ("covid 19") and a form whose
+/// own spelling ends in "s" (a Latin name such as "diabetes") are left as the one form they
+/// are. A form written with a function word ([`CUE_FUNCTION_WORDS`]) is left alone as well:
+/// its last word is not its head noun — "shortness of breath" is counted on its FIRST word —
+/// so this rule has no plural to read for it.
+pub(crate) fn expand_plurals<Entry: Copy>(terms: &mut HashMap<String, Entry>) {
+    let authored: Vec<(String, Entry)> = terms
+        .iter()
+        .map(|(form, entry)| (form.clone(), *entry))
+        .collect();
+    for (form, entry) in authored {
+        if let Some(plural) = plural_form(&form) {
+            terms.entry(plural).or_insert(entry);
+        }
+    }
+}
+
+/// The written form `term` takes in the PLURAL, or `None` where this rule reads no plural
+/// of it (see [`expand_plurals`]).
+pub(crate) fn plural_form(term: &str) -> Option<String> {
+    let (modifiers, head) = match term.rsplit_once(' ') {
+        Some((modifiers, head)) => (modifiers, head),
+        None => ("", term),
+    };
+    let spelled_in_letters = |word: &str| {
+        !word.is_empty() && word.chars().all(|character| character.is_ascii_alphabetic())
+    };
+    if !spelled_in_letters(head) || head.ends_with('s') {
+        return None;
+    }
+    if term.split(' ').any(|word| CUE_FUNCTION_WORDS.contains(&word)) {
+        return None;
+    }
+    let plural = pluralizer::pluralize(head, 2, false).to_lowercase();
+    if plural == head || !spelled_in_letters(&plural) {
+        return None;
+    }
+    Some(if modifiers.is_empty() {
+        plural
+    } else {
+        format!("{modifiers} {plural}")
+    })
+}
+
 /// The lexicon, indexed by written form, with the longest form it holds.
 struct Lexicon {
-    terms: HashMap<&'static str, &'static Condition>,
+    terms: HashMap<String, &'static Condition>,
     max_tokens: usize,
 }
 
@@ -1810,10 +1904,10 @@ fn lexicon() -> &'static Lexicon {
     LEXICON.get_or_init(|| {
         let mut terms = HashMap::with_capacity(CONDITIONS.len());
         for condition in CONDITIONS {
-            terms.insert(condition.term, condition);
+            terms.insert(condition.term.to_string(), condition);
         }
-        // The forms the same conditions are also written with, stated once for every pass
-        // of this service.
+        // The forms the same conditions are also written with, and the number each of
+        // them can be written in, stated once for every pass of this service.
         let max_tokens = expand_synonyms(&mut terms);
         Lexicon { terms, max_tokens }
     })
@@ -2208,7 +2302,7 @@ fn modifier_type(token: &Token) -> Option<&'static str> {
     if QUALITY_MODIFIERS.contains(&word) {
         return Some(ATTRIBUTE_QUALITY);
     }
-    if SYSTEM_ORGAN_SITE_MODIFIERS.contains(&word) {
+    if site_modifiers().contains(word) {
         return Some(ATTRIBUTE_SYSTEM_ORGAN_SITE);
     }
     if is_count(token) {

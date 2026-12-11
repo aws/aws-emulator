@@ -116,11 +116,11 @@ use std::sync::OnceLock;
 use crate::ops::infer_icd10_cm::{
     age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
     completed_candidates, cue_governs, cue_trait_names, expand_synonyms, first_family_cues,
-    is_count, lexicon_matches, linked_candidates, lowered, object, span_confidence, span_ids,
-    split_leading, subtype_qualifier_tokens, term_confidence, tokenize, Candidate, Catalogued,
-    Span, Token, ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS, FIRST_ID,
-    QUALITY_MODIFIERS, RELATIONSHIP_DISTANCE_PENALTY, SYSTEM_ORGAN_SITE_MODIFIERS, WEIGHT_CUE,
-    WEIGHT_MODIFIER, WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
+    is_count, lexicon_matches, linked_candidates, lowered, object, site_modifiers, span_confidence,
+    span_ids, split_leading, subtype_qualifier_tokens, term_confidence, tokenize, Candidate,
+    Catalogued, Span, Token, ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS,
+    FIRST_ID, QUALITY_MODIFIERS, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER,
+    WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
 };
 
 /// The version of the model THIS operation's analysis came from, which is what the
@@ -979,17 +979,20 @@ const CONCEPTS_QUALIFIER_POSTERIOR: &[Concept] = &[Concept {
 /// separated by single spaces, so the digit and the roman-numeral spellings of one
 /// subtype, and any case the text writes a modifier in, reach the same concept.
 ///
-/// The rows are the attribute vocabularies this pass reads — the subtype qualifiers it
-/// splits off a condition's name, and the shared acuity, quality, direction and body-site
-/// modifiers (`crate::ops::infer_icd10_cm`'s `ACUITY_MODIFIERS`, `QUALITY_MODIFIERS`,
-/// `DIRECTION_MODIFIERS` and `SYSTEM_ORGAN_SITE_MODIFIERS`) — each paired with the
-/// qualifier value or body structure the written form names in its own right.
+/// The rows are the forms this pass reads ONLY as an attribute of another mention — the
+/// subtype qualifiers it splits off a condition's name, and the shared acuity, quality and
+/// direction modifiers (`crate::ops::infer_icd10_cm`'s `ACUITY_MODIFIERS`,
+/// `QUALITY_MODIFIERS` and `DIRECTION_MODIFIERS`) — each paired with the qualifier value
+/// the written form names in its own right. A form that names something the pass also
+/// places on its own — a body structure, written as the noun or as the adjective of that
+/// structure — is NOT a row here but one of [`TERMS`], so one written form is linked to
+/// one concept set whichever role the span is reported in (see [`attribute_concepts`]).
 ///
-/// A written form this table does not name is still reported as the attribute it is, with
-/// no concept list rather than a concept the ontology does not hold: a row here is what
-/// LINKS a written form to the ontology, and [`attribute_candidates`] ranks the rest of a
-/// linked form's candidate list out of the ontology itself, never out of another span's
-/// list.
+/// A written form neither this table nor the lexicon names is still reported as the
+/// attribute it is, with no concept list rather than a concept the ontology does not hold:
+/// a row here is what LINKS a written form to the ontology, and [`concept_candidates`]
+/// ranks the rest of a linked form's candidate list out of the ontology itself, never out
+/// of another span's list.
 const ATTRIBUTE_CONCEPTS: &[(&str, &[Concept])] = &[
     // The subtype qualifiers split off a condition's name.
     ("type 1", CONCEPTS_QUALIFIER_TYPE_1),
@@ -1016,29 +1019,32 @@ const ATTRIBUTE_CONCEPTS: &[(&str, &[Concept])] = &[
     ("lateral", CONCEPTS_QUALIFIER_LATERAL),
     ("anterior", CONCEPTS_QUALIFIER_ANTERIOR),
     ("posterior", CONCEPTS_QUALIFIER_POSTERIOR),
-    // Which body system, organ or site it affects (`SYSTEM_ORGAN_SITE`), written as the
-    // adjective of the structure: the ontology writes one body structure concept, which
-    // the noun form of the same site is linked to in the lexicon below.
-    ("pulmonary", CONCEPTS_LUNG),
-    ("cardiac", CONCEPTS_HEART),
-    ("renal", CONCEPTS_KIDNEY),
-    ("hepatic", CONCEPTS_LIVER),
-    ("gastric", CONCEPTS_STOMACH),
-    ("cerebral", CONCEPTS_BRAIN),
 ];
 
 /// The concepts the stretch of text at `span` names in its OWN right, or an empty list
 /// when this pass can name none for it.
+///
+/// ONE vocabulary answers for a written form, whichever role the span it covers is
+/// reported in: the attribute-only forms above, and otherwise the lexicon every mention of
+/// this pass is placed by ([`lexicon`]) — so a body site written beside a mention is
+/// linked to the same body structure as the same word standing on its own, and a form can
+/// never be linked as an entity and left unlinked as an attribute.
 fn attribute_concepts(tokens: &[Token], span: &Span) -> &'static [Concept] {
     let phrase = tokens[span.tokens.clone()]
         .iter()
         .map(|token| token.lower.as_str())
         .collect::<Vec<_>>()
         .join(" ");
-    ATTRIBUTE_CONCEPTS
+    if let Some((_, concepts)) = ATTRIBUTE_CONCEPTS
         .iter()
         .find(|(written, _)| *written == phrase.as_str())
-        .map_or(&[][..], |(_, concepts)| *concepts)
+    {
+        return concepts;
+    }
+    lexicon()
+        .terms
+        .get(phrase.as_str())
+        .map_or(&[][..], |term| term.concepts)
 }
 
 /// The lexicon: every written form this pass places, with the SNOMED CT concepts it is
@@ -1807,6 +1813,90 @@ const TERMS: &[Term] = &[
         base_trait: None,
         concepts: CONCEPTS_SHOULDER,
     },
+    // The ADJECTIVE each of those structures is written as, which a record writes a site
+    // with as readily as the noun ("renal function", "cardiac disease") — the same rows
+    // as the nouns above, so one body structure is named by every written form of it and
+    // every form reaches the structure's own concepts. The site vocabulary every pass of
+    // this service reads (`crate::ops::infer_icd10_cm`'s `SYSTEM_ORGAN_SITE_MODIFIERS`)
+    // holds these forms, so a form read as the site of a mention there is the structure
+    // it names here.
+    Term {
+        term: "pulmonary",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_LUNG,
+    },
+    Term {
+        term: "cardiac",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_HEART,
+    },
+    Term {
+        term: "renal",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_KIDNEY,
+    },
+    Term {
+        term: "hepatic",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_LIVER,
+    },
+    Term {
+        term: "gastric",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_STOMACH,
+    },
+    Term {
+        term: "cerebral",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_BRAIN,
+    },
+    Term {
+        term: "thoracic",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_THORAX,
+    },
+    Term {
+        term: "cranial",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_HEAD,
+    },
+    Term {
+        term: "ocular",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_EYE,
+    },
+    Term {
+        term: "cutaneous",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_SKIN,
+    },
+    Term {
+        term: "pharyngeal",
+        category: CATEGORY_ANATOMY,
+        entity_type: None,
+        base_trait: None,
+        concepts: CONCEPTS_THROAT,
+    },
     // Tests.
     Term {
         term: "blood pressure",
@@ -2217,7 +2307,7 @@ struct Entity {
 
 /// The lexicon, indexed by written form, with the longest form it holds.
 struct Lexicon {
-    terms: HashMap<&'static str, &'static Term>,
+    terms: HashMap<String, &'static Term>,
     max_tokens: usize,
 }
 
@@ -2227,10 +2317,10 @@ fn lexicon() -> &'static Lexicon {
     LEXICON.get_or_init(|| {
         let mut terms = HashMap::with_capacity(TERMS.len());
         for term in TERMS {
-            terms.insert(term.term, term);
+            terms.insert(term.term.to_string(), term);
         }
-        // The forms the same conditions are also written with, stated once for every pass
-        // of this service.
+        // The forms the same conditions are also written with, and the number each of
+        // them can be written in, stated once for every pass of this service.
         let max_tokens = expand_synonyms(&mut terms);
         Lexicon { terms, max_tokens }
     })
@@ -2261,13 +2351,14 @@ fn attribute_category(attribute_type: &str, entity_category: &'static str) -> &'
 /// progressed (acuity), how it presents (quality), which side or part of the body it is
 /// on (direction), and which body system, organ or site it affects.
 ///
-/// The body-site vocabulary is read here as well as from this pass's own lexicon, which
-/// holds the sites the ontology data names a body structure for: every member of the
-/// modelled `SNOMEDCTAttributeType` enum is a type this operation reports, so a site word
-/// the service reads of a condition in one pass is read in every pass whose model names a
-/// `SYSTEM_ORGAN_SITE` attribute — an adjectival form of a structure ("renal",
-/// "cardiac") included. A form the ontology data names no concept for is still reported
-/// as the attribute it is, with no concept list (see [`ATTRIBUTE_CONCEPTS`]).
+/// The body-site vocabulary is read here as well as from this pass's own lexicon: every
+/// member of the modelled `SNOMEDCTAttributeType` enum is a type this operation reports,
+/// so a site word the service reads of a condition in one pass is read in every pass whose
+/// model names a `SYSTEM_ORGAN_SITE` attribute. A site the lexicon holds a body structure
+/// for is placed by the lexicon before this rule runs — the noun and the adjective of the
+/// structure alike — so what reaches this rule is a site the ontology data this crate
+/// carries names no structure for, which is still reported as the attribute it is, with no
+/// concept list (see [`attribute_concepts`]).
 fn modifier_type(token: &Token) -> Option<&'static str> {
     let word = token.lower.as_str();
     if ACUITY_MODIFIERS.contains(&word) {
@@ -2279,7 +2370,7 @@ fn modifier_type(token: &Token) -> Option<&'static str> {
     if DIRECTION_MODIFIERS.contains(&word) {
         return Some(ATTRIBUTE_DIRECTION);
     }
-    if SYSTEM_ORGAN_SITE_MODIFIERS.contains(&word) {
+    if site_modifiers().contains(word) {
         return Some(ATTRIBUTE_SYSTEM_ORGAN_SITE);
     }
     None

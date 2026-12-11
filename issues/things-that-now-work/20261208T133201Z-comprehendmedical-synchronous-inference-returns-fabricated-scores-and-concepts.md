@@ -106,3 +106,57 @@ Model evidence (services/service-com-amazonaws-comprehendmedical-comprehendmedic
 4. For cause 2: call InferICD10CM with the fixture's text and compare $.Entities[*].ICD10CMConcepts[*].Code/.Description/.Score and the entity count — the hypertension entity's ranks 3 and 4 come back I11.9/I15.9 instead of I13.0/I12.0, a third entity is absent, and $.ModelVersion differs.
 5. For cause 3: call InferRxNorm with the fixture's medication text and compare $.Entities[0] — entity/attribute Id values restart at 1 and the RxNormConcepts list and scores are not the recorded ranking.
 6. For cause 4: call InferSNOMEDCT with the fixture's text and compare $.Entities[*].SNOMEDCTConcepts[*], the entity count (6 expected) and $.SNOMEDCTDetails.VersionDate — concepts are wrong and truncated, entities 4 and 5 are missing, entity 3 is a different span, and the details/model version do not match.
+
+## Resolution
+
+What the rule behind this report asks for is served; what it asks for beyond a rule is
+recorded here as declined, so a later reader does not read this file as "the four fixtures
+match".
+
+Fixed — ONE clinical vocabulary answers for a written form, in every number and in every
+role:
+
+* A mention is detected in the NUMBER the record writes it in. The lexicons are authored in
+  the singular, so a note writing "reports headaches", "denies seizures" or "rashes on both
+  arms" was reported by NO operation at all — no entity, so no code for a finding the note
+  states. The plural of every written form is now read as the same mention, derived once per
+  process from the language (the `pluralizer` crate) over the crate's own tables rather than
+  written out per row — the rule the sig vocabulary of `InferRxNorm` already applies by hand
+  in `DOSE_FORMS` ("tablet"/"tablets"). Pinned by
+  `tests/all/synchronous_inference_shape.rs`'s
+  `a_mention_is_detected_in_the_number_the_record_writes_it_in`.
+* A body structure is named by every written form a record writes it with — the noun and the
+  ADJECTIVE the same structure is written as — and one form is linked to the same concepts
+  whichever role its span is reported in. The adjectival forms lived in a second, private
+  table that only the attribute path read, so "renal", "cardiac", "pulmonary", "hepatic",
+  "gastric" and "cerebral" were linked as the site of a mention beside them and reported
+  NOWHERE standing on their own, while the noun forms were reported both ways; "thorax" and
+  "kidneys" were in the lexicon of one pass and in the shared site vocabulary of neither.
+  Both forms are now rows of the one lexicon, the shared site vocabulary holds both forms of
+  every structure it names, and an attribute's concepts are read from that one vocabulary.
+  Pinned by `a_body_structure_is_named_by_every_written_form_in_either_role`.
+
+Declined, with the reason each cannot be derived:
+
+* Every `Score` and `RelationshipScore` of the four operations, `DetectPHI`
+  `$.Entities[*].Score` included (causes 1-4) — the per-span floats of a trained model. The
+  spans, types, categories, offsets, ids, candidate ordering and list bounds agree; each
+  confidence is read off the evidence that placed the span and how fully its form is written.
+  No modelled or documented rule fixes any of these floats and the replay withholds the
+  recorded ones, so the only ways to report them are to fit one recording or to synthesise a
+  value out of a digest of the span.
+* The MEMBERSHIP and the ORDER of a candidate list past the concepts this crate's data links,
+  the length of a list below the five a recording carries, and the entities a recording
+  carries for a note these lexicons do not name (causes 2-4) — the content of the CDC
+  ICD-10-CM, NLM RxNorm and SNOMED CT US Edition releases and of AWS's trained entity model.
+  The recorded order follows neither the published tabular order nor how fully a candidate's
+  own description names the form, so writing a recorded list into a table row would be a
+  table entry fitted to one recorded input.
+* `$.ModelVersion` and `$.SNOMEDCTDetails.VersionDate` (causes 2-4) — AWS's internal model
+  release and ontology revision strings, which the replay withholds and no model doc
+  determines. The modelled form is reported (`n.n.n`, a date, `Edition` "US", `Language`
+  "en"), and the same constant the PHI pass reports MATCHES the recording there.
+* The `Id` numbering of `InferRxNorm` (cause 3) — `Entity$Id`/`Attribute$Id` is modelled as
+  "a monotonically increasing id unique within this response rather than a global unique
+  identifier", which 1..n over the spans the response reports satisfies. The report offers
+  AWS's wider numbering as a hypothesis about a detection pass this response does not carry.

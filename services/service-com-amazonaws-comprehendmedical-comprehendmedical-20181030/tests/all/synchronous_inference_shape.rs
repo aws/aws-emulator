@@ -1018,6 +1018,213 @@ async fn a_body_site_is_reported_as_the_site_of_a_mention_by_every_pass_that_mod
     }
 }
 
+/// RULE: a body structure is named by EVERY written form a record writes it with — the
+/// noun of the structure and the adjective the same structure is written as — and one
+/// written form names one concept set whichever role the span it covers is reported in: as
+/// the `SYSTEM_ORGAN_SITE` attribute of a mention it stands beside, and as the
+/// `ANATOMY` entity it is where no mention stands beside it.
+///
+/// A form read in one role and not the other leaves the caller either no body structure
+/// for a site the note names — the attribute comes back with no concept list a client can
+/// map onto a structure — or no span at all for a structure the record states, which a
+/// completeness check downstream cannot tell from a note that never named it.
+///
+/// `SNOMEDCTEntityCategory` carries `ANATOMY` and `SNOMEDCTAttributeType` carries
+/// `SYSTEM_ORGAN_SITE`, so both roles are modelled answers for one body structure; the
+/// modelled `SNOMEDCTEntityType` names only the four clinical kinds, so an anatomical
+/// entity reports no type.
+///
+/// The rows span what the rule generalises over: both written forms of eleven structures
+/// across seven body systems, both roles of each form, and both operations whose model
+/// names a `SYSTEM_ORGAN_SITE` attribute.
+#[tokio::test]
+async fn a_body_structure_is_named_by_every_written_form_in_either_role() {
+    let router = router();
+    // (the noun a record writes the structure with, the adjective the same structure is
+    // written as). Source: the adjectival form each `SNOMEDCTConcept$Description` of this
+    // crate's body-structure data is written with ("Pharyngeal structure (body
+    // structure)", "Thoracic structure (body structure)").
+    let rows: &[(&str, &str)] = &[
+        ("kidney", "renal"),
+        ("heart", "cardiac"),
+        ("lung", "pulmonary"),
+        ("liver", "hepatic"),
+        ("stomach", "gastric"),
+        ("brain", "cerebral"),
+        ("chest", "thoracic"),
+        ("head", "cranial"),
+        ("skin", "cutaneous"),
+        ("eye", "ocular"),
+        ("throat", "pharyngeal"),
+    ];
+
+    for (noun, adjective) in rows {
+        let mut structures: Vec<(&str, String)> = Vec::new();
+        for form in [noun, adjective] {
+            // The site stands beside a mention, so it is that mention's own site.
+            let beside = format!("Edema with {form} involvement.");
+            let mut attribute_codes: Option<Vec<String>> = None;
+            for operation in LINKING_OPERATIONS {
+                let case = format!("{operation} {beside:?}");
+                let answer = infer(&router, operation, &beside).await;
+                let attribute = written_attribute(&case, &answer, form);
+                assert_offsets_delimit_text(&case, &beside, &attribute);
+                assert_eq!(
+                    (
+                        attribute["Type"].as_str(),
+                        attribute["RelationshipType"].as_str()
+                    ),
+                    (Some("SYSTEM_ORGAN_SITE"), Some("SYSTEM_ORGAN_SITE")),
+                    "case {case:?}: every written form of a structure is the \
+                     SYSTEM_ORGAN_SITE of the mention it stands beside, got {attribute}"
+                );
+                if *operation == "InferSNOMEDCT" {
+                    attribute_codes =
+                        Some(concept_codes(&attribute, concept_member(operation)));
+                }
+            }
+            let attribute_codes = attribute_codes.unwrap_or_default();
+            assert!(
+                !attribute_codes.is_empty(),
+                "case InferSNOMEDCT {beside:?}: the site is linked to the body structure \
+                 its written form names, got no concept"
+            );
+
+            // The same form with no mention beside it is the structure it names.
+            let alone = format!("The {form} was examined.");
+            let case = format!("InferSNOMEDCT {alone:?}");
+            let answer = infer(&router, "InferSNOMEDCT", &alone).await;
+            let entity = mention_entity(&case, &answer, form);
+            assert_offsets_delimit_text(&case, &alone, &entity);
+            assert_eq!(
+                (entity["Category"].as_str(), entity["Type"].as_str()),
+                (Some("ANATOMY"), None),
+                "case {case:?}: a body structure is an ANATOMY entity of no modelled \
+                 type, got {entity}"
+            );
+            let entity_codes = concept_codes(&entity, "SNOMEDCTConcepts");
+            assert_eq!(
+                entity_codes, attribute_codes,
+                "case {form:?}: one written form names one concept set in either role, \
+                 got {entity_codes:?} as an entity against {attribute_codes:?} as a site"
+            );
+            structures.push((form, entity_codes.first().cloned().unwrap_or_default()));
+        }
+        let (noun_form, noun_code) = &structures[0];
+        let (adjective_form, adjective_code) = &structures[1];
+        assert_eq!(
+            noun_code, adjective_code,
+            "case {noun_form:?}/{adjective_form:?}: both written forms name the SAME body \
+             structure, got {noun_code:?} against {adjective_code:?}"
+        );
+    }
+}
+
+/// The operations whose model reports a body structure or a procedure: SNOMED CT's
+/// categories carry `ANATOMY` and `TEST_TREATMENT_PROCEDURE`, where `ICD10CMEntityCategory`
+/// carries `MEDICAL_CONDITION` alone.
+const SNOMEDCT_ONLY: &[&str] = &["InferSNOMEDCT"];
+
+/// One number row: a written form as the lexicons author it, the form a record writes when
+/// it states more than one of the same thing, and the operations whose model reports that
+/// form's category.
+type NumberRow = (&'static str, &'static str, &'static [&'static str]);
+
+/// RULE: a mention is detected in the NUMBER the record writes it in — the plural of a
+/// written form names the same concept as its singular, so it is the same mention, linked
+/// to the same concepts — and reading the number is one rule for every pass, not a plural
+/// row written out per lexicon entry.
+///
+/// A record states findings in the plural as readily as in the singular ("reports
+/// headaches", "denies seizures"), and the modelled `Text` of an entity is "the segment of
+/// input text extracted as this entity", so the plural span is the mention. A pass reading
+/// only the authored singular reports NOTHING for such a sentence — no entity, hence no
+/// code — which a client cannot tell from a note that never named the finding. The sig
+/// vocabulary of `InferRxNorm` is authored in both numbers for the same reason.
+///
+/// The rows span what the rule generalises over: the plural written with "s" and with "es",
+/// a form whose plural respells its ending, an irregular plural, a form of several words
+/// where the head noun carries the number, all three categories SNOMED CT reports, and a body
+/// site written in the plural (read from the site vocabulary, which is how `InferICD10CM`
+/// reads a site at all) — plus the negative cases, a plural of a word no clinical lexicon
+/// names and a form whose last word is not its head noun, which are still no mention.
+#[tokio::test]
+async fn a_mention_is_detected_in_the_number_the_record_writes_it_in() {
+    let router = router();
+    let rows: &[NumberRow] = &[
+        ("headache", "headaches", LINKING_OPERATIONS),
+        ("seizure", "seizures", LINKING_OPERATIONS),
+        ("rash", "rashes", LINKING_OPERATIONS),
+        ("chest pain", "chest pains", LINKING_OPERATIONS),
+        ("foot", "feet", SNOMEDCT_ONLY),
+        ("biopsy", "biopsies", SNOMEDCT_ONLY),
+        ("vaccination", "vaccinations", SNOMEDCT_ONLY),
+    ];
+
+    for (singular, plural, operations) in rows {
+        for operation in *operations {
+            let mut reported = Vec::new();
+            for form in [singular, plural] {
+                let text = format!("Documented: {form}.");
+                let case = format!("{operation} {text:?}");
+                let answer = infer(&router, operation, &text).await;
+                let entity = mention_entity(&case, &answer, form);
+                assert_offsets_delimit_text(&case, &text, &entity);
+                reported.push((
+                    entity["Category"].as_str().unwrap_or_default().to_string(),
+                    entity["Type"].as_str().unwrap_or_default().to_string(),
+                    concept_codes(&entity, concept_member(operation)),
+                ));
+            }
+            assert_eq!(
+                reported[1], reported[0],
+                "case {operation} {singular:?}/{plural:?}: the plural is the same mention \
+                 as the singular, so it reports the same category, type and concepts, got \
+                 {:?} against {:?}",
+                reported[1], reported[0]
+            );
+        }
+    }
+
+    // Reading the number of a form the lexicon holds admits no form it does not: a plural
+    // of a word that is not a clinical mention is still not one, and a form whose last word
+    // is not its head noun ("shortness of breath", counted on its first word) has no plural
+    // this rule reads.
+    for text in ["Documented: tablets.", "Documented: shortness of breaths."] {
+        for operation in LINKING_OPERATIONS {
+            let case = format!("{operation} {text:?}");
+            let answer = infer(&router, operation, text).await;
+            let found = entities(&case, &answer);
+            assert!(
+                found.is_empty(),
+                "case {case:?}: a word this vocabulary does not name is no mention, whatever \
+                 number it is written in, got {found:?}"
+            );
+        }
+    }
+
+    // A body site is read in the number the record writes it in too, by every pass whose
+    // model names a `SYSTEM_ORGAN_SITE` attribute — including `InferICD10CM`, which reads
+    // the site vocabulary and no lexicon of body structures.
+    for (text, site) in [
+        ("Rashes on both arms.", "arms"),
+        ("Pain in both knees.", "knees"),
+    ] {
+        for operation in LINKING_OPERATIONS {
+            let case = format!("{operation} {text:?}");
+            let answer = infer(&router, operation, text).await;
+            let attribute = written_attribute(&case, &answer, site);
+            assert_offsets_delimit_text(&case, text, &attribute);
+            assert_eq!(
+                attribute["Type"].as_str(),
+                Some("SYSTEM_ORGAN_SITE"),
+                "case {case:?}: a site written in the plural is still the site of the \
+                 mention it stands beside, got {attribute}"
+            );
+        }
+    }
+}
+
 /// Every span of `answer` — entities and their attributes — as
 /// `(BeginOffset, EndOffset, Text)`.
 fn reported_spans(case: &str, answer: &Value) -> Vec<(usize, usize, String)> {
