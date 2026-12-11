@@ -772,7 +772,7 @@ async fn put_targets_requires_a_role_for_the_targets_it_assumes_one_for() {
             let actual = message(&body);
             assert_eq!(
                 actual,
-                format!("RoleArn is required for target {arn}."),
+                format!("Rule {rule} does not have RoleArn assigned to invoke target {arn}."),
                 "case {case:?}: expected the RoleArn requirement naming {arn:?}, got {actual:?}"
             );
             let (status, listed) =

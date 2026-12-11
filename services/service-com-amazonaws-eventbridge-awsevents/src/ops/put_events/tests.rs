@@ -350,8 +350,8 @@ fn a_detail_is_judged_without_descending_into_it() {
 /// here.
 ///
 /// The rule: the key is the JSON text of the value
-/// `KinesisParameters$PartitionKeyPath` selects from the delivered text, and
-/// the empty JSON object when it selects no single value.
+/// `KinesisParameters$PartitionKeyPath` selects from the event as published,
+/// and the empty JSON object when it selects no single value.
 #[test]
 fn a_kinesis_targets_record_is_keyed_on_what_its_path_selects() {
     const EVENT_ID: &str = "11111111-2222-3333-4444-555555555555";

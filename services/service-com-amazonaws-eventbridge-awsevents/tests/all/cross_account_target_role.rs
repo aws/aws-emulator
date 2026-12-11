@@ -115,10 +115,10 @@ fn invoke_role() -> String {
 }
 
 /// What the service states for a target that names no role for an invocation it
-/// could only make as one: the fixed text, the target's ARN as the request gave it,
-/// and the terminator.
-fn role_required(arn: &str) -> String {
-    format!("RoleArn is required for target {arn}.")
+/// could only make as one: the fixed text naming the RULE the target was submitted
+/// for, the target's ARN as the request gave it, and the terminator.
+fn role_required(rule: &str, arn: &str) -> String {
+    format!("Rule {rule} does not have RoleArn assigned to invoke target {arn}.")
 }
 
 /// What the service states for a target naming a resource of another account that is not
@@ -355,7 +355,7 @@ async fn a_target_of_another_account_is_denied_unless_it_is_that_accounts_event_
         if row.expected != Expected::Installed {
             let (expected_code, expected_message) = match row.expected {
                 Expected::Denied => ("AccessDeniedException", access_denied(&arn)),
-                _ => ("ValidationException", role_required(&arn)),
+                _ => ("ValidationException", role_required(&rule, &arn)),
             };
             assert_eq!(
                 status, 400,
@@ -444,7 +444,7 @@ async fn one_cross_account_entry_refuses_the_whole_request() {
         code, "ValidationException",
         "case {case:?}: expected ValidationException, got {code:?} in {body}"
     );
-    let expected = role_required(&foreign);
+    let expected = role_required(rule, &foreign);
     let actual = detail(&body);
     assert_eq!(
         actual, expected,

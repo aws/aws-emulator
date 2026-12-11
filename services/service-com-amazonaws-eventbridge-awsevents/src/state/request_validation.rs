@@ -245,9 +245,10 @@ pub fn target_count_violation(count: usize) -> Option<String> {
 /// EventBridge needs to invoke the target at all, the parameter BLOCK the
 /// target's own kind of resource can only be delivered to with, what that block
 /// itself states (an ECS task's definition, count, launch type and network
-/// configuration — [`ecs_parameters_violation`]), the service its dead-letter
-/// destination has to belong to, the JSON paths it reshapes its input with, and
-/// the placeholders the template it renders names.
+/// configuration — [`ecs_parameters_violation`]; the path a data stream target
+/// keys its records with — [`partition_key_path_violation`]), the service its
+/// dead-letter destination has to belong to, the JSON paths it reshapes its input
+/// with, and the placeholders the template it renders names.
 /// Each is a property of ONE target, so the request is refused whole
 /// before any of its targets is stored — a rule carrying a target EventBridge
 /// could never invoke would report back a healthy rule that delivers nothing.
@@ -261,10 +262,11 @@ pub fn target_count_violation(count: usize) -> Option<String> {
 /// account a rule may be wired to at all: a target that names another account and
 /// no role is an incomplete request whichever resource it names
 /// (`crate::ops::put_targets` owns that order).
-pub fn target_violation(target: &Target) -> Option<String> {
-    target_role_violation(target)
+pub fn target_violation(rule: &str, target: &Target) -> Option<String> {
+    target_role_violation(rule, target)
         .or_else(|| target_parameters_violation(target))
         .or_else(|| ecs_parameters_violation(target))
+        .or_else(|| partition_key_path_violation(target))
         .or_else(|| {
             target
                 .dead_letter_config
@@ -825,13 +827,25 @@ fn missing_parameter_block(target: &Target) -> Option<&'static str> {
 ///
 /// Whose account an ARN names is answered in the one place that holds it
 /// ([`super::target_account::names_another_account`]).
-pub fn target_role_violation(target: &Target) -> Option<String> {
+pub fn target_role_violation(rule: &str, target: &Target) -> Option<String> {
     if target.role_arn.is_some() {
         return None;
     }
     let needs_a_role = invoked_under_a_named_role(&target.arn)
         || super::target_account::names_another_account(&target.arn);
-    needs_a_role.then(|| format!("RoleArn is required for target {}.", target.arn))
+    needs_a_role.then(|| role_less_target(rule, &target.arn))
+}
+
+/// What the service states for a target of a class it could only invoke AS a role
+/// when the target names none: the RULE the target was submitted for, as the
+/// request named it, and the ARN of the target it could not be assigned a role
+/// for, as the request gave it.
+///
+/// The sentence is about the pair rather than about the member: what a caller has
+/// to repair is the `RoleArn` of ONE target of ONE rule, and a request may carry
+/// ten targets of which any may be the one that named none.
+fn role_less_target(rule: &str, target_arn: &str) -> String {
+    format!("Rule {rule} does not have RoleArn assigned to invoke target {target_arn}.")
 }
 
 /// The target classes EventBridge invokes under the role the target names: the
@@ -940,8 +954,8 @@ fn invoked_under_a_named_role(arn: &str) -> bool {
 /// keys sorted — because `InputPathsMap` arrives as an unordered map and a
 /// refusal must name the same target for the same request every time. Either
 /// member is one way of stating the same thing — the JSON path a target's input
-/// is selected by — so the refusal is worded for the TARGET rather than for the
-/// member or the path that carried it.
+/// is selected by — so the refusal names that member for both
+/// ([`invalid_target_path`] words it).
 fn target_input_path_violation(target: &Target) -> Option<String> {
     let unsupported = |path: &String| !supported_path(path);
     let carried = target.input_path.as_ref().filter(|path| unsupported(path));
@@ -956,7 +970,27 @@ fn target_input_path_violation(target: &Target) -> Option<String> {
     };
     carried
         .or_else(mapped)
-        .map(|_| format!("InputPath for target {} is invalid.", target.id))
+        .map(|_| invalid_target_path(INPUT_PATH_MEMBER, &target.id))
+}
+
+/// The `Target` members carrying a JSON path, as a refusal of the path names them:
+/// the member the path a target's input is selected by sits at — which is the one
+/// `InputPathsMap`'s own values are refused under too, both being that one thing —
+/// and the member inside the shard-assignment block that carries the path a data
+/// stream target's records are keyed by.
+const INPUT_PATH_MEMBER: &str = "InputPath";
+const PARTITION_KEY_PATH_MEMBER: &str = "PartitionKeyPath";
+
+/// What the service states for a target whose JSON path is not one this service
+/// reads: the `Target` member the path sits at, and the `Id` the request gave the
+/// target that carried it.
+///
+/// One sentence for every path member alike, because what is wrong is the same
+/// thing in each: the path, which the caller has to rewrite. The value itself is
+/// not echoed — the caller already has it, and the notation it has to be written
+/// in is the member's own documentation.
+fn invalid_target_path(member: &str, target_id: &str) -> String {
+    format!("{member} for target {target_id} is invalid.")
 }
 
 /// The bracket forms a MEMBER may be named with in a JSON path, which this
@@ -968,13 +1002,62 @@ fn target_input_path_violation(target: &Target) -> Option<String> {
 /// an element can be named at all.
 const BRACKETED_MEMBER_FORMS: [&str; 2] = ["['", "[\""];
 
-/// Whether `path` is one this service reads: a reference path in the supported
-/// subset, naming each member of the event in dot notation.
-fn supported_path(path: &str) -> bool {
+/// Whether `path` names the members it selects through in DOT notation — the one
+/// notation this API's paths are written in ("you must use JSON dot notation, not
+/// bracket notation").
+///
+/// Asked of every JSON path a target carries, whichever member holds it: the
+/// notation is a property of the path's own text and not of what the path is read
+/// for.
+fn dot_notation(path: &str) -> bool {
     !BRACKETED_MEMBER_FORMS
         .iter()
         .any(|bracketed| path.contains(bracketed))
+}
+
+/// Whether `path` is one this service reads: a reference path in the supported
+/// subset, naming each member of the event in dot notation.
+fn supported_path(path: &str) -> bool {
+    dot_notation(path)
         && ::service_common::json_reference_path::selection_segments(path).is_some()
+}
+
+/// Whether `path` is one this service reads as naming ONE place in the event: the
+/// supported subset again, in dot notation, with no selector that names a list of
+/// places (a descendant, a wildcard, a slice, a union).
+fn single_place_path(path: &str) -> bool {
+    dot_notation(path) && ::service_common::json_reference_path::segments(path).is_some()
+}
+
+/// Why the path a Kinesis data stream target keys its records with is not one
+/// EventBridge could extract a partition key through, or `None` when it is — and
+/// for a target carrying no `KinesisParameters`.
+///
+/// `KinesisParameters` "enables you to specify a JSON path to extract from the
+/// event and use as the partition key for the Amazon Kinesis data stream, so that
+/// you can control the shard to which the event goes", and
+/// `KinesisParameters$PartitionKeyPath` is "the JSON path to be extracted from the
+/// event and used as the partition key": ONE value of the event, named in the dot
+/// notation this API's paths are written in ("when you specify `InputPath` or
+/// `InputTransformer`, you must use JSON dot notation, not bracket notation",
+/// `PutTargets`). So a path in bracket notation, one that is no reference
+/// path at all, and one whose selectors name a LIST of places rather than one
+/// (a descendant, a wildcard, a slice, a union) each name no partition key —
+/// and the target is refused where it is CONFIGURED rather than stored as one
+/// whose every record would be keyed on nothing. RECORDED behaviour for this
+/// member: its own documentation names no notation, so which paths it takes is
+/// read off the refusal the API answers a path outside that notation with.
+///
+/// The subset is the one this service EVALUATES
+/// (`service_common::json_reference_path`, which the delivery reads the path
+/// through), so a target this operation accepts is one every delivery can key, as
+/// it is for the paths a target reshapes its input with
+/// ([`target_input_path_violation`]). The refusal names the MEMBER the path sits
+/// at, as every refusal of a target's path does ([`invalid_target_path`]).
+fn partition_key_path_violation(target: &Target) -> Option<String> {
+    let parameters = target.kinesis_parameters.as_ref()?;
+    (!single_place_path(&parameters.partition_key_path))
+        .then(|| invalid_target_path(PARTITION_KEY_PATH_MEMBER, &target.id))
 }
 
 /// Why a target's `InputTransformer` names a placeholder nothing fills, or

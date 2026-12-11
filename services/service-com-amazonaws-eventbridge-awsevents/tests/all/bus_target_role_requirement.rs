@@ -12,10 +12,10 @@
 //! rule is triggered" (`Target$RoleArn`) — so a target whose `Arn` names an event
 //! bus and carries no `RoleArn` names nothing for EventBridge to publish as,
 //! whichever account and Region that bus belongs to. Such a request is refused
-//! WHOLE: HTTP 400 `ValidationException` naming the offending target's own ARN,
-//! and not one target of the request is written, so a valid target submitted
-//! beside it does not reach the rule either and the rule still lists exactly the
-//! targets it had.
+//! WHOLE: HTTP 400 `ValidationException` naming the RULE the target was submitted
+//! for and the offending target's own ARN, and not one target of the request is
+//! written, so a valid target submitted beside it does not reach the rule either
+//! and the rule still lists exactly the targets it had.
 //!
 //! `PutTargets` models no client-input error (`ConcurrentModificationException`,
 //! `InternalException`, `LimitExceededException`, `ManagedRuleException` and
@@ -158,7 +158,8 @@ async fn a_bus_target_without_a_role_arn_refuses_the_whole_request() {
                 "case {case:?}: expected a ValidationException, got {kind:?} in {body}"
             );
             let message = body["message"].as_str().unwrap_or_default();
-            let expected = format!("RoleArn is required for target {bus}.");
+            let expected =
+                format!("Rule {RULE} does not have RoleArn assigned to invoke target {bus}.");
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected the refusal {expected:?}, got {message:?}"

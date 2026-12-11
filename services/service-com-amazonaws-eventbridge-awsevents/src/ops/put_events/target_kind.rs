@@ -396,15 +396,22 @@ impl TargetKind {
                 ) {
                     return Some(refusal);
                 }
-                // Resolving the key reads the delivered text back as a document
-                // and names a place in it, which is CPU work on this worker:
-                // yielding first gives a cancellation or shutdown signal
-                // somewhere to land before it starts.
+                // Resolving the key reads the event back as a document and names
+                // a place in it, which is CPU work on this worker: yielding first
+                // gives a cancellation or shutdown signal somewhere to land
+                // before it starts.
                 ::tokio::task::yield_now().await;
+                // The key is read off the event AS PUBLISHED, never off the text
+                // this target is handed: `PartitionKeyPath` is "the JSON path to
+                // be extracted from the event and used as the partition key",
+                // while a target's `Input`, `InputPath` or `InputTransformer`
+                // decides what the record CARRIES. So a target reshaping its
+                // input still keys each record on its own event's value
+                // ([`kinesis_partition_key`]).
                 let partition_key = kinesis_partition_key(
                     target.partition_key_path.as_deref(),
                     handover.event_id,
-                    body,
+                    handover.rendered,
                 );
                 outcome(
                     client

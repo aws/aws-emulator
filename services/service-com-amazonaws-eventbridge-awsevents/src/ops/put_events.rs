@@ -3484,8 +3484,8 @@ fn state_machine_execution_name(event_id: &str) -> String {
     format!("{event_id}_{}", ::uuid::Uuid::new_v4())
 }
 
-/// The partition key the record that carries `delivered` to a Kinesis data
-/// stream target is written under.
+/// The partition key the record that carries an event to a Kinesis data stream
+/// target is written under.
 ///
 /// `KinesisParameters` "enables you to specify a JSON path to extract from the
 /// event and use as the partition key for the Amazon Kinesis data stream, so
@@ -3494,52 +3494,65 @@ fn state_machine_execution_name(event_id: &str) -> String {
 /// the key is a property of the EVENT being delivered and is resolved per event,
 /// never once per target.
 ///
+/// The path is read against the event AS PUBLISHED (`event`), never against the
+/// text the target is handed: `PartitionKeyPath` is "the JSON path to be extracted
+/// from the event and used as the partition key"
+/// (`KinesisParameters$PartitionKeyPath`), and `Input`, `InputPath` and
+/// `InputTransformer` each decide what the record CARRIES ("valid JSON text passed
+/// to the target", `Target$Input`) — the data, not the key. So a target reshaping
+/// its input still keys each record on its own event's value, which is what a
+/// client controlling the shard an event lands on configured.
+///
 /// A partition key is a string and the selected value is any JSON value, so what
 /// the key carries is that value's JSON TEXT: a string arrives quoted, a number
 /// as its digits, a container as its compact JSON text. A path that selects
 /// nothing is not a failed delivery — EventBridge writes the record all the same,
 /// keyed on the empty JSON object ([`NO_SELECTION_PARTITION_KEY`]) — and so is a
-/// path that selects more than one value, or a delivered body no path can be
-/// evaluated against.
+/// path that selects more than one value, or an event no path can be evaluated
+/// against.
 fn kinesis_partition_key(
     partition_key_path: Option<&str>,
     event_id: &str,
-    delivered: &str,
+    event: &str,
 ) -> String {
     let Some(path) = partition_key_path else {
         return event_id.to_string();
     };
-    selected_partition_key(path, delivered)
+    selected_partition_key(path, event)
         .unwrap_or_else(|| NO_SELECTION_PARTITION_KEY.to_string())
 }
 
-/// What `path` selects out of `delivered`, as the JSON text a partition key
-/// carries; `None` when it selects no single value.
+/// What `path` selects out of `event`, as the JSON text a partition key carries;
+/// `None` when it selects no single value.
 ///
 /// The path is a CALLER's (`PartitionKeyPath`), so it is read through the ONE
 /// bounded evaluation of such a path (`service_common::json_reference_path`):
 /// the path has to NAME a place — a partition key is one value — and what that
-/// costs is its segment count rather than the size of the delivered event, so a
+/// costs is its segment count rather than the size of the event, so a
 /// path asking for a walk of the whole document is refused before anything
 /// evaluates it instead of multiplying this delivery's work.
 ///
 /// Four situations answer `None`, and the caller keys the record the same way
 /// for each: the path selects nothing, it is not a path that names one place, it
-/// is past the bounds of one, and the delivered text is not one JSON document.
-/// The first is what EventBridge is observed to do; the others are the same
+/// is past the bounds of one, and the event's text is not one JSON document. The
+/// first is what EventBridge is observed to do; the others are the same
 /// condition stated of a path a record still has to be keyed under — there is no
 /// single value to key it on either way — so none of them stops the delivery.
-fn selected_partition_key(path: &str, delivered: &str) -> Option<String> {
-    // The path is judged BEFORE the delivered text is read back as a document,
+/// A target this service STORES carries none of the last three
+/// (`crate::state::request_validation` refuses such a `PartitionKeyPath` where the
+/// target is configured); they are answered here for the path that reaches this
+/// evaluation any other way.
+fn selected_partition_key(path: &str, event: &str) -> Option<String> {
+    // The path is judged BEFORE the event's text is read back as a document,
     // so a path this service does not evaluate costs nothing but its own length.
     let named = ::service_common::json_reference_path::segments(path)?;
-    let document = crate::state::parse_delivered_event(delivered)?;
+    let document = crate::state::parse_delivered_event(event)?;
     ::service_common::json_reference_path::select_segments(&named, &document)
         .map(::serde_json::Value::to_string)
 }
 
 /// The partition key a record is written under when its target's
-/// `PartitionKeyPath` selects no single value out of the delivered event: the
+/// `PartitionKeyPath` selects no single value out of the event: the
 /// empty JSON object, which is what EventBridge keys such a record on.
 const NO_SELECTION_PARTITION_KEY: &str = "{}";
 

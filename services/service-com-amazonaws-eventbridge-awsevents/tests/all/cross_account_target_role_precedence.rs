@@ -109,10 +109,10 @@ fn invoke_role() -> String {
 }
 
 /// What the service states for a target naming no role for an invocation it could only
-/// make as one: the fixed text, the target's ARN as the request gave it, and the
-/// terminator.
-fn role_required(arn: &str) -> String {
-    format!("RoleArn is required for target {arn}.")
+/// make as one: the fixed text naming the RULE the target was submitted for, the target's
+/// ARN as the request gave it, and the terminator.
+fn role_required(rule: &str, arn: &str) -> String {
+    format!("Rule {rule} does not have RoleArn assigned to invoke target {arn}.")
 }
 
 /// What the service states for a complete target naming a resource of another account
@@ -246,7 +246,7 @@ async fn a_target_of_another_account_naming_no_role_is_refused_for_the_missing_m
             code, "ValidationException",
             "case {case:?}: expected ValidationException, got {code:?} in {body}"
         );
-        let expected = role_required(&arn);
+        let expected = role_required(&rule, &arn);
         let actual = detail(&body);
         assert_eq!(
             actual, expected,
@@ -379,7 +379,7 @@ async fn a_target_of_this_account_is_judged_by_its_class_alone() {
                 code, "ValidationException",
                 "case {case:?}: expected ValidationException, got {code:?} in {body}"
             );
-            let expected = role_required(arn);
+            let expected = role_required(&rule, arn);
             let actual = detail(&body);
             assert_eq!(
                 actual, expected,

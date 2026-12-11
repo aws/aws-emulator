@@ -22,7 +22,10 @@
 //! element, an envelope member, a field the event does not carry — and along a
 //! target carrying no `KinesisParameters` at all. Every row is exercised against
 //! TWO events whose selected field differs, which is what catches a key resolved
-//! once per target instead of once per event.
+//! once per target instead of once per event. Every row's path is one this
+//! operation STORES: a path outside the dot notation EventBridge extracts a
+//! partition key through is refused where the target is configured, which is
+//! `kinesis_partition_key_path_form`'s table.
 //!
 //! The second table is the other half of the same rule: a stream target is one AWS
 //! invokes UNDER the target's `RoleArn` ("for EC2 instances, Kinesis data streams,
@@ -145,37 +148,10 @@ fn rows() -> Vec<Row> {
             key: |_event_id, _tenant| "{}".to_string(),
         },
         Row {
-            case: "a path in bracket notation",
-            id: "bracketed",
-            path: Some("$['detail']['tenant']"),
-            key: |_event_id, tenant| format!("\"{tenant}\""),
-        },
-        Row {
             case: "a path selecting a hyphenated envelope member",
             id: "hyphenated",
             path: Some("$.detail-type"),
             key: |_event_id, _tenant| "\"Order Created\"".to_string(),
-        },
-        Row {
-            // A descendant selects every matching member at every depth, so it
-            // names no single value to key the record on — and is not evaluated
-            // over the event at all.
-            case: "a path whose descendant segment names no one place",
-            id: "descendant",
-            path: Some("$..tenant"),
-            key: |_event_id, _tenant| "{}".to_string(),
-        },
-        Row {
-            case: "a path whose wildcard names no one place",
-            id: "wildcard",
-            path: Some("$.detail.*"),
-            key: |_event_id, _tenant| "{}".to_string(),
-        },
-        Row {
-            case: "a path that is not a JSONPath expression at all",
-            id: "unreadable",
-            path: Some("detail.tenant"),
-            key: |_event_id, _tenant| "{}".to_string(),
         },
     ]
 }
