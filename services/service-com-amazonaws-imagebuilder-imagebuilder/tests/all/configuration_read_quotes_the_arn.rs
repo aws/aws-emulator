@@ -13,10 +13,10 @@
 //! — reports an ARN the calling Region resolves nothing for with the error this service models
 //! for a resource it does not hold (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), in the sentence recorded
-//! for THAT route: either configuration's own read quotes the ARN by itself and names no kind,
-//! "The resource ARN '<arn>' was not found.", while a route that MUTATES one of them names the
-//! kind its ARN identifies instead, "The following required resource '<Kind>' cannot be found:
-//! '<arn>'."
+//! for THAT route: the INFRASTRUCTURE configuration's own read quotes the ARN by itself and
+//! names no kind, "The resource ARN '<arn>' was not found.", while the DISTRIBUTION
+//! configuration's own read names the kind its ARN identifies, as every other route of that
+//! family does, "The following required resource '<Kind>' cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names, why
 //! the ARN resolves to nothing (nothing ever created it, it was created and deleted, its name
@@ -38,8 +38,8 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence a configuration's own read carries, spelled out here rather than taken from
-/// the crate so a reworded refusal fails.
+/// The sentence the infrastructure configuration's own read carries, spelled out here rather
+/// than taken from the crate so a reworded refusal fails.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
 }
@@ -202,14 +202,20 @@ fn infrastructure_body(region: &str, name: &str) -> Value {
     })
 }
 
-/// Either configuration's own read quotes the ARN alone.
+/// The infrastructure configuration's own read quotes the ARN alone.
 fn configuration_read_sentence(arn: &str) -> String {
     arn_sentence(arn)
 }
 
+/// The distribution configuration's own read names the kind its ARN identifies, as every other
+/// route of that family does.
+fn distribution_read_sentence(arn: &str) -> String {
+    kind_sentence("DistributionConfiguration", arn)
+}
+
 const DISTRIBUTION: Family = Family {
     label: "the distribution configuration",
-    read_sentence: configuration_read_sentence,
+    read_sentence: distribution_read_sentence,
     resource: "distribution-configuration",
     create: "/CreateDistributionConfiguration",
     body: distribution_body,

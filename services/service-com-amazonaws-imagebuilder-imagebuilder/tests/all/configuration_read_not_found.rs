@@ -12,12 +12,12 @@
 //! (`ResourceNotFoundException`, HTTP 404), and the message that refusal carries is the one
 //! the ROUTE's own recorded contract gives it:
 //!
-//! * a call addressed by a CONFIGURATION's own ARN as the whole subject of the route — either
-//!   family's read, and the infrastructure configuration's delete — reports the ARN the
-//!   request carried, quoted, naming no kind: "The resource ARN '<arn>' was not found.";
+//! * a call addressed by the INFRASTRUCTURE configuration's own ARN as the whole subject of
+//!   the route — that family's read and its delete — reports the ARN the request carried,
+//!   quoted, naming no kind: "The resource ARN '<arn>' was not found.";
 //! * every other report names the resource KIND the ARN identifies — "The following required
 //!   resource '<Kind>' cannot be found: '<arn>'." — whether the call reads one of the
-//!   versioned families, deletes or updates a distribution configuration, updates an
+//!   versioned families, reads, deletes or updates a distribution configuration, updates an
 //!   infrastructure configuration, tags one or resolves a reference to one.
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,
@@ -152,7 +152,7 @@ fn assert_ok(case: &str, status: u16, body: Value) -> Value {
 /// Which of this service's two missing-resource sentences an answer has to carry.
 #[derive(Clone, Copy)]
 enum Sentence {
-    /// The one a CONFIGURATION's own routes carry: the ARN the request
+    /// The one the INFRASTRUCTURE configuration's own routes carry: the ARN the request
     /// named, quoted.
     Arn,
     /// The one every other report carries: the kind the ARN identifies, and the ARN.
@@ -310,7 +310,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    sentence: Sentence::Arn,
+    sentence: Sentence::Kind("DistributionConfiguration"),
 };
 
 /// The ARN a configuration of `family` named `name` carries in `region`, as the modelled

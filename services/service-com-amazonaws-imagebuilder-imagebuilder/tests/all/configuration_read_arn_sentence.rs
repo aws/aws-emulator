@@ -10,14 +10,13 @@
 //! The rule under test: WHICH of the two sentences a refusal carries follows the ROUTE that
 //! looked the resource up, under the error this service models for a resource it does not hold
 //! (`ResourceNotFoundException`, HTTP 404; the model defines the shape and no message text,
-//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). A CONFIGURATION's own
-//! READ — the distribution and the infrastructure configuration's, each the whole subject of
-//! one configuration ARN — and the infrastructure configuration's own delete report the ARN
-//! they could not resolve, quoted and by itself: "The resource ARN '<arn>' was not found.",
-//! while every other lookup — a delete or update of a distribution configuration, an update of
-//! either family, a tagging write, a reference a create resolves, and the reads of the
-//! versioned families — is reported in the kind-naming sentence "The following required
-//! resource '<Kind>' cannot be found: '<arn>'."
+//! `smithy_query(query="shape",shape="ResourceNotFoundException")`). The INFRASTRUCTURE
+//! configuration's own read and its own delete report the ARN they could not resolve, quoted
+//! and by itself: "The resource ARN '<arn>' was not found.", while every other lookup — every
+//! route of the DISTRIBUTION configuration family, its own read included, an update of either
+//! family, a tagging write, a reference a create resolves, and the reads of the versioned
+//! families — is reported in the kind-naming sentence "The following required resource
+//! '<Kind>' cannot be found: '<arn>'."
 //!
 //! The rows span what the rule generalises over: which configuration family the ARN names,
 //! why the ARN resolves to nothing (nothing ever created it, it was deleted, its name only
@@ -40,7 +39,7 @@ const OTHER_REGION: &str = "eu-west-1";
 /// The canonical emulator account (`engine::EMULATOR_ACCOUNT_ID`) every ARN carries.
 const ACCOUNT: &str = "000000000000";
 
-/// The sentence a CONFIGURATION's own routes carry for an ARN they cannot
+/// The sentence the INFRASTRUCTURE configuration's own routes carry for an ARN they cannot
 /// resolve, spelled out here rather than taken from the crate so a reworded refusal fails.
 fn arn_sentence(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
@@ -49,6 +48,12 @@ fn arn_sentence(arn: &str) -> String {
 /// The sentence every other lookup of this service reports a missing resource in.
 fn kind_sentence(kind: &str, arn: &str) -> String {
     format!("The following required resource '{kind}' cannot be found: '{arn}'.")
+}
+
+/// [`kind_sentence`] for the kind a distribution configuration ARN identifies — the sentence
+/// every route of that family carries, its own read included.
+fn distribution_kind_sentence(arn: &str) -> String {
+    kind_sentence("DistributionConfiguration", arn)
 }
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
@@ -214,7 +219,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    missing: arn_sentence,
+    missing: distribution_kind_sentence,
 };
 
 const INFRASTRUCTURE: Family = Family {
@@ -381,10 +386,10 @@ struct Reference {
     arn: String,
 }
 
-/// RULE's boundary: the kind-naming sentence does not belong to one resource kind — every call
-/// that looks a resource up as something its request REQUIRED carries it, naming the KIND the
-/// ARN identifies, while the same absent infrastructure configuration ARN is reported by
-/// itself on that family's read route.
+/// RULE's boundary: the kind-naming sentence does not belong to one route — every call that
+/// looks a resource up as something its request REQUIRED carries it, naming the KIND the ARN
+/// identifies, while the same absent infrastructure configuration ARN is reported by itself on
+/// that family's read route.
 #[tokio::test]
 async fn a_call_that_resolves_a_reference_names_the_kind() {
     let router = emulator();

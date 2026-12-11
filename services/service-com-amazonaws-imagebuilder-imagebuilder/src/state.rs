@@ -4727,11 +4727,12 @@ pub const FILTERS_MEMBER: &str = "filters";
 /// The sentence every missing-resource report of this service carries except on the routes
 /// [`resource_arn_not_found_message`] lists: the components, recipes, pipelines, images and
 /// workflows are reported this way on every route that looks one up — a read, a delete, an
-/// update, a tagging write or a reference a create resolves — and so is every route of either
-/// CONFIGURATION family that MUTATES one or only REFERENCED one: an update, a delete of a
-/// distribution configuration, a tagging write, and a configuration another resource's request
-/// named. Which sentence a route carries is a fact of THAT route; see
-/// [`resource_arn_not_found_message`] for the ones that quote the ARN alone.
+/// update, a tagging write or a reference a create resolves — and so is a DISTRIBUTION
+/// configuration on every route of its family, its own read included, and an INFRASTRUCTURE
+/// configuration on every route that mutates one or only referenced one: an update, a tagging
+/// write, and a configuration another resource's request named. Which sentence a route carries
+/// is a fact of THAT route; see [`resource_arn_not_found_message`] for the ones that quote the
+/// ARN alone.
 #[must_use]
 pub fn required_resource_not_found_message(arn: &str) -> String {
     missing_resource_message(&arn_resource_type(arn), arn)
@@ -4749,24 +4750,22 @@ pub fn missing_resource_message(resource_type: &str, identifier: &str) -> String
     format!("The following required resource '{resource_type}' cannot be found: '{identifier}'.")
 }
 
-/// Why a call addressing a CONFIGURATION this Region holds nothing under reports it missing.
+/// Why a call addressing an INFRASTRUCTURE configuration this Region holds nothing under
+/// reports it missing.
 ///
-/// The sentence a CONFIGURATION's own READ carries — the two operations whose whole subject is
-/// one configuration's own ARN, `GetDistributionConfiguration` and
-/// `GetInfrastructureConfiguration`
-/// (`smithy_query(query="operation",operation="GetDistributionConfiguration,GetInfrastructureConfiguration")`,
-/// each taking that one required `@httpQuery` ARN and resolving nothing else) — together with
-/// the infrastructure configuration's own delete. It quotes the ARN the request carried and
-/// names no kind.
+/// The sentence the INFRASTRUCTURE configuration's own routes carry — its read
+/// (`GetInfrastructureConfiguration`, whose whole subject is one configuration's own ARN:
+/// `smithy_query(query="operation",operation="GetInfrastructureConfiguration")`, taking that one
+/// required `@httpQuery` ARN and resolving nothing else) together with its own delete. It quotes
+/// the ARN the request carried and names no kind.
 ///
 /// Which sentence a route carries is a fact of THAT route, chosen by its caller rather than
-/// derived from the resource kind or from the request's shape: a configuration read asked for
-/// one resource and that one ARN resolved to nothing, so the ARN is all there is to report,
-/// while a route that MUTATES a resource or resolves a reference another resource's request
-/// carried reports the resource as the required one it is, naming its kind through
-/// [`required_resource_not_found_message`] — which is also how every lookup of a component,
-/// recipe, pipeline, image or workflow is reported. A route added here needs its own recorded
-/// answer.
+/// derived from the request's shape: these two routes report the one ARN they were asked for and
+/// nothing else, while every other lookup this service performs — including every route of the
+/// DISTRIBUTION configuration family, its own read among them, and every lookup of a component,
+/// recipe, pipeline, image or workflow — reports the resource as the required one it is, naming
+/// its kind through [`required_resource_not_found_message`]. A route added here needs its own
+/// recorded answer.
 #[must_use]
 pub fn resource_arn_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")

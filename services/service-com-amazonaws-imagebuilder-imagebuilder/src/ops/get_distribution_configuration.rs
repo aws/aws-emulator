@@ -187,16 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetDistributionConfigurationErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         // An ARN this Region holds no distribution configuration under is
-                        // reported the way a CONFIGURATION's own read reports one — this
-                        // route and the sibling `GetInfrastructureConfiguration`, the two
-                        // operations whose whole subject is one configuration's own ARN: by
-                        // quoting that ARN alone
-                        // (`crate::state::resource_arn_not_found_message`). The kind-naming
-                        // sentence (`crate::state::required_resource_not_found_message`)
-                        // belongs to the routes that MUTATE a resource and to a reference
-                        // another resource's request carried, this family's update, delete
-                        // and tagging writes among them.
-                        message: Some(crate::state::resource_arn_not_found_message(
+                        // reported the way every route of the DISTRIBUTION configuration
+                        // family reports one — this read beside the family's update, delete
+                        // and tagging writes, and beside a configuration another resource's
+                        // request referenced: as the required resource it is, naming the
+                        // kind its ARN identifies
+                        // (`crate::state::required_resource_not_found_message`). The
+                        // ARN-only sentence (`crate::state::resource_arn_not_found_message`)
+                        // belongs to the INFRASTRUCTURE configuration's own read and delete.
+                        message: Some(crate::state::required_resource_not_found_message(
                             &input.distribution_configuration_arn,
                         )),
                     },
