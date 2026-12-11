@@ -1452,11 +1452,13 @@ fn capitals_are_evidence(pieces: &[SegmentedPiece<'_>], sentences: usize) -> Vec
 ///    (`the service monitors the queue`, `prices climbed sharply`, `agents answer
 ///    questions`) — a word English's own classes claim as something else is read as that
 ///    class and needs no such rule.
-/// 2c. The subject of such a clause. A capitalised word opening a clause whose predicate
-///    directly follows it, that no word class claims and that is not written as a
-///    plural, is a NAME: English puts no bare singular common noun in subject position
-///    (`Globex announced results`), while a bare plural it does put there keeps its
-///    common-noun reading (`insights matter`).
+/// 2c. The subject of such a clause. A capitalised word opening a clause, that no word
+///    class claims, that is not written as a plural and that is not read as that
+///    clause's own predicate, is a NAME: English puts no bare singular common noun in
+///    subject position, however much of the phrase stands behind the word (`Globex
+///    announced results`, `Globex quarterly report arrived`), while a bare plural it
+///    does put there keeps its common-noun reading (`insights matter`) and a command's
+///    own predicate is no subject at all (`Contact John Smith at …`).
 /// 2d. The predicate of a clause carrying neither a verb nor a subject. English's
 ///    imperative has no subject, so the word opening such a clause, where the material
 ///    behind it is that word's own object, is the command's predicate (`Contact John
@@ -2158,32 +2160,43 @@ fn carries_finite_inflection(word: &str) -> bool {
     })
 }
 
-/// Rule 2c of [`analyse`]: a bare SINGULAR word opening a clause whose predicate
-/// follows it is a NAME rather than a common noun.
+/// Rule 2c of [`analyse`]: a bare SINGULAR word opening a clause, that is not that
+/// clause's own predicate, is a NAME rather than a common noun.
 ///
 /// A capital at the start of a sentence is the orthography's and says nothing about the
 /// word ([`resolve_proper_names`]), so what reads such a word as a name is the position
 /// it stands in: English does not put a singular COMMON noun in subject position with
 /// no determiner in front of it (`the report arrived`, never `report arrived`), while a
 /// name needs none, because it already names one thing (`Globex announced results`,
-/// `Comprehend detects entities`). So a capitalised word that opens a clause, that no
+/// `Comprehend detects entities`). So a capitalised word that opens a clause and that no
 /// word class claims — not the closed-class lexicon, not the verb lexicon, not English's
-/// common-noun class, and no derivational suffix — and that is directly followed by that
-/// clause's own predicate is the name it is written as.
+/// common-noun class, and no derivational suffix — is the name it is written as.
+///
+/// How FAR the subject's phrase reaches past that word does not bear on it: what English
+/// puts in that position with no determiner in front of it is a name whether the phrase
+/// is the name alone (`Globex announced results`) or the name together with the material
+/// qualifying it (`Globex quarterly report arrived`, `GLOBEX QUARTERLY REPORT ARRIVED`).
+/// The run of capitalised words [`names_the_subject`] reads cannot answer for the second:
+/// it needs a LOWER-CASE word to bound the run, which a line that capitalises every one
+/// of its words — a heading, a title-cased line, a line set in capitals — writes nowhere,
+/// and in such a line a capital is no evidence of a name either
+/// ([`capitals_are_evidence`]), so the word opening it would be read as a common noun for
+/// want of any rule reaching it.
 ///
 /// Three positions it leaves alone: a bare PLURAL, which English does put in subject
-/// position with no determiner (`insights matter`, `prices climbed`); a word followed by
-/// anything other than the predicate, so a longer subject phrase is read by
-/// [`names_the_subject`] instead (`Contact John Smith at …`); and a word a class claims,
-/// which keeps that class.
+/// position with no determiner (`insights matter`, `prices climbed`); the word read as
+/// its clause's OWN predicate, which is what English's imperative opens with and what a
+/// clause carrying no other verb is read by ([`resolve_imperative`], rule 2b) — a command
+/// has no subject, so nothing in it stands as one (`Contact John Smith at …`); and a word
+/// a class claims, which keeps that class.
 ///
-/// Runs AFTER [`resolve_clause_predicates`], because the word behind the subject is only
-/// known to be the clause's predicate once that rule has read it.
+/// Runs AFTER [`resolve_clause_predicates`], because whether this word is its clause's
+/// own predicate is known only once that rule has read the clause.
 fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>]) {
     let mut opens = Some(0usize);
-    for position in 0..tokens.len() {
+    for (position, token) in tokens.iter_mut().enumerate() {
         let sentence_initial = opens == Some(position);
-        if tokens[position]
+        if token
             .text
             .chars()
             .all(|character| SENTENCE_FINAL.contains(&character))
@@ -2192,24 +2205,20 @@ fn resolve_subject_names(tokens: &mut [AnalysedToken<'_>]) {
         } else if sentence_initial {
             opens = None;
         }
-        if !sentence_initial {
-            continue;
-        }
-        if !starts_uppercase(tokens[position].text)
-            || tokens[position].tag() == "PROPN"
-            || !tokens[position].readings.open_class_default
-            || reads_as_plural(&tokens[position].lowercase)
+        if !sentence_initial
+            || !starts_uppercase(token.text)
+            || token.tag() == "PROPN"
+            || !token.readings.open_class_default
+            || reads_as_plural(&token.lowercase)
+            // The word standing in its clause's own predicate is that predicate and
+            // not the subject this rule is about.
+            || PREDICATE_TAGS.contains(&token.tag())
         {
             continue;
         }
-        let predicate_follows = tokens
-            .get(position + 1)
-            .is_some_and(|next| PREDICATE_TAGS.contains(&next.tag()));
-        if predicate_follows {
-            // The position admits the name reading and excludes the common-noun one:
-            // nothing but a name stands there with no determiner in front of it.
-            tokens[position].readings.settle("PROPN", CUE_CONTEXT);
-        }
+        // The position admits the name reading and excludes the common-noun one:
+        // nothing but a name stands there with no determiner in front of it.
+        token.readings.settle("PROPN", CUE_CONTEXT);
     }
 }
 
