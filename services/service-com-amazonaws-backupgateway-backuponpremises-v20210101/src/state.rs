@@ -295,8 +295,10 @@ const VIRTUAL_MACHINE_ID_PREFIX: &str = "vm-";
 /// id's spelling anywhere.
 const VIRTUAL_MACHINE_ID_DIGITS: usize = 16;
 
-/// `ErrorCode` for a well-formed hypervisor ARN that names no hypervisor, and the
-/// sentence that states it. See [`MissingResource`].
+/// `ErrorCode` for a hypervisor this service holds no record of — named by a well-formed
+/// hypervisor ARN, or by the host a configuration test states — and the sentence that
+/// states it. See [`MissingResource::Hypervisor`], which names every member that reaches
+/// it.
 ///
 /// It is `ResourceNotFoundException$ErrorCode` — "a description of which resource wasn't
 /// found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`) — for EVERY
@@ -3688,7 +3690,10 @@ pub enum DisassociationRefusal {
     NotAssociated,
 }
 
-/// How this service refuses a well-formed resource ARN that names no resource it holds.
+/// How this service refuses a resource it holds no record of, whichever member of the
+/// request named that resource: a well-formed resource ARN of this service, or — where the
+/// operation names the resource no other way — the identifier the record carries that it
+/// does name it by (`TestHypervisorConfiguration`'s `Host`).
 ///
 /// Every such refusal is the modelled `ResourceNotFoundException`, answered at HTTP 400 —
 /// the status AWS is recorded giving those client refusals, whatever status the error
@@ -3699,18 +3704,37 @@ pub enum DisassociationRefusal {
 /// ([`resolve_resource_arn`]) before any record is looked for.
 /// All three parts of a refusal — the status, the code and the sentence ([`Self::message`])
 /// — are read off this one value, so they cannot be chosen apart, and no handler composes a
-/// sentence of its own for an ARN it could not resolve. [`Self::refusal`] puts the three
+/// sentence of its own for a resource it could not resolve. [`Self::refusal`] puts the three
 /// together into the modelled error, so a handler names the condition and never the answer.
 ///
-/// A sentence AWS states for one of these kinds carries NO part of the request: the ARN a
-/// caller sent is a request value, not a part of the template, so no arm words the
-/// condition around it.
+/// A sentence AWS states for one of these kinds carries NO part of the request: the ARN or
+/// the host a caller sent is a request value, not a part of the template, so no arm words
+/// the condition around it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MissingResource {
-    /// A `hypervisor/<id>` ARN with no hypervisor behind it.
+    /// A hypervisor this service holds no record of, whichever member of the request named
+    /// it — never one the store does hold.
     ///
-    /// The store holds hypervisors ([`StoredHypervisor`]), so this arm is reached for a
-    /// hypervisor ARN the store has no record under — never for one it does.
+    /// The store holds hypervisors ([`StoredHypervisor`]) keyed by the ARN minted for each,
+    /// and a request names one of them by that ARN or by the HOST the record carries, so both
+    /// are routes to this arm. By ARN: every operation that resolves a `hypervisor/<id>` ARN
+    /// in order to read, write or act on the record it names reaches this arm when the store
+    /// holds none under it, and the tagging operations, which take any of this service's
+    /// resources in one member, reach it through the kind their `ResourceARN` named
+    /// ([`MintedResource::missing`]) — the same two ways [`Self::Gateway`] is reached. By
+    /// HOST: the operation that tests a hypervisor configuration carries no hypervisor ARN at
+    /// all — its `Host` is resolved through
+    /// [`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::hypervisors_for_host`] —
+    /// and a host this endpoint holds no configuration for is a hypervisor it has no record
+    /// of just the same, so it is answered here rather than in a refusal of that operation's
+    /// own.
+    ///
+    /// What a request states ABOUT a record the store does hold is never this arm: a stated
+    /// credential pair that is none of that record's makes the whole request one this service
+    /// will not act on ([`invalid_request_parameters`], the reason written out at
+    /// [`INVALID_PARAMETER`]) — the same carve-out [`Self::Gateway`] has for an ARN that is
+    /// one parameter of something the service was asked to judge — and a record that carries
+    /// no property mappings is [`Self::PropertyMappings`] instead.
     Hypervisor,
     /// A hypervisor the store DOES hold, which carries no property mappings
     /// ([`StoredHypervisor::property_mappings`]) — so the resource that is missing is the
