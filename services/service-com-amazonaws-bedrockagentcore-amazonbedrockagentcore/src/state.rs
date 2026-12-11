@@ -204,6 +204,11 @@ pub use batch_evaluations::*;
 mod recommendations;
 pub use recommendations::*;
 
+/// What a finished recommendation job REPORTS: [`recommendation_result`], the
+/// `recommendationResult` a job that has run to its end carries.
+mod recommendation_results;
+pub use recommendation_results::*;
+
 /// The evaluator an on-demand evaluation runs: [`resolve_custom_evaluator`], the evaluator
 /// an `evaluatorId` of the customer-evaluator family names, and [`invoke_code_evaluator`],
 /// which runs the function a code-based one evaluates with.

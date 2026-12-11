@@ -25,7 +25,11 @@ pub struct ListBatchEvaluationsOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#BatchEvaluationSummary")]
+/// One batch evaluation job as a listing reports it.
+///
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `createdAt` and `updatedAt`
+/// carry `@timestampFormat("date-time")`, which the derive drops, so this shape's schema and
+/// codec are hand-written in [`super::batch_evaluation_wire`].
 #[derive(Debug, Clone)]
 pub struct BatchEvaluationSummary {
     pub batch_evaluation_id: String,

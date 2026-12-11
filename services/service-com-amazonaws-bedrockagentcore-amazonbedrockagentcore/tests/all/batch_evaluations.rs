@@ -47,6 +47,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aws_smithy_types::date_time::Format;
+use aws_smithy_types::DateTime;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -181,6 +183,20 @@ fn is_batch_evaluation_arn(arn: &str, id: &str) -> bool {
         && segments[4].len() == 12
         && segments[4].bytes().all(|b| b.is_ascii_digit())
         && segments[5] == format!("batch-evaluate/{id}")
+}
+
+/// A reported timestamp as the instant it names, insisting on the modelled `date-time`
+/// STRING: an epoch number is not a value a client of this API can read.
+fn instant_of(case: &str, label: &str, body: &Value) -> f64 {
+    let value = member(body, label);
+    let rendered = value.as_str().unwrap_or_else(|| {
+        panic!("case {case:?}: expected {label} as an RFC 3339 date-time string, got {value:?}")
+    });
+    DateTime::from_str(rendered, Format::DateTime)
+        .unwrap_or_else(|error| {
+            panic!("case {case:?}: expected {label} to parse as a date-time, got {rendered:?} ({error})")
+        })
+        .as_secs_f64()
 }
 
 /// Move a stored job's lifecycle clock `by` further into the past — the instant it was
@@ -451,11 +467,13 @@ async fn a_started_batch_evaluation_round_trips_through_get_batch_evaluation() {
         );
         let created_at = member(&started, "createdAt").clone();
         assert!(
-            created_at.is_number(),
-            "case {case:?}: expected createdAt as epoch seconds (smithy.api#Timestamp on restJson1), got {created_at:?}"
+            created_at.is_string(),
+            "case {case:?}: expected createdAt as an RFC 3339 date-time string (@timestampFormat(\"date-time\")), got {created_at:?}"
         );
-        // Every optional member the start echoes is the one the request asked for.
-        for name in ["description", "evaluators", "insights", "outputConfig", "tags", "kmsKeyArn"] {
+        let _ = instant_of(case, "createdAt", &started);
+        // Every optional member the start echoes is the one the request asked for. Where the
+        // results go is NOT echoed: the service resolves it (asserted on its own below).
+        for name in ["description", "evaluators", "insights", "tags", "kmsKeyArn"] {
             assert_eq!(
                 member(&started, name),
                 request.get(name).unwrap_or(&Value::Null),
@@ -499,7 +517,6 @@ async fn a_started_batch_evaluation_round_trips_through_get_batch_evaluation() {
             "evaluators",
             "insights",
             "dataSourceConfig",
-            "outputConfig",
             "kmsKeyArn",
         ] {
             assert_eq!(
@@ -508,10 +525,39 @@ async fn a_started_batch_evaluation_round_trips_through_get_batch_evaluation() {
                 "case {case:?}: expected GetBatchEvaluation to report {name} as the request asked for it, got {read:?}"
             );
         }
-        // No judge model and no insight analysis run here, so no rating, cluster or
-        // failure is reported for any job.
+        // Where the results go is the SERVICE's answer, the same one on the start and on
+        // the read, whatever the request named: the resolution itself is the
+        // `batch_evaluation_output_destination` suite's table.
+        assert_eq!(
+            member(&started, "outputConfig"),
+            member(&read, "outputConfig"),
+            "case {case:?}: expected one resolved outputConfig on both surfaces, got {started:?} and {read:?}"
+        );
+        assert_eq!(
+            member(&read, "outputConfig")
+                .get("cloudWatchConfig")
+                .map(|config| text(config, "logStreamName"))
+                .unwrap_or_default(),
+            format!("run-{id}"),
+            "case {case:?}: expected the results to go to the stream of the job's own run, got {read:?}"
+        );
+        // A just-started job has evaluated none of the sessions it has to evaluate, and
+        // this emulator holds no agent session traces for a CloudWatch Logs or online
+        // evaluation source, so it has none to get through.
+        assert_eq!(
+            member(&read, "evaluationResults"),
+            &json!({
+                "totalNumberOfSessions": 0,
+                "numberOfSessionsCompleted": 0,
+                "numberOfSessionsInProgress": 0,
+                "numberOfSessionsFailed": 0,
+                "numberOfSessionsIgnored": 0,
+            }),
+            "case {case:?}: expected the session counters of a job with no sessions, got {read:?}"
+        );
+        // No judge model and no insight analysis run here, so no cluster, no per-evaluator
+        // score summary and no failure is reported for any job.
         for name in [
-            "evaluationResults",
             "insightResults",
             "failureAnalysisResult",
             "userIntentResult",
@@ -552,7 +598,7 @@ async fn a_batch_evaluation_s_status_follows_the_clock() {
             "case {case:?}: expected HTTP 202 from StartBatchEvaluation, got {status} with {started:?}"
         );
         let id = text(&started, "batchEvaluationId").to_string();
-        let created_at = member(&started, "createdAt").as_f64().unwrap_or_default();
+        let created_at = instant_of(case, "createdAt", &started);
 
         age_batch_evaluation(&engine, &id, Duration::from_secs(aged_seconds));
 
@@ -569,13 +615,13 @@ async fn a_batch_evaluation_s_status_follows_the_clock() {
             );
             // `createdAt` is the instant the job was started, whatever the clock has
             // since made due; the aged record's start instant is the reported one.
-            let reported_created = member(&read, "createdAt").as_f64().unwrap_or_default();
+            let reported_created = instant_of(case, "createdAt", &read);
             let expected_created = created_at - aged_seconds as f64;
             assert!(
                 (reported_created - expected_created).abs() < 1.0,
                 "case {case:?}: expected createdAt near {expected_created} on read {read_number}, got {reported_created}"
             );
-            let reported_updated = member(&read, "updatedAt").as_f64().unwrap_or_default();
+            let reported_updated = instant_of(case, "updatedAt", &read);
             let expected_updated = expected_created + expected_update_offset as f64;
             assert!(
                 (reported_updated - expected_updated).abs() < 1.0,
@@ -865,6 +911,7 @@ async fn a_listed_batch_evaluation_summary_agrees_with_the_read() {
             "description",
             "evaluators",
             "insights",
+            "evaluationResults",
             "kmsKeyArn",
         ] {
             assert_eq!(
@@ -889,14 +936,14 @@ async fn a_listed_batch_evaluation_summary_agrees_with_the_read() {
                 .expect("every case names its job"),
             "case {case:?}: expected the name the start asked for, got {summary:?}"
         );
-        // No judge model runs here, so no summary carries a rating or a failure.
-        for name in ["evaluationResults", "errorDetails"] {
-            assert_eq!(
-                member(summary, name),
-                &Value::Null,
-                "case {case:?}: expected no {name} for a job nothing scored, got {summary:?}"
-            );
-        }
+        // No judge model runs here, so no summary carries a failure or a per-evaluator
+        // score summary; the counters it carries are the ones the read reports (asserted
+        // above, member for member).
+        assert_eq!(
+            member(summary, "errorDetails"),
+            &Value::Null,
+            "case {case:?}: expected no errorDetails for a job nothing failed, got {summary:?}"
+        );
     }
 }
 

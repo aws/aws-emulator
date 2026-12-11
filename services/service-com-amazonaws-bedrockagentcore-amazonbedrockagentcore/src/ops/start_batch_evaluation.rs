@@ -3,9 +3,14 @@
 //! @op StartBatchEvaluation
 //! Starts a batch evaluation job in [`crate::state`]: this emulator mints the
 //! `batchEvaluationId` and the ARN it is addressed by, stores the data source, the
-//! evaluators, the insights, the per-session evaluation metadata, the output
-//! configuration, the KMS key, the description and the tags the request asked for, and
-//! reports that stored record back. `GetBatchEvaluation` reports what this call wrote.
+//! evaluators, the insights, the per-session evaluation metadata, the KMS key, the
+//! description and the tags the request asked for, and reports that stored record back.
+//! `GetBatchEvaluation` reports what this call wrote.
+//!
+//! WHERE THE RESULTS GO is resolved here rather than echoed: the output configuration this
+//! job is started with is the one the request carried with the values the SERVICE decides
+//! filled in ([`crate::state::resolved_output_config`]), and a start that carried none at all
+//! still reports the destination this service chose for it.
 //!
 //! The response is 202 Accepted, so the job is `PENDING` and runs through the rest of
 //! its lifecycle on the clock ([`crate::state::BatchEvaluationRecord::status_as_of`]) —
@@ -271,7 +276,7 @@ fn started_output(
         insights: record.insights.clone(),
         status: record.status_as_of(now).to_string(),
         created_at: ::aws_smithy_types::DateTime::from(record.created_at),
-        output_config: record.output_config.clone(),
+        output_config: Some(record.output_config.clone()),
         tags: record.tags.clone(),
         kms_key_arn: record.kms_key_arn.clone(),
         description: record.description.clone(),
@@ -341,10 +346,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         dataset_run_companions(&input)?;
 
         // The dataset run this job will carry out, SETTLED at the instant it starts: the
-        // version of the dataset its scenarios come from and the agent runtime version
-        // they are sent to. A dataset, a version or an endpoint this account cannot run is
-        // refused here rather than started as a job that could never run.
-        let dataset_execution_details = match input.dataset_execution_config.as_ref() {
+        // version of the dataset its scenarios come from, the agent runtime version they are
+        // sent to, and how many sessions those scenarios produce for the job to evaluate. A
+        // dataset, a version or an endpoint this account cannot run is refused here rather
+        // than started as a job that could never run.
+        let dataset_run = match input.dataset_execution_config.as_ref() {
             None => None,
             Some(requested) => Some(
                 crate::state::resolve_dataset_execution(
@@ -366,6 +372,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 })?,
             ),
         };
+        // The sessions this job has to evaluate: one per scenario of the dataset version a
+        // dataset run sends to the agent. A job whose traces come from CloudWatch Logs or
+        // from an online evaluation configuration evaluates the agent sessions held there,
+        // and this plane holds none of them, so it has none to get through.
+        let sessions_to_evaluate = dataset_run.as_ref().map_or(0, |run| run.sessions);
+        let dataset_execution_details = dataset_run.map(|run| run.details);
 
         let mut store = state.lock();
         let seq = store.next_seq();
@@ -381,6 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.evaluation_metadata.clone(),
             input.output_config.clone(),
             dataset_execution_details,
+            sessions_to_evaluate,
             input.tags.clone(),
             input.kms_key_arn.clone(),
             created_at,

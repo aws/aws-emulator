@@ -140,10 +140,11 @@ impl From<GetRecommendationErrorModeled> for GetRecommendationError {
 
 /// A stored recommendation job as this operation reports it, as of `now`.
 ///
-/// `recommendationResult` is absent however far the job's lifecycle has run: the result is
-/// an optimized system prompt or tool description, which is a generative model's output, and
-/// no model runs in this emulator — the same reason the sibling batch-evaluation surface
-/// reports no `evaluationResults`.
+/// `recommendationResult` is what the RUN produced, so it is reported from the moment the
+/// clock has carried the job to its end and is absent before that
+/// ([`crate::state::RecommendationRecord::result_as_of`]). No language model runs in this
+/// emulator, so the optimized text it carries says so rather than being text synthesised to
+/// look like inference.
 fn read_output(
     record: &crate::state::RecommendationRecord,
     now: ::std::time::SystemTime,
@@ -158,7 +159,7 @@ fn read_output(
         status: record.status_as_of(now).to_string(),
         created_at: ::aws_smithy_types::DateTime::from(record.created_at),
         updated_at: ::aws_smithy_types::DateTime::from(record.updated_at_as_of(now)),
-        recommendation_result: None,
+        recommendation_result: record.result_as_of(now),
         kms_key_arn: record.kms_key_arn.clone(),
     }
 }

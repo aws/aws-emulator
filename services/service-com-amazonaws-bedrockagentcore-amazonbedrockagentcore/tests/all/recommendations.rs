@@ -16,7 +16,8 @@
 //!   advances nothing and `updatedAt` names the instant of the transition that was last due;
 //! * no recommendation is reported for a job: an optimized system prompt or tool description
 //!   is a generative model's output and no model runs in this emulator, so
-//!   `recommendationResult` is absent from every read;
+//!   `recommendationResult` is the output of the RUN, so a job reports one once the clock has
+//!   carried it to its end and none before that;
 //! * `clientToken` is an `@idempotencyToken`: a replayed token answers with the job it
 //!   already started, while two starts carrying different tokens are two jobs even under one
 //!   `name`;
@@ -390,11 +391,11 @@ async fn a_started_recommendation_reads_back_as_it_was_started() {
                 "case {case:?}: expected GetRecommendation to report {name} as the request asked for it, got {read:?}"
             );
         }
-        // No generative model runs here, so nothing has written a recommendation.
+        // A job that has not run to its end has produced nothing yet.
         assert_eq!(
             member(&read, "recommendationResult"),
             &Value::Null,
-            "case {case:?}: expected no recommendationResult for a job nothing optimized, got {read:?}"
+            "case {case:?}: expected no recommendationResult for a job that has not run yet, got {read:?}"
         );
     }
 }
@@ -454,11 +455,22 @@ async fn a_recommendation_s_status_follows_the_clock() {
                 (reported_updated - expected_updated).abs() < 1.0,
                 "case {case:?}: expected updatedAt near {expected_updated} (the last transition the clock made due) on read {read_number}, got {reported_updated}"
             );
-            assert_eq!(
-                member(&read, "recommendationResult"),
-                &Value::Null,
-                "case {case:?}: expected no recommendationResult on read {read_number}, got {read:?}"
-            );
+            // The result is the OUTPUT of the run, so it appears exactly once the clock has
+            // carried the job to its end and not before (what it carries is the
+            // `recommendation_results` suite's own case).
+            let result = member(&read, "recommendationResult");
+            if expected_status == "COMPLETED" {
+                assert!(
+                    result.is_object(),
+                    "case {case:?}: expected a recommendationResult on read {read_number} of a job that has run to its end, got {read:?}"
+                );
+            } else {
+                assert_eq!(
+                    result,
+                    &Value::Null,
+                    "case {case:?}: expected no recommendationResult on read {read_number} of a {expected_status} job, got {read:?}"
+                );
+            }
         }
     }
 }

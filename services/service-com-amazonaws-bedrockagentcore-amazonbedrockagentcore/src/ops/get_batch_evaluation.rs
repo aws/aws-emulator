@@ -11,12 +11,15 @@
 //! reports follows from the start instant alone, so a job reaches the same status at the
 //! same moment whether or not anybody reads it.
 //!
-//! No judge model runs in this emulator, so a job carries no rating:
-//! `evaluationResults`, `insightResults`, `failureAnalysisResult`, `userIntentResult` and
-//! `executionSummaryResult` are left out rather than filled with numbers nothing computed,
-//! and `errorDetails` is left out because nothing failed. (The on-demand `Evaluate` surface
-//! answers one result per unit the REQUEST carries, which it measures over that request's
-//! own span data; a batch job scores a dataset this emulator holds no evaluation of.)
+//! No judge model runs in this emulator, so a job carries no RATING: `insightResults`,
+//! `failureAnalysisResult`, `userIntentResult` and `executionSummaryResult` are left out
+//! rather than filled with numbers nothing computed, `errorDetails` is left out because
+//! nothing failed, and the `evaluationResults` this reports carry the job's session counters
+//! (how many of the sessions it has to evaluate it has got through, from the same clock its
+//! status comes off) without the per-evaluator score summaries nothing has computed. (The
+//! on-demand `Evaluate` surface answers one result per unit the REQUEST carries, which it
+//! measures over that request's own span data; a batch job scores a dataset this emulator
+//! holds no evaluation of.)
 //!
 //! ## Shape of an operation
 //!
@@ -242,10 +245,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             evaluators: job.evaluators.clone(),
             insights: job.insights.clone(),
             data_source_config: Some(job.data_source_config.clone()),
-            output_config: job.output_config.clone(),
-            // No judge model and no insight analysis run here, so this job has produced
-            // no rating, no cluster and no failure to report.
-            evaluation_results: None,
+            output_config: Some(job.output_config.clone()),
+            // How far through the sessions it has to evaluate this job has got, read off
+            // the same clock its status is.
+            evaluation_results: Some(job.evaluation_results_as_of(now)),
+            // No insight analysis runs here, so this job has produced no cluster and
+            // nothing has failed.
             insight_results: None,
             failure_analysis_result: None,
             user_intent_result: None,

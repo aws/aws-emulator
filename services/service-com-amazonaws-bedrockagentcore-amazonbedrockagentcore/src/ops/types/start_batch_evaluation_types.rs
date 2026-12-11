@@ -100,7 +100,11 @@ pub struct AgentCoreRuntimeInvocation {
     pub request_template: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#StartBatchEvaluationResponse")]
+/// A started batch evaluation job, as the start reports it.
+///
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `createdAt` carries
+/// `@timestampFormat("date-time")`, which the derive drops, so this shape's schema and
+/// serializer are hand-written in [`super::batch_evaluation_wire`].
 #[derive(Debug, Clone)]
 pub struct StartBatchEvaluationOutput {
     pub batch_evaluation_id: String,

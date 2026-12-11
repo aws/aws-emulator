@@ -10,6 +10,14 @@
 //! `batchEvaluationId` this plane holds no job for is refused with the shared
 //! not-found sentence ([`super::resource_not_found_message`]).
 //!
+//! WHERE A JOB'S RESULTS GO is the SERVICE's decision, taken once by the start
+//! ([`resolved_output_config`]): the output configuration the request carried has the values
+//! this service decides filled in — the metrics namespace it publishes under when none was
+//! named, the group it manages for results when none was named, and the log stream of the
+//! job's own run — and that RESOLVED configuration is what the record holds, so the start and
+//! every later read of the job report the destination in force rather than echoing the
+//! request or leaving the member unset.
+//!
 //! A job's `status` is read off the CLOCK rather than stored:
 //! `StartBatchEvaluation` answers 202 Accepted, so a job that was just started is still
 //! `PENDING`, is `IN_PROGRESS` once [`BATCH_EVALUATION_TRANSITION_SPAN`] has passed and
@@ -17,6 +25,12 @@
 //! ([`BatchEvaluationRecord::status_as_of`]). Nothing is slept for and nothing is
 //! written by a read: the instants a transition falls due follow from the instant the
 //! job was started.
+//!
+//! HOW FAR THROUGH ITS SESSIONS a job is follows the same clock: `evaluationResults` carries
+//! the job's PROGRESS counters ([`BatchEvaluationRecord::evaluation_results_as_of`]) — how many
+//! of the sessions it has to evaluate the lifecycle has carried it through — and says nothing
+//! about any session having been SCORED, because no judge model runs here, which is why no
+//! per-evaluator summary is reported with them.
 //!
 //! `StopBatchEvaluation` and `DeleteBatchEvaluation` are the two calls that end a job, and
 //! both are decided by the status it is in when they arrive. A stop is accepted only while
@@ -37,8 +51,8 @@ use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 
 use crate::ops::types::{
-    BatchEvaluationSummary, DataSourceConfig, DatasetExecutionDetails, EvaluationMetadata,
-    Evaluator, Insight, OutputConfig,
+    BatchEvaluationSummary, CloudWatchOutputConfig, DataSourceConfig, DatasetExecutionDetails,
+    EvaluationJobResults, EvaluationMetadata, Evaluator, Insight, OutputConfig,
 };
 
 use super::{
@@ -175,6 +189,93 @@ pub const BATCH_EVALUATION_NOT_FOUND_MESSAGE: &str =
     "Failed to retrieve the resource because it doesn't exist. \
      Retry the request with a different resource identifier.";
 
+/// The CloudWatch metrics namespace a job's result metrics are published under when the
+/// request named none: "If you omit this value, the service publishes metrics to
+/// `Bedrock-AgentCore/Evaluations`" (source: smithy_query query="shape"
+/// shape="CloudWatchOutputConfig", member `metricsNamespace`). A caller who named one keeps
+/// it.
+pub const DEFAULT_METRICS_NAMESPACE: &str = "Bedrock-AgentCore/Evaluations";
+
+/// The `ResultDestination` a job's results are written to a DEDICATED results log group
+/// under — "`DEDICATED_LOG_GROUP` (default) – Writes results to a dedicated result log
+/// group" — beside `SOURCE_LOG_GROUP`, which writes them back to the log group the traces
+/// were read from and names no group of its own (source: smithy_query query="shape"
+/// shape="CloudWatchOutputConfig", member `resultDestination`).
+pub const RESULT_DESTINATION_DEDICATED_LOG_GROUP: &str = "DEDICATED_LOG_GROUP";
+
+/// The log group batch evaluation results are written to when the request named none: the
+/// "service-managed default group" of this service's reserved
+/// `/aws/bedrock-agentcore/evaluations/` namespace, which a caller-named group may not be
+/// under (source: smithy_query query="shape" shape="CloudWatchOutputConfig", member
+/// `logGroupName`). Fixed: the service writes into its own namespace and the caller names no
+/// part of it; one job's results are told apart from another's by the log STREAM
+/// ([`results_log_stream`]), not by the group.
+pub const DEFAULT_RESULTS_LOG_GROUP: &str =
+    "/aws/bedrock-agentcore/evaluations/batch-evaluations/results/default";
+
+/// The log stream ONE job's results are written to: the run of the job the start minted the
+/// id for.
+///
+/// The stream is the SERVICE's to name — a job's results go to the stream of its own run,
+/// whatever stream the request asked for — and the name is a function of the job rather than
+/// of anything the caller sent. Every character of it is one CloudWatch Logs admits in a
+/// stream name (`LogStreamName` is `^[^:*]*$`, source: smithy_query query="shape"
+/// shape="CloudWatchOutputConfig").
+#[must_use]
+pub fn results_log_stream(batch_evaluation_id: &str) -> String {
+    format!("run-{batch_evaluation_id}")
+}
+
+/// The output configuration a job is STARTED, stored and reported with, for the `requested`
+/// one the starting request carried: the destination the caller asked for with the values the
+/// SERVICE decides filled in.
+///
+/// `cloudWatchConfig` is the only member of `OutputConfig` and its `resultDestination`
+/// defaults to [`RESULT_DESTINATION_DEDICATED_LOG_GROUP`], so a start that carried no output
+/// configuration at all is one whose results are written to the group this service manages
+/// for them ([`DEFAULT_RESULTS_LOG_GROUP`]) under the stream of its own run
+/// ([`results_log_stream`]) with metrics published to [`DEFAULT_METRICS_NAMESPACE`] — which is
+/// what a client reads the response for, so the resolved configuration is what the record
+/// holds and what the start and every later read of the job report.
+///
+/// A caller who named a log group or a metrics namespace keeps it; a job whose results go
+/// back to the SOURCE log group names no group of its own, so no group is filled in for it.
+#[must_use]
+pub fn resolved_output_config(
+    batch_evaluation_id: &str,
+    requested: Option<OutputConfig>,
+) -> OutputConfig {
+    let OutputConfig::cloudWatchConfig(mut cloud_watch) =
+        requested.unwrap_or(OutputConfig::cloudWatchConfig(CloudWatchOutputConfig {
+            log_group_name: None,
+            log_stream_name: None,
+            metrics_namespace: None,
+            result_destination: RESULT_DESTINATION_DEDICATED_LOG_GROUP.to_string(),
+        }));
+    // The member carries the modelled default on the wire, so a request that stated no
+    // destination is one whose results go to the dedicated group.
+    if cloud_watch.result_destination.is_empty() {
+        cloud_watch.result_destination = RESULT_DESTINATION_DEDICATED_LOG_GROUP.to_string();
+    }
+    if cloud_watch.result_destination == RESULT_DESTINATION_DEDICATED_LOG_GROUP
+        && cloud_watch
+            .log_group_name
+            .as_ref()
+            .is_none_or(|named| named.is_empty())
+    {
+        cloud_watch.log_group_name = Some(DEFAULT_RESULTS_LOG_GROUP.to_string());
+    }
+    cloud_watch.log_stream_name = Some(results_log_stream(batch_evaluation_id));
+    if cloud_watch
+        .metrics_namespace
+        .as_ref()
+        .is_none_or(|named| named.is_empty())
+    {
+        cloud_watch.metrics_namespace = Some(DEFAULT_METRICS_NAMESPACE.to_string());
+    }
+    OutputConfig::cloudWatchConfig(cloud_watch)
+}
+
 /// One batch evaluation job: what `StartBatchEvaluation` persisted, which is what every
 /// later read of the job reports.
 #[derive(Debug, Clone)]
@@ -193,7 +294,13 @@ pub struct BatchEvaluationRecord {
     /// The per-session ground truth and test-scenario identifiers the starting request
     /// supplied, kept with the job so what it was started with is what is held.
     pub evaluation_metadata: Option<EvaluationMetadata>,
-    pub output_config: Option<OutputConfig>,
+    /// Where this job's results are written, as the START RESOLVED it
+    /// ([`resolved_output_config`]): never absent, because the service decides a destination
+    /// for every job whether or not the request named one.
+    pub output_config: OutputConfig,
+    /// How many agent sessions this job has to evaluate, as the start settled it
+    /// ([`Self::evaluation_results_as_of`] reports how far through them the job is).
+    pub sessions_to_evaluate: i32,
     /// The dataset run this job carries out before it evaluates anything, as the start
     /// RESOLVED it ([`super::resolve_dataset_execution`]): the dataset version its
     /// scenarios come from and the agent runtime version they are sent to, settled at the
@@ -227,11 +334,13 @@ impl BatchEvaluationRecord {
         evaluation_metadata: Option<EvaluationMetadata>,
         output_config: Option<OutputConfig>,
         dataset_execution_details: Option<DatasetExecutionDetails>,
+        sessions_to_evaluate: i32,
         tags: Option<HashMap<String, String>>,
         kms_key_arn: Option<String>,
         created_at: SystemTime,
     ) -> Self {
         let batch_evaluation_id = mint_batch_evaluation_id(&name, created_at, seq);
+        let output_config = resolved_output_config(&batch_evaluation_id, output_config);
         Self {
             batch_evaluation_arn: batch_evaluation_arn(region, &batch_evaluation_id),
             batch_evaluation_id,
@@ -242,6 +351,7 @@ impl BatchEvaluationRecord {
             insights,
             evaluation_metadata,
             output_config,
+            sessions_to_evaluate,
             dataset_execution_details,
             tags,
             kms_key_arn,
@@ -300,13 +410,47 @@ impl BatchEvaluationRecord {
         self.stop_requested_at = Some(now);
     }
 
+    /// The aggregated results of this job at `now`: how many of the sessions it has to
+    /// evaluate ([`Self::sessions_to_evaluate`]) the job's own LIFECYCLE has carried it
+    /// through, read off the same clock its status is ([`Self::status_as_of`]) — nothing is
+    /// written by reporting them.
+    ///
+    /// These are PROGRESS counters and nothing more: they say how far the run the clock drives
+    /// has got, not that any session was scored. A job that has not started running has taken
+    /// up none of them; one that is running has them all in progress; one that has run to its
+    /// end has them all completed; and one a stop ended evaluated none of what was left, so
+    /// those sessions were ignored. No session FAILS: a failure is an evaluation that ran and
+    /// could not be scored, and no judge model runs in this emulator — which is also why
+    /// `evaluatorSummaries` is left out, since nothing has scored the job.
+    pub fn evaluation_results_as_of(&self, now: SystemTime) -> EvaluationJobResults {
+        let total = self.sessions_to_evaluate;
+        let (completed, in_progress, ignored) = match self.status_as_of(now) {
+            BATCH_EVALUATION_STATUS_IN_PROGRESS => (0, total, 0),
+            BATCH_EVALUATION_STATUS_COMPLETED | BATCH_EVALUATION_STATUS_COMPLETED_WITH_ERRORS => {
+                (total, 0, 0)
+            }
+            // A stop ends the run, so the sessions it had not got through were not evaluated.
+            BATCH_EVALUATION_STATUS_STOPPING | BATCH_EVALUATION_STATUS_STOPPED => (0, 0, total),
+            // `PENDING`, and every status this plane's clock reports for no job (`FAILED`,
+            // `DELETING`): nothing has been taken up, so no session is counted anywhere.
+            _ => (0, 0, 0),
+        };
+        EvaluationJobResults {
+            total_number_of_sessions: Some(total),
+            number_of_sessions_completed: Some(completed),
+            number_of_sessions_in_progress: Some(in_progress),
+            number_of_sessions_failed: Some(0),
+            number_of_sessions_ignored: Some(ignored),
+            evaluator_summaries: None,
+        }
+    }
+
     /// This job as the modelled `BatchEvaluationSummary`, as of `now`.
     ///
-    /// The summary carries the same identity, configuration and clock-derived lifecycle a
-    /// full report of the job does, so a listing and a read of one job cannot disagree;
-    /// `evaluationResults` and `errorDetails` are left out for the same reason the full
-    /// report leaves them out — no judge model runs here, so nothing has scored the job
-    /// and nothing has failed.
+    /// The summary carries the same identity, configuration, clock-derived lifecycle and
+    /// aggregated results a full report of the job does, so a listing and a read of one job
+    /// cannot disagree; `errorDetails` is left out for the same reason the full report leaves
+    /// it out — nothing has failed.
     pub fn summary(&self, now: SystemTime) -> BatchEvaluationSummary {
         BatchEvaluationSummary {
             batch_evaluation_id: self.batch_evaluation_id.clone(),
@@ -317,7 +461,7 @@ impl BatchEvaluationRecord {
             description: self.description.clone(),
             evaluators: self.evaluators.clone(),
             insights: self.insights.clone(),
-            evaluation_results: None,
+            evaluation_results: Some(self.evaluation_results_as_of(now)),
             error_details: None,
             kms_key_arn: self.kms_key_arn.clone(),
             updated_at: Some(::aws_smithy_types::DateTime::from(

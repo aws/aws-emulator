@@ -83,6 +83,21 @@ pub const MIN_RUN_SCENARIOS: usize = 1;
 /// The most scenarios a dataset version that runs may hold; see [`MIN_RUN_SCENARIOS`].
 pub const MAX_RUN_SCENARIOS: usize = 1_000;
 
+/// A dataset run as the start SETTLED it: the details every later read of the job reports,
+/// and how many agent sessions the run produces for the job to evaluate.
+///
+/// A scenario is one conversation sent to the agent runtime endpoint, so the version's
+/// scenario count IS the number of sessions the job evaluates
+/// ([`crate::state::BatchEvaluationRecord::sessions_to_evaluate`]).
+#[derive(Debug, Clone)]
+pub struct ResolvedDatasetExecution {
+    /// The dataset version the scenarios come from and the agent runtime version they are
+    /// sent to, both settled at the instant the job started.
+    pub details: DatasetExecutionDetails,
+    /// How many scenarios that version holds, each of which produces one session.
+    pub sessions: i32,
+}
+
 /// Why a dataset run a `StartBatchEvaluation` asked for cannot be set up, with the
 /// sentence it is refused with. Which modelled error carries the sentence is the
 /// operation's own.
@@ -115,7 +130,7 @@ pub fn resolve_dataset_execution<Eng: Send + Sync + 'static>(
     engine: &Eng,
     requested: &DatasetExecutionConfig,
     now: SystemTime,
-) -> Result<DatasetExecutionDetails, DatasetExecutionUnavailable> {
+) -> Result<ResolvedDatasetExecution, DatasetExecutionUnavailable> {
     let Some(control) = control_plane::state::service_state(engine) else {
         return Err(DatasetExecutionUnavailable::StoreUnavailable(
             DATASET_EXECUTION_STORE_UNAVAILABLE.to_string(),
@@ -125,20 +140,24 @@ pub fn resolve_dataset_execution<Eng: Send + Sync + 'static>(
     store.expire_deleted_datasets(now);
     store.expire_deleted_agent_runtimes(now);
 
-    let dataset = resolve_dataset(&store, requested)?;
+    let (dataset, scenarios) = resolve_dataset(&store, requested)?;
     let agent_invocation = resolve_agent_invocation(&store, requested, now)?;
-    Ok(DatasetExecutionDetails {
-        dataset,
-        agent_invocation,
+    Ok(ResolvedDatasetExecution {
+        details: DatasetExecutionDetails {
+            dataset,
+            agent_invocation,
+        },
+        // Bounded by `MAX_RUN_SCENARIOS`, which the resolution above held the version to.
+        sessions: i32::try_from(scenarios).unwrap_or(i32::MAX),
     })
 }
 
-/// The dataset version the run reads its scenarios from: the one the request named, or
-/// the latest version published when the job started.
+/// The dataset version the run reads its scenarios from — the one the request named, or
+/// the latest version published when the job started — and how many scenarios it holds.
 fn resolve_dataset(
     store: &ControlStore,
     requested: &DatasetExecutionConfig,
-) -> Result<DatasetDetails, DatasetExecutionUnavailable> {
+) -> Result<(DatasetDetails, usize), DatasetExecutionUnavailable> {
     let dataset_id = requested.dataset.dataset_id.as_str();
     let Some(held) = store.datasets.get(dataset_id) else {
         return Err(refused(
@@ -215,10 +234,13 @@ fn resolve_dataset(
         ));
     }
 
-    Ok(DatasetDetails {
-        dataset_id: dataset_id.to_string(),
-        dataset_version: version.version.to_string(),
-    })
+    Ok((
+        DatasetDetails {
+            dataset_id: dataset_id.to_string(),
+            dataset_version: version.version.to_string(),
+        },
+        scenarios,
+    ))
 }
 
 /// The agent the run sends each scenario to: the endpoint the request named, the agent

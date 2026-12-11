@@ -442,6 +442,9 @@ struct AcceptedRow<'a> {
     expected_version: &'a str,
     /// The template each turn must be sent under.
     expected_template: &'a str,
+    /// How many sessions the job must report having to evaluate: one per scenario of the
+    /// version that runs, because a scenario is one conversation sent to the agent.
+    expected_sessions: i64,
 }
 
 /// The settled run a read of the job reports, member for member.
@@ -458,6 +461,7 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
             template: None,
             expected_version: "2",
             expected_template: DEFAULT_REQUEST_TEMPLATE,
+            expected_sessions: 3,
         },
         AcceptedRow {
             case: "a-named-version-runs-that-version",
@@ -466,6 +470,7 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
             template: None,
             expected_version: "1",
             expected_template: DEFAULT_REQUEST_TEMPLATE,
+            expected_sessions: 3,
         },
         AcceptedRow {
             case: "a-named-template-is-what-each-turn-is-sent-under",
@@ -474,6 +479,7 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
             template: Some(NAMED_REQUEST_TEMPLATE),
             expected_version: "2",
             expected_template: NAMED_REQUEST_TEMPLATE,
+            expected_sessions: 3,
         },
         AcceptedRow {
             case: "one-scenario-is-inside-the-range-a-version-may-run",
@@ -482,6 +488,7 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
             template: None,
             expected_version: "1",
             expected_template: DEFAULT_REQUEST_TEMPLATE,
+            expected_sessions: 1,
         },
     ];
 
@@ -494,6 +501,7 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
             template,
             expected_version,
             expected_template,
+            expected_sessions,
         },
     ) in rows.into_iter().enumerate()
     {
@@ -540,6 +548,16 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
             expected_template,
             "case {case:?}: expected the template each turn is sent under, got {details}"
         );
+        // The sessions the job has to evaluate are the scenarios of the version that runs:
+        // each one is a conversation sent to the agent, and the session it produces is what
+        // gets evaluated.
+        assert_eq!(
+            read.get("evaluationResults")
+                .and_then(|results| results.get("totalNumberOfSessions"))
+                .and_then(Value::as_i64),
+            Some(expected_sessions),
+            "case {case:?}: expected one session per scenario of version {expected_version}, got {read}"
+        );
     }
 
     // A start that asks for NO dataset run has none to report: the member is absent
@@ -564,6 +582,15 @@ async fn a_dataset_run_reads_back_settled_on_the_job() {
     assert!(
         read.get("datasetExecutionDetails").is_none(),
         "a job started with no dataset run must report none, got {read}"
+    );
+    // And it has no sessions to evaluate: its traces come from CloudWatch Logs, which this
+    // plane holds no agent sessions of.
+    assert_eq!(
+        read.get("evaluationResults")
+            .and_then(|results| results.get("totalNumberOfSessions"))
+            .and_then(Value::as_i64),
+        Some(0),
+        "a job with no dataset run has no sessions to get through, got {read}"
     );
 }
 

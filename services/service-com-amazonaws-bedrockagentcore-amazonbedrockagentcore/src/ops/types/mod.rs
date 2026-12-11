@@ -30,6 +30,9 @@
 // * `payment_intent_wire` — the same timestamp-format compensation as `date_time_wire`, for
 //   the payment-intent family.
 // * `recommendation_wire` — the same compensation again, for the recommendation responses.
+// * `batch_evaluation_wire` — the same compensation again, for the batch-evaluation
+//   responses and the summary a listing of them reports.
+pub mod batch_evaluation_wire;
 pub mod date_time_wire;
 pub mod invoke_agent_runtime_command_types;
 pub mod invoke_code_interpreter_types;
@@ -281,6 +284,8 @@ pub use update_agent_insight_types::*;
 pub use update_browser_stream_types::*;
 
 // The hand-authored modules declared at the top of this file, re-exported on the same terms.
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_evaluation_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use date_time_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -17,7 +17,11 @@ pub struct GetBatchEvaluationInput {
     pub batch_evaluation_id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.bedrockagentcore#GetBatchEvaluationResponse")]
+/// One batch evaluation job, as a read of it reports it.
+///
+/// Declared WITHOUT `#[smithy_macros::smithy(shape = ...)]`: its `createdAt` and `updatedAt`
+/// carry `@timestampFormat("date-time")`, which the derive drops, so this shape's schema and
+/// serializer are hand-written in [`super::batch_evaluation_wire`].
 #[derive(Debug, Clone)]
 pub struct GetBatchEvaluationOutput {
     pub batch_evaluation_id: String,

@@ -20,11 +20,11 @@
 //! slept for and nothing is written by a read: the instants a transition falls due follow
 //! from the instant the job was started.
 //!
-//! What such a job does NOT carry is a recommendation: an optimized system prompt or tool
-//! description is a generative model's output, and no model runs in this emulator, so
-//! `recommendationResult` is absent from every read of a job however far its lifecycle has
-//! run — the same reason the sibling batch-evaluation plane reports no `evaluationResults`
-//! ([`super::batch_evaluations`]).
+//! What such a job carries once it has run is its RESULT
+//! ([`super::recommendation_results`]): `recommendationResult` is the output of the run, so a
+//! job reports one from the moment the clock has carried it to its end and none before that.
+//! No language model runs in this emulator, so the optimized text in that result says so
+//! rather than being text synthesised to look like inference.
 //!
 //! The plane has an explicit ceiling: `StartRecommendation` is its growth site and a caller
 //! chooses both the names it starts jobs under and the `clientToken` each insert is recorded
