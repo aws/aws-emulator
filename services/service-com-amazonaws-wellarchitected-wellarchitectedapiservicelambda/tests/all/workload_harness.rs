@@ -1115,6 +1115,26 @@ pub(crate) fn age_profile(client: &Client, profile_arn: &str, age: Duration) {
     profile.updated_at = SystemTime::now() - age;
 }
 
+/// The refusal a lookup that resolved nothing gets on the surfaces that state the missing
+/// resource by its OWN identity: 404 `ResourceNotFoundException` whose `Message` names the
+/// modelled `ResourceType` and the identifier AS SENT and nothing else — no account clause.
+///
+/// The counterpart of [`assert_not_found`], which is the workload plane's form: this service
+/// words the refusal per surface, so a suite asserts the form of the surface under test.
+pub(crate) fn assert_not_found_by_id(
+    case: &str,
+    answer: &Answer,
+    resource_type: &str,
+    resource_id: &str,
+) {
+    assert_not_found_envelope(case, answer, resource_type, resource_id);
+    assert_eq!(
+        member(answer, "Message"),
+        format!("[ResourceNotFound] {resource_type} with id {resource_id} not found"),
+        "case {case:?}: unexpected Message, got {answer:?}"
+    );
+}
+
 /// The refusal a lookup that resolved nothing gets: 404 `ResourceNotFoundException`, with
 /// the modelled `ResourceType` of the resource that was missing and the identifier AS SENT.
 pub(crate) fn assert_not_found(
@@ -1123,6 +1143,26 @@ pub(crate) fn assert_not_found(
     resource_type: &str,
     resource_id: &str,
     subject: &str,
+) {
+    assert_not_found_envelope(case, answer, resource_type, resource_id);
+    assert_eq!(
+        member(answer, "Message"),
+        format!(
+            "[ResourceNotFound] No {subject} was found in account {}.",
+            engine::emulator_account_id()
+        ),
+        "case {case:?}: unexpected Message, got {answer:?}"
+    );
+}
+
+/// What every `ResourceNotFoundException` of this service carries whichever surface words
+/// it: the status, the wire error code and the two `@required` members identifying what was
+/// missing.
+fn assert_not_found_envelope(
+    case: &str,
+    answer: &Answer,
+    resource_type: &str,
+    resource_id: &str,
 ) {
     assert_eq!(
         answer.status, 404,
@@ -1141,14 +1181,6 @@ pub(crate) fn assert_not_found(
         member(answer, "ResourceId"),
         resource_id,
         "case {case:?}: ResourceId must be the identifier as sent, got {answer:?}"
-    );
-    assert_eq!(
-        member(answer, "Message"),
-        format!(
-            "[ResourceNotFound] No {subject} was found in account {}.",
-            engine::emulator_account_id()
-        ),
-        "case {case:?}: unexpected Message, got {answer:?}"
     );
 }
 

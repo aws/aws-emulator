@@ -416,9 +416,9 @@ async fn both_views_refuse_a_request_identically() {
             error_code: "ValidationException",
         },
         Refused {
-            // The pillar is judged before the question and the question before the choice,
-            // so a request wrong at every level is refused at the outermost one — by both
-            // views, in the same order.
+            // The `ChoiceId` is what such a read is about, so it is resolved before the
+            // pillar and the question that locate it: a request wrong at every level is
+            // refused about the choice — by both views, in the same order.
             case: "wrong-at-every-level",
             workload: None,
             body: best_practice(FRAMEWORK_LENS, "notapillar", "sec-99", "sec-99-bp-99"),

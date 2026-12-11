@@ -2,7 +2,7 @@
 
 //! End-to-end HTTP tests for how this service refuses a value it MATCHED against a catalog
 //! it holds — the pillars a lens defines, the choices a profile question offers — and for
-//! the one precondition a read of a workload's Trusted Advisor checks has.
+//! the refusals a read of a workload's Trusted Advisor checks answers.
 //!
 //! The rules pinned here, each over a TABLE of inputs rather than one recorded request:
 //!
@@ -15,7 +15,12 @@
 //! 2. A `SelectedChoiceIds` entry the profile question it answers does not offer is refused
 //!    naming THAT choice — the one value to drop — with `Reason` carried holding no value
 //!    and no per-member finding.
-//! 3. A read of a workload's Trusted Advisor checks is refused while that workload's
+//! 3. A read of a workload's Trusted Advisor checks states an identifier of the best
+//!    practice it is about that the lens's content does not define as a whole-request
+//!    sentence naming the MEMBER it arrived in, with `Reason` carried holding no value and
+//!    no per-member finding — and the `ChoiceId`, which is what such a read is about, is
+//!    resolved before the pillar and the question that locate it.
+//! 4. A read of a workload's Trusted Advisor checks is refused while that workload's
 //!    integration with Trusted Advisor is not activated, and that precondition is answered
 //!    BEFORE the best practice the request names is judged, so a caller is not sent to fix
 //!    identifiers that are not what failed.
@@ -140,10 +145,9 @@ fn refused(answer: &Answer, case: &str) -> Value {
 /// way, naming the member and handing back the lens's own pillar ids.
 ///
 /// Rows cross the member carrying the ids — the notes a workload's lens review records per
-/// pillar, the same member on a review template's lens review, and the pillar a Trusted
-/// Advisor check read addresses — with the ids sent: one the lens does not define, one that
-/// only differs in case from one it does, one beside a pillar it does define, and (for the
-/// map) two bad ones at once.
+/// pillar and the same member on a review template's lens review — with the ids sent: one
+/// the lens does not define, one that only differs in case from one it does, one beside a
+/// pillar it does define, and two bad ones at once.
 #[tokio::test]
 async fn a_pillar_the_lens_does_not_define_hands_back_the_lenses_pillars() {
     let client = Client::new();
@@ -200,29 +204,6 @@ async fn a_pillar_the_lens_does_not_define_hands_back_the_lenses_pillars() {
         }
     }
 
-    // The same rule reaches the member that names ONE pillar in the body: the pillar of the
-    // best practice a check read addresses.
-    for sent in ["notAPillar", "Security", ""] {
-        let case = format!("ListCheckDetails$PillarId {sent:?}");
-        let answer = list_check_details(
-            &client,
-            &workload_id,
-            best_practice(sent, BEST_PRACTICE.1, BEST_PRACTICE.2),
-        )
-        .await;
-        let body = refused(&answer, &case);
-        if sent.is_empty() {
-            // The empty string breaks `PillarId`'s `@length(min: 1)` first, which the
-            // boundary walk measures: that refusal is `super::schema_finding_wording`'s.
-            continue;
-        }
-        assert_eq!(
-            body.get("Fields"),
-            Some(&json!([{ "Name": "PillarId", "Message": format!("PillarId {detail}") }])),
-            "case {case:?}: the finding must name the member and the lens's pillars, got {body:?}"
-        );
-    }
-
     // A pillar the lens DOES define is accepted, so the refusals above are about the value.
     for pillar_id in FRAMEWORK_PILLARS {
         let answer = update_lens_review(
@@ -238,81 +219,121 @@ async fn a_pillar_the_lens_does_not_define_hands_back_the_lenses_pillars() {
     }
 }
 
-/// Rule 1, the sibling member: a `ChoiceId` naming no choice of the question the request
-/// addresses is refused the same way every member of this service that names a choice of a
-/// question is — the class sentence in `Message` and the question's whole choice catalog in
-/// the `Fields` entry, which is the only place a client discovers those ids.
+/// Rule 3: a read of a workload's Trusted Advisor checks states an identifier of the best
+/// practice the lens's content does not define as the fixed sentence naming the MEMBER it
+/// arrived in — no catalog, no echo of the value, no per-member finding and no
+/// classification — and the `ChoiceId` is resolved before the pillar and the question that
+/// locate it, so a request that gets the choice wrong is told about the choice however wrong
+/// the rest of the path is.
 ///
-/// Rows differ along the id sent: one no question offers, a choice of ANOTHER question of
-/// the same lens, and one differing only in case from the choice the question does offer.
+/// Rows cross both views of those checks with the member at fault and the kind of value
+/// sent: a choice no question offers, a choice of another question, one differing only in
+/// case, a choice named beside a question the lens does not ask at all, a pillar the lens
+/// does not define, a pillar differing only in case, a question of another pillar, and a
+/// question the lens does not ask beside a choice it does define.
 #[tokio::test]
-async fn a_choice_the_question_does_not_offer_hands_back_the_questions_choices() {
+async fn an_identifier_the_lens_does_not_define_names_the_member_it_arrived_in() {
     let client = Client::new();
-    let workload_id = workload(&client, "choice-catalog-checks", Some("ENABLED")).await;
+    let workload_id = workload(&client, "best-practice-path", Some("ENABLED")).await;
+    let (pillar, question, choice) = BEST_PRACTICE;
 
-    for sent in [
-        "sec-01-bp-99".to_string(),
-        "sec_permissions_analyze_cross_account".to_string(),
-        BEST_PRACTICE.2.to_uppercase(),
-    ] {
-        let case = format!("ListCheckDetails$ChoiceId {sent:?}");
-        let answer = list_check_details(
-            &client,
-            &workload_id,
-            best_practice(BEST_PRACTICE.0, BEST_PRACTICE.1, &sent),
-        )
-        .await;
-        let body = refused(&answer, &case);
-        assert_eq!(
-            body.get("Message").and_then(Value::as_str),
-            Some(FIELDS_FAILED),
-            "case {case:?}: Message states the class of the failure, got {body:?}"
-        );
-        assert_eq!(
-            body.get("Reason").and_then(Value::as_str),
-            Some(REASON_FIELD_VALIDATION_FAILED),
-            "case {case:?}: a refused member value is a field validation, got {body:?}"
-        );
-        let finding = body
-            .get("Fields")
-            .and_then(Value::as_array)
-            .and_then(|fields| fields.first())
-            .cloned()
-            .unwrap_or(Value::Null);
-        assert_eq!(
-            finding.get("Name").and_then(Value::as_str),
-            Some("ChoiceId"),
-            "case {case:?}: the finding must name the member that carried the id, got {body:?}"
-        );
-        let detail = finding
-            .get("Message")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        assert!(
-            detail.starts_with("ChoiceId contains invalid choices. Valid choices are: ["),
-            "case {case:?}: the finding must state the rule, got {body:?}"
-        );
-        // The catalog handed back is the question's own, which the answer read of that
-        // question reports: it holds the choice this request should have named and not the
-        // id it did.
-        assert!(
-            detail.contains(BEST_PRACTICE.2) && !detail.contains(&sent),
-            "case {case:?}: the finding must hand back the question's choices and echo \
-             nothing, got {body:?}"
-        );
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "choice-no-question-offers",
+            best_practice(pillar, question, "sec-01-bp-99"),
+            "ChoiceId",
+        ),
+        (
+            "choice-of-another-question",
+            best_practice(pillar, question, "sec_permissions_analyze_cross_account"),
+            "ChoiceId",
+        ),
+        (
+            "choice-differing-only-in-case",
+            best_practice(pillar, question, &choice.to_uppercase()),
+            "ChoiceId",
+        ),
+        (
+            // The ChoiceId comes first, so an unresolvable question does not hide a choice
+            // that names nothing: the caller is told which choice to fix.
+            "choice-and-question-the-lens-does-not-define",
+            best_practice(pillar, "sec-99", "sec-99-bp-01"),
+            "ChoiceId",
+        ),
+        (
+            "pillar-the-lens-does-not-define",
+            best_practice("notAPillar", question, choice),
+            "PillarId",
+        ),
+        (
+            "pillar-differing-only-in-case",
+            best_practice("Security", question, choice),
+            "PillarId",
+        ),
+        (
+            "question-of-another-pillar",
+            best_practice("reliability", question, choice),
+            "QuestionId",
+        ),
+        (
+            "question-the-lens-does-not-ask",
+            best_practice(pillar, "sec-99", choice),
+            "QuestionId",
+        ),
+    ];
+
+    for (row, request, member) in &rows {
+        for (view, answer) in [
+            (
+                "ListCheckDetails",
+                list_check_details(&client, &workload_id, request.clone()).await,
+            ),
+            (
+                "ListCheckSummaries",
+                list_check_summaries(&client, &workload_id, request.clone()).await,
+            ),
+        ] {
+            let case = format!("{row}/{view}");
+            let body = refused(&answer, &case);
+            assert_eq!(
+                body.get("Message").and_then(Value::as_str),
+                Some(format!("[Validation] Provided {member} does not exist.").as_str()),
+                "case {case:?}: the refusal must name the member that resolves to nothing, \
+                 got {body:?}"
+            );
+            assert_eq!(
+                body.get("Reason").and_then(Value::as_str),
+                Some(""),
+                "case {case:?}: no modelled reason classifies this refusal, got {body:?}"
+            );
+            assert_eq!(
+                body.get("Fields"),
+                None,
+                "case {case:?}: the refusal states the request's sentence, not a per-member \
+                 finding, got {body:?}"
+            );
+        }
     }
 
-    // The choice the question DOES offer is served, so the refusals above are about the id.
-    let served = list_check_details(
-        &client,
-        &workload_id,
-        best_practice(BEST_PRACTICE.0, BEST_PRACTICE.1, BEST_PRACTICE.2),
-    )
-    .await;
-    assert_eq!(
-        served.status, 200,
-        "case \"offered-choice\": a choice the question offers must be served, got {served:?}"
-    );
+    // The best practice the lens DOES define is served by both views, so every refusal above
+    // is about the identifier and not about the read.
+    for (view, answer) in [
+        (
+            "ListCheckDetails",
+            list_check_details(&client, &workload_id, best_practice(pillar, question, choice))
+                .await,
+        ),
+        (
+            "ListCheckSummaries",
+            list_check_summaries(&client, &workload_id, best_practice(pillar, question, choice))
+                .await,
+        ),
+    ] {
+        assert_eq!(
+            answer.status, 200,
+            "case \"defined-best-practice\"/{view}: the read must be served, got {answer:?}"
+        );
+    }
 }
 
 /// Rule 2: a profile records answers to the questions the published profile template asks,
@@ -389,7 +410,7 @@ async fn a_choice_the_profile_question_does_not_offer_names_that_choice() {
     );
 }
 
-/// Rule 3: while a workload's Trusted Advisor integration is not activated, both reads of
+/// Rule 4: while a workload's Trusted Advisor integration is not activated, both reads of
 /// its checks are refused on that precondition — and that refusal comes FIRST, so a request
 /// that also names a pillar, a question or a choice the lens does not define is still told
 /// about the precondition rather than about the identifier.

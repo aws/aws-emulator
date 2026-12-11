@@ -32,8 +32,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    age_workload, assert_not_found, created_id, created_profile, lens_review_profiles, member,
-    minimal_create, profiles_of, updated_at_of, Answer, Client,
+    age_workload, assert_not_found, assert_not_found_by_id, created_id, created_profile,
+    lens_review_profiles, member, minimal_create, profiles_of, updated_at_of, Answer, Client,
 };
 
 /// The Region the shared harness signs every request for, and so the Region an ARN built
@@ -374,16 +374,20 @@ async fn associate_profiles_refuses_what_it_cannot_resolve_and_writes_nothing() 
 
         let answer = associate_profiles(&client, &target, json!({ "ProfileArns": sent })).await;
 
-        let (resource_id, subject) = if row.resource_type == WORKLOAD_TYPE {
-            (
-                row.resource_id.to_string(),
-                format!("workload with ID {}", row.resource_id),
-            )
+        if row.resource_type == WORKLOAD_TYPE {
+            assert_not_found(
+                row.case,
+                &answer,
+                row.resource_type,
+                row.resource_id,
+                &format!("workload with ID {}", row.resource_id),
+            );
         } else {
+            // The PROFILE surface states a profile it could not resolve by its own
+            // identity, whichever operation resolved the ARN.
             let arn = arn_of(row.resource_id);
-            (arn.clone(), format!("profile with ARN {arn}"))
-        };
-        assert_not_found(row.case, &answer, row.resource_type, &resource_id, &subject);
+            assert_not_found_by_id(row.case, &answer, row.resource_type, &arn);
+        }
 
         // Nothing the refused request named was recorded: the workload still reports no
         // association, so the walk resolved every ARN before writing any.
@@ -746,13 +750,7 @@ async fn creating_a_workload_with_a_profile_associates_it() {
             "case {case:?}: expected HTTP {expected_status}, got {answer:?}"
         );
         if expected_status != 200 {
-            assert_not_found(
-                case,
-                &answer,
-                PROFILE_TYPE,
-                &named,
-                &format!("profile with ARN {named}"),
-            );
+            assert_not_found_by_id(case, &answer, PROFILE_TYPE, &named);
             continue;
         }
         let workload_id = created_id(&answer, case);

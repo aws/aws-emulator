@@ -42,8 +42,8 @@ use serde_json::{json, Value};
 
 use super::profile_lifecycle::{absent_profile_arn, created};
 use super::workload_harness::{
-    age_workload, assert_not_found, created_id, created_profile, minimal_create, profiles_of,
-    template_choice, template_question, updated_at_of, Answer, Client,
+    age_workload, assert_not_found_by_id, created_id, created_profile, minimal_create,
+    profiles_of, template_choice, template_question, updated_at_of, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -70,13 +70,7 @@ fn assert_deleted(answer: &Answer, case: &str) {
 /// The 404 envelope every operation that resolves a `ProfileArn` answers for an ARN that
 /// names no stored profile, worded in ONE place by this service.
 fn assert_profile_absent(answer: &Answer, profile_arn: &str, case: &str) {
-    assert_not_found(
-        case,
-        answer,
-        state::PROFILE_RESOURCE_TYPE,
-        profile_arn,
-        &format!("profile with ARN {profile_arn}"),
-    );
+    assert_not_found_by_id(case, answer, state::PROFILE_RESOURCE_TYPE, profile_arn);
 }
 
 /// One row of the table below: a `CreateProfile` request whose profile is then deleted.

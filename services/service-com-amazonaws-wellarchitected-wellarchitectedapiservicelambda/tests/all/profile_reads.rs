@@ -378,12 +378,9 @@ async fn a_profile_arn_differing_in_any_component_resolves_to_nothing() {
             );
             assert_eq!(
                 member(&answer, "Message"),
-                format!(
-                    "[ResourceNotFound] No profile with ARN {absent} was found in account \
-                     {account}."
-                ),
-                "case {case:?}/{shape}: the 404 message must name the ARN asked for and the \
-                 account it was looked for in, got {answer:?}"
+                format!("[ResourceNotFound] PROFILE with id {absent} not found"),
+                "case {case:?}/{shape}: the 404 message must name the resource type and the \
+                 ARN asked for, got {answer:?}"
             );
         }
     }

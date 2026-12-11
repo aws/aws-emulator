@@ -41,8 +41,8 @@ use super::profile_lifecycle::{
     absent_profile_arn, created, minimal_profile, profile_of, reported_question,
 };
 use super::workload_harness::{
-    age_profile, assert_not_found, created_id, minimal_create, template_choice,
-    template_question, Client,
+    age_profile, assert_not_found, assert_not_found_by_id, created_id, minimal_create,
+    template_choice, template_question, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -793,13 +793,7 @@ async fn a_revision_of_a_profile_that_is_not_stored_is_not_found() {
         let answer = client
             .update_profile(&absent, json!({ "ProfileDescription": "a revision of nothing" }))
             .await;
-        assert_not_found(
-            profile_id,
-            &answer,
-            "PROFILE",
-            &absent,
-            &format!("profile with ARN {absent}"),
-        );
+        assert_not_found_by_id(profile_id, &answer, "PROFILE", &absent);
     }
 
     assert_eq!(

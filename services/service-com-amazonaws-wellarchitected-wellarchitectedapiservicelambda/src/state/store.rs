@@ -782,23 +782,28 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// the version the lens content is resolved at or to the activation gate reaches both.
     /// Each sub-rule it composes is single-homed beside it; what lives here is the SEQUENCE:
     ///
-    /// * the workload the request names ([`workload_not_found`]), then its review of the
-    ///   lens ([`WorkloadRecord::reviews_lens`], [`lens_review_not_found`]) — a check is
-    ///   associated to a lens (`CheckDetail$LensArn` / `CheckSummary$LensArn`) and that
+    /// * the workload the request names ([`check_read_workload_not_found`]), then its review
+    ///   of the lens ([`WorkloadRecord::reviews_lens`], [`lens_review_not_found`]) — a check
+    ///   is associated to a lens (`CheckDetail$LensArn` / `CheckSummary$LensArn`) and that
     ///   association is read through the workload's review of it, so a lens the workload
     ///   does not carry has no review whose best practices could be checked;
-    /// * then `PillarId`, `QuestionId` and `ChoiceId`, which name one best practice OF THAT
-    ///   LENS and so are judged against the lens's own content as of the version this
-    ///   workload's review of it is pinned at ([`Self::lens_content_at`]), outermost first:
-    ///   the pillar the lens defines ([`undefined_pillar_refusal`]), the question that
-    ///   pillar asks ([`undefined_pillar_question_refusal`]) and the choice that question
-    ///   offers ([`undefined_choice_member_refusal`]). They are values of the request rather
-    ///   than resources of their own — the resources this read resolves are the workload and
-    ///   its lens review — so a value the lens's content does not define is refused as a
-    ///   field validation, the same rule every operation that takes a pillar or a question
-    ///   of a lens review applies. The content comes from the whole lens catalog, so a
-    ///   pillar and a question of a CUSTOM lens are judged against the document that version
-    ///   published exactly as an official lens's are against its catalog row.
+    /// * then the identifiers that name one best practice OF THAT LENS, which are judged
+    ///   against the lens's own content as of the version this workload's review of it is
+    ///   pinned at ([`Self::lens_content_at`]), each with the sentence this surface states
+    ///   for the member it arrived in ([`undefined_check_member_refusal`]). The `ChoiceId`
+    ///   comes FIRST: a check is associated to the best practice that choice names, so the
+    ///   `ChoiceId` is what this read is about, and it is resolved before the `PillarId` and
+    ///   `QuestionId` that locate it — which is why a request that gets the choice AND the
+    ///   question wrong is told about the choice. It is judged against the question's own
+    ///   catalog where the lens asks that question, and against the whole lens's choice set
+    ///   where it does not, so an unresolvable question does not hide a choice that names
+    ///   nothing. Then the pillar the lens defines, and then the question that pillar asks.
+    ///   They are values of the request rather than resources of their own — the resources
+    ///   this read resolves are the workload and its lens review — so a value the lens's
+    ///   content does not define is refused as a bad request. The content comes from the
+    ///   whole lens catalog, so a pillar and a question of a CUSTOM lens are judged against
+    ///   the document that version published exactly as an official lens's are against its
+    ///   catalog row.
     ///
     /// A lens this emulator holds no content for asks nothing, so those refusals take the
     /// request's identifiers as given and there is no question to resolve: such a lens has
@@ -820,10 +825,9 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         question_id: &str,
         choice_id: &str,
     ) -> Result<BestPracticeChecks<'_>, BestPracticeRefusal> {
-        let workload = self
-            .workloads
-            .get(workload_id)
-            .ok_or_else(|| BestPracticeRefusal::NotFound(workload_not_found(workload_id)))?;
+        let workload = self.workloads.get(workload_id).ok_or_else(|| {
+            BestPracticeRefusal::NotFound(check_read_workload_not_found(workload_id))
+        })?;
         if !workload.reviews_lens(lens) {
             return Err(BestPracticeRefusal::NotFound(lens_review_not_found(
                 workload_id,
@@ -843,32 +847,31 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
                 TRUSTED_ADVISOR_NOT_ENABLED_MESSAGE.to_string(),
             )));
         }
-        if let Some(exception) =
-            undefined_pillar_refusal(PILLAR_ID_MEMBER, &content, std::iter::once(pillar_id))
-        {
-            return Err(BestPracticeRefusal::Undefined(exception));
-        }
-        if let Some(exception) = undefined_pillar_question_refusal(
-            QUESTION_ID_MEMBER,
-            lens,
-            pillar_id,
-            &content,
-            std::iter::once(question_id),
-        ) {
-            return Err(BestPracticeRefusal::Undefined(exception));
-        }
 
         // The question as the LENS asks it, which is where its choice catalog — the only
         // place a client discovers the `ChoiceId`s such a request names — comes from.
         let question = self.lens_review_question(lens, pinned, question_id);
-        if let Some(question) = question.as_ref() {
-            if let Some(exception) = undefined_choice_member_refusal(
-                CHOICE_ID_MEMBER,
-                question,
-                std::iter::once(choice_id),
-            ) {
-                return Err(BestPracticeRefusal::Undefined(exception));
+        if !content.questions().is_empty() {
+            let defines_choice = match question.as_ref() {
+                Some(question) => question.defines_choice(choice_id),
+                None => content.defines_choice(choice_id),
+            };
+            if !defines_choice {
+                return Err(BestPracticeRefusal::Undefined(
+                    undefined_check_member_refusal(CHOICE_ID_MEMBER),
+                ));
             }
+        }
+        let defined_pillars = content.pillar_ids();
+        if !defined_pillars.is_empty() && !defined_pillars.contains(pillar_id) {
+            return Err(BestPracticeRefusal::Undefined(
+                undefined_check_member_refusal(PILLAR_ID_MEMBER),
+            ));
+        }
+        if !content.questions().is_empty() && !content.asks_in_pillar(pillar_id, question_id) {
+            return Err(BestPracticeRefusal::Undefined(
+                undefined_check_member_refusal(QUESTION_ID_MEMBER),
+            ));
         }
 
         // Every check reported here is one Trusted Advisor read for a best practice of this

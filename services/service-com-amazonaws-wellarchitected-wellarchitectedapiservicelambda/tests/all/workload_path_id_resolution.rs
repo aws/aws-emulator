@@ -31,8 +31,8 @@
 use serde_json::json;
 
 use super::workload_harness::{
-    assert_not_found, created_id, created_profile, encode_path_segment, member, minimal_create,
-    official_lens_arn, Answer, Client, SIGNED_REGION,
+    assert_not_found, assert_not_found_by_id, created_id, created_profile, encode_path_segment,
+    member, minimal_create, official_lens_arn, Answer, Client, SIGNED_REGION,
 };
 
 /// The alias of the one AWS-official lens every workload here reviews (`minimal_create`
@@ -61,6 +61,10 @@ const JIRA: &str = "JIRA";
 
 /// The resource type a missing workload is reported under.
 const WORKLOAD_RESOURCE_TYPE: &str = "WORKLOAD";
+
+/// The operations of the table below that read a workload's Trusted Advisor checks, whose
+/// own surface words a resource it could not resolve by its own identity.
+const CHECK_READS: [&str; 2] = ["ListCheckDetails", "ListCheckSummaries"];
 
 /// The ids rule 1 is asserted over: two the modelled `WorkloadId` constraints ACCEPT and
 /// that no workload carries, then six the constraints refuse — one short of the fixed
@@ -341,13 +345,22 @@ async fn an_unresolvable_workload_id_is_the_lookups_not_found_on_every_workload_
         for (operation, answer) in
             workload_plane_operations(&client, &workload_id, &share_id, &profile_arn, case).await
         {
-            assert_not_found(
-                &format!("{case}/{operation}"),
-                &answer,
-                WORKLOAD_RESOURCE_TYPE,
-                &workload_id,
-                &format!("workload with ID {workload_id}"),
-            );
+            let row = format!("{case}/{operation}");
+            // The 404 is the lookup's on every operation; which FORM its message takes is
+            // the surface's, so the reads of a workload's Trusted Advisor checks state the
+            // workload by its own identity and the rest of the plane names the account the
+            // lookup ran in.
+            if CHECK_READS.contains(&operation) {
+                assert_not_found_by_id(&row, &answer, WORKLOAD_RESOURCE_TYPE, &workload_id);
+            } else {
+                assert_not_found(
+                    &row,
+                    &answer,
+                    WORKLOAD_RESOURCE_TYPE,
+                    &workload_id,
+                    &format!("workload with ID {workload_id}"),
+                );
+            }
         }
     }
 

@@ -973,6 +973,29 @@ pub const CHOICE_ID_MEMBER: &str = "ChoiceId";
 pub const TRUSTED_ADVISOR_NOT_ENABLED_MESSAGE: &str =
     "Trusted advisor is not enabled for this workload.";
 
+/// What a read of a workload's Trusted Advisor checks refuses an identifier of the best
+/// practice it is about with, when the lens's content defines no such thing: the fixed
+/// sentence that names the MEMBER the identifier arrived in and says it resolves to nothing.
+///
+/// Those reads state such a refusal as a whole-request sentence rather than as a per-member
+/// finding: the sentence carries nothing of the value sent (so no catalog and no echo), and
+/// the refusal carries no `Fields` and no classification ([`unstated_reason_exception`] is
+/// the envelope). Shared by both views of those checks and by each of the three members
+/// that name the best practice, so neither view can word one of them differently.
+pub fn undefined_check_member_refusal(member: &str) -> crate::ops::types::ValidationException {
+    unstated_reason_exception(format!("Provided {member} does not exist."))
+}
+
+/// [`resource_not_found_by_id`] for the `WorkloadId` a read of a workload's Trusted Advisor
+/// checks names and this store holds no workload for.
+///
+/// Those reads state a resource they could not resolve by its own identity — the resource
+/// type and the id the request carried — rather than the way the workload plane's own reads
+/// do ([`workload_not_found`]), so each form stays with the surface that answers it.
+pub fn check_read_workload_not_found(workload_id: &str) -> ResourceNotFoundException {
+    resource_not_found_by_id(WORKLOAD_RESOURCE_TYPE, workload_id.to_string())
+}
+
 /// The refusal for the first enum member of an answer-recording request carrying a value
 /// outside its modelled value set, if any does: the answer's own `Reason` (an
 /// `AnswerReason`) and each `ChoiceUpdate`'s `Status` (a `ChoiceStatus`) and `Reason` (a
@@ -1237,14 +1260,22 @@ pub(super) fn tagged_message(tag: &str, sentence: &str) -> String {
     format!("[{tag}] {sentence}")
 }
 
+/// The failure class every `ResourceNotFoundException` message this service words opens
+/// with (see [`tagged_message`]).
+pub(super) const RESOURCE_NOT_FOUND_TAG: &str = "ResourceNotFound";
+
 /// A modelled `ResourceNotFoundException` (HTTP 404) for a lookup that resolved
-/// nothing.
+/// nothing, worded the way the WORKLOAD plane of this service words it.
 ///
 /// The message is built from the request and the owning account: it names the resource
 /// that was looked for (`subject`, e.g. `workload with ID <id>`) and the account it was
 /// looked for in, so a caller can tell "not in this account / not shared with me" from
 /// "deleted". `resource_id` is the identifier AS SENT, and `resource_type` the modelled
 /// type of the resource that was missing — both are `@required` on the shape.
+///
+/// This service does NOT word every not-found refusal alike: the surface that answers one
+/// words it ([`resource_not_found_by_id`] is the other form), so a refusal is built by its
+/// own surface's builder rather than by whichever reads alike.
 pub fn resource_not_found(
     resource_type: &str,
     resource_id: String,
@@ -1252,12 +1283,57 @@ pub fn resource_not_found(
 ) -> ResourceNotFoundException {
     ResourceNotFoundException {
         message: tagged_message(
-            "ResourceNotFound",
+            RESOURCE_NOT_FOUND_TAG,
             &format!(
                 "No {subject} was found in account {}.",
                 ::engine::emulator_account_id()
             ),
         ),
+        resource_id,
+        resource_type: resource_type.to_string(),
+    }
+}
+
+/// A modelled `ResourceNotFoundException` (HTTP 404) worded the way the surfaces that state
+/// a missing resource by its OWN IDENTITY word it: the resource type of what was missing,
+/// the identifier the request addressed it by exactly as it arrived, and the fixed text —
+/// `<TYPE> with id <identifier> not found`. The sentence carries nothing else, the account
+/// the lookup ran in included.
+///
+/// The form the lens-by-id read, the PROFILE lookup and the reads of a workload's Trusted
+/// Advisor checks answer, as opposed to [`resource_not_found`]'s, which is the workload
+/// plane's. It is built from the two members the shape already requires, so the message and
+/// the `ResourceId` / `ResourceType` a client reads cannot drift apart.
+pub fn resource_not_found_by_id(
+    resource_type: &str,
+    resource_id: String,
+) -> ResourceNotFoundException {
+    not_found_by_id(resource_type, resource_id, None)
+}
+
+/// [`resource_not_found_by_id`] followed by the sentence stating the PRECONDITION that
+/// class of refusal names, for the lookups whose refusal states one beside the resource it
+/// could not resolve.
+pub fn resource_not_found_by_id_because(
+    resource_type: &str,
+    resource_id: String,
+    precondition: &str,
+) -> ResourceNotFoundException {
+    not_found_by_id(resource_type, resource_id, Some(precondition))
+}
+
+/// The one place that form's sentence is written.
+fn not_found_by_id(
+    resource_type: &str,
+    resource_id: String,
+    precondition: Option<&str>,
+) -> ResourceNotFoundException {
+    let mut sentence = format!("{resource_type} with id {resource_id} not found");
+    if let Some(precondition) = precondition {
+        sentence.push_str(&format!(". {precondition}"));
+    }
+    ResourceNotFoundException {
+        message: tagged_message(RESOURCE_NOT_FOUND_TAG, &sentence),
         resource_id,
         resource_type: resource_type.to_string(),
     }
@@ -1417,15 +1493,16 @@ pub fn review_template_not_found(template_arn: &str) -> ResourceNotFoundExceptio
     )
 }
 
-/// [`resource_not_found`] for a `ProfileArn` that names no stored Well-Architected Tool
-/// profile. Shared by every operation that resolves a `ProfileArn`, so they cannot word
-/// it differently.
+/// [`resource_not_found_by_id`] for a `ProfileArn` that names no stored Well-Architected
+/// Tool profile. Shared by every operation that resolves a `ProfileArn`, so they cannot
+/// word it differently.
+///
+/// The PROFILE surface states a profile it could not resolve by its own identity: the
+/// resource type and the ARN the request addressed it by, with no account clause — so the
+/// `ResourceId` the exception carries is the ARN AS SENT and the message names that same
+/// ARN, whichever operation of that surface answers it.
 pub fn profile_not_found(profile_arn: &str) -> ResourceNotFoundException {
-    resource_not_found(
-        PROFILE_RESOURCE_TYPE,
-        profile_arn.to_string(),
-        &format!("profile with ARN {profile_arn}"),
-    )
+    resource_not_found_by_id(PROFILE_RESOURCE_TYPE, profile_arn.to_string())
 }
 
 /// The wire error CODE this service's TAGGING surface answers for an ARN that names no
@@ -1795,15 +1872,16 @@ pub fn lens_version_not_found(alias: &str, version: &str) -> ResourceNotFoundExc
 /// [`LensRecord::lens_id`] — in both the `ResourceId` and the message, whichever spelling
 /// of the name the request used, because that is the identity of the lens that is missing.
 pub fn lens_not_published(lens_id: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: tagged_message(
-            "ResourceNotFound",
-            &format!("{LENS_RESOURCE_TYPE} with id {lens_id} not found. Lens is not published."),
-        ),
-        resource_id: lens_id.to_string(),
-        resource_type: LENS_RESOURCE_TYPE.to_string(),
-    }
+    resource_not_found_by_id_because(
+        LENS_RESOURCE_TYPE,
+        lens_id.to_string(),
+        LENS_NOT_PUBLISHED_PRECONDITION,
+    )
 }
+
+/// The precondition sentence [`lens_not_published`] states after the lens it could not
+/// serve: what has to happen before that lens is reachable by id.
+const LENS_NOT_PUBLISHED_PRECONDITION: &str = "Lens is not published.";
 
 /// [`resource_not_found`] for a lens no version has been published from, which therefore
 /// has no version a caller could read or compare: "The lens cannot be applied to

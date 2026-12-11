@@ -2197,6 +2197,15 @@ impl LensContentView {
         })
     }
 
+    /// Whether any question of this lens offers the choice `choice_id` — the choice set the
+    /// lens's content defines, which is what a `ChoiceId` is judged against where the
+    /// question that offers it cannot be resolved from the request.
+    pub fn defines_choice(&self, choice_id: &str) -> bool {
+        self.questions
+            .iter()
+            .any(|question| question.defines_choice(choice_id))
+    }
+
     /// Whether this emulator holds NO content for the lens: it names no pillar and asks no
     /// question, so there is nothing to judge an identifier against.
     pub fn is_empty(&self) -> bool {

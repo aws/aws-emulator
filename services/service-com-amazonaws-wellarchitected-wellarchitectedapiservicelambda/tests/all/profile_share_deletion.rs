@@ -53,7 +53,8 @@ use super::profile_shares::{
 };
 use super::share_invitations::{invitations, member as summary_member};
 use super::workload_harness::{
-    assert_not_found, created_profile, encode_path_segment, member, Answer, Client,
+    assert_not_found, assert_not_found_by_id, created_profile, encode_path_segment, member,
+    Answer, Client,
 };
 
 /// A `ShareId` that is well-formed (`^[0-9a-f]{32}$`) and names no share.
@@ -134,13 +135,7 @@ fn assert_share_missing(case: &str, answer: &Answer, profile_arn: &str, share_id
 
 /// The refusal a `DeleteProfileShare` naming a profile the store does not hold gets.
 fn assert_profile_missing(case: &str, answer: &Answer, profile_arn: &str) {
-    assert_not_found(
-        case,
-        answer,
-        "PROFILE",
-        profile_arn,
-        &format!("profile with ARN {profile_arn}"),
-    );
+    assert_not_found_by_id(case, answer, "PROFILE", profile_arn);
 }
 
 /// Rule 1.
