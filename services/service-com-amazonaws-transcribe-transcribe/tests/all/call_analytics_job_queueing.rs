@@ -30,26 +30,28 @@
 //! member names the input audio and under which URI scheme, which documented output
 //! location form is asked for, and which settings, channel definitions and tags the
 //! rest of the request carries.
-
-use std::time::Duration;
+//!
+//! HOW THE SITUATION IS REACHED, and why no step of it is timed: every job this family
+//! holds is started over the wire, and every clock-owed transition of the records those
+//! starts leave behind is due at an instant STORED ON THE RECORD. So the fixture holds
+//! those instants where it needs them — the ceiling's worth of jobs in flight
+//! (`crate::transcription_jobs::hold_jobs_in_flight`) and the records it accepted into the
+//! queue still waiting (`crate::transcription_jobs::hold_jobs_in_the_queue`) — instead of
+//! relying on the host getting through the test's calls before the first span of
+//! `crate::state::JOB_TRANSITION_DELAY` runs out. The state every asserted call meets is
+//! the one a fast host meets; nothing sleeps for a span, nothing is asserted about elapsed
+//! time, and a transition a test does want is released
+//! (`crate::transcription_jobs::release_held_job_completions`) and then POLLED for through
+//! the family's own reader.
 
 use serde_json::{json, Value};
 
 use crate::call_analytics_jobs::get;
 use crate::job_concurrency_quota::{call_analytics_request, MEDIA};
-use crate::transcription_jobs::Transcribe;
-
-/// Long enough for both clock-owed transitions of a QUEUED job to have fallen due:
-/// `QUEUED -> IN_PROGRESS -> COMPLETED` is two spans of
-/// `crate::state::JOB_TRANSITION_DELAY` (500 ms each), with room for a slow machine.
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
-/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
-const PAST_EVERY_TRANSITION: Duration = Duration::from_millis(1_300);
-
-/// Long enough for the `QUEUED -> IN_PROGRESS` transition alone to have fallen due,
-/// and short of the completion that follows it.
-const PAST_LEAVING_THE_QUEUE: Duration = Duration::from_millis(600);
+use crate::transcription_jobs::{
+    hold_jobs_in_flight, hold_jobs_in_the_queue, jobs_in_flight, jobs_waiting_in_the_queue,
+    release_held_job_completions, Transcribe,
+};
 
 /// The ceiling a Call Analytics start is bounded by, read off the service rather than
 /// restated here.
@@ -178,10 +180,20 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// Start the ceiling's worth of Call Analytics jobs, none of which opts into the queue,
-/// so the family is exactly at its limit with every slot held by a job in flight.
-async fn fill_to_the_ceiling(transcribe: &Transcribe) {
-    for index in 0..ceiling() {
+/// Start Call Analytics jobs, none of which opts into the queue, until the family is
+/// exactly at its limit with every slot held by a job in flight — and keep them in flight
+/// for as long as the test that called this needs.
+///
+/// Each job is held as it is started, not once the whole fixture is built: a job's
+/// completion is due at an instant stored on it, so holding only at the end would let the
+/// first starts fall due while the last ones are still being made on a loaded host. And
+/// the loop runs until the SERVICE counts the ceiling's worth of jobs in flight
+/// (`crate::transcription_jobs::jobs_in_flight`), so a host that did let one finish before
+/// it could be held leaves the fixture one more start, not a family below the ceiling it
+/// is supposed to sit at.
+async fn fill_to_the_ceiling(transcribe: &Transcribe, engine: &engine::InMemoryEngine) {
+    let mut index = 0;
+    while jobs_in_flight(engine) < ceiling() {
         let case = format!("job {index} of the Call Analytics ceiling");
         transcribe
             .call(
@@ -190,6 +202,8 @@ async fn fill_to_the_ceiling(transcribe: &Transcribe) {
             )
             .await
             .ok_status(&case, 200);
+        hold_jobs_in_flight(engine);
+        index += 1;
     }
 }
 
@@ -198,18 +212,38 @@ async fn job_of(transcribe: &Transcribe, case: &str, name: &str) -> Value {
     get(transcribe, name).await.ok(case)["CallAnalyticsJob"].clone()
 }
 
+/// The job `name` once the clock has taken it OUT of the queue, read through this
+/// family's own reader (`crate::transcription_jobs::Transcribe::job_out_of_the_queue`,
+/// the one poll loop both queueing suites wait in).
+async fn out_of_the_queue(transcribe: &Transcribe, name: &str) -> Value {
+    transcribe
+        .job_out_of_the_queue(
+            "GetCallAnalyticsJob",
+            "CallAnalyticsJobName",
+            "CallAnalyticsJob",
+            "CallAnalyticsJobStatus",
+            name,
+            None,
+        )
+        .await
+}
+
 #[tokio::test]
 async fn a_start_at_the_ceiling_is_queued_only_when_it_opts_in() {
     for (index, row) in rows().into_iter().enumerate() {
         // A fresh emulator per row, so each row meets a family that is exactly at its
         // ceiling with nothing queued behind it.
-        let transcribe = Transcribe::new();
-        fill_to_the_ceiling(&transcribe).await;
+        let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+        fill_to_the_ceiling(&transcribe, &engine).await;
 
         let case = row.case;
         let name = format!("at-the-ceiling-{index}");
         let request = (row.request)(&name);
         let reply = transcribe.call("StartCallAnalyticsJob", request.clone()).await;
+        // The record this start left behind is read back and listed below, and leaving
+        // the queue is due at an instant stored on it, so it is held waiting for as long
+        // as those reads take.
+        hold_jobs_in_the_queue(&engine);
 
         if !row.opts_in {
             reply.refused(case, 400, "LimitExceededException");
@@ -291,8 +325,8 @@ async fn a_queued_job_leaves_the_queue_and_completes_on_the_clock() {
         .filter(|row| row.opts_in)
         .enumerate()
     {
-        let transcribe = Transcribe::new();
-        fill_to_the_ceiling(&transcribe).await;
+        let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+        fill_to_the_ceiling(&transcribe, &engine).await;
 
         let case = row.case;
         let name = format!("queued-{index}");
@@ -301,10 +335,12 @@ async fn a_queued_job_leaves_the_queue_and_completes_on_the_clock() {
             .await
             .ok_status(case, 200);
 
-        // Nothing sleeps inside the service: each transition is due at an instant
-        // stored on the record, so the test waits the span out itself.
-        std::thread::sleep(PAST_LEAVING_THE_QUEUE);
-        let processing = job_of(&transcribe, case, &name).await;
+        // Nothing sleeps inside the service: each transition is due at an instant stored
+        // on the record. The one this step is about is the job LEAVING THE QUEUE, so the
+        // completion behind it is held out of reach and the family's own reader is polled
+        // until it reports the transition.
+        hold_jobs_in_flight(&engine);
+        let processing = out_of_the_queue(&transcribe, &name).await;
         assert_eq!(
             processing["CallAnalyticsJobStatus"],
             json!("IN_PROGRESS"),
@@ -318,8 +354,10 @@ async fn a_queued_job_leaves_the_queue_and_completes_on_the_clock() {
             )
         });
 
-        std::thread::sleep(PAST_EVERY_TRANSITION - PAST_LEAVING_THE_QUEUE);
-        let finished = job_of(&transcribe, case, &name).await;
+        // With the job processing, its completion is the next transition the clock owes
+        // it: released, and polled for the same way.
+        release_held_job_completions(&engine);
+        let finished = transcribe.call_analytics_job_settled(&name, None).await;
         assert_eq!(
             finished["CallAnalyticsJobStatus"],
             json!("COMPLETED"),
@@ -361,10 +399,17 @@ async fn the_queue_itself_has_a_bound() {
         .into_iter()
         .find(|row| row.opts_in)
         .expect("a row that opts into the queue");
-    let transcribe = Transcribe::new();
-    fill_to_the_ceiling(&transcribe).await;
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+    fill_to_the_ceiling(&transcribe, &engine).await;
 
-    for index in 0..depth {
+    let mut index = 0;
+    // Until the queue really is at its depth, as the service itself counts it: every
+    // start this makes is answered at the ceiling and so must be accepted into the
+    // queue, and each accepted record is held waiting as soon as it is — for the reason
+    // [`fill_to_the_ceiling`] holds the jobs in flight, since the clock would otherwise
+    // take the records accepted first back out of the queue while the last ones are
+    // still being started.
+    while jobs_waiting_in_the_queue(&engine) < depth {
         let case = format!("job {index} of the queue's depth");
         let name = format!("waiting-{index}");
         let reply = transcribe
@@ -377,6 +422,8 @@ async fn the_queue_itself_has_a_bound() {
              it, got {:?}",
             reply.body
         );
+        hold_jobs_in_the_queue(&engine);
+        index += 1;
     }
 
     let case = "one start past the queue's depth";

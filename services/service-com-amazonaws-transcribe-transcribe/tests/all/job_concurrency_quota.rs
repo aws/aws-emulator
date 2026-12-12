@@ -30,23 +30,29 @@
 //! ceiling constant, start and read operations and request shape, and whose filled
 //! jobs vary along the media URI scheme, the media format and each family's own
 //! settings axis rather than along the job name alone.
+//!
+//! HOW THE SITUATION IS REACHED, and why the two tests over a FULL family time nothing:
+//! a job's completion is due at an instant stored on its record, so the fill holds the
+//! jobs it starts in flight and goes on starting them until the service itself counts the
+//! ceiling's worth of them ([`Family::fill_to_the_ceiling`]) — the family those tests then
+//! act on really is at its limit, however long the host took to get there. The completion
+//! each of them asserts next is RELEASED rather than waited out
+//! (`crate::transcription_jobs::release_held_job_completions`), so it falls due when the
+//! test is ready for it and the next read materialises it.
 
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::transcription_jobs::{Reply, Transcribe};
-
-/// Long enough for every clock-owed transition of a job started during the test to
-/// have fallen due: a deferred job's `QUEUED -> IN_PROGRESS -> COMPLETED` is two spans
-/// of `crate::state::JOB_TRANSITION_DELAY` (500 ms each).
-///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
-/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
-const PAST_EVERY_TRANSITION: Duration = Duration::from_millis(1_300);
+use crate::transcription_jobs::{
+    hold_jobs_in_flight, jobs_in_flight, release_held_job_completions, Reply, Transcribe,
+};
 
 /// Long enough for a job that started processing straight away to have completed:
 /// one span of `crate::state::JOB_TRANSITION_DELAY`, waited out the same way.
+///
+/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
+/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
 const PAST_A_COMPLETION: Duration = Duration::from_millis(700);
 
 /// An IAM role ARN of the form `DataAccessRoleArn` is modelled to accept
@@ -234,16 +240,33 @@ impl Family {
             .to_string()
     }
 
-    /// Start this family's ceiling's worth of jobs, each of which must be accepted.
-    async fn fill_to_the_ceiling(&self, transcribe: &Transcribe) -> Vec<String> {
+    /// Start jobs of this family until it is at its ceiling, every slot held by a job in
+    /// flight, and keep them in flight for as long as the test that called this needs;
+    /// answer the names it started.
+    ///
+    /// Each job is held as it is started ([`crate::transcription_jobs::hold_jobs_in_flight`]),
+    /// and the loop runs until the SERVICE counts the ceiling's worth of jobs in flight
+    /// ([`crate::transcription_jobs::jobs_in_flight`]): a job's completion is due at an
+    /// instant stored on it, so a fixture that just made `ceiling` starts would be below
+    /// the ceiling on a host loaded enough to spend one span of
+    /// `crate::state::JOB_TRANSITION_DELAY` making them — and what the tests below assert
+    /// is about a family that really is at its limit, not about how fast this host is.
+    async fn fill_to_the_ceiling(
+        &self,
+        transcribe: &Transcribe,
+        engine: &engine::InMemoryEngine,
+    ) -> Vec<String> {
         let mut names = Vec::with_capacity(self.ceiling);
-        for index in 0..self.ceiling {
+        let mut index = 0;
+        while jobs_in_flight(engine) < self.ceiling {
             let name = format!("fill-{index}");
             let case = format!("{}: job {index} of the ceiling", self.case);
             self.start_job(transcribe, &name, index)
                 .await
                 .ok_status(&case, 200);
+            hold_jobs_in_flight(engine);
             names.push(name);
+            index += 1;
         }
         names
     }
@@ -255,12 +278,13 @@ impl Family {
 #[tokio::test]
 async fn a_finished_job_releases_its_concurrency_slot() {
     for family in families() {
-        let transcribe = Transcribe::new();
-        let filled = family.fill_to_the_ceiling(&transcribe).await;
+        let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+        let filled = family.fill_to_the_ceiling(&transcribe, &engine).await;
 
-        // Nothing sleeps inside the service: each transition is due at an instant
-        // stored on the record, so the test waits the span out itself.
-        std::thread::sleep(PAST_EVERY_TRANSITION);
+        // Nothing sleeps inside the service: each transition is due at an instant stored
+        // on the record, so the completions the fill held are RELEASED and the next read
+        // of each record materialises the one the clock then owes it.
+        release_held_job_completions(&engine);
 
         let first = filled.first().expect("a filled job").clone();
         let last = filled.last().expect("a filled job").clone();
@@ -284,6 +308,9 @@ async fn a_finished_job_releases_its_concurrency_slot() {
                 .start_job(&transcribe, &name, offset)
                 .await
                 .ok_status(&case, 200);
+            // Held like the fill's own jobs, so what the read below reports is the status
+            // a just-started job is in and not a span of this host's clock.
+            hold_jobs_in_flight(&engine);
             let status = family.status_of(&transcribe, &name).await;
             assert!(
                 status == "QUEUED" || status == "IN_PROGRESS",
@@ -314,8 +341,8 @@ async fn a_finished_job_releases_its_concurrency_slot() {
 #[tokio::test]
 async fn a_start_at_the_concurrency_limit_is_refused_until_a_job_finishes() {
     for family in families() {
-        let transcribe = Transcribe::new();
-        family.fill_to_the_ceiling(&transcribe).await;
+        let (transcribe, engine) = Transcribe::new_keeping_its_engine();
+        family.fill_to_the_ceiling(&transcribe, &engine).await;
 
         // Index 1, so the batch transcription row carries no `JobExecutionSettings`:
         // the ceiling refuses a start that opted into no queue, and the start that DID
@@ -340,13 +367,17 @@ async fn a_start_at_the_concurrency_limit_is_refused_until_a_job_finishes() {
             .await
             .refused(&case, 400, "BadRequestException");
 
-        std::thread::sleep(PAST_EVERY_TRANSITION);
+        // The jobs that were holding every slot finish: their completions are released,
+        // and the start below meets the family idle because the clock owed each of those
+        // records its completion by then — no span is waited out for it.
+        release_held_job_completions(&engine);
 
         let served = family.start_job(&transcribe, "over-the-limit", 1).await;
         served.ok_status(
             &format!("{}: the same start once the family is idle", family.case),
             200,
         );
+        hold_jobs_in_flight(&engine);
         let status = family.status_of(&transcribe, "over-the-limit").await;
         assert!(
             status == "QUEUED" || status == "IN_PROGRESS",

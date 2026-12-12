@@ -9,9 +9,13 @@
 //! bodies.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_transcribe_transcribe::state::{
+    jobs_being_processed, jobs_waiting_in_queue, service_state, DEFAULT_REGION,
+    STATUS_IN_PROGRESS, STATUS_QUEUED,
+};
 use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
 
 use crate::served_download_locations::named_object;
@@ -86,15 +90,28 @@ pub(crate) struct Reply {
 
 impl Transcribe {
     pub(crate) fn new() -> Self {
+        Self::new_keeping_its_engine().0
+    }
+
+    /// The same emulator as [`Self::new`], with the engine it is mounted on handed back
+    /// too, so a suite can read the records this service stored or HOLD a clock-owed
+    /// transition of one where it is ([`hold_jobs_in_flight`]).
+    ///
+    /// [`Self::new`] is this without the engine, so there is one place the
+    /// single-service emulator is assembled.
+    pub(crate) fn new_keeping_its_engine() -> (Self, Arc<engine::InMemoryEngine>) {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
         router.register_service(
-            service_com_amazonaws_transcribe_transcribe::EmulatedService::new(engine),
+            service_com_amazonaws_transcribe_transcribe::EmulatedService::new(Arc::clone(&engine)),
         );
-        Self {
-            router: Arc::new(router),
-        }
+        (
+            Self {
+                router: Arc::new(router),
+            },
+            engine,
+        )
     }
 
     /// One emulator with this service AND the Amazon S3 its builds read their files
@@ -185,10 +202,9 @@ impl Transcribe {
     ) -> Value {
         let case = format!("{get} {name:?}");
         for _ in 0..POLLS_FOR_FINISHED {
-            let reply = self
-                .call_in_region(get, json!({name_member: name}), region)
+            let job = self
+                .job_read(get, name_member, job_member, name, region)
                 .await;
-            let job = reply.ok(&case)[job_member].clone();
             let status = job[status_member]
                 .as_str()
                 .unwrap_or_else(|| panic!("case {case:?}: a read reports a status"))
@@ -199,6 +215,62 @@ impl Transcribe {
             std::thread::sleep(POLL_INTERVAL);
         }
         panic!("case {case:?}: the job never finished");
+    }
+
+    /// Poll the reader `get` of a JOB family until the job `name`, started in `region`,
+    /// has LEFT the queue its start put it in, and answer the job the reader reported.
+    ///
+    /// The members are its family's own, exactly as [`Self::job_settled`] takes them;
+    /// what differs is the condition, which is the FIRST transition the clock owes a
+    /// waiting job (`QUEUED` -> `IN_PROGRESS`) rather than its last. Like that wait, this
+    /// one looks again until the status says the transition has been materialised instead
+    /// of timing it, so what it reports never turns on how fast the host runs and a slow
+    /// one only makes it look more times.
+    ///
+    /// `pub(crate)`: both suites over a family whose start documents a queue wait through
+    /// this one loop.
+    pub(crate) async fn job_out_of_the_queue(
+        &self,
+        get: &str,
+        name_member: &str,
+        job_member: &str,
+        status_member: &str,
+        name: &str,
+        region: Option<&str>,
+    ) -> Value {
+        let case = format!("{get} {name:?}");
+        for _ in 0..POLLS_FOR_FINISHED {
+            let job = self
+                .job_read(get, name_member, job_member, name, region)
+                .await;
+            let status = job[status_member]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: a read reports a status"))
+                .to_string();
+            if status != STATUS_QUEUED {
+                return job;
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        panic!("case {case:?}: the job never left the queue");
+    }
+
+    /// One read of the job `name` through the reader `get` of its family: the
+    /// `job_member` of the answer, which is both what the poll loops above look at and
+    /// what they hand back.
+    async fn job_read(
+        &self,
+        get: &str,
+        name_member: &str,
+        job_member: &str,
+        name: &str,
+        region: Option<&str>,
+    ) -> Value {
+        let case = format!("{get} {name:?}");
+        let reply = self
+            .call_in_region(get, json!({name_member: name}), region)
+            .await;
+        reply.ok(&case)[job_member].clone()
     }
 
     /// [`Self::job_settled`] for the transcription-job family.
@@ -405,6 +477,140 @@ impl Transcribe {
             std::thread::sleep(POLL_INTERVAL);
         }
         panic!("case {case:?}: the custom language model's training never finished");
+    }
+}
+
+/// How far out the fixture holds the instants it holds ([`hold_jobs_in_flight`],
+/// [`hold_jobs_in_the_queue`]): comfortably longer than any test runs for, so no span a
+/// test spends between two calls can bring a held transition due, and a span nothing ever
+/// waits out — a held record is simply one the clock has not caught up with yet.
+const FIXTURE_HOLD: Duration = Duration::from_secs(3_600);
+
+/// Hold every job this emulator is PROCESSING in flight, in every job family of this
+/// service.
+///
+/// A test whose premise is that a family sits AT its concurrency ceiling has to keep the
+/// ceiling's worth of jobs in flight for every call it then asserts on. A job's
+/// completion is due at an instant STORED ON ITS RECORD
+/// (`crate::state::JOB_TRANSITION_DELAY`), so the premise is held by moving those instants
+/// out of reach ([`FIXTURE_HOLD`]) rather than by the host getting through the test's
+/// calls before the first of them falls due: the state those calls meet is then the one a
+/// fast host meets, and what the test asserts no longer turns on how fast this host is.
+///
+/// A held record differs in nothing else — it is a job the clock has not caught up with
+/// yet — and nothing sleeps for the span: a test that needs the completion it holds to
+/// fall due releases it ([`release_held_job_completions`]).
+pub(crate) fn hold_jobs_in_flight(engine: &engine::InMemoryEngine) {
+    let held = SystemTime::now() + FIXTURE_HOLD;
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.transcription_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS || record.status == STATUS_QUEUED {
+            record.completion_due = held;
+        }
+    }
+    for record in store.medical_transcription_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS {
+            record.completion_due = held;
+        }
+    }
+    for record in store.medical_scribe_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS {
+            record.completion_due = held;
+        }
+    }
+    for record in store.call_analytics_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS || record.status == STATUS_QUEUED {
+            record.completion_due = held;
+        }
+    }
+}
+
+/// Hold every job WAITING in its family's queue there, in both families whose start
+/// documents a queue.
+///
+/// The other half of [`hold_jobs_in_flight`], for a test whose premise is that records are
+/// still waiting: leaving the queue is due at an instant stored on the record too, so a
+/// test that reads or lists a waiting job, or that fills the queue to its depth, holds the
+/// records it has accepted so far rather than racing the span each of them waits.
+pub(crate) fn hold_jobs_in_the_queue(engine: &engine::InMemoryEngine) {
+    let held = SystemTime::now() + FIXTURE_HOLD;
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.transcription_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_QUEUED {
+            record.queued_until = Some(held);
+            record.completion_due = held + FIXTURE_HOLD;
+        }
+    }
+    for record in store.call_analytics_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_QUEUED {
+            record.queued_until = Some(held);
+            record.completion_due = held + FIXTURE_HOLD;
+        }
+    }
+}
+
+/// How many jobs this emulator is PROCESSING, in every job family of this service: the
+/// count a family's concurrency ceiling bounds.
+///
+/// Taken through the very function the start handlers count with
+/// (`crate::state::jobs_being_processed`), so a fixture building a family that sits AT its
+/// ceiling reads that situation exactly as the service decides it — every clock-owed
+/// transition materialised first, and a job that has finished counted out because it has
+/// released its slot.
+pub(crate) fn jobs_in_flight(engine: &engine::InMemoryEngine) -> usize {
+    let now = SystemTime::now();
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    jobs_being_processed(&mut store.transcription_jobs, DEFAULT_REGION, now)
+        + jobs_being_processed(&mut store.medical_transcription_jobs, DEFAULT_REGION, now)
+        + jobs_being_processed(&mut store.medical_scribe_jobs, DEFAULT_REGION, now)
+        + jobs_being_processed(&mut store.call_analytics_jobs, DEFAULT_REGION, now)
+}
+
+/// How many jobs are WAITING in their family's queue, in both families whose start
+/// documents a queue: the count that queue's own depth bounds.
+///
+/// [`jobs_in_flight`]'s other half, taken the same way through
+/// `crate::state::jobs_waiting_in_queue`.
+pub(crate) fn jobs_waiting_in_the_queue(engine: &engine::InMemoryEngine) -> usize {
+    let now = SystemTime::now();
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    jobs_waiting_in_queue(&mut store.transcription_jobs, DEFAULT_REGION, now)
+        + jobs_waiting_in_queue(&mut store.call_analytics_jobs, DEFAULT_REGION, now)
+}
+
+/// Make the completion of every job this emulator is processing fall due NOW, in every
+/// job family of this service, undoing what [`hold_jobs_in_flight`] held.
+///
+/// What a test polls for afterwards is the very transition the service owes a record whose
+/// span has passed, materialised by the next read of it exactly as it would be on a host
+/// fast enough to need no hold at all.
+pub(crate) fn release_held_job_completions(engine: &engine::InMemoryEngine) {
+    let now = SystemTime::now();
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.transcription_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS {
+            record.completion_due = now;
+        }
+    }
+    for record in store.medical_transcription_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS {
+            record.completion_due = now;
+        }
+    }
+    for record in store.medical_scribe_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS {
+            record.completion_due = now;
+        }
+    }
+    for record in store.call_analytics_jobs.values_in_mut(DEFAULT_REGION) {
+        if record.status == STATUS_IN_PROGRESS {
+            record.completion_due = now;
+        }
     }
 }
 
