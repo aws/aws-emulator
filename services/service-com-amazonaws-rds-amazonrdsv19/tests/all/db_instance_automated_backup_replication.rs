@@ -926,20 +926,19 @@ async fn a_source_that_cannot_be_replicated_is_refused() {
         "case {case:?}: the refusal must name the instance the source ARN carries and the \
          Region that ARN points at, got {refused}"
     );
-    // The STOP resolves the same source instance before the replication the Region of the call
-    // holds, so the same ARN earns the same not-found fault from it.
+    // The STOP resolves only the replication the Region of the call holds, so the same ARN
+    // earns its state fault: there is nothing replicating here to stop.
     let case = "a stop on a source instance that does not exist";
     let refused = expect_error(
         case,
         stop_replication(&router, destination, &missing).await,
-        404,
-        NOT_FOUND,
+        400,
+        INVALID_STATE,
     );
     assert_eq!(
         text(&refused, "Message"),
-        format!("Requested DB Instance {missing_identifier} not found in source region {region}"),
-        "case {case:?}: the refusal must name the instance the source ARN carries and the \
-         Region that ARN points at, got {refused}"
+        format!("DB Instance {missing} is not replicating to the current region."),
+        "case {case:?}: the refusal must name the ARN the request carried, got {refused}"
     );
 
     // A value that is not the ARN of a DB instance at all: a bare identifier, an ARN of

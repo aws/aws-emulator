@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the ORDER in which `StopDBInstanceAutomatedBackupsReplication`
-//! resolves what its request names: the source DB instance its `SourceDBInstanceArn` points
-//! at first, and the replication of that instance's automated backups into the Region the call
-//! was made to second.
+//! End-to-end tests for WHAT `StopDBInstanceAutomatedBackupsReplication` resolves of its
+//! request, and in WHICH ORDER: the replication of automated backups into the Region the call
+//! was made to, and nothing before it.
 //!
-//! The rule under test: a request that addresses a resource by ARN resolves that resource
-//! before any guard over the state of a relationship it is part of. So an ARN that names no DB
-//! instance in the Region it points at is refused the modelled `DBInstanceNotFoundFault`
-//! (awsQuery code `DBInstanceNotFound`, HTTP 404), worded `Requested DB Instance <identifier>
-//! not found in source region <region>` from the identifier the ARN carries and the Region it
-//! points at — whatever the Region of the call holds — and only a source that DOES exist can
-//! be refused `InvalidDBInstanceStateFault` (awsQuery code `InvalidDBInstanceState`, HTTP 400)
-//! for a Region that holds no replication of it.
+//! The rule under test: an operation that acts on a relationship the Region of the call holds
+//! answers from that Region's own record of the relationship and resolves nothing else first,
+//! so every way of naming no relationship here reads alike — the modelled
+//! `InvalidDBInstanceStateFault` (awsQuery code `InvalidDBInstanceState`, HTTP 400), worded
+//! `DB Instance <SourceDBInstanceArn> is not replicating to the current region.` over the ARN
+//! the request carried — and the resource the ARN names is never looked up, so no absence of
+//! it can turn the refusal into `DBInstanceNotFoundFault` (HTTP 404). That is the ORDER this
+//! suite pins: this Region's record first, the source DB instance not at all.
 //!
-//! The rows span how an ARN comes to resolve to no DB instance and how an existing one comes
-//! to have no replication here: an instance that was never created, one created in another
-//! Region than the ARN names, one that existed and was then deleted, one that exists and
-//! replicates into another Region, and the Region of the call's own source addressed from a
-//! third Region. The other side of the rule is asserted beside them: a refusal changes
-//! nothing, and the replication this Region does hold is still served and still retains the
-//! backups it had taken.
+//! The rows span how a Region comes to hold no replication of what the ARN names: an instance
+//! that was never created in the Region the ARN points at, one that was never created in the
+//! Region of the call either, one that exists and replicates into another Region, and the
+//! source of the replication this Region DOES hold, addressed from a third Region. The other
+//! side of the rule is asserted beside them: a refusal changes nothing, the replication this
+//! Region holds is still served, and a replication whose SOURCE INSTANCE HAS BEEN DELETED is
+//! served too — the stop reads this Region's record, so a source that no longer exists
+//! anywhere cannot refuse it.
 //!
 //! Every call goes over the wire through `db_instances::emulator`, as a real awsQuery form
 //! POST carrying the SigV4 credential scope the router keys on — each call signed for the
@@ -44,9 +44,6 @@ const ACCOUNT: &str = "000000000000";
 /// The `awsQueryError` code of `InvalidDBInstanceStateFault`, as the model publishes it.
 const INVALID_STATE: &str = "InvalidDBInstanceState";
 
-/// The `awsQueryError` code of `DBInstanceNotFoundFault`, as the model publishes it.
-const NOT_FOUND: &str = "DBInstanceNotFound";
-
 /// The status a replicated automated backup reports once it has its first snapshot.
 const ACTIVE: &str = "active";
 
@@ -66,14 +63,8 @@ fn db_instance_arn(region: &str, identifier: &str) -> String {
     format!("arn:aws:rds:{region}:{ACCOUNT}:db:{identifier}")
 }
 
-/// The sentence a stop whose `SourceDBInstanceArn` names no DB instance is refused with: fixed
-/// text around the identifier the ARN carries and the Region it points at.
-fn not_found(identifier: &str, source_region: &str) -> String {
-    format!("Requested DB Instance {identifier} not found in source region {source_region}")
-}
-
-/// The sentence a stop whose source exists and names no replication into the Region of the
-/// call is refused with: fixed text around the one variable part, the ARN the request carried.
+/// The sentence a stop that names no replication into the Region of the call is refused with:
+/// fixed text around the one variable part, the ARN the request carried.
 fn not_replicating(source_arn: &str) -> String {
     format!("DB Instance {source_arn} is not replicating to the current region.")
 }
@@ -127,15 +118,8 @@ async fn delete_instance(router: &MultiServiceRouter, case: &str, region: &str, 
     .await;
 }
 
-/// What a row expects of the refusal: the HTTP status, the awsQuery code and the message.
-struct Refusal {
-    status: u16,
-    code: &'static str,
-    message: String,
-}
-
 #[tokio::test]
-async fn a_stop_resolves_its_source_instance_before_this_regions_replication() {
+async fn a_stop_resolves_this_regions_replication_and_no_source_instance() {
     let router = emulator();
     let destination = "eu-west-1";
 
@@ -166,7 +150,8 @@ async fn a_stop_resolves_its_source_instance_before_this_regions_replication() {
     replication_in_force(&router, case, "sa-east-1", &elsewhere, &elsewhere_id).await;
 
     // An instance whose replication into this Region is in force and whose source is then
-    // DELETED: the ARN resolved when the replication started and resolves to nothing now.
+    // DELETED: the ARN resolved when the replication started and resolves to nothing now, and
+    // this Region still holds the replication, which is the only thing the stop reads.
     let case = "a source deleted after its replication started";
     let (gone_id, gone) = available_instance(
         &router,
@@ -180,90 +165,68 @@ async fn a_stop_resolves_its_source_instance_before_this_regions_replication() {
     replication_in_force(&router, case, destination, &gone, &gone_id).await;
     delete_instance(&router, case, "us-west-2", "emu-stop-resolves-gone").await;
 
-    // The rows differ in WHY the request names no replication to stop here: the first three
-    // resolve to no DB instance at all, the last two to one that exists and replicates
-    // elsewhere or nowhere.
-    let rows: Vec<(&str, &str, String, Refusal)> = vec![
+    // The rows differ in WHY the request names no replication to stop here: the first two
+    // name an instance no Region holds at all, the last two one that exists and replicates
+    // elsewhere or nowhere. Every one of them is the same state refusal, because this Region's
+    // record is the only thing resolved.
+    let rows: Vec<(&str, &str, String)> = vec![
         (
             "an instance that was never created",
             destination,
             db_instance_arn("us-west-2", "emu-stop-resolves-ghost"),
-            Refusal {
-                status: 404,
-                code: NOT_FOUND,
-                message: not_found("emu-stop-resolves-ghost", "us-west-2"),
-            },
         ),
         (
             "an instance that was never created, in the Region of the call",
             destination,
             db_instance_arn(destination, "emu-stop-resolves-ghost-local"),
-            Refusal {
-                status: 404,
-                code: NOT_FOUND,
-                message: not_found("emu-stop-resolves-ghost-local", destination),
-            },
-        ),
-        (
-            "a source deleted after its replication started",
-            destination,
-            gone.clone(),
-            Refusal {
-                status: 404,
-                code: NOT_FOUND,
-                message: not_found("emu-stop-resolves-gone", "us-west-2"),
-            },
         ),
         (
             "an instance that exists and replicates into another Region",
             destination,
             elsewhere.clone(),
-            Refusal {
-                status: 400,
-                code: INVALID_STATE,
-                message: not_replicating(&elsewhere),
-            },
         ),
         (
             "the held source, addressed from a Region holding no replication of it",
             "ap-northeast-1",
             held.clone(),
-            Refusal {
-                status: 400,
-                code: INVALID_STATE,
-                message: not_replicating(&held),
-            },
         ),
     ];
-    for (case, request_region, source_arn, expected) in &rows {
+    for (case, request_region, source_arn) in &rows {
+        let expected = not_replicating(source_arn);
         let refused = expect_error(
             case,
             stop_replication(&router, request_region, source_arn).await,
-            expected.status,
-            expected.code,
+            400,
+            INVALID_STATE,
         );
         assert_eq!(
             text(&refused, "Message"),
-            expected.message,
-            "case {case:?}: expected {:?}, got {refused}",
-            expected.message
+            expected,
+            "case {case:?}: expected {expected:?}, got {refused}"
         );
     }
 
-    // The replications those refusals walked past are untouched: each is still reported by the
-    // Region that holds it, and the one whose source still exists is stopped there and retains
-    // the backups it had taken.
-    let case = "the replication whose source is gone, after the refusal";
+    // The replication whose source was deleted is SERVED: nothing about the source instance is
+    // resolved, so its absence neither refuses the stop nor changes what it answers.
+    let case = "a stop of a replication whose source instance is gone";
+    let stopped = expect_ok(case, stop_replication(&router, destination, &gone).await);
+    assert_eq!(
+        text(&the_backup(case, &stopped), "Status"),
+        RETAINED,
+        "case {case:?}: the stop reads this Region's record alone, got {stopped}"
+    );
     let reported = expect_ok(
         case,
         describe_backups_of(&router, destination, &gone_id).await,
     );
     assert_eq!(
         text(&the_backup(case, &reported), "Status"),
-        ACTIVE,
-        "case {case:?}: a refusal changes nothing a later caller sees, got {reported}"
+        RETAINED,
+        "case {case:?}: that Region keeps reporting the retained backups, got {reported}"
     );
 
+    // The replications the refusals walked past are untouched: each is still stopped by the
+    // Region that holds it, and retains the backups it had taken.
     for (case, region, source_arn, resource_id) in [
         (
             "the replication this Region holds, after the refusals",

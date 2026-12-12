@@ -1,19 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for what `StopDBInstanceAutomatedBackupsReplication` RESOLVES of the
-//! source its `SourceDBInstanceArn` names: first the DB instance itself, in the Region that
-//! ARN carries, and then the replication of that instance's automated backups into the Region
-//! the call was made to.
+//! source its `SourceDBInstanceArn` names: the replication of that source's automated backups
+//! into the Region the call was made to, and nothing else.
 //!
-//! The rule under test: a request that addresses a resource by ARN resolves that resource
-//! before any guard over the state of a relationship it is part of, so an ARN naming no DB
-//! instance in the Region it points at is refused the modelled `DBInstanceNotFoundFault`
-//! (awsQuery code `DBInstanceNotFound`, HTTP 404), worded `Requested DB Instance <identifier>
-//! not found in source region <region>` over the identifier the ARN carries and the Region it
-//! points at — and only a source that DOES exist can be refused
+//! The rule under test: an operation that acts on a relationship the Region of the call holds
+//! answers from that Region's own record of the relationship and resolves nothing else first,
+//! so a Region holding no replication from the instance the ARN names is refused the modelled
 //! `InvalidDBInstanceStateFault` (awsQuery code `InvalidDBInstanceState`, HTTP 400), worded
-//! `DB Instance <SourceDBInstanceArn> is not replicating to the current region.`, for a Region
-//! that holds no replication of it.
+//! `DB Instance <SourceDBInstanceArn> is not replicating to the current region.` over the ARN
+//! the request carried — whether that instance exists or not, since whether it does says
+//! nothing about what this Region replicates.
 //!
 //! The rows span what the rule generalises over: the Region the ARN points at against the
 //! Region of the call, an identifier that exists in ANOTHER Region than the ARN names, an ARN
@@ -21,9 +18,9 @@
 //! the identifier's own shape. The rows on the other side keep it honest: an instance that
 //! EXISTS and replicates nothing here — addressed cross-Region, addressed by a Region-less ARN
 //! from its own Region, and addressed by an ARN cased differently from the stored name — earns
-//! the state fault, a replication that IS in force here is SERVED and retains the backups it
-//! had taken, and a value that is no DB instance ARN at all is still the parameter refusal it
-//! always was.
+//! the very same refusal, a replication that IS in force here is SERVED and retains the
+//! backups it had taken, and a value that is no DB instance ARN at all is still the parameter
+//! refusal it always was.
 //!
 //! Every call goes over the wire through `db_instances::emulator`, as a real awsQuery form
 //! POST carrying the SigV4 credential scope the router keys on, and the assertions read the
@@ -43,13 +40,9 @@ use crate::lifecycle_poll_loops::poll_until;
 /// The account id every generated emulator presents, which the ARN forms below are built with.
 const ACCOUNT: &str = "000000000000";
 
-/// The `awsQueryError` code of `InvalidDBInstanceStateFault`, the refusal a stop whose source
-/// instance exists and has nothing to stop in the Region of the call answers.
+/// The `awsQueryError` code of `InvalidDBInstanceStateFault`, the refusal a stop that has
+/// nothing to stop in the Region of the call answers.
 const INVALID_STATE: &str = "InvalidDBInstanceState";
-
-/// The `awsQueryError` code of `DBInstanceNotFoundFault`, the refusal a stop whose
-/// `SourceDBInstanceArn` names no DB instance answers.
-const NOT_FOUND: &str = "DBInstanceNotFound";
 
 /// The Query API error code Amazon RDS answers a value a parameter does not accept with.
 const INVALID_PARAMETER_VALUE: &str = "InvalidParameterValue";
@@ -65,37 +58,26 @@ fn db_instance_arn(region: &str, identifier: &str) -> String {
     format!("arn:aws:rds:{region}:{ACCOUNT}:db:{identifier}")
 }
 
-/// The sentence a stop whose source exists and has nothing to stop is refused with: fixed text
-/// around the ARN the request carried.
+/// The sentence a stop that has nothing to stop in the Region of the call is refused with:
+/// fixed text around the ARN the request carried.
 fn not_replicating(source_arn: &str) -> String {
     format!("DB Instance {source_arn} is not replicating to the current region.")
 }
 
-/// The sentence a stop whose `SourceDBInstanceArn` names no DB instance is refused with: fixed
-/// text around the identifier the ARN carries and the Region it points at.
-fn not_found(identifier: &str, source_region: &str) -> String {
-    format!("Requested DB Instance {identifier} not found in source region {source_region}")
-}
-
-/// One row: a `SourceDBInstanceArn` that resolves to no DB instance anywhere, the Region the
-/// stop is made to, and the two parts of the sentence the refusal must name.
-struct UnresolvableSource {
+/// One row: a `SourceDBInstanceArn` that names no replication into the Region of the call, and
+/// the Region the stop is made to.
+struct NoReplicationHere {
     case: &'static str,
     /// The Region the stop is made to — the destination whose replication it would stop.
     request_region: &'static str,
     source_arn: String,
-    /// The identifier the refusal must name, as the ARN carries it.
-    identifier: &'static str,
-    /// The Region the refusal must name: the one the ARN points at, or the Region of the call
-    /// for an ARN carrying no Region segment.
-    source_region: &'static str,
 }
 
 /// RULE: a stop whose `SourceDBInstanceArn` names an instance no Region holds is refused HTTP
-/// 404 `DBInstanceNotFound` — the resource the request addresses is resolved before the state
-/// of any replication of it — with the identifier the ARN carries and the Region it points at.
+/// 400 `InvalidDBInstanceState` just the same — the Region of the call holds no replication of
+/// it either way — worded over the ARN the request carried, reproduced whole.
 #[tokio::test]
-async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
+async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_the_state_fault() {
     let router = emulator();
 
     // An instance that DOES exist, addressed below by an ARN naming another Region: the answer
@@ -110,81 +92,65 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
          {exists_west}"
     );
 
-    let table: &[UnresolvableSource] = &[
-        UnresolvableSource {
+    let table: &[NoReplicationHere] = &[
+        NoReplicationHere {
             case: "a source west of the call that was never created",
             request_region: "us-east-1",
             source_arn: db_instance_arn("us-west-2", "emu-stop-src-ghost"),
-            identifier: "emu-stop-src-ghost",
-            source_region: "us-west-2",
         },
-        UnresolvableSource {
+        NoReplicationHere {
             case: "the same identifier, in another source Region",
             request_region: "us-east-1",
             source_arn: db_instance_arn("eu-central-1", "emu-stop-src-ghost"),
-            identifier: "emu-stop-src-ghost",
-            source_region: "eu-central-1",
         },
-        UnresolvableSource {
-            // The identifier DOES exist — in us-west-2 — so a sentence that reported where the
-            // instance is, or dropped the Region, would differ here.
+        NoReplicationHere {
+            // The identifier DOES exist — in us-west-2 — so a refusal that reported anything
+            // about where the instance is would differ here.
             case: "an existing identifier addressed by an ARN naming another Region",
             request_region: "us-east-1",
             source_arn: db_instance_arn("ap-southeast-2", "emu-stop-src-exists"),
-            identifier: "emu-stop-src-exists",
-            source_region: "ap-southeast-2",
         },
-        UnresolvableSource {
+        NoReplicationHere {
             // An ARN with an EMPTY Region segment names no Region other than the one the
-            // request was signed for, so that is where its source is looked for.
+            // request was signed for, and that Region replicates nothing of it either.
             case: "a source ARN carrying no Region segment",
             request_region: "ca-central-1",
             source_arn: format!("arn:aws:rds::{ACCOUNT}:db:emu-stop-src-region-less"),
-            identifier: "emu-stop-src-region-less",
-            source_region: "ca-central-1",
         },
-        UnresolvableSource {
-            // The Region is folded the way this store keys one, so the sentence names the
-            // Region the lookup actually consulted.
+        NoReplicationHere {
+            // The ARN is reproduced in the sentence as the REQUEST spelled it, so a refusal
+            // built from the folded Region or identifier would differ on these two rows.
             case: "a source ARN whose Region segment is upper-cased",
             request_region: "us-east-1",
             source_arn: db_instance_arn("EU-WEST-1", "emu-stop-src-cased"),
-            identifier: "emu-stop-src-cased",
-            source_region: "eu-west-1",
         },
-        UnresolvableSource {
+        NoReplicationHere {
             case: "a source ARN whose identifier is upper-cased",
             request_region: "us-east-1",
             source_arn: db_instance_arn("us-east-2", "EMU-STOP-SRC-SHOUTED"),
-            identifier: "EMU-STOP-SRC-SHOUTED",
-            source_region: "us-east-2",
         },
-        UnresolvableSource {
+        NoReplicationHere {
             case: "a one-label identifier",
             request_region: "sa-east-1",
             source_arn: db_instance_arn("us-east-2", "db"),
-            identifier: "db",
-            source_region: "us-east-2",
         },
-        UnresolvableSource {
+        NoReplicationHere {
             case: "a long identifier carrying digits and hyphens",
             request_region: "eu-west-3",
             source_arn: db_instance_arn(
                 "ap-northeast-1",
                 "emu-stop-0123456789-abcdefghij-probe-x9z",
             ),
-            identifier: "emu-stop-0123456789-abcdefghij-probe-x9z",
-            source_region: "ap-northeast-1",
         },
     ];
 
     for row in table {
-        let expected = not_found(row.identifier, row.source_region);
+        let expected = not_replicating(&row.source_arn);
         let refused = expect_error(
             row.case,
             stop_replication(&router, row.request_region, &row.source_arn).await,
-            404,
-            NOT_FOUND,
+            400,
+            INVALID_STATE,
         );
         assert_eq!(
             text(&refused, "Message"),
@@ -197,8 +163,8 @@ async fn a_stop_whose_source_db_instance_does_not_exist_is_refused_not_found() {
 
 /// RULE (the other side): a stop whose source instance EXISTS and that names no replication
 /// into the Region of the call reads exactly the same — the state fault with the sentence over
-/// the ARN the request carried — the resolution folding the case of both halves of the ARN, as
-/// every name this service resolves against stored state is folded.
+/// the ARN the request carried — so the answer turns on what this Region replicates and on
+/// nothing about the instance.
 #[tokio::test]
 async fn a_stop_whose_source_exists_and_replicates_nothing_here_is_refused_the_state_fault() {
     let router = emulator();
