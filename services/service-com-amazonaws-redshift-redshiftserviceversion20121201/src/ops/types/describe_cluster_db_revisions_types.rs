@@ -26,14 +26,14 @@ pub struct DescribeClusterDbRevisionsOutput {
     pub cluster_db_revisions: Option<Vec<ClusterDbRevision>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.redshift#ClusterDbRevision")]
-#[derive(Debug, Clone, Default)]
-pub struct ClusterDbRevision {
-    pub cluster_identifier: Option<String>,
-    pub current_database_revision: Option<String>,
-    pub database_revision_release_date: Option<::aws_smithy_types::DateTime>,
-    pub revision_targets: Option<Vec<RevisionTarget>>,
-}
+// `ClusterDbRevision` is NOT declared here: Amazon Redshift answers with a
+// member the model snapshot does not declare, and the derive admits only members
+// the model it is given declares. The type is declared instead in
+// `crate::service::types_local::cluster_db_revision_types`, from the overlay
+// model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported
+// here so every module rendered against the snapshot resolves it through
+// `types/mod.rs` exactly as it resolves a shape declared here.
+pub use crate::service::types_local::cluster_db_revision_types::ClusterDbRevision;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.redshift#RevisionTarget")]
 #[derive(Debug, Clone, Default)]

@@ -72,3 +72,30 @@ exactly those three members. If the snapshot is ever refreshed with them, with a
 member the overlay does not restate, or with a changed target or list item name,
 that test fails — and the local declaration should then give way to the modelled
 shape.
+
+## `ClusterDbRevision$CurrentDatabasePatchRevision`
+
+- **What AWS does**: `DescribeClusterDbRevisions` reports a
+  `CurrentDatabasePatchRevision` element beside the `CurrentDatabaseRevision` the
+  snapshot declares, carrying the patch revision of the engine build the cluster
+  is on. Recorded in the `simparity-wire-aws-v1` wire fixture
+  `redshift-cluster-iam-roles-and-snapshots` (step `task#12`), where the revision
+  read of a provisioned cluster carries both elements.
+- **What the snapshot declares**: `com.amazonaws.redshift#ClusterDbRevision` with
+  four members — `ClusterIdentifier`, `CurrentDatabaseRevision`,
+  `DatabaseRevisionReleaseDate` and `RevisionTargets` — and nothing of that name
+  anywhere.
+- **Where it is declared**: `src/ops/types/cluster_db_revision_types.rs`, whose
+  `ClusterDbRevision` is the single type of this crate that a database-revision
+  read answers with, generated from `local-additions.json` the same way
+  `Cluster` is and declared from `src/ops/types_local/mod.rs`; the generated
+  `describe_cluster_db_revisions_types.rs` re-exports it, so every module
+  rendered against the snapshot resolves the shape as before.
+- **Where the value comes from**: `crate::state::cluster_db_revision`, which
+  reads it off the cluster's own stored engine version through
+  `crate::state::engine_patch_revision` — the patch component of the engine build
+  that version is published with, so what this reports and what a cluster version
+  read reports cannot disagree.
+
+`tests/all/cluster_db_revision_patch_revision.rs` pins the member on the wire and
+pins this overlay against the snapshot the same way.

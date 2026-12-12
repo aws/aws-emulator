@@ -124,6 +124,14 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
             // derived from that period and the snapshot's own creation time, so
             // it falls with the clock whether or not anybody called.
             refresh_manual_retention(&mut stored.snapshot, wall);
+            // So is the shape the snapshot restores into, which is a fact of the
+            // cluster it copied.
+            refresh_snapshot_shape(&mut stored.snapshot);
+            // And so is the backup's own accounting: a backup still being taken
+            // has been running for however long the clock says, and one whose
+            // completion was due — the status move just above — has transferred
+            // the whole volume the copy of the cluster's databases holds.
+            refresh_backup_accounting(&mut stored.snapshot, stored.data.bytes(), wall);
         }
         // An exchange the accept recorded is complete once its span has passed:
         // the request reports it succeeded and the reservation it moved off is
@@ -217,6 +225,11 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
             if settles && stored.succeeded_at.is_some_and(|due| now >= due) {
                 stored.status.status = Some(TABLE_RESTORE_STATUS_SUCCEEDED.to_string());
                 stored.succeeded_at = None;
+                // The whole table is in the new table, so the data restored "so
+                // far" is all the data there was to restore: the two counters
+                // meet when the copy is complete, which was due at this instant
+                // whether or not anybody called.
+                stored.status.progress_in_mega_bytes = stored.status.total_data_in_mega_bytes;
             }
         }
         // A change to a snapshot schedule has reached the clusters it is

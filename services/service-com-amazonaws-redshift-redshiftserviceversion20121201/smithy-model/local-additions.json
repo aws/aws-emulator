@@ -86,6 +86,24 @@
         "LoggingPublishStatus": { "target": "com.amazonaws.redshift#LoggingPublishStatus" }
       }
     },
+    "com.amazonaws.redshift#ClusterDbRevision": {
+      "type": "structure",
+      "members": {
+        "ClusterIdentifier": { "target": "com.amazonaws.redshift#String" },
+        "CurrentDatabaseRevision": { "target": "com.amazonaws.redshift#String" },
+        "CurrentDatabasePatchRevision": { "target": "com.amazonaws.redshift#String" },
+        "DatabaseRevisionReleaseDate": { "target": "com.amazonaws.redshift#TStamp" },
+        "RevisionTargets": { "target": "com.amazonaws.redshift#RevisionTargetsList" }
+      }
+    },
+    "com.amazonaws.redshift#RevisionTargetsList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.redshift#RevisionTarget",
+        "traits": { "smithy.api#xmlName": "RevisionTarget" }
+      }
+    },
+    "com.amazonaws.redshift#RevisionTarget": { "type": "structure", "members": {} },
     "com.amazonaws.redshift#String": {
       "type": "string",
       "traits": { "smithy.api#length": { "min": 0, "max": 2147483647 } }

@@ -31,7 +31,7 @@ use std::time::{Duration, Instant, SystemTime};
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
 
 use crate::cluster_lifecycle::{Answer, Emulator, REGION};
-use crate::modify_cluster_snapshot::assert_retention;
+use crate::modify_cluster_snapshot::assert_minted_retention;
 
 /// The cluster every case takes its snapshots of.
 const CLUSTER: &str = "copy-source-host";
@@ -270,7 +270,7 @@ async fn an_available_automated_snapshot_is_copied_into_a_manual_snapshot() {
             state::STATUS_CREATING,
             answer.text("Status")
         );
-        assert_retention(case, &answer, *expected);
+        assert_minted_retention(case, &answer, *expected);
         // The ARN names the new snapshot under the cluster the data came from.
         assert_eq!(
             answer.text("SnapshotArn").as_deref(),
@@ -308,22 +308,17 @@ async fn an_available_automated_snapshot_is_copied_into_a_manual_snapshot() {
     }
 
     // The `creating` -> `available` transition is due a span after the call that
-    // minted each copy, and nothing sleeps for it inside the handler.
-    tokio::time::sleep(state::PROVISIONING_SPAN + Duration::from_millis(250)).await;
+    // minted each copy, and nothing sleeps for it inside the handler: each read
+    // waits for that CONDITION rather than for a fixed time.
     for (case, target) in &copied {
-        let read = describe(&emulator, target).await;
-        assert_eq!(
-            read.status, 200,
-            "case {case}: expected the copy to be readable, got {} with body {}",
-            read.status, read.body
-        );
-        assert_eq!(
-            read.text("Status").as_deref(),
-            Some(state::STATUS_AVAILABLE),
-            "case {case}: expected the copy to become {}, got {:?}",
-            state::STATUS_AVAILABLE,
-            read.text("Status")
-        );
+        let (read, _polls) = emulator
+            .poll_until(
+                case,
+                "DescribeClusterSnapshots",
+                &[("SnapshotIdentifier", target.as_str())],
+                |answer| answer.text("Status").as_deref() == Some(state::STATUS_AVAILABLE),
+            )
+            .await;
         assert_eq!(
             read.text("SnapshotType").as_deref(),
             Some(state::SNAPSHOT_TYPE_MANUAL),
@@ -610,5 +605,5 @@ async fn a_source_named_by_its_cluster_and_identifier_is_copied() {
         "case {case}: expected the copy to report the source's cluster, got {:?}",
         answer.text("ClusterIdentifier")
     );
-    assert_retention(case, &answer, CLUSTER_DEFAULT_RETENTION);
+    assert_minted_retention(case, &answer, CLUSTER_DEFAULT_RETENTION);
 }

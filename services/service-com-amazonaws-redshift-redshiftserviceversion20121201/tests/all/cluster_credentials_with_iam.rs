@@ -19,8 +19,10 @@
 //! * the password expires at this call's instant plus the lifetime the request
 //!   asked for, inside the documented 900..3600 window, and a lifetime outside it
 //!   is refused;
-//! * nothing is reported for `NextRefreshTime`, which the model documents as
-//!   reserved for future use.
+//! * `NextRefreshTime` is the instant a client refreshes these credentials at,
+//!   which is the instant they stop working — so every answer carries it and it
+//!   is the `Expiration` the same answer carries, whatever lifetime was asked
+//!   for.
 //!
 //! The harness is shared with [`crate::cluster_lifecycle`], which owns it; it
 //! signs every request with the same access key id, which is the caller identity
@@ -118,11 +120,14 @@ async fn a_live_cluster_yields_credentials_for_the_calling_identity() {
         "case credentials for a live cluster: expected an expiry, got body {}",
         first.body
     );
-    // "Reserved for future use": nothing is reported for it.
+    // The next refresh falls due when the credentials this answer carries stop
+    // working, so a client scheduling off it holds them for their whole lifetime
+    // first.
     assert_eq!(
         first.text("NextRefreshTime"),
-        None,
-        "case credentials for a live cluster: expected no NextRefreshTime, got {:?}",
+        first.text("Expiration"),
+        "case credentials for a live cluster: expected the next refresh at the expiry {:?}, got {:?}",
+        first.text("Expiration"),
         first.text("NextRefreshTime")
     );
 
@@ -198,6 +203,15 @@ async fn the_credential_lifetime_honours_the_documented_window() {
             !expiration.is_empty(),
             "case {case}: expected an expiry, got body {}",
             answer.body
+        );
+        // Whatever lifetime was asked for, the refresh a client schedules is due
+        // at that lifetime's end: the member moves WITH the expiry rather than
+        // carrying an instant of its own.
+        assert_eq!(
+            answer.text("NextRefreshTime").as_deref(),
+            Some(expiration.as_str()),
+            "case {case}: expected the next refresh at the expiry {expiration:?}, got {:?}",
+            answer.text("NextRefreshTime")
         );
         expirations.push((duration, expiration));
     }

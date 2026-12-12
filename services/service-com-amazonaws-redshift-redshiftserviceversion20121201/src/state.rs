@@ -155,6 +155,9 @@ mod endpoint_plane;
 /// The table restores a `RestoreTableFromClusterSnapshot` asked for, and the
 /// status a read reports for each.
 mod table_restores;
+/// What a snapshot reports about the backup that produced it, and the node
+/// types it can be restored into.
+mod snapshot_backups;
 /// The datashares of this account, and the namespaces a datashare operation
 /// names one of.
 mod data_shares;
@@ -189,6 +192,7 @@ pub use lakehouse::*;
 pub use reserved_nodes::*;
 pub use resize::*;
 pub use scheduled_actions::*;
+pub use snapshot_backups::*;
 pub use snapshot_schedules::*;
 pub use tags::*;
 pub use time_intervals::*;
@@ -542,6 +546,35 @@ pub const PUBLISHED_ENGINE_BUILDS: [(&str, &str); 1] =
 /// has in `ClusterVersion$ClusterVersion`.
 pub fn engine_build_description(build: &str) -> String {
     format!("PADB {build}")
+}
+
+/// The engine BUILD this service publishes for the engine version
+/// `cluster_version`, or `None` for a version it does not offer.
+///
+/// Read off [`PUBLISHED_ENGINE_BUILDS`], the one table every member that carries
+/// an engine build resolves against — the `ClusterVersion$Description` a version
+/// read reports, and the `Snapshot$EngineFullVersion` a snapshot of a cluster
+/// running that version reports ([`snapshot_engine_full_version`]).
+pub fn engine_build_of(cluster_version: &str) -> Option<&'static str> {
+    PUBLISHED_ENGINE_BUILDS
+        .into_iter()
+        .find(|(published, _)| *published == cluster_version)
+        .map(|(_, build)| build)
+}
+
+/// The PATCH revision of the engine build a cluster running `cluster_version`
+/// is on: the last component of that build number, and `None` for a version this
+/// service does not offer.
+///
+/// An engine build is the version it patches plus the patch itself
+/// ([`PUBLISHED_ENGINE_BUILD`] — "1.0" patched to that build), so the patch
+/// revision is that trailing component rather than a number of its own. It is
+/// what `DescribeClusterDbRevisions` reports beside the cluster's database
+/// revision (see [`cluster_db_revision`]).
+pub fn engine_patch_revision(cluster_version: &str) -> Option<String> {
+    engine_build_of(cluster_version)
+        .and_then(|build| build.rsplit('.').next())
+        .map(str::to_string)
 }
 
 /// The Amazon Redshift engine versions this service offers, in the order
@@ -1001,6 +1034,11 @@ pub fn snapshot_copy_retention_admitted(period: i32) -> bool {
 /// days, and every instant this service derives from one is measured in seconds.
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 
+/// The nanoseconds in one second, the precision a modelled timestamp carries:
+/// what the remaining-day count is measured to, so a window that is under way by
+/// part of a second is under way (see [`manual_snapshot_remaining_days`]).
+const NANOS_PER_SECOND: i128 = 1_000_000_000;
+
 /// When a manual retention period of `period` days set on a snapshot taken at
 /// `created_at` ENDS, in epoch seconds — `None` for a snapshot retained
 /// indefinitely, or one whose record carries no creation time.
@@ -1043,22 +1081,30 @@ pub fn manual_retention_has_passed(
 /// (`smithy_query(query="doc", shape="Snapshot",
 /// member="ManualSnapshotRemainingDays")`).
 ///
-/// Counted from `now` to the end of the window ([`manual_retention_end`]) and
-/// rounded UP, so a snapshot taken today under a period of `n` days has `n` days
-/// remaining and the count reaches zero only once the period has passed.
-/// `None` for a snapshot retained indefinitely: it never passes a period.
+/// The count is of WHOLE days: the retention period less the days of it that
+/// have already elapsed, floored at zero. So a snapshot has its whole period
+/// left at the instant it is taken, one day fewer once any part of the first day
+/// of the window has gone, and none left once the period has passed. `None` for
+/// a snapshot retained indefinitely: it never passes a period.
+///
+/// Measured to the precision the two instants carry rather than to whole
+/// seconds, so the count falls as soon as the window is under way however close
+/// together two calls are.
 pub fn manual_snapshot_remaining_days(
     created_at: Option<::aws_smithy_types::DateTime>,
     period: i32,
     now: ::aws_smithy_types::DateTime,
 ) -> Option<i32> {
-    let end = manual_retention_end(created_at, period)?;
-    let remaining = end - now.secs();
+    if period == MANUAL_RETENTION_INDEFINITE {
+        return None;
+    }
+    let created_at = created_at?;
+    let day = i128::from(SECONDS_PER_DAY) * NANOS_PER_SECOND;
+    let remaining = created_at.as_nanos() + i128::from(period) * day - now.as_nanos();
     if remaining <= 0 {
         return Some(0);
     }
-    let days = (remaining as u64).div_ceil(SECONDS_PER_DAY as u64);
-    Some(i32::try_from(days).unwrap_or(i32::MAX))
+    Some(i32::try_from(remaining / day).unwrap_or(i32::MAX))
 }
 
 /// Set a snapshot's manual retention period and every member it DERIVES.

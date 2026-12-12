@@ -146,11 +146,17 @@ fn assert_refused(case: &str, answer: &Answer, status: u16, code: &str) {
 }
 
 /// Assert the retention bookkeeping one answer reports for `period`: the period
-/// itself, and the two members it derives.
+/// itself, and the two members it derives — with `remaining` whole days left of
+/// the window.
 ///
-/// `pub(crate)` so the sibling batch suite asserts the derived members through
-/// this one helper, and the two suites cannot drift on what they must be.
-pub(crate) fn assert_retention(case: &str, answer: &Answer, period: i32) {
+/// `pub(crate)` so the sibling batch and copy suites assert the derived members
+/// through this one helper, and the suites cannot drift on what they must be.
+pub(crate) fn assert_retention_remaining(
+    case: &str,
+    answer: &Answer,
+    period: i32,
+    remaining: i32,
+) {
     assert_eq!(
         answer.text("ManualSnapshotRetentionPeriod").as_deref(),
         Some(period.to_string().as_str()),
@@ -173,23 +179,37 @@ pub(crate) fn assert_retention(case: &str, answer: &Answer, period: i32) {
             "case {case}: expected no retention start for an indefinite period, got {:?}",
             answer.text("SnapshotRetentionStartTime")
         );
-    } else {
-        // The window is counted from the snapshot's own creation instant, so a
-        // snapshot just taken has its whole period left.
-        assert_eq!(
-            answer.text("SnapshotRetentionStartTime"),
-            answer.text("SnapshotCreateTime"),
-            "case {case}: expected the retention start at the snapshot's creation time {:?}, got {:?}",
-            answer.text("SnapshotCreateTime"),
-            answer.text("SnapshotRetentionStartTime")
-        );
-        assert_eq!(
-            answer.text("ManualSnapshotRemainingDays").as_deref(),
-            Some(period.to_string().as_str()),
-            "case {case}: expected {period} days remaining on a snapshot just taken, got {:?}",
-            answer.text("ManualSnapshotRemainingDays")
-        );
+        return;
     }
+    // The window is counted from the snapshot's own creation instant.
+    assert_eq!(
+        answer.text("SnapshotRetentionStartTime"),
+        answer.text("SnapshotCreateTime"),
+        "case {case}: expected the retention start at the snapshot's creation time {:?}, got {:?}",
+        answer.text("SnapshotCreateTime"),
+        answer.text("SnapshotRetentionStartTime")
+    );
+    let expected = remaining.to_string();
+    assert_eq!(
+        answer.text("ManualSnapshotRemainingDays").as_deref(),
+        Some(expected.as_str()),
+        "case {case}: expected {expected} whole days left of a {period}-day period, got {:?}",
+        answer.text("ManualSnapshotRemainingDays")
+    );
+}
+
+/// The retention bookkeeping on the answer of a call that MINTED the snapshot:
+/// the window starts at that answer's own `SnapshotCreateTime`, so the whole
+/// period is still ahead of it.
+pub(crate) fn assert_minted_retention(case: &str, answer: &Answer, period: i32) {
+    assert_retention_remaining(case, answer, period, period);
+}
+
+/// The retention bookkeeping on an answer about a snapshot taken EARLIER in the
+/// same run: part of the first day of its window has gone, so the count of whole
+/// days left is one short of the period.
+pub(crate) fn assert_retention(case: &str, answer: &Answer, period: i32) {
+    assert_retention_remaining(case, answer, period, period - 1);
 }
 
 /// Every retention period the service admits is applied, reported with the
@@ -464,7 +484,10 @@ async fn the_remaining_days_are_counted_from_the_snapshots_creation_time() {
             "case {case}: expected 200, got {} with body {}",
             answer.status, answer.body
         );
-        let expected = (period - age_days as i32).to_string();
+        // The days LEFT of the window: the period less the days already
+        // elapsed, counted in whole days — so a snapshot part-way through a day
+        // of its window has that day behind it.
+        let expected = (period - age_days as i32 - 1).to_string();
         assert_eq!(
             answer.text("ManualSnapshotRemainingDays").as_deref(),
             Some(expected.as_str()),
@@ -599,8 +622,9 @@ async fn a_window_already_in_the_past_is_refused_unless_it_is_forced() {
     );
     assert_eq!(
         inside.text("ManualSnapshotRemainingDays").as_deref(),
-        Some("1"),
-        "case a two-day-old snapshot kept for three days: expected 1 day remaining, got {:?}",
+        Some("0"),
+        "case a two-day-old snapshot kept for three days: expected no whole day of the window \
+         left, got {:?}",
         inside.text("ManualSnapshotRemainingDays")
     );
 }

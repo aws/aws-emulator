@@ -8,7 +8,10 @@
 //! * `types/cluster_types.rs` — the one `Cluster` type of this crate, declared from
 //!   the overlay model beside the snapshot because Amazon Redshift answers with
 //!   three members the snapshot does not declare
-//!   (`smithy-model/LOCAL-ADDITIONS.md`); and
+//!   (`smithy-model/LOCAL-ADDITIONS.md`);
+//! * `types/cluster_db_revision_types.rs` — the one `ClusterDbRevision` type of
+//!   this crate, declared from that same overlay because Amazon Redshift answers
+//!   with a member the snapshot does not declare; and
 //! * `types/describe_storage_types.rs` — `DescribeStorage`'s shapes, which the
 //!   op-stub generator declined to emit because that operation binds Smithy's
 //!   `Unit` input (`src/ops/SKIPPED_STUBS.md`).
@@ -34,10 +37,17 @@
 #[path = "../types/cluster_types.rs"]
 pub mod cluster_types;
 
+/// The `ClusterDbRevision` every database-revision read answers with, declared
+/// from the overlay model so the member the snapshot omits reaches the wire.
+#[path = "../types/cluster_db_revision_types.rs"]
+pub mod cluster_db_revision_types;
+
 /// `DescribeStorage`'s input and output shapes.
 #[path = "../types/describe_storage_types.rs"]
 pub mod describe_storage_types;
 
+#[allow(unused_imports)]
+pub use cluster_db_revision_types::*;
 #[allow(unused_imports)]
 pub use cluster_types::*;
 #[allow(unused_imports)]

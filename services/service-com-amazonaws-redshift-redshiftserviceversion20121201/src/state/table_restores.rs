@@ -200,6 +200,21 @@ pub fn table_restore_not_found_message(request_id: &str) -> String {
 pub const MISSING_TABLE_RESTORE_FILTER: &str = "You must supply one or both of the \
      ClusterIdentifier and TableRestoreRequestId parameters.";
 
+/// How much data a table restore moved, in the whole megabytes
+/// `TableRestoreStatus$ProgressInMegaBytes` ("the amount of data restored to the
+/// new table so far") and `$TotalDataInMegaBytes` ("the total amount of data to
+/// restore to the new table") are counted in.
+///
+/// `data_bytes` is what the copy itself measured as it wrote the rows — the
+/// bytes of the values it moved, reported by the engine that owns the data
+/// ([`restore_cluster_table`]) — converted by the ONE rule every volume this
+/// service reports in megabytes is converted by ([`data_megabytes`]), so a
+/// restore's counters and a snapshot's backup size cannot measure a megabyte
+/// differently.
+pub fn restored_megabytes(data_bytes: i64) -> i64 {
+    data_megabytes(data_bytes)
+}
+
 /// A fresh `TableRestoreRequestId`.
 ///
 /// "The unique identifier for the table restore request"

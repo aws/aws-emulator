@@ -73,6 +73,11 @@ pub enum TableRestored {
     Restored {
         /// How many rows the copy wrote.
         rows: i64,
+        /// How many bytes of VALUES those rows carry, as the engine stores
+        /// them: the volume of data the copy moved, for a control plane that
+        /// reports a restore's progress
+        /// (`redshift`'s `TableRestoreStatus$TotalDataInMegaBytes`).
+        bytes: i64,
     },
     /// The capture holds no database of that name, so there is no table to copy.
     SourceDatabaseAbsent,
@@ -331,7 +336,7 @@ fn copy_rows(
         .collect::<Vec<_>>()
         .join(", ");
 
-    let written = {
+    let (rows_written, bytes_written) = {
         let transaction = destination
             .connection
             .unchecked_transaction()
@@ -356,6 +361,7 @@ fn copy_rows(
             .map_err(engine_failure)?;
 
         let mut written: i64 = 0;
+        let mut bytes: i64 = 0;
         while let Some(row) = rows.next().map_err(engine_failure)? {
             if written % ROWS_PER_DEADLINE_CHECK == 0 && Instant::now() >= deadline {
                 return Err(WarehouseUnavailable::TimedOut(COPY_TIMEOUT));
@@ -370,6 +376,7 @@ fn copy_rows(
                 .map(|index| row.get(index))
                 .collect::<rusqlite::Result<_>>()
                 .map_err(engine_failure)?;
+            bytes = bytes.saturating_add(values.iter().map(stored_bytes).sum::<i64>());
             insert
                 .execute(rusqlite::params_from_iter(values))
                 .map_err(engine_failure)?;
@@ -377,10 +384,27 @@ fn copy_rows(
         }
         drop(insert);
         transaction.commit().map_err(engine_failure)?;
-        written
+        (written, bytes)
     };
 
-    Ok(TableRestored::Restored { rows: written })
+    Ok(TableRestored::Restored {
+        rows: rows_written,
+        bytes: bytes_written,
+    })
+}
+
+/// How many bytes one copied value occupies, as the engine stores it.
+///
+/// A number is stored in the engine's own eight-byte storage class, a text or
+/// blob value in the bytes it carries, and a null value in none — so the sum
+/// over a copy is the volume of data that copy really moved.
+fn stored_bytes(value: &rusqlite::types::Value) -> i64 {
+    match value {
+        rusqlite::types::Value::Null => 0,
+        rusqlite::types::Value::Integer(_) | rusqlite::types::Value::Real(_) => 8,
+        rusqlite::types::Value::Text(text) => i64::try_from(text.len()).unwrap_or(i64::MAX),
+        rusqlite::types::Value::Blob(bytes) => i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+    }
 }
 
 /// One identifier as the engine reads it: double-quoted, with an embedded quote

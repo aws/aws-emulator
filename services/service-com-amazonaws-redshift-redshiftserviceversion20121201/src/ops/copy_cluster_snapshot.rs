@@ -490,6 +490,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyClusterSnapsh
             &region,
         ));
         st::apply_manual_retention(&mut copy, manual_retention, created_at);
+        // The copy is a backup of its own, begun by this call: it has
+        // transferred nothing yet, however much the source holds, and the clock
+        // finishes it exactly as it finishes the backup a create begins. The
+        // shape members stay as the source carries them — the copy describes the
+        // same cluster at the same instant.
+        st::backup_in_progress(&mut copy, created_at);
 
         store.snapshots.push(st::StoredSnapshot {
             snapshot: copy.clone(),

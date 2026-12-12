@@ -289,10 +289,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             db_password: Some(db_password),
             // "The time (UTC) when the password expires."
             expiration: Some(expiration),
-            // `NextRefreshTime` is documented "Reserved for future use", so
-            // nothing is reported for it rather than an instant nothing refreshes
-            // at.
-            next_refresh_time: None,
+            // `NextRefreshTime` is the instant a client that schedules its
+            // credential refresh off this answer refreshes at. The authorization
+            // this response carries holds until the password it carries expires,
+            // and nothing refreshes it before then, so the next refresh falls due
+            // at that expiry — the same rule the serverless sibling of this
+            // operation reports its own `nextRefreshTime` by
+            // (`service-com-amazonaws-redshiftserverless-redshiftserverless`'s
+            // `GetCredentials`). The model documents the member as reserved and
+            // states no value, and the recorded response carries one on every
+            // successful call, so it is reported rather than left out: a client
+            // scheduling off it would otherwise have nothing to schedule from.
+            next_refresh_time: Some(expiration),
         })
     }
 }

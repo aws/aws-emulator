@@ -392,8 +392,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(store_unavailable(failure.to_string()));
             }
         };
-        let rows = match outcome {
-            st::TableRestoreOutcome::Restored { rows } => rows,
+        let (rows, data_bytes) = match outcome {
+            st::TableRestoreOutcome::Restored { rows, bytes } => (rows, bytes),
             st::TableRestoreOutcome::SourceTableTooLarge { limit } => {
                 return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
                     st::table_restore_row_limit_message(limit),
@@ -429,10 +429,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             target_database_name: input.target_database_name.clone(),
             target_schema_name: input.target_schema_name.clone(),
             new_table_name: Some(input.new_table_name.clone()),
-            // `ProgressInMegaBytes` and `TotalDataInMegaBytes` are facts about the
-            // VOLUME of data restored, which this service does not measure: the
-            // engine reports the rows it wrote, not the megabytes they occupy, so
-            // neither is reported rather than a volume nothing weighed.
+            // How much data this restore moves, and how much of it has reached
+            // the new table so far: the volume is what the copy itself measured
+            // as it wrote the rows ([`st::restored_megabytes`]), and nothing of
+            // it is reported as restored while the restore is still in progress
+            // — the two counters meet when the clock completes it (see
+            // [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`]).
+            total_data_in_mega_bytes: Some(st::restored_megabytes(data_bytes)),
+            progress_in_mega_bytes: Some(0),
             ..Default::default()
         };
         let started = ::service_common::clock::now(&*self.engine);

@@ -267,10 +267,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let mut removed = store.snapshots.remove(index);
             st::apply_manual_retention(&mut removed.snapshot, period, now);
-            // "DeleteClusterSnapshot returns status as \"deleted\"": a snapshot
-            // this call removed is reported back in the state it left it in, and
-            // the store no longer holds it.
-            removed.snapshot.status = Some(st::STATUS_DELETED.to_string());
+            // The record this call removed is reported back in the state a
+            // delete leaves it in — `deleted`, carrying no tags — by the one rule
+            // both delete paths of this service report a removed snapshot with.
+            st::report_deleted_snapshot(&mut removed.snapshot);
             return Ok(ModifyClusterSnapshotOutput {
                 snapshot: Some(removed.snapshot),
             });

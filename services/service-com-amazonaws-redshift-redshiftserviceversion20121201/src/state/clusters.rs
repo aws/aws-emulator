@@ -653,6 +653,25 @@ pub fn snapshot_delete_refusal(snapshot: &Snapshot, identifier: &str) -> Option<
     None
 }
 
+/// Leave the record of a snapshot a call has just DELETED in the state that call
+/// reports it in.
+///
+/// ONE rule for every path that removes a snapshot and answers with it — the
+/// one-snapshot `DeleteClusterSnapshot` and the forced `ModifyClusterSnapshot`,
+/// whose documented effect is "specify the force option to immediately delete
+/// the snapshot" — so the two cannot report a removed record differently:
+///
+/// * `Status` is `deleted`: "DeleteClusterSnapshot returns status as \"deleted\""
+///   (`smithy_query(query="doc", shape="Snapshot", member="Status")`);
+/// * `Tags` is EMPTY. The member is "the list of tags for the cluster snapshot",
+///   and the snapshot this record describes no longer exists to carry any — so a
+///   caller that reads tags off the answer is not told the deleted resource
+///   still has them.
+pub fn report_deleted_snapshot(snapshot: &mut Snapshot) {
+    snapshot.status = Some(STATUS_DELETED.to_string());
+    snapshot.tags = Some(Vec::new());
+}
+
 /// Build the snapshot record a manual snapshot of `cluster` reports.
 ///
 /// Every identifying attribute is COPIED off the stored cluster — node type,
@@ -716,6 +735,14 @@ pub fn snapshot_of(
         ..Default::default()
     };
     apply_manual_retention(&mut snapshot, manual_retention_period, created_at);
+    // The members the record DERIVES from the shape it copied — the engine build
+    // the cluster ran and the node types the snapshot restores into — and the
+    // accounting of the backup this call has just begun: nothing transferred
+    // yet, and no estimate of what is left. The clock finishes that backup
+    // through [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::settle`],
+    // which reports the volume the stored copy of the databases really holds.
+    refresh_snapshot_shape(&mut snapshot);
+    backup_in_progress(&mut snapshot, created_at);
     snapshot
 }
 
@@ -741,11 +768,21 @@ pub fn snapshot_of(
 ///   describes the database revision that a cluster can be updated to": this
 ///   service publishes no revision of a cluster's database later than the one
 ///   the cluster runs, so a provisioned cluster is on its latest revision and
-///   the list is EMPTY rather than offering an update nothing could apply.
+///   the list is EMPTY rather than offering an update nothing could apply;
+/// * `CurrentDatabasePatchRevision` is the patch revision of the engine build
+///   the cluster's engine version is on ([`engine_patch_revision`]), which is
+///   the number a client compares a cluster's patch level against. The published
+///   model snapshot declares no such member and Amazon Redshift answers with
+///   one, so it is declared in this crate's own overlay model (see
+///   `smithy-model/LOCAL-ADDITIONS.md`).
 pub fn cluster_db_revision(cluster: &Cluster) -> ClusterDbRevision {
     ClusterDbRevision {
         cluster_identifier: cluster.cluster_identifier.clone(),
         current_database_revision: cluster.cluster_revision_number.clone(),
+        current_database_patch_revision: cluster
+            .cluster_version
+            .as_deref()
+            .and_then(engine_patch_revision),
         database_revision_release_date: cluster.cluster_create_time,
         revision_targets: Some(Vec::new()),
     }

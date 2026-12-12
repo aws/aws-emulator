@@ -274,10 +274,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteClusterSnap
         }
 
         let mut removed = store.snapshots.remove(index);
-        // "DeleteClusterSnapshot returns status as \"deleted\"": the record this
-        // call removed is reported back in the state it left it in, and the store
-        // no longer holds it.
-        removed.snapshot.status = Some(st::STATUS_DELETED.to_string());
+        // The record this call removed is reported back in the state a delete
+        // leaves it in — `deleted`, carrying no tags, because the snapshot it
+        // describes is gone and the tags went with it — by the one rule both
+        // delete paths of this service report a removed snapshot with.
+        st::report_deleted_snapshot(&mut removed.snapshot);
         Ok(DeleteClusterSnapshotOutput {
             snapshot: Some(removed.snapshot),
         })

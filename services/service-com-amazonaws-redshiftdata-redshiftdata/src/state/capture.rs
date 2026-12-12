@@ -19,6 +19,15 @@ use super::*;
 /// the per-step cost per page.
 const COPY_PAGES_PER_STEP: i32 = 256;
 
+/// How many bytes one engine page holds.
+///
+/// The SQL engine stores a database in pages of this size, which is what makes
+/// [`WarehouseCapture::pages`] a measure of the data a capture holds. PUBLIC so
+/// a control plane that reports the SIZE of a snapshot it holds
+/// (`redshift`'s `Snapshot$TotalBackupSizeInMegaBytes`) converts that count with
+/// the page size the engine really uses rather than with one of its own.
+pub const ENGINE_PAGE_BYTES: i64 = 4 * 1024;
+
 /// Wall-clock bound on ONE whole warehouse copy, from the moment the blocking task
 /// starts: it bounds both the wait for a database a statement is running on and the
 /// copying itself, so a copy can never run unbounded on a blocking-pool thread.
@@ -81,6 +90,15 @@ impl WarehouseCapture {
     /// A holder of many captures bounds what it retains with this.
     pub fn pages(&self) -> i64 {
         self.pages
+    }
+
+    /// How many BYTES the capture occupies: the pages it holds, at the engine's
+    /// own page size ([`ENGINE_PAGE_BYTES`]).
+    ///
+    /// The size of the data a capture holds, for a holder that reports it —
+    /// a cluster snapshot's backup size is this volume.
+    pub fn bytes(&self) -> i64 {
+        self.pages.saturating_mul(ENGINE_PAGE_BYTES)
     }
 
     /// True when the warehouse held no database to copy, so the capture carries no
