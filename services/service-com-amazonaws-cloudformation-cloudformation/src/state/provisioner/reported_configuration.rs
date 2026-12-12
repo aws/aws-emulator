@@ -1424,6 +1424,12 @@ impl Provisioner {
             Self::Ec2ClientVpnAuthorizationRule => {
                 describe_client_vpn_authorization_rule(ctx, region, resource).await
             }
+            // Its own read of the certificate's associated roles, which is the only read that
+            // service publishes for an association: the role the declaration names is looked
+            // for among the roles it reports for the certificate.
+            Self::Ec2EnclaveCertificateIamRoleAssociation => {
+                describe_enclave_certificate_iam_role_association(ctx, region, resource).await
+            }
             // Rekognition's own reads of the three resources a stack declares in it: the
             // collection by the id it was created under, the project out of the description it
             // reports for that name, and the dataset by the ARN it minted.

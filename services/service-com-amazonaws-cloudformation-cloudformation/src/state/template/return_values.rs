@@ -207,6 +207,13 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         lex_bots::LEX_BOT_ALIAS => lex_bots::LEX_BOT_ALIAS_ATTRIBUTES,
         ACMPCA_CERTIFICATE => &["Arn", "Certificate"],
         ACMPCA_CERTIFICATE_AUTHORITY_ACTIVATION => &["CompleteCertificateChain"],
+        // The access an ACM for Nitro Enclaves application's role is given to a certificate
+        // publishes the three facts of the bundle that access uploads: the Amazon S3 bucket it
+        // was uploaded to, the object key inside it and the KMS key its private key is
+        // encrypted with.
+        crate::state::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION => {
+            crate::state::provisioner::enclave_certificate_associations::ENCLAVE_CERTIFICATE_ASSOCIATION_ATTRIBUTES
+        }
         BACKUP_VAULT => &["BackupVaultArn", "BackupVaultName"],
         // The other four AWS Backup types, each publishing the read-only values AWS Backup
         // decides for it: an air-gapped vault's ARN, key, state and vault type, and the ARN that
@@ -2573,6 +2580,13 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // ([`crate::state::provisioner::client_vpn::client_vpn_authorization_rule_identity`]).
         crate::state::provisioner::client_vpn::EC2_CLIENT_VPN_AUTHORIZATION_RULE => {
             crate::state::provisioner::client_vpn::EC2_CLIENT_VPN_AUTHORIZATION_RULE_IDENTITY
+        }
+        // An `AWS::EC2::EnclaveCertificateIamRoleAssociation` is
+        // `<CertificateArn>|<RoleArn>`: the access is no resource of Amazon EC2's own — that
+        // service mints no identifier for one, every call on it naming the certificate and the
+        // role it binds — and the type declares no name of its own.
+        crate::state::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION => {
+            crate::state::provisioner::enclave_certificate_associations::ENCLAVE_CERTIFICATE_ASSOCIATION_IDENTITY
         }
         CODEPIPELINE_CUSTOM_ACTION_TYPE => CODEPIPELINE_ACTION_TYPE_IDENTITY,
         S3TABLES_NAMESPACE => S3TABLES_NAMESPACE_IDENTITY,

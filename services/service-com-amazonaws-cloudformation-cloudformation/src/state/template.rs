@@ -3491,6 +3491,11 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     EC2_TRANSIT_GATEWAY_ROUTE_TABLE,
     EC2_TRANSIT_GATEWAY_ATTACHMENT,
     EC2_TRANSIT_GATEWAY_VPC_ATTACHMENT,
+    // The ENCLAVE CERTIFICATE IAM ROLE ASSOCIATION, publishing the three facts of the
+    // certificate bundle it uploads: the Amazon S3 bucket, the object key inside it and the
+    // KMS key its private key is encrypted with
+    // ([`crate::state::provisioner::enclave_certificate_associations`]).
+    crate::state::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION,
     ECR_PUBLIC_REPOSITORY,
     ECR_REPOSITORY,
     // The private registry's own signing configuration, publishing the one return value its

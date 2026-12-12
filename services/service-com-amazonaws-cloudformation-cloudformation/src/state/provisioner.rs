@@ -2232,6 +2232,15 @@ pub(super) enum Provisioner {
     /// returns. The authorize leaves it `authorizing`, granting nothing yet, so the
     /// resource's creation is held open until that service reports it `active`.
     Ec2ClientVpnAuthorizationRule,
+    /// `AWS::EC2::EnclaveCertificateIamRoleAssociation`: the access between an AWS Certificate
+    /// Manager certificate and the IAM role an ACM for Nitro Enclaves application runs as,
+    /// which Amazon EC2's own `AssociateEnclaveCertificateIamRole` grants and
+    /// `DisassociateEnclaveCertificateIamRole` takes away. The association is no entity of that
+    /// service's own and carries no identifier: what identifies it is the pair it binds, which
+    /// is what the type's `Ref` returns, and the bucket, object key and encryption key the
+    /// uploaded certificate bundle lives under are read off the call's own answer
+    /// ([`enclave_certificate_associations`]).
+    Ec2EnclaveCertificateIamRoleAssociation,
     /// `AWS::Rekognition::Collection`: the face collection Amazon Rekognition's own
     /// `CreateCollection` makes under the `CollectionId` the template states and
     /// `DeleteCollection` removes. That id is the resource's physical id — every call on a
@@ -2646,6 +2655,12 @@ impl Provisioner {
             // declaration carries, so the revoke takes the whole record rather than the id.
             Self::Ec2ClientVpnAuthorizationRule => {
                 revoke_client_vpn_ingress(ctx, region, resource).await
+            }
+            // An enclave certificate association is removed by the certificate and the role it
+            // binds — the pair that identifies it, which only the resource's own declaration
+            // carries — so the disassociate takes the whole record rather than the id.
+            Self::Ec2EnclaveCertificateIamRoleAssociation => {
+                disassociate_enclave_certificate_iam_role(ctx, region, resource).await
             }
             Self::GlueCrawler => delete_glue_crawler(ctx, region, physical_resource_id).await,
             // An optimizer is addressed by the four values that service keys one by, which
@@ -4647,6 +4662,16 @@ pub(in crate::state) use apigatewayv2_managed_overrides::*;
 /// entries for them by those names.
 pub(in crate::state) mod client_vpn;
 use client_vpn::*;
+
+/// The Amazon EC2 ENCLAVE CERTIFICATE IAM ROLE ASSOCIATION arm: the access an
+/// `AWS::EC2::EnclaveCertificateIamRoleAssociation` declares between an AWS Certificate
+/// Manager certificate and the IAM role an ACM for Nitro Enclaves application runs as, granted
+/// in the service that owns it so that service's own report of the certificate's roles names
+/// it. Visible to the rest of this service's state because the type's own NAME, the properties
+/// its identity IS and the attributes it publishes live there, beside the arm that provisions
+/// it.
+pub(in crate::state) mod enclave_certificate_associations;
+use enclave_certificate_associations::*;
 
 /// The Amazon Rekognition family — a face collection, a Custom Labels project and a dataset of
 /// one — whose arms are [`rekognition_resources`]'s. Visible to the rest of this service's

@@ -93,6 +93,7 @@ use super::provisioner::access_analyzer::{
 use super::provisioner::client_vpn::{
     EC2_CLIENT_VPN_AUTHORIZATION_RULE, EC2_CLIENT_VPN_ENDPOINT,
 };
+use super::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION;
 use super::provisioner::neptune_relational::{
     NEPTUNE_DB_CLUSTER, NEPTUNE_DB_CLUSTER_PARAMETER_GROUP, NEPTUNE_DB_PARAMETER_GROUP,
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
@@ -775,6 +776,10 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::EC2::EIP",
     "AWS::EC2::EIPAssociation",
     "AWS::EC2::EgressOnlyInternetGateway",
+    // The access an ACM for Nitro Enclaves application's IAM role is given to an AWS
+    // Certificate Manager certificate, granted in Amazon EC2 itself
+    // (`super::provisioner::enclave_certificate_associations`).
+    EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION,
     "AWS::EC2::FlowLog",
     "AWS::EC2::Host",
     // Amazon VPC IPAM: the IPAM, a scope of one and a pool in a scope, all three created in

@@ -434,6 +434,9 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         LAKEFORMATION_DATA_CELLS_FILTER => Some(Provisioner::LakeFormationDataCellsFilter),
         EC2_CLIENT_VPN_ENDPOINT => Some(Provisioner::Ec2ClientVpnEndpoint),
         EC2_CLIENT_VPN_AUTHORIZATION_RULE => Some(Provisioner::Ec2ClientVpnAuthorizationRule),
+        EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION => {
+            Some(Provisioner::Ec2EnclaveCertificateIamRoleAssociation)
+        }
         REKOGNITION_COLLECTION => Some(Provisioner::RekognitionCollection),
         REKOGNITION_PROJECT => Some(Provisioner::RekognitionProject),
         REKOGNITION_DATASET => Some(Provisioner::RekognitionDataset),

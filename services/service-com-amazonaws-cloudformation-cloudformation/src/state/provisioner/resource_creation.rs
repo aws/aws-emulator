@@ -347,6 +347,13 @@ impl Provisioner {
             Self::Ec2ClientVpnAuthorizationRule => {
                 authorize_client_vpn_ingress(ctx, region, resource).await
             }
+            // An enclave certificate association publishes no `Tags` property either, and
+            // `AssociateEnclaveCertificateIamRole` takes none: the access is no entity of
+            // Amazon EC2's own that tags can be held on, so no tags are propagated to one and
+            // the declared pair IS the request.
+            Self::Ec2EnclaveCertificateIamRoleAssociation => {
+                associate_enclave_certificate_iam_role(ctx, region, resource).await
+            }
             // An `AWS::Glue::Job`'s properties ARE `CreateJob`'s own members, so the
             // declared document is the request, with the one member CloudFormation decides
             // (the job's name) set on the way out and the tag MAP that call takes merged

@@ -23,6 +23,9 @@ use value_helpers::*;
 mod transit_gateway;
 /// The three Amazon VPC IPAM rows, carried in a file of their own for the same reason.
 mod ipam;
+/// The Amazon EC2 ENCLAVE CERTIFICATE IAM ROLE ASSOCIATION row, carried in a file of its own
+/// for the same reason.
+mod enclave_certificate_associations;
 /// The two Amazon IVS Chat rows — the chat room and the logging configuration — carried in a
 /// file of their own for the same reason.
 mod ivschat_resources;
@@ -1957,6 +1960,13 @@ pub(crate) fn return_values(
         // rather than inline here.
         EC2_IPAM | EC2_IPAM_SCOPE | EC2_IPAM_POOL => {
             ipam::ipam_return_values(resource_type, name, attributes)
+        }
+        // The ENCLAVE CERTIFICATE IAM ROLE ASSOCIATION, whose row lives in a file of its own
+        // ([`enclave_certificate_associations`]) rather than inline here.
+        crate::state::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION => {
+            enclave_certificate_associations::enclave_certificate_association_return_values(
+                name, attributes,
+            )
         }
         // An Amazon EBS volume, whose identity Amazon EC2 assigns the same way: "Ref returns
         // the volume ID", and the type's one `Fn::GetAtt` attribute IS that id.

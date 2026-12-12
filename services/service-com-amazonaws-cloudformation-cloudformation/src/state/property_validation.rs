@@ -483,6 +483,13 @@ pub const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: crate::state::template::MEDIACONVERT_CERTIFICATE_ASSOCIATION,
         required: &["Arn"],
     },
+    // `AWS::EC2::EnclaveCertificateIamRoleAssociation`: the resource IS the pair it binds, and
+    // `AssociateEnclaveCertificateIamRole` declares both `CertificateArn` and `RoleArn`
+    // required — a declaration stating either alone describes no association at all.
+    RequiredProperties {
+        resource_type: crate::state::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICATE_IAM_ROLE_ASSOCIATION,
+        required: crate::state::provisioner::enclave_certificate_associations::ENCLAVE_CERTIFICATE_ASSOCIATION_IDENTITY,
+    },
     // `AWS::ECR::PullTimeUpdateExclusion`: the resource IS the IAM principal the private
     // registry excludes from pull-time recording, and `RegisterPullTimeUpdateExclusion`
     // declares that `principalArn` required — a declaration stating none describes no
