@@ -206,6 +206,18 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // The ONE read of this service that does not validate its `NextToken` is served
+            // the request with that member dropped when the value is one the member's own
+            // bound would refuse: the recorded answer for such a value is a page, so the
+            // request the framework's walk reads is the request naming no token
+            // ([`crate::service::unvalidated_next_token`]). Every other request, and every
+            // other operation, is served exactly as it arrived.
+            let normalised =
+                crate::service::unvalidated_next_token::without_a_token_the_read_does_not_validate(
+                    svc.definition().protocol(),
+                    req,
+                );
+            let req = normalised.as_ref().unwrap_or(req);
             // A constraint a LIST's ELEMENTS break is stated at the list member, quoting the
             // list the request sent — which needs the REQUEST, so it is decided here rather
             // than in `Service::override_refusal`
@@ -253,6 +265,25 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<
                                 svc.definition().protocol(),
                                 &message,
                             ),
+                        );
+                    }
+                    // The one thing a handler progress report names its subject by is its
+                    // `BearerToken`, so a report under a token that names no invocation is
+                    // refused about the token — ahead of the constraint walk inside the
+                    // sequence below, which would otherwise answer about a member of a report
+                    // nothing could ever be recorded against
+                    // ([`crate::service::handler_progress_token`]).
+                    let unresolved = crate::service::handler_progress_token::unresolved_bearer_token(
+                        &*self.engine,
+                        svc.definition().protocol(),
+                        req,
+                        ctx.parts(),
+                    );
+                    if let Some(refused) = unresolved {
+                        return svc.definition().refusal_response(
+                            ::aws_smithy_schema_server::ProtocolError::Invalid(Vec::new()),
+                            Some(refused),
+                            req,
                         );
                     }
                     // A resource-signal wait whose `Timeout` has run out failed its stack's

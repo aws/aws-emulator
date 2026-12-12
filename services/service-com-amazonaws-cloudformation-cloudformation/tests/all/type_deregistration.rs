@@ -518,6 +518,18 @@ fn refused_cases() -> Vec<RefusedCase> {
             message,
         }
     };
+    // What is missing is the VERSION of an extension the registry DOES hold, which the
+    // refusal names beside the extension it was asked for rather than spliced into it.
+    let version_not_found = |case: &'static str,
+                             members: Vec<(&'static str, String)>,
+                             version_id: &str,
+                             type_name: &str| RefusedCase {
+        case,
+        members,
+        status: 404,
+        code: "TypeNotFoundException",
+        message: format!("The version '{version_id}' of Resource Type {type_name} cannot be found."),
+    };
     let by_name = |type_kind: &str, type_name: &str| {
         vec![
             ("Type", type_kind.to_string()),
@@ -575,19 +587,21 @@ fn refused_cases() -> Vec<RefusedCase> {
             vec![("Arn", other_region_arn.clone())],
             OTHER_REGION_TYPE_NAME,
         ),
-        not_found(
+        version_not_found(
             "a VersionId the record holds no version under",
             vec![
                 ("Type", registry_type::RESOURCE.to_string()),
                 ("TypeName", MULTI_VERSION_RESOURCE.to_string()),
                 ("VersionId", "00009999".to_string()),
             ],
-            &format!("{MULTI_VERSION_RESOURCE}/00009999"),
+            "00009999",
+            MULTI_VERSION_RESOURCE,
         ),
-        not_found(
+        version_not_found(
             "the ARN of a version the record does not hold",
             vec![("Arn", type_version_arn(&multi_arn, "00009999"))],
-            &format!("{multi_arn}/00009999"),
+            "00009999",
+            MULTI_VERSION_RESOURCE,
         ),
         refused(
             "the DEFAULT version while other versions are still in active use",

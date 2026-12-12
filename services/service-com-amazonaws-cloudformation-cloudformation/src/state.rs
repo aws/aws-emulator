@@ -3156,6 +3156,20 @@ impl ComAmazonawsCloudformationCloudformationState {
         self.handler_invocations.push(invocation);
     }
 
+    /// Whether this store holds the resource-handler invocation `bearer_token` names in
+    /// `region`: the one thing a progress report names its subject by, read without writing
+    /// anything.
+    ///
+    /// The front door asks this BEFORE a report's own members are weighed
+    /// ([`crate::service::handler_progress_token`]), over the same record and the same
+    /// addressing [`Self::record_handler_progress`] resolves, so the two cannot disagree
+    /// about which tokens name an invocation.
+    pub fn holds_handler_invocation(&self, region: &str, bearer_token: &str) -> bool {
+        self.handler_invocations
+            .iter()
+            .any(|invocation| invocation.is_addressed_by(region, bearer_token))
+    }
+
     /// Record the progress a resource handler reports for the invocation its `BearerToken`
     /// names, and hand back `Err(message)` for a report this invocation cannot take —
     /// which is the WHOLE of what `RecordHandlerProgress` decides (see

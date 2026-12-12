@@ -253,12 +253,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The version the request names, which has to be one the record holds in active use:
         // a version already deprecated is already out of use, so there is none of it left to
-        // deregister.
+        // deregister. The extension itself WAS resolved, so the refusal names the version and
+        // the extension separately rather than reporting the extension as missing
+        // ([`crate::state::extension_version_does_not_exist`]).
         if extension
             .version(version_id)
             .is_none_or(|version| !version.is_live())
         {
-            return Err(type_not_found(&wanted.named_under(identifier.named())));
+            return Err(version_not_found(version_id, identifier.named()));
         }
         // The version form deregisters a NON-DEFAULT version: the default version is the one
         // "used when the extension version isn't specified", so it is the version in use and
@@ -276,7 +278,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let Some(version) = extension.version_mut(version_id) else {
             // Unreachable for the same reason as above: resolved under this lock.
-            return Err(type_not_found(&wanted.named_under(identifier.named())));
+            return Err(version_not_found(version_id, identifier.named()));
         };
         version.deprecate();
 
@@ -322,17 +324,6 @@ enum Wanted<'a> {
     /// The version `VersionId`, or the version an extension-version ARN, names: "the ID of a
     /// specific version of the extension".
     Version(&'a str),
-}
-
-impl Wanted<'_> {
-    /// What the not-found message names when the extension was found but this version was
-    /// not: the version, under the extension the request named.
-    fn named_under(&self, extension: &str) -> String {
-        match self {
-            Self::Extension => extension.to_string(),
-            Self::Version(version_id) => format!("{extension}/{version_id}"),
-        }
-    }
 }
 
 /// Read what the request identifies and which version it names, or `Err(message)` for a
@@ -441,6 +432,18 @@ const MORE_THAN_ONE_ACTIVE_VERSION: &str =
 fn type_not_found(identifier: &str) -> DeregisterTypeError {
     DeregisterTypeErrorModeled::TypeNotFoundException(TypeNotFoundException {
         message: Some(crate::state::extension_does_not_exist(identifier)),
+    })
+    .into()
+}
+
+/// The modelled 404 for a VERSION the record does not hold: the extension was resolved, so
+/// the refusal names the version and the extension it was asked for, of
+/// ([`crate::state::extension_version_does_not_exist`]).
+fn version_not_found(version_id: &str, identifier: &str) -> DeregisterTypeError {
+    DeregisterTypeErrorModeled::TypeNotFoundException(TypeNotFoundException {
+        message: Some(crate::state::extension_version_does_not_exist(
+            version_id, identifier,
+        )),
     })
     .into()
 }

@@ -9,8 +9,10 @@
 //! operation has not concluded: it moves the operation to `STOPPING`, cancels the stack
 //! instance deployments of that operation which had not started and leaves the ones already
 //! in progress to complete, after which the clock concludes the operation `STOPPED` and
-//! releases the StackSet's single-flight lock; an operation already in a terminal status is
-//! refused `400 InvalidOperationException`, an id the StackSet holds no operation for `404
+//! releases the StackSet's single-flight lock; a stop of an operation the caller has already
+//! stopped asks for the status that operation already holds, so it is answered and the record
+//! is left as it is; an operation that concluded its own work is refused `400
+//! InvalidOperationException`, an id the StackSet holds no operation for `404
 //! OperationNotFoundException` and a `StackSetName` that resolves to no StackSet `404
 //! StackSetNotFoundException`, none of which changes the record.**
 //!
@@ -198,53 +200,68 @@ fn conclusion_due_at(
         .map(|pending| pending.due_at)
 }
 
-/// One row of the status table: the status the StackSet's operation is in, and whether a stop
-/// may act on an operation in it.
+/// What a stop of an operation in one status answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answers {
+    /// The stop acts: the operation moves to `STOPPING` and the conclusion the clock owes it
+    /// is brought forward to one transition span from the call.
+    Stops,
+    /// The stop is one already made: the operation already holds the status the request asks
+    /// for, so the call is answered and the record is left exactly as it was.
+    AlreadyStopped,
+    /// `400 InvalidOperationException`: the operation concluded its own work, so there is
+    /// nothing left to stop.
+    Refused,
+}
+
+/// One row of the status table: the status the StackSet's operation is in, and what a stop of
+/// an operation in it answers.
 struct StatusRow {
     case: &'static str,
     stack_set: &'static str,
     status: &'static str,
-    stoppable: bool,
+    answers: Answers,
 }
 
 /// One row per `StackSetOperationStatus`: the three statuses an operation that has not
-/// concluded holds, and the three terminal ones.
+/// concluded holds, the one it holds once the caller's own stop has concluded it, and the two
+/// it reaches by concluding its own work.
 const STATUS_ROWS: &[StatusRow] = &[
     StatusRow {
         case: "an operation being performed",
         stack_set: "fleet-running",
         status: operation_status::RUNNING,
-        stoppable: true,
+        answers: Answers::Stops,
     },
     StatusRow {
         case: "an operation queued behind a sequence",
         stack_set: "fleet-queued",
         status: operation_status::QUEUED,
-        stoppable: true,
+        answers: Answers::Stops,
     },
     StatusRow {
         case: "an operation already stopping",
         stack_set: "fleet-stopping",
         status: operation_status::STOPPING,
-        stoppable: true,
+        answers: Answers::Stops,
     },
     StatusRow {
         case: "an operation that completed",
         stack_set: "fleet-succeeded",
         status: operation_status::SUCCEEDED,
-        stoppable: false,
+        answers: Answers::Refused,
     },
     StatusRow {
         case: "an operation that exceeded its failure tolerance",
         stack_set: "fleet-failed",
         status: operation_status::FAILED,
-        stoppable: false,
+        answers: Answers::Refused,
     },
     StatusRow {
         case: "an operation the caller already stopped",
         stack_set: "fleet-stopped",
         status: operation_status::STOPPED,
-        stoppable: false,
+        answers: Answers::AlreadyStopped,
     },
 ];
 
@@ -259,7 +276,7 @@ fn stored_operation(row: &StatusRow, now: SystemTime) -> StoredStackSetOperation
     let mut operation =
         StoredStackSetOperation::running(row_operation_id(row), operation_action::CREATE, now);
     operation.status = row.status.to_string();
-    if row.stoppable {
+    if row.answers == Answers::Stops {
         operation.pending = Some(PendingOperationOutcome {
             status: operation_status::SUCCEEDED.to_string(),
             status_reason: None,
@@ -292,7 +309,7 @@ async fn a_stop_acts_on_an_operation_that_has_not_concluded_and_refuses_one_that
         let operation_id = row_operation_id(row);
         let due_before = conclusion_due_at(&engine, row.stack_set, &operation_id);
         let (http_status, body) = stop(&router, row.stack_set, &operation_id).await;
-        if !row.stoppable {
+        if row.answers == Answers::Refused {
             assert_eq!(
                 http_status, 400,
                 "case {case:?}: expected the stop to be refused with 400, got {http_status} \
@@ -324,6 +341,23 @@ async fn a_stop_acts_on_an_operation_that_has_not_concluded_and_refuses_one_that
             http_status, 200,
             "case {case:?}: expected the stop to be served, got {http_status} {body}"
         );
+        if row.answers == Answers::AlreadyStopped {
+            // The operation already holds the status the request asks for, so the call is
+            // answered and the record is left exactly as it was — not moved back into
+            // stopping, and owed no new conclusion.
+            let reported = reported_status(case, &router, row.stack_set, &operation_id).await;
+            assert_eq!(
+                reported, row.status,
+                "case {case:?}: expected the stop to leave the stopped operation alone, got \
+                 {reported:?}"
+            );
+            let due_after = conclusion_due_at(&engine, row.stack_set, &operation_id);
+            assert_eq!(
+                due_after, due_before,
+                "case {case:?}: expected the stop to owe no conclusion, got {due_after:?}"
+            );
+            continue;
+        }
         let reported = reported_status(case, &router, row.stack_set, &operation_id).await;
         assert_eq!(
             reported,

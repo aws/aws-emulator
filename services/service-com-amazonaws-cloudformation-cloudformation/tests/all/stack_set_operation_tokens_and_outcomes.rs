@@ -555,19 +555,14 @@ async fn a_stop_of_an_operation_that_has_ended_names_the_status_it_is_in() {
     );
 
     // The terminal statuses a wire call cannot leave an operation in by itself, seeded
-    // straight into the store: the refusal names each of them.
-    for (case, stack_set, status) in [
-        (
-            "an operation that exceeded its failure tolerance",
-            "stop-failed",
-            operation_status::FAILED,
-        ),
-        (
-            "an operation the caller already stopped",
-            "stop-stopped",
-            operation_status::STOPPED,
-        ),
-    ] {
+    // straight into the store: the refusal names each of them. `STOPPED` is not among them —
+    // a stop of an operation the caller already stopped asks for the status it already holds,
+    // which is answered rather than refused (`boundary_verdicts.rs`).
+    for (case, stack_set, status) in [(
+        "an operation that exceeded its failure tolerance",
+        "stop-failed",
+        operation_status::FAILED,
+    )] {
         let operation_id = format!("operation-{}", status.to_lowercase());
         {
             let state = store(&engine);

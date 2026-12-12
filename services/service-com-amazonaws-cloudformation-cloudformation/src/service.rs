@@ -79,10 +79,12 @@
 
 pub mod custom_resource_plane;
 pub mod double_members;
+pub mod handler_progress_token;
 pub mod identity_authorization;
 pub mod list_element_refusals;
 pub mod management_events;
 pub mod query_error_envelope;
+pub mod unvalidated_next_token;
 pub mod wait_condition_plane;
 
 use crate::state::provisioning::custom_resource;

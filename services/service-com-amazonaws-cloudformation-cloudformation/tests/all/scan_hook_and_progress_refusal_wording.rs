@@ -27,10 +27,13 @@
 
 use std::time::Instant;
 
+use service_com_amazonaws_cloudformation_cloudformation::state::handler_progress::{
+    operation_status, StoredHandlerInvocation,
+};
 use service_com_amazonaws_cloudformation_cloudformation::state::resource_scans as scans;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, member, router, xml_text};
+use crate::harness::{call, member, router, router_with_engine, store, xml_text, REGION};
 
 /// The sentence a request to START a scan is refused with while one is running: fixed text,
 /// naming nothing of the request.
@@ -251,6 +254,13 @@ const OPERATION_STATUS_SET: &str =
 /// values the model declares (`[Original, Processed]`), in the order the service lists them.
 const TEMPLATE_STAGE_SET: &str = "Processed, Original";
 
+/// The `BearerToken` the progress rows report under, and the invocation seeded for it.
+///
+/// A report is resolved by its token BEFORE any member of it is weighed — a token naming no
+/// invocation is refused about the token, whatever else the report carries — so the rows that
+/// are about a MEMBER's clause name an invocation this store holds.
+const HELD_BEARER_TOKEN: &str = "a-handler-invocation";
+
 #[tokio::test]
 async fn a_value_outside_an_enum_states_the_value_set_the_service_accepts() {
     let rows = vec![
@@ -258,7 +268,7 @@ async fn a_value_outside_an_enum_states_the_value_set_the_service_accepts() {
             case: "an operation status no handler reports",
             action: "RecordHandlerProgress",
             members: vec![
-                member("BearerToken", "a-handler-invocation"),
+                member("BearerToken", HELD_BEARER_TOKEN),
                 member("OperationStatus", "BOGUS_STATUS"),
             ],
             value: "BOGUS_STATUS",
@@ -269,7 +279,7 @@ async fn a_value_outside_an_enum_states_the_value_set_the_service_accepts() {
             case: "a valid status in the wrong case",
             action: "RecordHandlerProgress",
             members: vec![
-                member("BearerToken", "a-handler-invocation"),
+                member("BearerToken", HELD_BEARER_TOKEN),
                 member("OperationStatus", "in_progress"),
             ],
             value: "in_progress",
@@ -282,7 +292,7 @@ async fn a_value_outside_an_enum_states_the_value_set_the_service_accepts() {
             case: "the asserted current status, outside the same enum",
             action: "RecordHandlerProgress",
             members: vec![
-                member("BearerToken", "a-handler-invocation"),
+                member("BearerToken", HELD_BEARER_TOKEN),
                 member("OperationStatus", "SUCCESS"),
                 member("CurrentOperationStatus", "CANCELLED"),
             ],
@@ -305,7 +315,14 @@ async fn a_value_outside_an_enum_states_the_value_set_the_service_accepts() {
         },
     ];
 
-    let router = router();
+    let (router, engine) = router_with_engine();
+    store(&engine)
+        .lock()
+        .record_handler_invocation(StoredHandlerInvocation::new(
+            REGION,
+            HELD_BEARER_TOKEN,
+            operation_status::PENDING,
+        ));
     for row in rows {
         let (status, body) = call(&router, row.action, &row.members).await;
         assert_eq!(

@@ -10,6 +10,13 @@
 //! ([`role_trust_refusal`]) and the refusal every operation taking a `RoleARN` answers with
 //! ([`refuse_unassumable_role`]).
 //!
+//! Two things make a role one CloudFormation cannot assume, and both answer the same
+//! sentence: a value that is no IAM ROLE ARN at all ([`names_an_iam_role`]) — no role can
+//! ever carry it, so there is nothing to assume — and a role this account holds whose trust
+//! policy withholds the grant. A well-formed role ARN the account's IAM store simply has no
+//! record of is neither: the role may live in another account, or in an IAM this emulator
+//! was never told about.
+//!
 //! It lives beside the state module rather than in it because that file is at the length a
 //! change to this repository may touch: the concern moved out whole, under the one name its
 //! callers already reach it by ([`super`] re-exports it).
@@ -47,16 +54,22 @@ pub fn iam_state<Eng: Send + Sync + 'static>(
 /// `role_arn`; otherwise the `ValidationError` message that refuses the call.
 ///
 /// A stack operation acts as the `RoleARN` it is handed, so it resolves that role up front
-/// and refuses the call when the role's trust policy does not let
-/// [`SERVICE_PRINCIPAL`] assume it. The role is resolved against the account's IAM records
-/// — the same records `CreateRole` wrote — by its ARN. An ARN the IAM store holds no role
-/// for is NOT evidence of a missing trust (the role may belong to another account, or to a
-/// client that never told this emulator about it), so the operation goes ahead; only a role
-/// this emulator holds and whose trust policy withholds the grant is refused.
+/// and refuses the call when the value is no role ARN at all ([`names_an_iam_role`]) or when
+/// the role's trust policy does not let [`SERVICE_PRINCIPAL`] assume it. The role is resolved
+/// against the account's IAM records — the same records `CreateRole` wrote — by its ARN. An
+/// ARN the IAM store holds no role for is NOT evidence of a missing trust (the role may
+/// belong to another account, or to a client that never told this emulator about it), so the
+/// operation goes ahead; only a role this emulator holds and whose trust policy withholds the
+/// grant is refused.
 ///
 /// The message names the submitted ARN, which is the rule the real service follows: the
 /// refusal is built from the request's own `RoleARN`.
 pub fn role_trust_refusal(role_arn: &str, iam: &IamState) -> Option<String> {
+    // A value no IAM role could carry: the account's records can say nothing about a role
+    // that could not exist, so the ARN itself is what refuses the call.
+    if !names_an_iam_role(role_arn) {
+        return Some(unassumable_role(role_arn));
+    }
     let role = iam.roles.values().find(|role| role.arn == role_arn)?;
     let document = role.assume_role_policy_document.as_deref()?;
     // The rule itself is IAM's, not this service's, so it is read through the ONE
@@ -67,8 +80,43 @@ pub fn role_trust_refusal(role_arn: &str, iam: &IamState) -> Option<String> {
     match ::service_common::iam_trust_policy::admits_service_principal(document, SERVICE_PRINCIPAL)
     {
         None | Some(true) => None,
-        Some(false) => Some(format!("Role {role_arn} is invalid or cannot be assumed")),
+        Some(false) => Some(unassumable_role(role_arn)),
     }
+}
+
+/// The characters an IAM role NAME may carry besides letters and digits: `roleNameType`'s
+/// `@pattern` is `^[\w+=,.@-]+$`, whose `\w` is the letters, the digits and `_`.
+const ROLE_NAME_PUNCTUATION: &str = "_+=,.@-";
+
+/// Whether `role_arn` is the ARN of an IAM ROLE — a value some role could carry.
+///
+/// The envelope and the path/name split are IAM's own
+/// ([`::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::parse_entity_arn`]:
+/// `arn:<partition>:iam::<account>:role/<path><name>`, which is the form this API's own model
+/// states for a role it takes as well — `RoleARN2`'s `@pattern` is
+/// `^arn:.+:iam::[0-9]{12}:role/.+$`), and the NAME is held to what IAM admits for one:
+/// `roleNameType` is `@length(1..64)` over `^[\w+=,.@-]+$`, the bound the service that owns
+/// roles states itself. A value outside that is one no role of any account could be named by,
+/// so nothing could assume it.
+pub fn names_an_iam_role(role_arn: &str) -> bool {
+    use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::{
+        parse_entity_arn, EntityKind, MAX_ROLE_NAME_CHARACTERS,
+    };
+    let Some(parts) = parse_entity_arn(role_arn) else {
+        return false;
+    };
+    parts.kind == EntityKind::Role
+        && !parts.name.is_empty()
+        && parts.name.chars().count() <= MAX_ROLE_NAME_CHARACTERS
+        && parts.name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || ROLE_NAME_PUNCTUATION.contains(character)
+        })
+}
+
+/// The `ValidationError` message CloudFormation refuses an operation whose `RoleARN` it
+/// cannot assume with: fixed text around the ARN the request itself submitted.
+pub fn unassumable_role(role_arn: &str) -> String {
+    format!("Role {role_arn} is invalid or cannot be assumed")
 }
 
 /// Refuse the call when the account's IAM records show CloudFormation cannot assume the
@@ -97,6 +145,13 @@ pub fn refuse_unassumable_role<Eng: Send + Sync + 'static, E>(
     let Some(role_arn) = role_arn else {
         return Ok(());
     };
+    // A value that is no role ARN at all is refused without reading any store: nothing in
+    // the account's records could make such a value assumable.
+    if !names_an_iam_role(role_arn) {
+        return Err(crate::scaffolded::Scaffolded::validation_error(
+            unassumable_role(role_arn),
+        ));
+    }
     let Some(iam) = iam_state(engine) else {
         return Ok(());
     };
@@ -104,5 +159,88 @@ pub fn refuse_unassumable_role<Eng: Send + Sync + 'static, E>(
     match refusal {
         Some(message) => Err(crate::scaffolded::Scaffolded::validation_error(message)),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: a value some IAM role could carry reaches the account's records, and a value no
+    /// role could carry is one CloudFormation cannot assume — the same sentence a role whose
+    /// trust withholds the grant is refused with.
+    ///
+    /// The rows differ along what the rule generalises over: the ARN envelope, the resource
+    /// type it names, and the width and the characters of the role name.
+    #[test]
+    fn a_role_arn_has_to_be_one_a_role_could_carry() {
+        use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state::MAX_ROLE_NAME_CHARACTERS;
+
+        let at_the_name_bound = format!(
+            "arn:aws:iam::000000000000:role/{}",
+            "r".repeat(MAX_ROLE_NAME_CHARACTERS)
+        );
+        for admitted in [
+            "arn:aws:iam::000000000000:role/a-role",
+            "arn:aws:iam::123456789012:role/team/a-role",
+            "arn:aws-us-gov:iam::000000000000:role/remote",
+            "arn:aws-cn:iam::000000000000:role/aws-service-role/x.amazonaws.com/Role",
+            "arn:aws:iam::000000000000:role/Name_with+all=allowed,.@-characters",
+            at_the_name_bound.as_str(),
+        ] {
+            assert!(
+                names_an_iam_role(admitted),
+                "case {admitted:?}: expected the ARN of a role"
+            );
+        }
+
+        let past_the_name_bound = format!(
+            "arn:aws:iam::000000000000:role/{}",
+            "r".repeat(MAX_ROLE_NAME_CHARACTERS + 1)
+        );
+        let padded_far_past_the_bound =
+            format!("arn:aws:iam::000000000000:role/{}", "p".repeat(2_000));
+        for (case, refused) in [
+            ("no ARN at all", "a-role-of-some-sort"),
+            (
+                "an ARN of another service",
+                "arn:aws:sts::000000000000:role/a",
+            ),
+            (
+                "an ARN carrying a Region",
+                "arn:aws:iam:us-east-1:000000000000:role/a",
+            ),
+            ("an ARN carrying no account", "arn:aws:iam:::role/a"),
+            ("an ARN naming a user", "arn:aws:iam::000000000000:user/a"),
+            (
+                "an ARN naming the account root",
+                "arn:aws:iam::000000000000:root",
+            ),
+            ("a role ARN with no name", "arn:aws:iam::000000000000:role/"),
+            ("an empty path segment", "arn:aws:iam::000000000000:role//a"),
+            (
+                "a name one character past the bound",
+                past_the_name_bound.as_str(),
+            ),
+            (
+                "a name padded far past the bound",
+                padded_far_past_the_bound.as_str(),
+            ),
+            (
+                "a name carrying a character IAM does not admit",
+                "arn:aws:iam::000000000000:role/a role",
+            ),
+        ] {
+            assert!(
+                !names_an_iam_role(refused),
+                "case {case:?}: expected {refused:?} to be no role ARN"
+            );
+            let refusal = role_trust_refusal(refused, &IamState::default());
+            assert_eq!(
+                refusal.as_deref(),
+                Some(unassumable_role(refused).as_str()),
+                "case {case:?}: expected the refusal to name the submitted ARN, got {refusal:?}"
+            );
+        }
     }
 }

@@ -553,6 +553,18 @@ fn refused_cases() -> Vec<RefusedCase> {
             message: format!("The type '{named}' cannot be found."),
         }
     };
+    // What is missing is the VERSION of an extension the registry DOES hold, which the
+    // refusal names beside the extension it was asked for rather than spliced into it.
+    let version_not_found = |case: &'static str,
+                             members: Vec<(&'static str, String)>,
+                             version_id: &str,
+                             type_name: &str| RefusedCase {
+        case,
+        members,
+        status: 404,
+        code: "TypeNotFoundException",
+        message: format!("The version '{version_id}' of Resource Type {type_name} cannot be found."),
+    };
     let refused = |case: &'static str, members: Vec<(&'static str, String)>, message: String| {
         RefusedCase {
             case,
@@ -626,31 +638,34 @@ fn refused_cases() -> Vec<RefusedCase> {
             ],
             OTHER_REGION_TYPE_NAME,
         ),
-        not_found(
+        version_not_found(
             "a VersionId the record holds no version under",
             by_name_and_version(
                 registry_type::RESOURCE,
                 THREE_VERSION_RESOURCE,
                 UNHELD_VERSION_ID,
             ),
-            &format!("{THREE_VERSION_RESOURCE}/{UNHELD_VERSION_ID}"),
+            UNHELD_VERSION_ID,
+            THREE_VERSION_RESOURCE,
         ),
-        not_found(
+        version_not_found(
             "the ARN of a version the record does not hold",
             vec![(
                 "Arn",
                 type_version_arn(&three_version_arn, UNHELD_VERSION_ID),
             )],
-            &format!("{three_version_arn}/{UNHELD_VERSION_ID}"),
+            UNHELD_VERSION_ID,
+            THREE_VERSION_RESOURCE,
         ),
-        not_found(
+        version_not_found(
             "a version the record holds DEPRECATED, out of active use",
             by_name_and_version(
                 registry_type::RESOURCE,
                 MIXED_VERSION_RESOURCE,
                 MIXED_DEPRECATED_VERSION,
             ),
-            &format!("{MIXED_VERSION_RESOURCE}/{MIXED_DEPRECATED_VERSION}"),
+            MIXED_DEPRECATED_VERSION,
+            MIXED_VERSION_RESOURCE,
         ),
         refused(
             "a registration identified, with no version named at all",

@@ -4,10 +4,16 @@
 //!
 //! Every paginated read of this service pages through [`paginate`] and its scoped and
 //! bounded variants, so a token's spelling, what it carries and how a value this service
-//! never issued is refused are decided in ONE place. A cursor names the COLLECTION it
+//! never issued is answered are decided in ONE place. A cursor names the COLLECTION it
 //! counts into, and — where that collection belongs to one named resource — the resource it
 //! was paged under ([`PageScope`]), so neither a token of another collection nor one of
 //! another resource resumes a walk it was not minted for.
+//!
+//! What a read answers for a value it cannot place is the READ's own, because the recorded
+//! answers differ: most of this service's paginated reads refuse it (`<token> is not a valid
+//! NextToken`), and a read whose recorded answer to such a value is a page reports its
+//! collection from the beginning instead ([`paginate_in_resuming_what_it_can`]). Both resume
+//! a token the read itself issued identically.
 
 use super::*;
 
@@ -252,6 +258,35 @@ pub fn paginate_in<T>(
     paginate_scoped(page_of, Some(scope), items, token, None)
 }
 
+/// [`paginate_in`] for a read that does not REFUSE a `NextToken` at all: the page the token
+/// names when it names one, and the FIRST page for every other value.
+///
+/// A continuation token names a position inside one collection, and a reader that cannot
+/// place the value it was handed has two honest answers: refuse the request, or report the
+/// collection from its beginning. Which of the two a paginated read of this service gives is
+/// the read's own — a token it never issued is refused wherever CloudFormation answers
+/// `<token> is not a valid NextToken` ([`paginate_scoped`]) — and this is the other answer,
+/// for the read whose recorded response to a token this service could not have issued is the
+/// first page of its collection rather than a refusal.
+///
+/// Nothing else differs: a token this read DID issue resumes exactly where it was minted for,
+/// scope checksum and all, and the token handed back is the scoped one
+/// ([`encode_scoped_next_token`]).
+pub fn paginate_in_resuming_what_it_can<T>(
+    page_of: PageOf,
+    scope: PageScope<'_>,
+    items: Vec<T>,
+    token: Option<&str>,
+) -> (Vec<T>, Option<String>) {
+    let offset = token
+        .and_then(|token| match decode_cursor(page_of, Some(scope), token) {
+            Cursor::Resumes(offset) if offset <= items.len() => Some(offset),
+            _ => None,
+        })
+        .unwrap_or(0);
+    page_from(page_of, Some(scope), items, offset, None)
+}
+
 /// [`paginate`], for a read whose request CHOOSES how large a page is: `MaxResults` is
 /// "the maximum number of results to be returned with a single call", so a request that
 /// names one gets at most that many items and the `NextToken` that resumes just past
@@ -290,7 +325,6 @@ fn paginate_scoped<T>(
     token: Option<&str>,
     max_results: Option<usize>,
 ) -> Result<(Vec<T>, Option<String>), String> {
-    let page_size = max_results.unwrap_or(PAGE_SIZE).clamp(1, PAGE_SIZE);
     let offset = match token {
         None => 0,
         Some(token) => match decode_cursor(page_of, scope, token) {
@@ -302,13 +336,26 @@ fn paginate_scoped<T>(
             _ => return Err(format!("{token} is not a valid NextToken")),
         },
     };
-    let remaining = items.len() - offset;
+    Ok(page_from(page_of, scope, items, offset, max_results))
+}
+
+/// The page of `items` that starts at `offset`, and the `NextToken` that resumes just past
+/// it — the one place a page is cut and a token minted, whatever decided the offset.
+fn page_from<T>(
+    page_of: PageOf,
+    scope: Option<PageScope<'_>>,
+    items: Vec<T>,
+    offset: usize,
+    max_results: Option<usize>,
+) -> (Vec<T>, Option<String>) {
+    let page_size = max_results.unwrap_or(PAGE_SIZE).clamp(1, PAGE_SIZE);
+    let remaining = items.len().saturating_sub(offset);
     let next_token = (remaining > page_size).then(|| match scope {
         Some(scope) => encode_scoped_next_token(page_of, scope, offset + page_size),
         None => encode_next_token(page_of, offset + page_size),
     });
     let page = items.into_iter().skip(offset).take(page_size).collect();
-    Ok((page, next_token))
+    (page, next_token)
 }
 
 #[cfg(test)]
@@ -400,6 +447,72 @@ mod tests {
             assert!(
                 refused.contains(expected),
                 "case {case:?}: expected a refusal carrying {expected:?}, got {refused:?}"
+            );
+        }
+    }
+
+    /// RULE: a read that does not refuse a token resumes the walk a token it issued names,
+    /// and reports its collection from the FIRST page for every value it cannot place —
+    /// whatever makes the value unplaceable.
+    #[test]
+    fn a_read_that_refuses_no_token_resumes_where_it_can_and_starts_over_otherwise() {
+        let items: Vec<usize> = (0..PAGE_SIZE * 2).collect();
+        let here = PageScope("arn:aws:cloudformation:us-east-1:000000000000:changeSet/here/1");
+        let elsewhere =
+            PageScope("arn:aws:cloudformation:us-east-1:000000000000:changeSet/there/2");
+
+        // No token at all, and the token this read itself minted.
+        let (first, token) =
+            paginate_in_resuming_what_it_can(PageOf::Changes, here, items.clone(), None);
+        assert_eq!(
+            first.first().copied(),
+            Some(0),
+            "case \"no token\": expected the first page, got {:?}",
+            first.first()
+        );
+        let token = token.expect("a token past the first page");
+        let (second, _) =
+            paginate_in_resuming_what_it_can(PageOf::Changes, here, items.clone(), Some(&token));
+        assert_eq!(
+            second.first().copied(),
+            Some(PAGE_SIZE),
+            "case \"the read's own token\": expected to resume at {PAGE_SIZE}, got {:?}",
+            second.first()
+        );
+
+        // Every way a value can name no position of THIS walk: unreadable, of another
+        // collection, of another scope, carrying no scope, past the end, and a value as long
+        // as the modelled maximum.
+        let of_another_collection = encode_scoped_next_token(PageOf::ChangeSetHooks, here, 1);
+        let of_another_scope = encode_scoped_next_token(PageOf::Changes, elsewhere, 1);
+        let of_no_scope = encode_next_token(PageOf::Changes, 1);
+        let past_the_end = encode_scoped_next_token(PageOf::Changes, here, items.len() + 1);
+        let at_the_modelled_maximum = "q".repeat(1024);
+        for (case, presented) in [
+            ("an unparsable value", "7b2263".to_string()),
+            ("a cursor of another collection", of_another_collection),
+            ("a cursor of another scope", of_another_scope),
+            ("a cursor carrying no scope", of_no_scope),
+            ("a cursor past the end", past_the_end),
+            ("a value as long as the bound allows", at_the_modelled_maximum),
+        ] {
+            let (page, _) = paginate_in_resuming_what_it_can(
+                PageOf::Changes,
+                here,
+                items.clone(),
+                Some(&presented),
+            );
+            assert_eq!(
+                page.first().copied(),
+                Some(0),
+                "case {case:?}: expected the first page, got {:?}",
+                page.first()
+            );
+            assert_eq!(
+                page.len(),
+                PAGE_SIZE,
+                "case {case:?}: expected a whole page of {PAGE_SIZE}, got {}",
+                page.len()
             );
         }
     }

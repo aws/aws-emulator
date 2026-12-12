@@ -233,7 +233,11 @@ fn stack_named(req: &RtRequest) -> Option<String> {
 /// An awsQuery client sends the operation's input as the parameters of a form-encoded body,
 /// and a client that sends them in the query string of a `GET` addresses the same operation,
 /// so both are read.
-fn bound_parameter(req: &RtRequest, member: &str) -> Option<String> {
+///
+/// Shared with the other pre-dispatch readings of this service's front door, which need a
+/// member's value before any handler has an input to read it off
+/// ([`super::handler_progress_token`]).
+pub(crate) fn bound_parameter(req: &RtRequest, member: &str) -> Option<String> {
     let body = req
         .body()
         .bytes()

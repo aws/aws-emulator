@@ -327,12 +327,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // of members that cannot hold together is refused with the registry's own modelled
         // 400 before any state is touched.
         let (identifier, wanted) = read_request(&input).map_err(registry_exception)?;
+        let region = crate::state::request_region(ctx.parts());
+        // An ARN addresses an extension of ONE Region's registry, so the Region it carries is
+        // read before anything is looked up: an ARN that does not address the Region this
+        // request was served in resolves nothing here, and the registry refuses it as the
+        // request it cannot serve rather than reporting the extension as missing
+        // ([`crate::state::registry::foreign_region_arn_refusal`]).
+        if let (Identifier::Arn { .. }, Some(arn)) = (identifier, input.arn.as_deref()) {
+            if let Some(message) =
+                crate::state::registry::foreign_region_arn_refusal(arn, &region)
+            {
+                return Err(registry_exception(message));
+            }
+        }
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // Not the shared in-memory engine: there is no registry to read, so this
             // answers 501 rather than a truthful-looking "no such extension".
             return Err(crate::scaffolded::Scaffolded::not_implemented("DescribeType"));
         };
-        let region = crate::state::request_region(ctx.parts());
         // A pure report, but one that must not withhold a transition the clock already made
         // due: `TestType` leaves a version's contract tests in progress and their conclusion
         // due a moment later, and this read is what "monitor[s] the current test status".
@@ -399,7 +411,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Wanted::Id(version_id) => extension.version(version_id),
             Wanted::PublicNumber(number) => extension.version_of_public_number(number),
         }
-        .ok_or_else(|| type_not_found(&wanted.named_under(identifier.named())))?;
+        .ok_or_else(|| match wanted {
+            // The extension WAS resolved and the `VersionId` the request named is what the
+            // record does not hold, so the refusal names the version and the extension
+            // separately ([`crate::state::extension_version_does_not_exist`]).
+            Wanted::Id(version_id) => version_not_found(version_id, identifier.named()),
+            // A request that selected a version by the number its PUBLISHER published it
+            // under, or that named no version at all and resolved none, is refused about what
+            // it identified.
+            _ => type_not_found(&wanted.named_under(identifier.named())),
+        })?;
 
         // Which members come back is gated on the record's visibility, member by member as
         // the model documents it.
@@ -664,6 +685,18 @@ fn registry_exception(message: String) -> DescribeTypeError {
 fn type_not_found(identifier: &str) -> DescribeTypeError {
     DescribeTypeErrorModeled::TypeNotFoundException(TypeNotFoundException {
         message: Some(crate::state::extension_does_not_exist(identifier)),
+    })
+    .into()
+}
+
+/// The modelled 404 for a VERSION the record does not hold: the extension was resolved, so
+/// the refusal names the version and the extension it was asked for, of
+/// ([`crate::state::extension_version_does_not_exist`]).
+fn version_not_found(version_id: &str, identifier: &str) -> DescribeTypeError {
+    DescribeTypeErrorModeled::TypeNotFoundException(TypeNotFoundException {
+        message: Some(crate::state::extension_version_does_not_exist(
+            version_id, identifier,
+        )),
     })
     .into()
 }

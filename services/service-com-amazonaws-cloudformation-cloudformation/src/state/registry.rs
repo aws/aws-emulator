@@ -1959,6 +1959,41 @@ fn public_arn_region(arn: &str) -> Option<&str> {
     names_a_public_extension.then_some(region)
 }
 
+/// The Region segment of an ARN, whichever account it is scoped to: the fourth of the
+/// colon-separated fields `arn:<partition>:<service>:<region>:<account>:<resource>`.
+///
+/// `None` for a value with no such field at all, which carries no claim about a Region.
+pub fn arn_region(arn: &str) -> Option<&str> {
+    arn.split(':').nth(3)
+}
+
+/// The message the registry refuses an ARN that does not address this Region with: fixed
+/// text around the ARN the request submitted and the two Region names the check compares —
+/// the Region the endpoint serves and the Region the request was made in, which for an
+/// emulator serving each Region at its own credential scope are the same Region.
+pub fn arn_does_not_match_region(arn: &str, service_region: &str, request_region: &str) -> String {
+    format!(
+        "ARN '{arn}' does not match service region {service_region} and request region \
+         {request_region}"
+    )
+}
+
+/// `Some(message)` when `arn` does not address the Region the request was served in, and so
+/// addresses no extension this registry could hold; `None` for an ARN that does.
+///
+/// A registry ARN carries the Region of the registry that holds the extension
+/// (`type_arn`, `public_type_arn`), and the registry is REGIONAL: "the extension ... in your
+/// current account and Region". So the Region an ARN names is read and compared with the
+/// request's BEFORE anything is looked up — an ARN of another Region (or of no Region AWS
+/// serves) is a value this endpoint cannot resolve at all, which the registry states as its
+/// own 400 rather than as a missing extension. The two Region names the sentence states are
+/// the Region the endpoint serves and the Region of the request, both the request's own here
+/// ([`arn_does_not_match_region`]).
+pub fn foreign_region_arn_refusal(arn: &str, region: &str) -> Option<String> {
+    let carried = arn_region(arn)?;
+    (carried != region).then(|| arn_does_not_match_region(arn, region, region))
+}
+
 /// The instant this emulator's registry came into being, which is what the Amazon-Web-
 /// Services-published records report as `TimeCreated` and `LastUpdated`.
 ///

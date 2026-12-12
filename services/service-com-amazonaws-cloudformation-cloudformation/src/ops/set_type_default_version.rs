@@ -189,15 +189,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The version has to be one the record holds in ACTIVE USE: "the default version of
         // an extension will be used in CloudFormation operations", and a `DEPRECATED` version
         // "can no longer be used" in them, so a version the record does not hold in active
-        // use is no version this operation can name.
+        // use is no version this operation can name. The extension itself WAS resolved, so
+        // the refusal is about the version: it names the version and the extension
+        // separately rather than reporting the extension as missing
+        // ([`crate::state::extension_version_does_not_exist`]).
         if extension
             .version(version_id)
             .is_none_or(|version| !version.is_live())
         {
-            return Err(type_not_found(&version_under(
-                identifier.named(),
-                version_id,
-            )));
+            return Err(version_not_found(version_id, identifier.named()));
         }
         extension.set_default_version(version_id);
 
@@ -236,10 +236,16 @@ impl Identifier<'_> {
     }
 }
 
-/// What the not-found message names when the extension was found but the version the request
-/// named was not: the version, under the extension the request named.
-fn version_under(extension: &str, version_id: &str) -> String {
-    format!("{extension}/{version_id}")
+/// The modelled 404 for a VERSION the record does not hold: the extension was resolved, so
+/// the refusal names the version and the extension it was asked for, of
+/// ([`crate::state::extension_version_does_not_exist`]).
+fn version_not_found(version_id: &str, identifier: &str) -> SetTypeDefaultVersionError {
+    SetTypeDefaultVersionErrorModeled::TypeNotFoundException(TypeNotFoundException {
+        message: Some(crate::state::extension_version_does_not_exist(
+            version_id, identifier,
+        )),
+    })
+    .into()
 }
 
 /// The message answered a request that identifies an extension but names no version of it, so

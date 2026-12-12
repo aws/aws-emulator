@@ -29,9 +29,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use service_com_amazonaws_cloudformation_cloudformation::state::registry::{
-    deprecated_status, provisioning_type, public_type_arn, registry_type, type_arn,
-    type_tests_status, type_version_arn, visibility, StoredExtension, StoredLoggingConfig,
-    StoredRequiredActivatedType, StoredTypeVersion,
+    arn_does_not_match_region, deprecated_status, provisioning_type, public_type_arn,
+    registry_type, type_arn, type_tests_status, type_version_arn, visibility, StoredExtension,
+    StoredLoggingConfig, StoredRequiredActivatedType, StoredTypeVersion,
 };
 use service_com_amazonaws_cloudformation_cloudformation::state::template::IMPLEMENTED_RESOURCE_TYPES;
 use smithy_server_runtime::MultiServiceRouter;
@@ -742,13 +742,26 @@ async fn a_published_extension_is_addressable_by_its_public_arn() {
         "case \"public ARN\": expected the catalogued type name, got {body:?}"
     );
 
-    // The ARN of the SAME extension in another Region names that Region's registry, not
-    // this one: the registry is regional, so a request served here finds nothing under it.
+    // The ARN of the SAME extension in another Region addresses that Region's registry, not
+    // this one: the registry is regional, so this endpoint cannot resolve such an ARN at all
+    // and the registry refuses the request rather than reporting a missing extension.
     let elsewhere = public_type_arn(OTHER_REGION, registry_type::RESOURCE, type_name);
     let (status, body) = describe_type(&router, &[("Arn", &elsewhere)]).await;
     assert_eq!(
-        status, 404,
-        "case \"another Region's public ARN\": expected HTTP 404, got {status} with {body:?}"
+        status, 400,
+        "case \"another Region's public ARN\": expected HTTP 400, got {status} with {body:?}"
+    );
+    assert_eq!(
+        xml_text(&body, "Code").as_deref(),
+        Some("CFNRegistryException"),
+        "case \"another Region's public ARN\": expected the registry's own refusal, got \
+         {body:?}"
+    );
+    assert_eq!(
+        xml_text(&body, "Message").as_deref(),
+        Some(arn_does_not_match_region(&elsewhere, REGION, REGION).as_str()),
+        "case \"another Region's public ARN\": expected the ARN and both Regions named, got \
+         {body:?}"
     );
 
     // An ACCOUNT-scoped ARN of the same name is not that public extension: a published
@@ -872,7 +885,9 @@ fn refused_cases() -> Vec<RefusedCase> {
                 type_arn(REGION, registry_type::RESOURCE, "No::Such::Resource"),
             )],
         ),
-        not_found(
+        refused(
+            // The registry is regional, so an ARN of another Region addresses nothing this
+            // endpoint could resolve: the request itself is what the registry refuses.
             "the ARN of a record another Region's registry holds",
             vec![(
                 "Arn",

@@ -7,7 +7,13 @@
 //! created, one bounded page at a time.
 //!
 //! A change set is addressed by its ARN, or by name plus the stack it belongs to; neither
-//! resolving one answers the modelled 404. Members this emulator has nothing to report for
+//! resolving one answers the modelled 404. This read validates no `NextToken` at all: a
+//! token it issued resumes the walk it was minted for, and every other value — one it never
+//! issued, one past the member's declared maximum — names no position, so the read answers
+//! from the first page (see `crate::service::unvalidated_next_token`, which is where the
+//! member stops being held to that bound).
+//!
+//! Members this emulator has nothing to report for
 //! are absent rather than invented: `ParentChangeSetId`/`RootChangeSetId` (nested stacks are
 //! not implemented) and a change's `Replacement`, which would need the resource schemas
 //! this emulator does not carry. A change's `Details` — the property-level evaluation
@@ -368,9 +374,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // response carries one bounded page of changes, and the token resumes just past it.
         // The token is SCOPED to this change set — the changes are the change set's own
         // ([`crate::state::PageScope`]).
+        //
+        // This read refuses no token: the model declares one error for it
+        // (`ChangeSetNotFoundException`, about the change set) and the recorded answer to a
+        // value this service could not have issued is the first page of the change set's
+        // changes, so a value that names no position reports the collection from its
+        // beginning rather than failing the whole read
+        // ([`crate::state::paginate_in_resuming_what_it_can`]).
         let change_set_id = change_set.change_set_id.clone();
         let with_property_values = input.include_property_values == Some(true);
-        let (changes, next_token) = crate::state::paginate_in(
+        let (changes, next_token) = crate::state::paginate_in_resuming_what_it_can(
             crate::state::PageOf::Changes,
             crate::state::PageScope(&change_set_id),
             change_set
@@ -379,8 +392,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|stored| change_view(stored, with_property_values))
                 .collect(),
             input.next_token.as_deref(),
-        )
-        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        );
 
         Ok(DescribeChangeSetOutput {
             change_set_name: Some(change_set.change_set_name.clone()),

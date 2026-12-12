@@ -281,6 +281,23 @@ pub fn extension_does_not_exist(identifier: &str) -> String {
     format!("The type '{named}' cannot be found.")
 }
 
+/// The message answered when the request identified an extension the registry DOES hold and
+/// named a `VersionId` that extension holds no version under — an id nothing registered, and
+/// one a deregistration has taken out of active use.
+///
+/// What is missing is the VERSION, not the extension, so the sentence names the two
+/// separately: the version id the request asked for, and the extension it asked for it of.
+/// The extension is quoted by its type name, which is what an account-scoped registry ARN
+/// carries as much as the name form does ([`registry::arn_extension_name`]), so a request
+/// that addressed it either way is refused identically. The fixed text is
+/// `TypeNotFoundException`'s own, and the refusal keeps that error's 404: the extension is
+/// there and the version is not.
+pub fn extension_version_does_not_exist(version_id: &str, identifier: &str) -> String {
+    let named = registry::arn_extension_name(identifier)
+        .unwrap_or_else(|| identifier.to_string());
+    format!("The version '{version_id}' of Resource Type {named} cannot be found.")
+}
+
 /// The message answered when a request names a `StackDriftDetectionId` this account has
 /// not run a drift detection under — an id nothing issued, or one whose result this store
 /// no longer retains ("the number of drift results CloudFormation retains for any given

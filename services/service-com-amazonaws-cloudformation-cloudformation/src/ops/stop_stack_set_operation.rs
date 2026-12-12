@@ -5,8 +5,10 @@
 //! store holds under the requested id moves to `STOPPING` at the user's request, the stack
 //! instance deployments it had not started yet are cancelled, the ones already in progress
 //! are left to complete, and the clock concludes the operation `STOPPED` — which is also
-//! what releases the StackSet's single-flight lock. An operation that has already reached a
-//! terminal status is not stoppable and is refused on the modelled channel.
+//! what releases the StackSet's single-flight lock. A stop of an operation the caller has
+//! already stopped asks for the state that operation already holds, so it is answered as the
+//! no-op success it is; an operation that concluded its own work is not stoppable and is
+//! refused on the modelled channel.
 //!
 //! ## Shape of an operation
 //!
@@ -205,8 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // "Stops an in-progress operation": a stop acts on exactly the operations that
             // have not concluded — the store's own reading of that, which is also the set
-            // the StackSet's single-flight lock is held by — and every other
-            // `StackSetOperationStatus` is terminal, so there is nothing left to stop.
+            // the StackSet's single-flight lock is held by.
+            //
+            // A stop of an operation the caller has ALREADY stopped asks for the state that
+            // operation already holds: the cancellation this call requests has been made, so
+            // the call is answered as the no-op it is and the record is left exactly as it
+            // was (it is not moved back into stopping, and nothing is re-owed). What is left
+            // of the terminal statuses are the two an operation reaches by concluding its own
+            // work — "SUCCEEDED" and "FAILED" — and in those there is nothing to stop.
+            if operation.status == operation_status::STOPPED {
+                return Ok(StopStackSetOperationOutput {});
+            }
             if !operation_status::is_in_flight(&operation.status) {
                 return Err(StopStackSetOperationErrorModeled::InvalidOperationException(
                     InvalidOperationException {
