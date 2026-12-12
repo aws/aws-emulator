@@ -194,6 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // halves and so quotes nothing of the value (`crate::state::ARN_UNPARSEABLE`);
         // naming the value is the sentence of the operations that must decide a policy
         // ARN's ATTACHABILITY (`PolicyNotAttachableException`), which this one does not.
+        // The identifier a managed policy's ARN carries — its path and its friendly name —
+        // is read by IAM's ARN parser before any policy is resolved, so a value stating an
+        // identifier longer than IAM publishes for a policy is refused as an ARN that could
+        // not be parsed rather than carried into the lookup
+        // (`crate::state::unreadable_policy_arn`).
+        if let Some(refusal) = crate::state::unreadable_policy_arn(&input.policy_arn) {
+            return Err(refusal);
+        }
+
         if !crate::state::is_arn(&input.policy_arn) {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::ARN_UNPARSEABLE.to_string(),

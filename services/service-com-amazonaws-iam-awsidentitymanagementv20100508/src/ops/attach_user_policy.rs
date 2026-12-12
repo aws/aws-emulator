@@ -184,6 +184,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // IAM answers that with, and an ARN naming another service or resource type is the
         // "invalid … value … supplied for an input parameter" this operation MODELS — one
         // sentence for both (`crate::state::arn_not_valid`).
+        // The identifier a managed policy's ARN carries — its path and its friendly name —
+        // is read by IAM's ARN parser before any policy is resolved, so a value stating an
+        // identifier longer than IAM publishes for a policy is refused as an ARN that could
+        // not be parsed rather than carried into the lookup
+        // (`crate::state::unreadable_policy_arn`).
+        if let Some(refusal) = crate::state::unreadable_policy_arn(&input.policy_arn) {
+            return Err(refusal);
+        }
+
         if crate::state::parse_policy_arn(&input.policy_arn).is_none() {
             if !crate::state::is_arn(&input.policy_arn) {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
