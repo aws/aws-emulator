@@ -520,12 +520,12 @@ fn streams_the_payload(arguments: &[String]) -> bool {
     )
 }
 
-/// The payload of such a transfer as the PIECES the session writes it in: what it splits
-/// into on a line terminator, so the bytes the session writes — the pieces joined by that
-/// terminator, with nothing after the last — are the payload itself, whether or not it ends
-/// with one.
+/// The payload of such a transfer as the PIECES the session writes it in, through the
+/// workspace's own reading of those pieces
+/// ([`::service_common::instance_metadata_service::pieces_of`]): the bytes the session
+/// writes are the payload itself, whether or not it ends with a line terminator.
 fn payload_pieces(payload: &str) -> Vec<String> {
-    payload.split('\n').map(str::to_string).collect()
+    ::service_common::instance_metadata_service::pieces_of(payload)
 }
 
 impl PodContainerAwsCli {

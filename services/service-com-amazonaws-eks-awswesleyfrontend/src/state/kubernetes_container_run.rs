@@ -1446,7 +1446,7 @@ pub fn run_command(
 /// written, ended the way the program ended it — a program whose last write carried no
 /// newline (`printf '%s' value`) wrote none, and the bytes are what a client reads.
 #[must_use]
-fn written_bytes(lines: &[String], newline_terminated: bool) -> Vec<u8> {
+pub(super) fn written_bytes(lines: &[String], newline_terminated: bool) -> Vec<u8> {
     let mut written = String::new();
     for (at, line) in lines.iter().enumerate() {
         written.push_str(line);

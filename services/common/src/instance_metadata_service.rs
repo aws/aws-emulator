@@ -471,6 +471,26 @@ pub fn lines_of(written: &str) -> Vec<String> {
     lines
 }
 
+/// The same text as the PIECES a session writes BYTES in: what it splits into on a line
+/// terminator, so the bytes the session writes — the pieces joined by that terminator, with
+/// nothing after the last — are those bytes exactly, whether or not they end with one.
+///
+/// The complement of [`lines_of`], and here for the same reason: a program whose output is the
+/// bytes it was asked to produce rather than lines of text states what it wrote this way and
+/// reports that it ends it with no terminator
+/// (`crate::posix_shell_session::EnvironmentPrograms::writes_trailing_newline`), so every
+/// guest's client that hands a payload to its own standard output hands over the same bytes.
+///
+/// A program that wrote NOTHING there writes no piece at all, which is not the same as one that
+/// wrote an empty line.
+#[must_use]
+pub fn pieces_of(written: &str) -> Vec<String> {
+    if written.is_empty() {
+        return Vec::new();
+    }
+    written.split('\n').map(str::to_string).collect()
+}
+
 /// The protocol version a response of this emulator is answered over, which is what the status
 /// line of a header block names.
 const HTTP_VERSION: &str = "HTTP/1.1";
@@ -1627,6 +1647,61 @@ mod tests {
                 lines.last().map(String::as_str),
                 Some(""),
                 "case {case:?}: a header block ends with an empty line, got {lines:?}"
+            );
+        }
+    }
+
+    /// RULE: a text read as LINES describes no line after a closing terminator, while the same
+    /// text read as the PIECES a session writes bytes in carries one more piece for that
+    /// terminator — so the pieces joined by it, with nothing after the last, are the text
+    /// itself whether or not it ends with one.
+    ///
+    /// The rows span what the two readings generalise over: a text ending with a terminator and
+    /// one ending with none, one line and several, a text whose own last line is blank, a
+    /// one-byte text and an empty one.
+    #[test]
+    fn a_written_text_is_read_as_lines_or_as_the_pieces_of_its_bytes() {
+        // (case, the text, its lines, its pieces)
+        let rows: &[(&str, &str, &[&str], &[&str])] = &[
+            ("a text ending with no terminator", "one two", &["one two"], &["one two"]),
+            ("a text ending with one", "one two\n", &["one two"], &["one two", ""]),
+            (
+                "several lines, the last with none",
+                "first\nsecond",
+                &["first", "second"],
+                &["first", "second"],
+            ),
+            (
+                "several lines, the last with one",
+                "first\nsecond\n",
+                &["first", "second"],
+                &["first", "second", ""],
+            ),
+            (
+                "a text whose own last line is blank",
+                "first\n\n",
+                &["first", ""],
+                &["first", "", ""],
+            ),
+            ("a text of one byte", "x", &["x"], &["x"]),
+            ("a text of no bytes at all", "", &[], &[]),
+        ];
+        for (case, written, lines, pieces) in rows {
+            let read = lines_of(written);
+            assert_eq!(
+                read, *lines,
+                "case {case:?}: expected the lines {lines:?}, got {read:?}"
+            );
+            let read = pieces_of(written);
+            assert_eq!(
+                read, *pieces,
+                "case {case:?}: expected the pieces {pieces:?}, got {read:?}"
+            );
+            // The pieces are the text: joined by the terminator, with nothing after the last.
+            assert_eq!(
+                read.join("\n"),
+                *written,
+                "case {case:?}: expected the pieces to carry the text itself, got {read:?}"
             );
         }
     }
