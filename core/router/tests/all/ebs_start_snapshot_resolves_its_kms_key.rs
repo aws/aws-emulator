@@ -14,6 +14,13 @@
 //! snapshot encrypted under a key that does not exist, and the failure would surface
 //! later, or never.
 //!
+//! KMS's own sentence is worded around the key identifier the CALLER supplied, so the
+//! relayed `Message` is held inside the `@length` of the member carrying it
+//! (`smithy_query(query="shape",shape="com.amazonaws.ebs#ErrorMessage")` reports `@length`
+//! 0..256) — the sentence states as much of KMS's as that leaves, marked with the byte
+//! count of the whole, which is the elision convention every refusal this service words
+//! around a request value carries.
+//!
 //! Two services have to agree for this to hold — EBS asks and KMS answers — so this is the
 //! suite that can pin it: the EBS crate's own tests see no KMS at all, and an emulator
 //! assembled without one accepts the reference as given.
@@ -51,6 +58,16 @@ const KMS_NOT_FOUND_CLASS: &str = "com.amazonaws.services.kms.model.NotFoundExce
 /// The `Reason` a reference another service refused is reported under, a member of
 /// `ValidationExceptionReason`.
 const DEPENDENCY_REASON: &str = "INVALID_DEPENDENCY_REQUEST";
+
+/// The `@length` maximum of `com.amazonaws.ebs#ErrorMessage`, the shape every modelled
+/// error's `Message` member targets, counted in CHARACTERS as a Smithy `@length` on a
+/// string is.
+const ERROR_MESSAGE_MAX_LENGTH: usize = 256;
+
+/// The `@length` maximum of `com.amazonaws.ebs#KmsKeyArn`
+/// (`smithy_query(query="shape",shape="com.amazonaws.ebs#KmsKeyArn")` reports `@length`
+/// 1..2048), which is how large a key identifier a request may name.
+const KMS_KEY_ARN_MAX_LENGTH: usize = 2048;
 
 /// The two services this rule spans, over ONE engine, as `core/router/src/lib.rs` mounts
 /// them.
@@ -163,17 +180,46 @@ fn member(body: &Value, name: &str) -> String {
 async fn start_snapshot_refuses_a_kms_key_that_kms_does_not_hold() {
     let router = build_router();
 
-    // Rows differ in the key id the reference names; none was ever issued by this
-    // endpoint, and each is a well-formed key id, so the refusal is about the key not
-    // existing rather than about the identifier's form.
-    let unknown_key_ids: &[&str] = &[
-        "00000000-0000-0000-0000-000000000000",
-        "11111111-2222-3333-4444-555555555555",
-        "9f8e7d6c-5b4a-3928-1706-fedcba987654",
+    // Rows differ in the identifier the reference names and so in the sentence KMS words
+    // for it; none was ever issued by this endpoint. Three are well-formed key ids, so the
+    // refusal is about the key not existing rather than about the identifier's form, and
+    // the fourth is an identifier at the member's modelled maximum, which is how far the
+    // relayed sentence could grow — KMS words that one as an identifier it could never have
+    // issued, so each row states the ARN it names and the sentence that ARN earns.
+    let maximal = key_arn(&"a".repeat(KMS_KEY_ARN_MAX_LENGTH - key_arn("").len()));
+    let rows: &[(&str, String, String)] = &[
+        (
+            "a key id of zeroes",
+            key_arn("00000000-0000-0000-0000-000000000000"),
+            format!(
+                "Key '{}' does not exist",
+                key_arn("00000000-0000-0000-0000-000000000000")
+            ),
+        ),
+        (
+            "a key id of repeated digits",
+            key_arn("11111111-2222-3333-4444-555555555555"),
+            format!(
+                "Key '{}' does not exist",
+                key_arn("11111111-2222-3333-4444-555555555555")
+            ),
+        ),
+        (
+            "a key id of mixed hex",
+            key_arn("9f8e7d6c-5b4a-3928-1706-fedcba987654"),
+            format!(
+                "Key '{}' does not exist",
+                key_arn("9f8e7d6c-5b4a-3928-1706-fedcba987654")
+            ),
+        ),
+        (
+            "a key identifier at the modelled maximum",
+            maximal.clone(),
+            format!("Invalid keyId '{maximal}'"),
+        ),
     ];
 
-    for key_id in unknown_key_ids {
-        let arn = key_arn(key_id);
+    for (case, arn, said) in rows {
         let (status, error_code, body) = start_snapshot(
             &router,
             &json!({ "VolumeSize": 1, "Encrypted": true, "KmsKeyArn": arn.clone() }),
@@ -182,37 +228,71 @@ async fn start_snapshot_refuses_a_kms_key_that_kms_does_not_hold() {
 
         assert_eq!(
             status, 400,
-            "case {key_id:?}: a key KMS does not hold must be refused 400, got {status} {body}"
+            "case {case:?}: a key KMS does not hold must be refused 400, got {status} {body}"
         );
         assert!(
             error_code.ends_with("ValidationException"),
-            "case {key_id:?}: expected the ValidationException error code, got {error_code:?}"
+            "case {case:?}: expected the ValidationException error code, got {error_code:?}"
         );
         assert_eq!(
             member(&body, "Reason"),
             DEPENDENCY_REASON,
-            "case {key_id:?}: expected Reason {DEPENDENCY_REASON}, got {body}"
+            "case {case:?}: expected Reason {DEPENDENCY_REASON}, got {body}"
         );
 
         // The message wraps KMS's own answer: the class it refused under, its sentence
-        // naming the key ARN the request supplied, and the clause naming the service, the
+        // about the identifier the request supplied, and the clause naming the service, the
         // status of that class, the error code and the identifier of the answer.
         let message = member(&body, "Message");
-        let expected_opening =
-            format!("{DEPENDENCY_PREFIX} {KMS_NOT_FOUND_CLASS}: Key '{arn}' does not exist (");
+        let opening = format!("{DEPENDENCY_PREFIX} {KMS_NOT_FOUND_CLASS}: ");
         assert!(
-            message.starts_with(&expected_opening),
-            "case {key_id:?}: expected the message to open {expected_opening:?}, got {message:?}"
+            message.starts_with(&opening),
+            "case {case:?}: expected the message to open {opening:?}, got {message:?}"
         );
         assert!(
             message.contains("(Service: AWSKMS; Status Code: 400; Error Code: NotFoundException; \
                  Request ID: ")
                 && message.ends_with("; Proxy: null)"),
-            "case {key_id:?}: expected the relayed clause naming the dependency, got {message:?}"
+            "case {case:?}: expected the relayed clause naming the dependency, got {message:?}"
         );
+
+        // The whole sentence is held inside the `@length` of the member carrying it, and
+        // what it states of KMS's sentence is a prefix of that sentence marked with the
+        // byte count of the whole — which is how the caller reads how much was elided.
+        assert!(
+            message.chars().count() <= ERROR_MESSAGE_MAX_LENGTH,
+            "case {case:?}: expected a Message of at most {ERROR_MESSAGE_MAX_LENGTH} \
+             characters, got {} in {message:?}",
+            message.chars().count()
+        );
+        let marker = format!("... [{} bytes]", said.len());
+        assert!(
+            message.contains(&marker),
+            "case {case:?}: expected the held sentence to name {marker:?}, got {message:?}"
+        );
+        let relayed = message
+            .strip_prefix(&opening)
+            .and_then(|rest| rest.split(&marker).next())
+            .unwrap_or_else(|| panic!("case {case:?}: expected a relayed sentence in {message:?}"))
+            .to_string();
+        assert!(
+            said.starts_with(&relayed),
+            "case {case:?}: what is stated must be a prefix of {said:?}, got {relayed:?}"
+        );
+        // As much of the sentence as the bound leaves is stated, not merely the marker: the
+        // envelope and the marker are the only other text in the Message, so what is left
+        // of the budget belongs to the sentence.
+        let budget = ERROR_MESSAGE_MAX_LENGTH - (message.chars().count() - relayed.chars().count());
+        assert!(
+            relayed.len() >= budget,
+            "case {case:?}: expected the sentence stated up to its {budget}-byte share, got {} \
+             in {relayed:?}",
+            relayed.len()
+        );
+
         assert!(
             body.get("SnapshotId").is_none(),
-            "case {key_id:?}: a refused StartSnapshot must create no snapshot, got {body}"
+            "case {case:?}: a refused StartSnapshot must create no snapshot, got {body}"
         );
     }
 }

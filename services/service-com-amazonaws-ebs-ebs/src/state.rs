@@ -949,6 +949,26 @@ pub fn fitted_message(parts: &[MessagePart<'_>]) -> String {
     message
 }
 
+/// One value a refusal echoes, held to what that sentence's own PROSE leaves of
+/// [`ERROR_MESSAGE_MAX_LENGTH`] — for a refusal whose sentence is assembled somewhere other
+/// than [`fitted_message`].
+///
+/// [`fitted_message`] fits a sentence this service words part by part. A refusal RELAYED
+/// from another service is worded by the tree's one rendering of that envelope
+/// (`service_common::relayed_refusal`), which takes the relayed reason as a single string,
+/// so the holding happens before that rendering rather than inside it: `prose` is how much
+/// of the message that rendering occupies, and what the budget leaves of it is this value's
+/// share. Handed out by the same division and the same elision every other echo in this
+/// crate gets (`service_common::validation::echoes_held_within`, which
+/// [`fitted_message`]'s own holding is the single-echo case of), so a caller reads one
+/// elision convention whichever side of a relay the value it names was held on.
+pub fn fitted_echo(prose: usize, echo: &str) -> String {
+    ::service_common::validation::echoes_held_within(ERROR_MESSAGE_MAX_LENGTH, prose, &[echo])
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
 /// The widths of the hex suffix of a snapshot id the service accepts: the original
 /// 8-character EC2 id and the 17-character one it mints today.
 ///

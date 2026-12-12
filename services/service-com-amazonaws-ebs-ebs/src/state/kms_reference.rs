@@ -19,7 +19,12 @@
 //! A key KMS does not hold is a DEPENDENT SERVICE refusing the request, and that is what
 //! the caller is told: the refusal relays KMS's own answer — the exception class, its
 //! message, the status its class is answered with and the identifier of that answer —
-//! inside this service's sentence for a dependency it could not use.
+//! inside the tree's one rendering of a caught exception
+//! (`service_common::relayed_refusal`), opened by this service's own sentence for a
+//! dependency it could not use. KMS's sentence is worded around the key identifier the
+//! CALLER supplied, so it is held to what that rendering leaves of the `@length` of the
+//! `Message` carrying it, like every other refusal this service words around a value whose
+//! size it does not bound.
 //!
 //! An emulator assembled WITHOUT a KMS cannot resolve anything, so the reference is
 //! accepted as given: the transport's own refusal says nothing about the key, and
@@ -28,6 +33,7 @@
 
 use ::aws_sdk_kms::error::{ProvideErrorMetadata, SdkError};
 use ::aws_smithy_runtime_api::client::orchestrator::HttpResponse;
+use ::service_common::relayed_refusal::{answered_request_id, caught_exception_message, CaughtCall};
 
 /// The service name a relayed KMS refusal names itself by, which is KMS's own in the
 /// wrapped failure this service relays.
@@ -44,16 +50,10 @@ const KMS_EXCEPTION_PACKAGE: &str = "com.amazonaws.services.kms.model";
 const KMS_CLIENT_STATUS: u16 = 400;
 const KMS_FAULT_STATUS: u16 = 500;
 
-/// The response headers a request identifier is read from, so the relay reports the
-/// identifier of the answer it wraps whenever that answer carries one.
-const REQUEST_ID_HEADERS: [&str; 2] = ["x-amzn-requestid", "x-amz-request-id"];
-
-/// How the relayed clause states a field the wrapped answer did not carry.
-const ABSENT_FIELD: &str = "null";
-
-/// How this service introduces a dependent service's refusal: the fixed opening of the
-/// `Message` it answers with, followed by the answer it relays.
-const DEPENDENCY_RELAY_PREFIX: &str = "Invalid parameters for a dependent service:";
+/// How this service introduces a dependent service's refusal: its own opening of the
+/// `Message` it answers with, which the relayed answer follows. Without its colon, which
+/// the rendering of the envelope states.
+const DEPENDENCY_RELAY_OPENING: &str = "Invalid parameters for a dependent service";
 
 /// The outcome of resolving a `KmsKeyArn`.
 #[derive(Debug)]
@@ -105,9 +105,10 @@ pub async fn resolve_key(
 ///
 /// A refusal KMS stated is relayed as it was answered: the exception class it stated it
 /// under, the message it stated, the status its class is answered with, and the
-/// identifier of that answer — a field the answer did not carry is stated as absent
-/// rather than invented. An error that reached no KMS at all, and a fault that reached no
-/// answer, say nothing about the key, so the reference is left as given.
+/// identifier of that answer — read off that answer by the tree's one reading of it
+/// (`service_common::relayed_refusal::answered_request_id`). An error that reached no KMS
+/// at all, and a fault that reached no answer, say nothing about the key, so the reference
+/// is left as given.
 fn classify<E: ProvideErrorMetadata + ::std::error::Error + 'static>(
     error: &SdkError<E, HttpResponse>,
 ) -> KeyReference {
@@ -136,24 +137,45 @@ fn classify<E: ProvideErrorMetadata + ::std::error::Error + 'static>(
     } else {
         KMS_CLIENT_STATUS
     };
-    let request_id = REQUEST_ID_HEADERS
-        .into_iter()
-        .find_map(|header| answered.headers().get(header))
-        .map(str::to_string)
-        // A request identifier belongs to the ANSWER, and the refusal is relayed with the
-        // one that answer carried. An answer that carries none is still an answer to one
-        // request, so the relay states an identifier of that form for it rather than
-        // leaving the field out of a clause that states it.
-        .unwrap_or_else(|| ::uuid::Uuid::new_v4().to_string());
-    let clause = format!(
-        "(Service: {KMS_SERVICE_NAME}; Status Code: {status}; Error Code: {code}; \
-         Request ID: {request_id}; Proxy: {ABSENT_FIELD})"
-    );
-    let relayed = match refused.message() {
-        Some(message) => format!("{KMS_EXCEPTION_PACKAGE}.{code}: {message} {clause}"),
-        None => format!("{KMS_EXCEPTION_PACKAGE}.{code}: {clause}"),
+    let request_id = answered_request_id(answered.headers());
+    KeyReference::Refused(relayed_message(code, status, &request_id, refused.message()))
+}
+
+/// This service's sentence for a dependency it could not use, wrapping the answer the
+/// dependency gave: its exception class, the sentence it stated, the status its class is
+/// answered with and the identifier of that answer.
+///
+/// The envelope around that answer is the tree's ONE rendering of a caught exception
+/// (`service_common::relayed_refusal::caught_exception_message`), so a client parses one
+/// form whichever emulated service relayed the call.
+///
+/// What this service decides is how much of the dependency's own sentence that envelope
+/// leaves: the sentence is worded around the key identifier the CALLER supplied, and an
+/// echoed member's own bound does not bound the message that carries it — `KmsKeyArn` is
+/// `@length` 1..2048, eight times the whole budget the `Message` has
+/// ([`crate::state::ERROR_MESSAGE_MAX_LENGTH`]), so unheld it puts an ordinary key ARN past
+/// the bound and a maximal one a kilobyte past. So the relayed sentence is held to what the
+/// envelope leaves ([`crate::state::fitted_echo`]) before the envelope is worded around it,
+/// and how much the envelope itself occupies is MEASURED by rendering it around no sentence
+/// at all rather than counted by hand — the rendering states the sentence followed by one
+/// space, which is the separator added here.
+fn relayed_message(code: &str, status: u16, request_id: &str, said: Option<&str>) -> String {
+    let call = CaughtCall {
+        service: KMS_SERVICE_NAME,
+        status,
+        code,
+        request_id,
     };
-    KeyReference::Refused(format!("{DEPENDENCY_RELAY_PREFIX} {relayed}"))
+    let envelope =
+        caught_exception_message(DEPENDENCY_RELAY_OPENING, KMS_EXCEPTION_PACKAGE, "", call);
+    // An answer that stated no sentence of its own carries no caller-supplied value: the
+    // envelope alone is worded from this service's opening and the answer's own bounded
+    // vocabulary (its exception class and identifier), so there is no echo to hold.
+    let Some(said) = said else {
+        return envelope;
+    };
+    let held = crate::state::fitted_echo(envelope.len() + 1, said);
+    caught_exception_message(DEPENDENCY_RELAY_OPENING, KMS_EXCEPTION_PACKAGE, &held, call)
 }
 
 /// The codes the TRANSPORT answers when this emulator was assembled without a KMS, or
@@ -186,4 +208,178 @@ fn kms_client(
         .stalled_stream_protection(::aws_sdk_kms::config::StalledStreamProtectionConfig::disabled())
         .build();
     ::aws_sdk_kms::Client::from_conf(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relayed_message;
+    use crate::state::ERROR_MESSAGE_MAX_LENGTH;
+
+    /// The identifier of the answer the clause names, fixed here so every row below states
+    /// the same sentence twice — once as the relay builds it, once as this test words it.
+    const ANSWER_ID: &str = "11111111-2222-3333-4444-555555555555";
+
+    /// The modelled `@length` maximum of `com.amazonaws.ebs#KmsKeyArn`
+    /// (`smithy_query(query="shape",shape="com.amazonaws.ebs#KmsKeyArn")` reports `@length`
+    /// 1..2048), which is how large a key identifier a refusal may be worded around.
+    const KMS_KEY_ARN_MAX_LENGTH: usize = 2048;
+
+    /// A key ARN of the form the modelled `@pattern` admits
+    /// (`^arn:aws[a-z\-]*:kms:.*:[0-9]{12}:key/`), naming `key_id`.
+    fn key_arn(key_id: &str) -> String {
+        format!("arn:aws:kms:us-east-1:123456789012:key/{key_id}")
+    }
+
+    /// The opening this service words, restated here so the rows pin the wording rather
+    /// than reading it back out of the code under test.
+    fn opening(code: &str) -> String {
+        format!(
+            "Invalid parameters for a dependent service: \
+             com.amazonaws.services.kms.model.{code}: "
+        )
+    }
+
+    /// The clause naming the answer being relayed, restated for the same reason.
+    fn clause(code: &str, status: u16, request_id: &str) -> String {
+        format!(
+            "(Service: AWSKMS; Status Code: {status}; Error Code: {code}; \
+             Request ID: {request_id}; Proxy: null)"
+        )
+    }
+
+    /// RULE: the sentence this service answers a refused dependency reference with states
+    /// its own text and the relayed answer's whole clause, and holds the answer's OWN
+    /// sentence — the part worded around the key identifier the caller supplied — to what
+    /// that text leaves of the `@length` of the `Message` member carrying it, naming the
+    /// held sentence's byte count where it did not fit.
+    ///
+    /// The rows span what the rule generalises over: which exception class the dependency
+    /// refused under (every class `DescribeKey` models, from
+    /// `smithy_query(query="operation",operation="DescribeKey")`: `NotFoundException`,
+    /// `InvalidArnException`, `KMSInternalException`, `DependencyTimeoutException`), the
+    /// status that class is answered with, and the size and encoding of the sentence it
+    /// stated — one short enough to relay whole, one worded around an ordinary key ARN, one
+    /// worded around a key identifier at the modelled maximum, one carrying multi-byte
+    /// characters, and an answer that stated no sentence at all.
+    #[test]
+    fn every_relayed_dependency_refusal_fits_the_modelled_message_length() {
+        // A key identifier as large as the member admits, which is where the unfitted
+        // sentence grew to roughly a kilobyte beyond the bound.
+        let maximal = key_arn(&"a".repeat(KMS_KEY_ARN_MAX_LENGTH - key_arn("").len()));
+        let rows: &[(&str, &str, u16, Option<String>)] = &[
+            (
+                "a key the dependency does not hold",
+                "NotFoundException",
+                400,
+                Some(format!(
+                    "Key '{}' does not exist",
+                    key_arn("12345678-1234-1234-1234-123456789012")
+                )),
+            ),
+            (
+                "a key identifier at the modelled maximum",
+                "NotFoundException",
+                400,
+                Some(format!("Invalid keyId '{maximal}'")),
+            ),
+            (
+                "a sentence short enough to relay whole",
+                "NotFoundException",
+                400,
+                Some("Key is pending deletion".to_string()),
+            ),
+            (
+                "an identifier that is no key ARN",
+                "InvalidArnException",
+                400,
+                Some(format!("Invalid arn {}", key_arn("not-a-key-id"))),
+            ),
+            (
+                "a sentence carrying multi-byte characters",
+                "InvalidArnException",
+                400,
+                Some(format!("Invalid keyId '{}'", "キー".repeat(60))),
+            ),
+            (
+                "a fault on the dependency's side",
+                "KMSInternalException",
+                500,
+                Some("An internal error occurred while processing the request".to_string()),
+            ),
+            (
+                "an answer that stated no sentence",
+                "DependencyTimeoutException",
+                500,
+                None,
+            ),
+        ];
+
+        for (case, code, status, said) in rows {
+            let message = relayed_message(code, *status, ANSWER_ID, said.as_deref());
+            let opening = opening(code);
+            let clause = clause(code, *status, ANSWER_ID);
+
+            assert!(
+                message.chars().count() <= ERROR_MESSAGE_MAX_LENGTH,
+                "case {case:?}: expected a Message of at most {ERROR_MESSAGE_MAX_LENGTH} \
+                 characters, got {} in {message:?}",
+                message.chars().count()
+            );
+            assert!(
+                message.starts_with(&opening),
+                "case {case:?}: expected the message to open {opening:?}, got {message:?}"
+            );
+            assert!(
+                message.ends_with(&clause),
+                "case {case:?}: expected the message to close {clause:?}, got {message:?}"
+            );
+
+            let Some(said) = said else {
+                assert_eq!(
+                    message,
+                    format!("{opening}{clause}"),
+                    "case {case:?}: an answer with no sentence is relayed as its class and \
+                     its clause alone, got {message:?}"
+                );
+                continue;
+            };
+
+            // What the message states of the dependency's own sentence: the whole sentence
+            // when it fits, else a prefix of it marked with the size of the whole.
+            let stated = message
+                .strip_prefix(&opening)
+                .and_then(|rest| rest.strip_suffix(&clause))
+                .and_then(|rest| rest.strip_suffix(' '))
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: expected opening, sentence and clause, got {message:?}")
+                });
+            let budget = ERROR_MESSAGE_MAX_LENGTH - opening.len() - clause.len() - 1;
+            if said.len() <= budget {
+                assert_eq!(
+                    stated,
+                    said.as_str(),
+                    "case {case:?}: a sentence the bound leaves room for is relayed whole, \
+                     got {stated:?}"
+                );
+                continue;
+            }
+            let marker = format!("... [{} bytes]", said.len());
+            let kept = stated.strip_suffix(&marker).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected a held sentence naming {marker:?}, got {stated:?}"
+                )
+            });
+            assert!(
+                said.starts_with(kept),
+                "case {case:?}: what is stated must be a prefix of the relayed sentence \
+                 {said:?}, got {kept:?}"
+            );
+            assert!(
+                stated.len() <= budget,
+                "case {case:?}: expected the relayed sentence held to {budget} bytes, got {} \
+                 in {stated:?}",
+                stated.len()
+            );
+        }
+    }
 }
