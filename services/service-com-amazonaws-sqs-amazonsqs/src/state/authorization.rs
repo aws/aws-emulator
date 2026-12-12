@@ -40,6 +40,15 @@
 //! needed, so a caller holding part of it is refused, and the refusal names the action and
 //! the queue whose grant was missing ([`denied`] and [`denied_under_all`]).
 //!
+//! ## When the refusal itself would give the queue away
+//!
+//! A call that resolves a queue by NAME is refused differently, because the refusal is all a
+//! caller with no grant would learn from: such a call answers the queue's own absence class
+//! ([`withheld_queue`]) instead of the authorization failure, under a sentence that states
+//! both causes and names neither the queue nor the caller. A call that addresses a queue by a
+//! url its caller already holds answers the authorization failure ([`denied`]): it conceals
+//! nothing that caller does not already have.
+//!
 //! A statement that names the ACCOUNT rather than the caller (the account's root ARN, or
 //! the bare account id that stands for it) delegates to the account rather than granting:
 //! "you must also attach an identity-based policy" to the principal. So the account
@@ -764,6 +773,51 @@ pub fn denied_under_all<Eng: Send + Sync + 'static, E>(
         .iter()
         .find_map(|operation| authorize(engine, ctx, operation, resource, resource_policy).err())
         .map(crate::scaffolded::Scaffolded::access_denied)
+}
+
+/// The sentence Amazon SQS answers a caller whose policies do not let it resolve a queue
+/// it names: it states the two causes — the queue is not there, or it is withheld from the
+/// caller — without saying which holds.
+///
+/// RECORDED, and fixed text in its entirety: no queue name, no ARN, no principal and no
+/// value of the request is interpolated into it, because stating which cause holds is
+/// exactly what the refusal withholds.
+///
+/// Distinct from [`super::QUEUE_DOES_NOT_EXIST_MESSAGE`], the sentence that answers a queue
+/// that is simply absent for a caller that may resolve it: the one error code carries both
+/// classes and neither sentence is used for the other.
+pub const QUEUE_NOT_DISCLOSED_MESSAGE: &str =
+    "The specified queue does not exist or you do not have access to it.";
+
+/// The refusal that answers a name resolution the policies in force do not permit, or
+/// `None` when they do.
+///
+/// Amazon SQS does not disclose a queue it holds to a principal it has not authorized to
+/// resolve it: the refusal is the queue's own absence class — `QueueDoesNotExist`, HTTP 400,
+/// the `awsQueryError` code `AWS.SimpleQueueService.NonExistentQueue` — under
+/// [`QUEUE_NOT_DISCLOSED_MESSAGE`], rather than the authorization failure every operation
+/// that acts on a queue the caller already holds the url of answers ([`denied`]). So a
+/// principal with no grant is told nothing about the queue it named: `resource` and the
+/// caller's identity decide the refusal and appear nowhere in it.
+///
+/// This is the decision for a queue that IS there. A name the account holds nothing under is
+/// the plain absence and is answered before any permission is charged: there is no queue for
+/// a document to be in force over, and none to conceal.
+///
+/// Takes the SAME `(resource, resource_policy)` pair every other gate of this service does,
+/// so a grant in the queue's own document still resolves the name.
+pub fn withheld_queue<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    operation: &str,
+    resource: &str,
+    resource_policy: Option<&str>,
+) -> Option<super::QueueDoesNotExist> {
+    authorize(engine, ctx, operation, resource, resource_policy)
+        .err()
+        .map(|_| super::QueueDoesNotExist {
+            message: Some(QUEUE_NOT_DISCLOSED_MESSAGE.to_string()),
+        })
 }
 
 /// Who a message this request sends is FROM, as `ReceiveMessage` reports it under

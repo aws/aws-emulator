@@ -14,6 +14,14 @@
 //! `X-Amz-Function-Error: Unhandled` and the error document of the run, not an error of the
 //! `Invoke` call.
 //!
+//! One operation is refused differently, because its refusal is all a caller with no grant
+//! would learn from: resolving a queue by NAME does not disclose the queue to a session the
+//! policies in force do not permit it to, so that call is refused the service's own not-found
+//! class (`AWS.SimpleQueueService.NonExistentQueue`, HTTP 400) under the fixed sentence that
+//! states both causes and names neither the queue nor the session. Every other operation here
+//! addresses the queue by a url its caller already holds, so the authorization refusal
+//! conceals nothing and is what the service answers.
+//!
 //! "The execution role grants the function permission to use Amazon Web Services services"
 //! (`FunctionConfiguration$Role`), and the identity a function's own call speaks for is the
 //! session `arn:aws:sts::<account>:assumed-role/<role>/<function>`; with neither an
@@ -84,6 +92,16 @@ const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 /// The code and status Amazon SQS refuses a call the policies in force do not permit with.
 const ACCESS_DENIED: &str = "AccessDenied";
 const ACCESS_DENIED_STATUS: u64 = 403;
+
+/// The code, status and sentence Amazon SQS refuses a NAME RESOLUTION the policies in force do
+/// not permit with: its own not-found class — `QueueDoesNotExist`, reported to an SDK under
+/// the `awsQueryError` code below at HTTP 400 — under one fixed sentence that states both
+/// causes without saying which holds, so the refusal discloses neither the queue nor who was
+/// refused.
+const QUEUE_NOT_DISCLOSED: &str = "AWS.SimpleQueueService.NonExistentQueue";
+const QUEUE_NOT_DISCLOSED_STATUS: u64 = 400;
+const QUEUE_NOT_DISCLOSED_SENTENCE: &str =
+    "The specified queue does not exist or you do not have access to it.";
 
 /// The signal an invocation whose handler raised carries, and the status such an invocation
 /// is still answered on: the run failed, the call did not.
@@ -820,6 +838,15 @@ async fn an_in_function_queue_call_is_decided_against_its_execution_role() {
                     (true, Op::Send) => json!({"ok": true, "id": true}),
                     (true, Op::Receive) => json!({"ok": true, "bodies": [body.clone()]}),
                     (true, Op::Url) => json!({"ok": true, "url": url}),
+                    // A refused name resolution tells the handler nothing of the queue: the
+                    // not-found class under its fixed sentence, which names neither the queue
+                    // nor the session that was refused.
+                    (false, Op::Url) => json!({
+                        "ok": false,
+                        "code": QUEUE_NOT_DISCLOSED,
+                        "message": QUEUE_NOT_DISCLOSED_SENTENCE,
+                        "status": QUEUE_NOT_DISCLOSED_STATUS,
+                    }),
                     (false, op) => json!({
                         "ok": false,
                         "code": ACCESS_DENIED,

@@ -13,6 +13,12 @@
 //! queue that is not there ([`crate::state::QUEUE_DOES_NOT_EXIST_MESSAGE`]), which names no
 //! queue: the probed name is never reported back to the caller.
 //!
+//! A caller the policies in force do not let resolve a name this account DOES hold a queue
+//! under is answered that same class rather than an authorization failure, under the sentence
+//! that states both causes ([`crate::state::authorization::QUEUE_NOT_DISCLOSED_MESSAGE`]): the
+//! refusal names neither the queue, nor its ARN, nor the caller, so nothing of a queue a
+//! principal may not read is reported to it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -186,29 +192,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A name resolves in the region the request addressed: "the name of the queue whose
         // URL must be fetched" is unique within one region's queues, so the same name in
-        // another region is another queue and is not reported here.
+        // another region is another queue and is not reported here. A name this account holds
+        // nothing under is the ABSENCE, which is answered before any permission is charged:
+        // there is no queue for a document to be in force over and none to conceal, so the
+        // refusal is the plain absence of a queue.
         let region = state::request_region(ctx.parts());
         let queue = store.queue(&region, &input.queue_name).ok_or_else(|| {
             GetQueueUrlErrorModeled::QueueDoesNotExist(state::queue_does_not_exist(ctx.parts()))
         })?;
 
         // Whether this caller may resolve this queue's url is decided against the queue's
-        // own policy and the caller's identity-based policies.
+        // own policy and the caller's identity-based policies — and a caller the policies in
+        // force do not permit is told nothing of the queue it named: the refusal is the
+        // queue's own absence class under the sentence that states both causes, rather than an
+        // authorization failure that would confirm the queue, name its ARN and name the
+        // caller.
         let (queue_arn, policy) = (queue.arn.clone(), queue.policy().map(str::to_string));
-        if let Some(denied) = state::authorization::denied(
+        let queue_url = state::reported_queue_url(ctx, &region, &queue.name);
+        if let Some(withheld) = state::authorization::withheld_queue(
             &*self.engine,
             ctx,
             Self::NAME,
             &queue_arn,
             policy.as_deref(),
         ) {
-            return Err(denied);
+            return Err(GetQueueUrlErrorModeled::QueueDoesNotExist(withheld).into());
         }
 
         Ok(GetQueueUrlOutput {
-            // The url a client is handed names the endpoint THIS call reached, so the
-            // string it sends back addresses the queue here.
-            queue_url: Some(state::reported_queue_url(ctx, &region, &queue.name)),
+            // The url a client is handed names the endpoint THIS call reached, so the string
+            // it sends back addresses the queue here.
+            queue_url: Some(queue_url),
         })
     }
 }
