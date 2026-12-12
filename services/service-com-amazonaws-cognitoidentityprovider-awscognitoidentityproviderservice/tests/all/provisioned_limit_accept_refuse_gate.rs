@@ -9,15 +9,16 @@
 //! account-level maximum limit in Service Quotas" (this service's model), so the
 //! gate has three refusals and nothing else refuses a write.
 //!
-//! 1. A request whose rate is the rate the identified limit is ALREADY ENFORCED at
-//!    sets nothing, and is refused `InvalidParameterException`
+//! 1. A request whose rate is the rate the account has ALREADY PROVISIONED for the
+//!    identified limit sets nothing, and is refused `InvalidParameterException`
 //!    with the one sentence that states that relation and carries no category, no
 //!    rate and no bound. It is the state comparison that selects it, against the
-//!    very value `GetProvisionedLimit` publishes, and not any particular integer —
-//!    and it is decided before the account's quota is examined, so it is the answer
-//!    whatever headroom the account has. A limit the account has provisioned nothing
-//!    on is enforced at the rate the category includes, so a write of that rate is
-//!    refused the same way, from the first one.
+//!    rate the account holds and not any particular integer — and it is decided
+//!    before the account's quota is examined, so it is the answer whatever headroom
+//!    the account has. A limit the account has provisioned nothing on holds no rate
+//!    to repeat: it stands at the rate the category includes because that is what
+//!    Amazon Cognito enforces until the account provisions more, so the first
+//!    request for that rate provisions it and only the next one is refused.
 //! 2. A rate above the account's Service Quotas ceiling for the limit needs a quota
 //!    increase, which is `ServiceQuotaExceededException` naming the rate asked for
 //!    and the ceiling it passed. With no increase recorded that ceiling is the rate

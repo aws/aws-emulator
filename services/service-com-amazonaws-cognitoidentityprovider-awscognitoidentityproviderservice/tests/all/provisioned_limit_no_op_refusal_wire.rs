@@ -8,8 +8,8 @@
 //! The rule under test: `UpdateProvisionedLimit` "sets the provisioned limit for
 //! a specific API category" (this service's model,
 //! `smithy_query(query="operation",operation="UpdateProvisionedLimit")`), so a
-//! request that asks for the rate the identified limit is ALREADY ENFORCED at
-//! sets nothing and is refused as a bad parameter: HTTP 400,
+//! request that asks for the rate the account has ALREADY PROVISIONED for the
+//! identified limit sets nothing and is refused as a bad parameter: HTTP 400,
 //! `InvalidParameterException` in the body's `__type` AND in the
 //! `x-amzn-errortype` response header an AWS SDK resolves the exception type from
 //! (as the shape's simple name followed by a colon), carrying the one sentence
@@ -27,8 +27,9 @@
 //! rate the limit includes, one step above it, the midpoint and the account's
 //! ceiling). Each row brings the limit to that rate over the wire first — so the
 //! standing the refusal is measured against is one this API really produced,
-//! except at the floor, which is the rate a fresh limit already stands at — and
-//! only then sends it.
+//! the floor among them, because a limit no adjustment has moved has no
+//! provisioned rate at all and the first request for the rate it stands at
+//! provisions it — and only then sends it.
 //!
 //! The harness is the one the sibling suites already build for these operations,
 //! reached through the test crate root rather than copied: the router that holds
