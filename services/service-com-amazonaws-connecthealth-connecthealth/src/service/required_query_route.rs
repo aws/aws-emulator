@@ -71,18 +71,22 @@ const ROUTES_WITH_REQUIRED_QUERY: &[(&str, &Schema)] = &[(
     crate::ops::types::UNTAG_RESOURCE_INPUT_SCHEMA,
 )];
 
-/// The operation `req` addressed, when the model's own routing key names none and `req`
-/// nevertheless addressed the route of an operation above — or `None` for every other
-/// request, which keeps the answer it already had.
+/// The operation `req` addressed, with the routing key the generated table holds it under —
+/// or `None` for every other request, which keeps the answer it already had.
 ///
 /// Asked from [`smithy_server_runtime::Service::override_operation`]. The routing key is
 /// consulted FIRST and a request it names an operation for is left alone, so nothing that
 /// routes today routes differently: this reads only the requests that would otherwise be
 /// answered as naming no operation at all.
-pub(crate) fn addressed_operation<'a>(
+///
+/// The NAME travels beside the operation because what such a refusal names its error shape in
+/// the `x-amzn-errortype` header is a fact about the operation that answered
+/// ([`super::error_type_locator`]), and the only place that name is known for this class of
+/// request is the row matched here.
+pub(crate) fn addressed_route<'a>(
     definition: &'a dyn ErasedServiceDefinition,
     req: &RtRequest,
-) -> Option<&'a dyn ErasedOperation> {
+) -> Option<(&'static str, &'a dyn ErasedOperation)> {
     if definition
         .wire_protocol(req)
         .protocol()
@@ -94,7 +98,30 @@ pub(crate) fn addressed_operation<'a>(
     let (operation, _) = ROUTES_WITH_REQUIRED_QUERY
         .iter()
         .find(|(_, schema)| ::service_common::addresses_modeled_http_route(req, schema))?;
-    definition.routing_table().get(operation)
+    Some((operation, definition.routing_table().get(operation)?))
+}
+
+/// The auth schemes the generated table declares for the operations this layer addresses, or
+/// `None` when they do not all declare the same ones (which defers to the framework).
+///
+/// Read off the TABLE rather than restated: a request this layer serves resolves no routing
+/// key, so the modelled operation the router would otherwise read the schemes from is not
+/// named, and serving such a request through a wrapper must not change which schemes sign it
+/// ([`super::error_type_locator::AddressedRoute`]). Asked once, when the service is built,
+/// because the schemes are a property of the model and not of a request.
+pub(crate) fn addressed_auth_schemes(
+    definition: &dyn ErasedServiceDefinition,
+) -> Option<&'static [&'static str]> {
+    let mut agreed: Option<&'static [&'static str]> = None;
+    for (operation, _) in ROUTES_WITH_REQUIRED_QUERY {
+        let declared = definition.routing_table().get(operation)?.auth_schemes()?;
+        match agreed {
+            None => agreed = Some(declared),
+            Some(seen) if seen == declared => {}
+            Some(_) => return None,
+        }
+    }
+    agreed
 }
 
 #[cfg(test)]
@@ -112,7 +139,7 @@ mod tests {
     }
 
     /// Whether `req` addresses the route of one operation of the table — the question
-    /// [`addressed_operation`] asks once the routing key has named nothing.
+    /// [`addressed_route`] asks once the routing key has named nothing.
     fn addresses_a_required_query_route(req: &RtRequest) -> bool {
         ROUTES_WITH_REQUIRED_QUERY
             .iter()

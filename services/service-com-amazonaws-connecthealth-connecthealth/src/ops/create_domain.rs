@@ -458,9 +458,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             region: region.clone(),
             // Every domain this emulator creates is onboarded through the one
             // provisioning path the recorded endpoint reports for a created domain; the
-            // generation is fixed here, at creation, and read back from the record by
-            // every response.
-            onboarding_generation: crate::state::OnboardingGeneration::A2aStreaming,
+            // generation is fixed here, at creation, from the one value state.rs names
+            // for it, and read back from the record by every response.
+            onboarding_generation: crate::state::OnboardingGeneration::ONBOARDED,
             name: input.name,
             kms_key_arn: input.kms_key_arn,
             encryption_type,

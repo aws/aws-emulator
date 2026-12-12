@@ -19,9 +19,14 @@
 //! 2. A `resourceArn` that resolves to no resource this service holds is refused 404 with
 //!    ONE FIXED sentence — `Resource was not found`, with nothing interpolated from the
 //!    request or from state — on all three operations addressed by one.
-//! 3. Every such refusal names the MODELLED error shape — `ValidationException` for the
-//!    first, `ResourceNotFoundException` for the second — in the `x-amzn-errortype` header a
-//!    `restJson1` client resolves the shape from, and in the body's `__type`.
+//! 3. Every such refusal names the MODELLED error shape it raised — `ValidationException` for
+//!    the first, `ResourceNotFoundException` for the second — in the body's `__type`, and the
+//!    IDENTITY of the plane that answered in the `x-amzn-errortype` header a `restJson1`
+//!    client resolves the shape from: the three ARN-addressed operations are fronted by the
+//!    tagging stack, so that header carries ITS identity (`BadRequestException` /
+//!    `NotFoundException`), while the create, which carries a tag map of its own, names the
+//!    shape it raised in both places
+//!    (`crate::client_refusal_is_modelled::error_type_form`, the suite that owns that rule).
 //!
 //! The rows differ along what the rules generalise over: which bound a key falls outside
 //! (below the minimum, past the maximum), the FORM of the key and the value (ASCII,
@@ -53,6 +58,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use service_com_amazonaws_connecthealth_connecthealth::service::error_type_locator::{
+    TAGGING_BAD_REQUEST, TAGGING_NOT_FOUND,
+};
 use service_com_amazonaws_connecthealth_connecthealth::service::tag_bounds::violation as tag_entry_violation;
 use service_com_amazonaws_connecthealth_connecthealth::state::{
     MAX_TAGS_PER_RESOURCE, MAX_TAG_KEY_LEN, MAX_TAG_VALUE_LEN, MIN_TAG_KEY_LEN,
@@ -314,11 +322,21 @@ fn checked(member: &str, entries: &[(String, String)]) -> Option<String> {
     tag_entry_violation(member, borrowed)
 }
 
-/// Assert that `response` names the modelled error `shape`: in the body's discriminator,
-/// and in the header a `restJson1` client resolves the shape from — the modelled shape's own
-/// name, which is what the framework's renderer writes and what every SDK resolves the shape
-/// from.
-fn names_the_shape(case: &str, response: &http::Response<bytes::Bytes>, shape: &str) {
+/// Assert that `response` names the modelled error `shape` its handler raised in the body's
+/// discriminator, and `identity` — the identity of the plane that answered — in the header a
+/// `restJson1` client resolves the shape from.
+///
+/// The two differ on the operations the tagging stack fronts, and that is the rule: a refusal
+/// of theirs names that stack's own identity in the header
+/// (`service::error_type_locator`, and `crate::client_refusal_is_modelled::error_type_form`,
+/// the suite that owns that rule and asserts it across this service's planes), while the
+/// create carries its own map and keeps naming the shape it raised in both places.
+fn names_the_shape(
+    case: &str,
+    response: &http::Response<bytes::Bytes>,
+    shape: &str,
+    identity: &str,
+) {
     let carried: Vec<&str> = response
         .headers()
         .get_all("x-amzn-errortype")
@@ -327,15 +345,15 @@ fn names_the_shape(case: &str, response: &http::Response<bytes::Bytes>, shape: &
         .collect();
     assert_eq!(
         carried,
-        vec![shape],
-        "case {case:?}: the refusal must name the modelled shape {shape:?} in \
+        vec![identity],
+        "case {case:?}: the refusal must name the answering plane's identity {identity:?} in \
          x-amzn-errortype, got {carried:?}"
     );
     let body: Value = serde_json::from_slice(response.body()).unwrap_or(Value::Null);
     assert_eq!(
         error_code(&body),
         shape,
-        "case {case:?}: the body must name the same shape, got {body}"
+        "case {case:?}: the body must name the shape the handler raised, got {body}"
     );
 }
 
@@ -374,13 +392,14 @@ async fn a_refused_tag_key_is_worded_as_a_map_key_violation() {
         let tags = tags_object(&entries);
         // The operation that ADDS entries to an existing resource, and the CREATE that
         // carries its own map: one rule, each naming its own member.
-        for (operation, member, method, path, body) in [
+        for (operation, member, method, path, body, identity) in [
             (
                 "TagResource",
                 ADDED_TAGS,
                 "POST",
                 tags_path(&arn),
                 json!({ "tags": tags }),
+                TAGGING_BAD_REQUEST,
             ),
             (
                 "CreateDomain",
@@ -388,6 +407,7 @@ async fn a_refused_tag_key_is_worded_as_a_map_key_violation() {
                 "POST",
                 "/domain".to_string(),
                 json!({ "name": "clinic-refused", "tags": tags }),
+                "ValidationException",
             ),
         ] {
             let label = format!("{case} ({operation})");
@@ -405,7 +425,7 @@ async fn a_refused_tag_key_is_worded_as_a_map_key_violation() {
                 stated, expected,
                 "case {label:?}: expected {expected:?}, got {stated:?}"
             );
-            names_the_shape(&label, &response, "ValidationException");
+            names_the_shape(&label, &response, "ValidationException", identity);
         }
     }
 
@@ -470,7 +490,12 @@ async fn a_caller_sized_map_is_refused_without_quoting_itself() {
         "a map past the quoting ceiling must be refused without quoting itself: expected \
          {expected:?}, got {stated:?}"
     );
-    names_the_shape("a caller-sized map", &response, "ValidationException");
+    names_the_shape(
+        "a caller-sized map",
+        &response,
+        "ValidationException",
+        TAGGING_BAD_REQUEST,
+    );
 }
 
 /// Every `resourceArn` that resolves to nothing, as `(case, the ARN)` — one row per way an
@@ -556,7 +581,7 @@ async fn an_unresolvable_resource_arn_is_refused_with_one_fixed_sentence() {
                 "case {label:?}: the sentence must name nothing from the request, got \
                  {stated:?}"
             );
-            names_the_shape(&label, &response, "ResourceNotFoundException");
+            names_the_shape(&label, &response, "ResourceNotFoundException", TAGGING_NOT_FOUND);
         }
     }
 
@@ -632,7 +657,7 @@ async fn the_arn_of_a_deleted_resource_is_refused_with_the_same_sentence() {
             stated, RESOURCE_NOT_FOUND,
             "case {label:?}: expected {RESOURCE_NOT_FOUND:?}, got {stated:?}"
         );
-        names_the_shape(&label, &response, "ResourceNotFoundException");
+        names_the_shape(&label, &response, "ResourceNotFoundException", TAGGING_NOT_FOUND);
     }
 
     // And the tag set of the deleted resource is gone with it rather than reported beside

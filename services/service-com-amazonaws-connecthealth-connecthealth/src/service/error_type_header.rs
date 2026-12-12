@@ -1,24 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHY this service does not reword the `x-amzn-errortype` response header.
+//! WHAT the `x-amzn-errortype` response header of this service carries, and what it does NOT.
 //!
-//! A `restJson1` client resolves a failure's error SHAPE from that header, and the
-//! framework's renderers write the modelled shape's own name into it — the name every SDK
-//! resolves the shape from, and the one this model declares for each of this service's error
-//! shapes (`smithy_query(query="shape",shape="ResourceNotFoundException,ValidationException",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`).
-//! That is what this service answers with, on every surface, and nothing in this crate
-//! overrides it.
+//! A `restJson1` client resolves a failure's error SHAPE from that header, and the framework's
+//! renderers write a shape's bare NAME into it — no namespace and no locator suffix. That is
+//! what this service answers with: its recorded refusals name the shape bare, and nothing in
+//! this crate appends a locator to it. This is written down because the question has been asked
+//! of this service and the model states no serialized form for the header at all: a replay of
+//! the recorded refusals reports the header's recorded value only as a shape, never as a value,
+//! so a locator chosen here would be an invented wire fact rather than an emulated one — and the
+//! refusals that DO carry something the framework's renderers would not write carry a different
+//! shape NAME rather than a qualified one ([`super::error_type_locator`], where that is stated).
 //!
-//! It is written down here because the question has been asked of this service and has no
-//! answer available in this checkout. A replay of the recorded tagging refusals reports this
-//! header as differing from the recording while WITHHOLDING the recorded value (it is
-//! reported only as a shape, never as a value), and the model states no serialized form for
-//! the header at all — it states the shape NAMES, which is what the renderer writes. Several
-//! other services of this emulator do carry a qualified form on their own wire, each pinned
-//! by a recorded value its fixer could read
-//! (`service_common::error_type_locator`, and `SHAPE_NAMESPACE` in
-//! `services/service-com-amazonaws-lambdamicrovms-lambdamicrovms/src/service/error_type_locator.rs`);
-//! until a recording for THIS service states the form it carries, there is nothing here to
-//! derive one from, and a form chosen without one would be an invented wire fact rather than
-//! an emulated one. A fixer holding that recorded value adds the qualification through the
-//! shared wrappers in that module — not through a second mechanism written here.
+//! WHICH shape the header names is therefore the one question about it this crate answers, and
+//! [`super::error_type_locator`] is where it is answered: the plane that served the request
+//! decides, so the three operations fronted by the tagging stack name that stack's own identity
+//! and every other operation names the modelled shape its handler raised. Nothing about the
+//! header is decided in this module; it is the signpost to the one that decides it, so a reader
+//! who comes here for the question finds where it is answered.

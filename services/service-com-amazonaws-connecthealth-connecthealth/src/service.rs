@@ -47,9 +47,9 @@
 //! class of request the generated table resolves NOTHING for although the model binds its
 //! method and path to an operation: one that left a `@required` query-bound member out, so
 //! the REST route lookup withheld the route ([`required_query_route`]). Every other request
-//! goes through the generated routing table untouched, so the status, the error code and
-//! the body of a refusal are the framework's own restJson1 rendering of the modelled shape
-//! (the detail text it carries is built in [`error_detail`]).
+//! is served by the operation the generated routing table names for it, so the status, the
+//! error code and the body of a refusal are the framework's own restJson1 rendering of the
+//! modelled shape (the detail text it carries is built in [`error_detail`]).
 //!
 //! A second seam is taken: `override_refusal` words the ONE framework-level refusal this
 //! service does not state as the framework does — a `domainId` outside what `DomainId`
@@ -64,15 +64,20 @@
 //! that layer refuses with, which this model declares on no shape — can be stated: the
 //! wording seams above are reached only after the boundary has already refused the request.
 //!
-//! One question this file deliberately does NOT answer is how the `x-amzn-errortype`
-//! response header names an error shape: the framework's renderer writes the modelled
-//! shape's own name there and nothing here overrides it, for the reason
-//! [`error_type_header`] records.
+//! One thing this file does for EVERY request the generated table serves, and for the one
+//! class it cannot: it names, in the `x-amzn-errortype` response header a `restJson1` client
+//! resolves an error shape from, the identity of the PLANE that answered — the tagging front
+//! door's own for the three operations addressed by a resource ARN, and the modelled shape
+//! the handler raised for every other ([`error_type_locator`]). That header belongs to the
+//! RESPONSE rather than to any modelled shape, so neither wording seam above can decide it:
+//! it is restated on the way out of the operation, where the operation that answered is
+//! known.
 
 pub mod authorizer_refusal;
 pub mod domain_id_refusal;
 pub mod error_detail;
 pub mod error_type_header;
+pub mod error_type_locator;
 pub mod required_query_route;
 pub mod tag_bounds;
 
@@ -93,6 +98,7 @@ use crate::ops::start_medical_scribe_listening_session::{
     self, StartMedicalScribeListeningSession,
 };
 use crate::ops::start_patient_insights_job::StartPatientInsightsJob;
+use error_type_locator::AddressedRoute;
 use service_common::event_stream::EventStreamRoute;
 use service_common::request_path;
 use smithy_server_runtime::{
@@ -108,6 +114,13 @@ use std::sync::Arc;
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The generated entry, which every request of this service resolves through.
     entry: crate::ServiceDefinition<Eng>,
+    /// The one class of request the generated table resolves no operation for although the
+    /// model binds its method and path to one ([`required_query_route`]), served so the
+    /// refusal it earns names the identity of the plane that answered
+    /// ([`error_type_locator`]). Held on the service because `override_operation` hands back
+    /// a borrow of `self`, and built from the entry because the schemes it reports are the
+    /// generated table's.
+    addressed_route: AddressedRoute,
     /// The one event-stream operation this service serves. It is in the generated
     /// routing table too, but not in a servable form: the generated `ErasedOperation`
     /// shim of an operation whose output is a `@streaming` union declines the request
@@ -133,6 +146,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// generated [`ServiceDefinition`], which constructs each operation from it; the
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
+        // The entry FIRST: the one class of request served ahead of its table reports the
+        // auth schemes that table declares, read off it when this service is built.
+        let entry = crate::ServiceDefinition::new(Arc::clone(&engine));
         // The patient-insights runtime pair, and only that pair: the other operations this
         // model binds to the same `hostPrefix` have no recorded answer from that host, so
         // they stay with the generated table and their handlers' modelled refusals (see
@@ -155,10 +171,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             authorizer_refusal::UnresolvedDomain::AllocationScoped,
         );
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            addressed_route: AddressedRoute::new(&entry),
             start_medical_scribe_listening_session: EventStreamRoute(
                 StartMedicalScribeListeningSession::new(engine),
             ),
+            entry,
             patient_insights_runtime,
         }
     }
@@ -203,8 +220,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // request it is — this service's `ValidationException` (400) naming the absent
         // member — instead of the protocol's routing default claiming, with 501, that
         // nobody has implemented the operation (see [`required_query_route`]).
-        if let Some(addressed) = required_query_route::addressed_operation(&self.entry, req) {
-            return Some(addressed);
+        if required_query_route::addressed_route(&self.entry, req).is_some() {
+            return Some(&self.addressed_route);
         }
         // A THIRD class, and NOT a re-route: the key is the one the generated table's own
         // protocol resolves, and for a patient-insights runtime key the operation it names is
@@ -224,8 +241,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         {
             return Some(served);
         }
-        // Every other request resolves through the generated routing table.
-        None
+        // Every other request the generated routing table can serve is served THROUGH that
+        // table, by the one layer that names the identity of the plane that answered in the
+        // header a client resolves an error shape from ([`error_type_locator`]). The layer
+        // makes no routing decision of its own: it delegates to the operation that table
+        // names for the request, and it is claimed only for a request the table can serve, so
+        // a request naming no modelled operation stays the framework's own routing failure.
+        service_common::restated_refusal::routes(&self.entry, req)
+            .then_some(&error_type_locator::SERVED_OPERATION_LAYER as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

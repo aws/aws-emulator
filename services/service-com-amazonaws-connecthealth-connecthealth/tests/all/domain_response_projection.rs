@@ -27,7 +27,7 @@ use super::domain_subscription_lifecycle::{error_code, string_at, Emulator};
 /// The onboarding generations this service records — one per provisioning path the
 /// recorded endpoint reports for a created domain (`crate::state::OnboardingGeneration`).
 /// A domain's generation is always one of these.
-const ONBOARDING_GENERATIONS: [&str; 1] = ["A2A_STREAMING"];
+const ONBOARDING_GENERATIONS: [&str; 1] = ["LEGACY"];
 
 /// The RESOLUTION this service reports a timestamp at: its wire carries an epoch timestamp
 /// with at most millisecond precision, so a reported instant is the clock's own truncated to

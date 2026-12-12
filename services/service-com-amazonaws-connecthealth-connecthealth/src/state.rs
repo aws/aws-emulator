@@ -338,22 +338,36 @@ impl SubscriptionStatus {
 /// provisioning path a domain uses. It is a property of the domain, fixed when the
 /// domain is created and stored on the record, never recomputed per read.
 ///
-/// RECORDED: a domain this service creates reports `A2A_STREAMING` — the generation the
-/// endpoint onboards a plainly created domain through, with no input member of
-/// `CreateDomain` selecting one. It is stamped on the record when the domain is created
-/// ([`crate::ops::create_domain`]) and read back from it by every response. The enum,
-/// rather than a bare string, is what keeps the value a closed discriminator with room
-/// for a generation a later recording shows.
+/// RECORDED: a domain this service creates reports `LEGACY` — the generation the endpoint
+/// onboards a plainly created domain through, with no input member of `CreateDomain`
+/// selecting one. It is stamped on the record when the domain is created
+/// ([`crate::ops::create_domain`], through [`OnboardingGeneration::ONBOARDED`]) and read
+/// back from it by every response, so the create answer and every later read report one
+/// domain's generation identically. The enum, rather than a bare string, is what keeps the
+/// value a closed discriminator with room for a generation a later recording shows.
+///
+/// The value is the ENDPOINT's own choice and not a function of the request: recorded plain
+/// creates — same operation, same members, no web application asked for — do not all report
+/// the same generation, so no rule read off a request reproduces every recording of it, and a
+/// rule keyed to one recorded create's name or shape would fit that instance rather than
+/// state the behaviour. Which is why this is ONE value for every domain this service mints,
+/// changed only when a recording of the endpoint's own default changes: not per request, and
+/// never per fixture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnboardingGeneration {
-    A2aStreaming,
+    Legacy,
 }
 
 impl OnboardingGeneration {
+    /// The generation a domain this service creates is onboarded through — the ONE value
+    /// the create and every read of a domain project, named here rather than written as a
+    /// literal in the handler that stamps it, so no second handler can stamp another.
+    pub const ONBOARDED: Self = Self::Legacy;
+
     /// The wire value.
     pub fn as_wire(self) -> &'static str {
         match self {
-            Self::A2aStreaming => "A2A_STREAMING",
+            Self::Legacy => "LEGACY",
         }
     }
 }
