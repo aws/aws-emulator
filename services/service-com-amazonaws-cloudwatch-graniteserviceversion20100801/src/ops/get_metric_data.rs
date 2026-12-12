@@ -701,7 +701,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A query naming an account this read may not answer from is reported as that
             // refusal — on the result, beside the answers of the request's other queries.
             if answer.forbidden {
-                results.push(forbidden_result(&answer.id, &answer.label));
+                results.push(forbidden_result(&answer.id));
                 continue;
             }
             more |= answer.more;
@@ -727,19 +727,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     values.push(value);
                 }
 
+                let status = answer.status.clone().unwrap_or_else(|| {
+                    if answer.more {
+                        STATUS_PARTIAL_DATA
+                    } else {
+                        STATUS_COMPLETE
+                    }
+                    .to_string()
+                });
                 results.push(MetricDataResult {
                     id: Some(answer.id.clone()),
-                    label: Some(series.label),
+                    // "The human-readable label associated with the data"
+                    // (`MetricDataResult$Label`): a label is a property of the DATA a result
+                    // reports, so a result that reports a REFUSAL instead of data carries none —
+                    // nothing was served to label, and what the result says is read off
+                    // `StatusCode` and `Messages` instead ([`STATUS_FORBIDDEN`]).
+                    label: (status != STATUS_FORBIDDEN).then_some(series.label),
                     timestamps: Some(timestamps),
                     values: Some(values),
-                    status_code: Some(answer.status.clone().unwrap_or_else(|| {
-                        if answer.more {
-                            STATUS_PARTIAL_DATA
-                        } else {
-                            STATUS_COMPLETE
-                        }
-                        .to_string()
-                    })),
+                    status_code: Some(status),
                     // "Any message about a specific metric returned by the operation appears
                     // in the MetricDataResult object returned for that metric": what a data
                     // source said about this query's answer, and the points an expression's
@@ -856,9 +862,6 @@ const MAX_DATA_SOURCE_CALLS: usize = MAX_QUERIES;
 struct QueryAnswer {
     /// The `Id` every result of this query is reported under.
     id: String,
-    /// The label a result carries when the query reports no series of its own — a query answered
-    /// with a refusal rather than with data.
-    label: String,
     /// Whether the caller asked for this query's data.
     return_data: bool,
     /// How many points this query's arithmetic could not produce a number for.
@@ -948,10 +951,13 @@ fn operation_messages(
 /// an unlinked account's metrics in ([`crate::state::UNLINKED_METRIC_ACCOUNT_MESSAGE`]): the
 /// request itself is answered — every other query of it is resolved — and THIS query reports the
 /// refusal, with no values at all beside it.
-fn forbidden_result(id: &str, label: &str) -> MetricDataResult {
+///
+/// Unlabelled, like every result that reports a refusal rather than data: no series was served,
+/// so there is nothing a label would be the human-readable name of.
+fn forbidden_result(id: &str) -> MetricDataResult {
     MetricDataResult {
         id: Some(id.to_string()),
-        label: Some(label.to_string()),
+        label: None,
         timestamps: Some(Vec::new()),
         values: Some(Vec::new()),
         status_code: Some(STATUS_FORBIDDEN.to_string()),
@@ -1318,7 +1324,6 @@ async fn answers(
         if page.forbidden {
             answers.push(QueryAnswer {
                 id: query.id.clone(),
-                label: refused_label(query),
                 return_data,
                 dropped: 0,
                 more: false,
@@ -1347,7 +1352,6 @@ async fn answers(
         let report = query_reports.get(&query.id).cloned().unwrap_or_default();
         answers.push(QueryAnswer {
             id: query.id.clone(),
-            label: refused_label(query),
             return_data,
             dropped: resolution.dropped(&query.id),
             more: page.more,
@@ -1364,22 +1368,6 @@ async fn answers(
         }
     }
     Ok(answers)
-}
-
-/// The label a result carries when the query answers no series at all: the label the request
-/// asked for, else the metric the query names — the default a retrieved series would have been
-/// reported under — else the query's own `Id`, the default an expression's result takes.
-fn refused_label(query: &MetricDataQuery) -> String {
-    query
-        .label
-        .clone()
-        .or_else(|| {
-            query
-                .metric_stat
-                .as_ref()
-                .and_then(|stat| stat.metric.metric_name.clone())
-        })
-        .unwrap_or_else(|| query.id.clone())
 }
 
 /// Why an expression whose value is a single number is not a result this operation can return:

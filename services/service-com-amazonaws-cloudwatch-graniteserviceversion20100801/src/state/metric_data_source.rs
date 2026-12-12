@@ -31,7 +31,9 @@
 //! The invocation is a call on another service's resource, so it is admitted by that resource's
 //! own policy: a connector whose resource-based policy does not grant
 //! [`DATA_SOURCE_PRINCIPAL`] the invocation is NOT invoked, and the result reports the modelled
-//! `Forbidden` status. AWS Lambda is reached the way every other service is reached from here —
+//! `Forbidden` status with the access-denied account that refusal is read by
+//! ([`ACCESS_DENIED_MESSAGE`]). AWS Lambda is reached the way every other service is reached from
+//! here —
 //! over the AWS SDK driven on the in-process callback — through the one client construction
 //! this service's Lambda hops share ([`super::alarm_actions::lambda_actions`]).
 
@@ -92,6 +94,17 @@ const TRANSLATION_NOTE_CODE: &str = "Lambda";
 const DROPPED_POINTS_MESSAGE: &str = "One or more data points were dropped from the time series \
      returned by the Lambda function as not aligned with request range and period";
 
+/// What a result SAYS when the connector could not be invoked at all for want of a grant:
+/// "A message returned by the GetMetricData API, including a code and a description"
+/// (`MessageData`), which is how a result whose `StatusCode` is a refusal explains itself —
+/// otherwise a client cannot tell a permission failure from a series with no datapoints.
+///
+/// A FIXED sentence: it names neither the function, nor the query, nor the account, because what
+/// a client repairs is the connector's own resource policy, and the function the call named is
+/// already in the expression it sent.
+const ACCESS_DENIED_MESSAGE: &str = "Access denied when getting data. Check that the Lambda \
+     function exists and it has a policy to authorize your access";
+
 /// How many series ONE data source's answer contributes at most: the same 500 series an
 /// expression's value may hold ("can retrieve as many as 500 different metrics in a single
 /// request", `GetMetricData`), which is what every other many-series value of this language is
@@ -147,10 +160,16 @@ pub async fn answer(
 ) -> DataSourceOutcome {
     let client = super::alarm_actions::lambda_actions::lambda_client(callback, region);
     if !invocation_allowed(&client, &call.function).await {
+        // The refusal is reported on the RESULT — the request itself is answered — so it has to
+        // say what it is: the modelled `Forbidden` status, and the access-denied account beside
+        // it under the same code ([`ACCESS_DENIED_MESSAGE`]).
         return DataSourceOutcome::Answered(DataSourceAnswer {
             series: Vec::new(),
             status: Some(FORBIDDEN_STATUS.to_string()),
-            messages: Vec::new(),
+            messages: vec![(
+                FORBIDDEN_STATUS.to_string(),
+                ACCESS_DENIED_MESSAGE.to_string(),
+            )],
         });
     }
     let event = event(call, window, period).to_string();
