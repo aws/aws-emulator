@@ -193,15 +193,14 @@ impl ::std::fmt::Display for Period<'_> {
 /// The span `interval` of `unit` states, or `None` when the pair states no span
 /// this check can measure.
 ///
-/// A rule states a period only by stating BOTH members, and
-/// [`UNSET_RULE_INTERVAL`] is the interval this service itself materializes for a
-/// rule that stated none ([`materialized_policy_details`]), so it is not a period
-/// the request asked for — the same reading of the pair as the form rules'
-/// ([`EitherOrRule::states_interval_form`]). A unit outside
-/// `RetentionIntervalUnitValues` cannot reach a handler, the member being
-/// validated against that enum, so no span is measured for one.
+/// A rule states a period only by stating BOTH members, and the interval it
+/// states is read through [`stated_interval`], the one reading of such a value:
+/// the interval this service itself materializes is not a period the request
+/// asked for. A unit outside `RetentionIntervalUnitValues` cannot reach a
+/// handler, the member being validated against that enum, so no span is measured
+/// for one.
 fn stated_period<'a>(interval: Option<i32>, unit: Option<&'a str>) -> Option<Period<'a>> {
-    let interval = interval.filter(|value| *value != UNSET_RULE_INTERVAL)?;
+    let interval = stated_interval(interval)?;
     let unit = unit?;
     let measured = i64::from(interval).checked_mul(unit_span(unit)?)?;
     Some(Period {

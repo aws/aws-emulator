@@ -299,6 +299,20 @@ pub const DEFAULT_COPY_TAGS_ON_COPY: bool = true;
 /// the service filling in.
 pub const UNSET_RULE_INTERVAL: i32 = 0;
 
+/// The interval a rule STATED, or `None` when the value carried is the filler
+/// above.
+///
+/// [`UNSET_RULE_INTERVAL`] is the value this service itself materializes onto a
+/// stored schedule ([`materialized_policy_details`]), and every read of such a
+/// policy reports it, so it is a value this API's own responses carry rather
+/// than one a request asked for: it states no interval. Every check that judges
+/// what a request asked for reads an interval through here — what the service
+/// materializes is written in one place, so it is read in one place too, and no
+/// two checks can disagree about which values are the filler.
+fn stated_interval(interval: Option<i32>) -> Option<i32> {
+    interval.filter(|value| *value != UNSET_RULE_INTERVAL)
+}
+
 /// The creation frequency a default policy runs at when the request names none:
 /// `CreateInterval` documents "If you do not specify a value, the default is 1."
 pub const DEFAULT_CREATE_INTERVAL: i32 = 1;
@@ -2648,14 +2662,15 @@ impl Cadence {
 /// ([`materialized_policy_details`]) — and every read of such a policy reports
 /// it, so it is a value this API's own responses carry rather than one a request
 /// asked for. Every check that judges what a request asked for reads the
-/// interval through here, so the configuration a read REPORTS is one the create
-/// and the update accept back unchanged.
+/// interval through [`stated_interval`], which this hands the member to, so the
+/// configuration a read REPORTS is one the create and the update accept back
+/// unchanged.
 ///
 /// It is also why the member hands its boundary validation to these checks (the
 /// `skip_validation` note on [`CreateRule`]): the value the service reports must
 /// reach the handler to be read as the filler it is.
 fn stated_create_interval(rule: &CreateRule) -> Option<i32> {
-    rule.interval.filter(|value| *value != UNSET_RULE_INTERVAL)
+    stated_interval(rule.interval)
 }
 
 /// The first schedule in `details` whose `CreateRule` states a creation interval
@@ -3100,15 +3115,12 @@ impl EitherOrRule<'_> {
 
     /// Whether the rule states the interval form at all.
     ///
-    /// An interval of [`UNSET_RULE_INTERVAL`] is the value this service itself
-    /// materializes for a rule that stated none, and every read of such a policy
-    /// reports it, so it is not an interval the request asked for: a unit, or any
-    /// other interval, is what states the form.
+    /// Only an interval the request STATED states the form ([`stated_interval`],
+    /// the one reading of such a value): the interval this service itself
+    /// materializes is not one the request asked for, so a unit, or any other
+    /// interval, is what states the form.
     fn states_interval_form(&self) -> bool {
-        self.interval_unit.is_some()
-            || self
-                .interval
-                .is_some_and(|value| value != UNSET_RULE_INTERVAL)
+        self.interval_unit.is_some() || stated_interval(self.interval).is_some()
     }
 
     /// Which form the rule STATED, or `None` when it states neither. A rule
