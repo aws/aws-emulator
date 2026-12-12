@@ -343,6 +343,57 @@ pub const CALLER_CREDENTIALS: &str = "arn:aws:iam::*:user/*";
 /// member, so one rule has one message.
 pub const INVALID_CREDENTIALS: &str = crate::state::INVALID_ARN;
 
+/// The integrated services an integration may ask to be called with the CALLER's own
+/// identity for ([`CALLER_CREDENTIALS`]), by the service subdomain an AWS integration `uri`
+/// names them with (`{subdomain.service|service}`, `Integration$uri`).
+///
+/// Written by hand because the model carries no such list: the member documents the
+/// passthrough spelling itself and nothing about which backends honour it, and the set is the
+/// one the service's own refusal of the value enumerates
+/// ([`CALLER_CREDENTIALS_UNSUPPORTED`]) — the two spellings are held to each other by this
+/// module's own test. Compared case-insensitively, as a `uri`'s service field is read
+/// everywhere in this crate.
+pub const CALLER_CREDENTIALS_SERVICES: &[&str] = &["lambda", "sns", "sqs", "dynamodb", "s3"];
+
+/// The refusal for an AWS integration that asks for the caller's own identity to be passed
+/// through to a backend that does not take it ([`CALLER_CREDENTIALS_SERVICES`]).
+///
+/// Entirely fixed text: it names the backends the passthrough IS supported for and quotes
+/// back neither the submitted `uri`, the service it named nor the integration type. Shared
+/// with `UpdateIntegration`, which patches the same two members, so one rule has one
+/// message.
+pub const CALLER_CREDENTIALS_UNSUPPORTED: &str =
+    "Caller provided credentials are only supported for Lambda, SNS, SQS, DynamoDB, and S3.";
+
+/// The SERVICE an AWS integration `uri` names, out of the ARN field `uri` documents as
+/// `{subdomain.service|service}` — read through the one reading of that field this crate has
+/// (`crate::service::invoke::aws_integration::named_service`), which is what the data plane
+/// resolves the same `uri` with.
+///
+/// `None` where the value is no AWS integration ARN at all, and where the field carries a
+/// stage-variable reference: what that resolves to is the stage's own value, which no
+/// control-plane call can know
+/// ([`crate::service::invoke::carries_stage_variable_reference`]).
+fn named_backend(uri: &str) -> Option<&str> {
+    let arn = ::service_common::arn::parse(uri.trim())?;
+    if arn.vendor != APIGATEWAY_VENDOR
+        || crate::service::invoke::carries_stage_variable_reference(arn.account)
+    {
+        return None;
+    }
+    Some(crate::service::invoke::aws_integration::named_service(
+        arn.account,
+    ))
+}
+
+/// Whether an integration whose backend is the service `service` may be called with the
+/// CALLER's own identity; see [`CALLER_CREDENTIALS_SERVICES`].
+fn admits_caller_credentials(service: &str) -> bool {
+    CALLER_CREDENTIALS_SERVICES
+        .iter()
+        .any(|supported| service.eq_ignore_ascii_case(supported))
+}
+
 /// The `connectionType` of a private integration, the only one that takes a
 /// `connectionId`: `connectionId` documents "Specify this value only if you specify
 /// VPC_LINK as the connection type".
@@ -648,9 +699,10 @@ fn integration_of(
 /// Refuse a stored `Integration` that breaks one of the rules its own members publish:
 /// the type-dependent `uri` and integration `httpMethod`, the URI forms the two type
 /// families take, the `connectionId` that belongs only to a `VPC_LINK`, the
-/// `passthroughBehavior` value set, the documented `timeoutInMillis` range, and a
-/// `cacheKeyParameters` entry that is not also a request parameter of the `method` the
-/// integration hangs off.
+/// `passthroughBehavior` value set, the documented `timeoutInMillis` range, the
+/// `credentials` forms the member admits — including the backends that take the CALLER's own
+/// identity ([`CALLER_CREDENTIALS_SERVICES`]) — and a `cacheKeyParameters` entry that is not
+/// also a request parameter of the `method` the integration hangs off.
 ///
 /// Every rule is stated over the RECORD, so the same check serves the operation that
 /// creates an integration and the one that patches it; `method` is the owning method,
@@ -781,6 +833,19 @@ pub fn validate_integration(
             && !crate::service::invoke::carries_stage_variable_reference(credentials)
         {
             return Err(INVALID_CREDENTIALS.to_string());
+        }
+        // The CALLER's own identity is honoured by only some of the backends an AWS
+        // integration may address, so an integration asking for it against any other one
+        // names an authorization model the call could never be made under: it is refused
+        // here rather than stored and found unperformable when the method is invoked. Which
+        // service the backend is comes from the `uri`'s own service field
+        // ([`named_backend`]), so the rule holds whichever of the two type words carries
+        // such a `uri` ([`AWS_INTEGRATION_TYPES`]) and whichever form the `uri` takes.
+        if credentials == CALLER_CREDENTIALS && AWS_INTEGRATION_TYPES.contains(&integration_type) {
+            let backend = integration.uri.as_deref().and_then(named_backend);
+            if backend.is_some_and(|service| !admits_caller_credentials(service)) {
+                return Err(CALLER_CREDENTIALS_UNSUPPORTED.to_string());
+            }
         }
     }
 
@@ -963,6 +1028,33 @@ mod tests {
             checked, listed,
             "case the passthrough behaviour set: expected the listed values {listed:?} to be \
              the checked ones {checked:?}"
+        );
+    }
+
+    /// The backends a caller-passthrough `credentials` is admitted for and the ones the
+    /// refusal NAMES are one set: the sentence enumerates the services the check admits, so
+    /// neither can gain a service the other does not have.
+    #[test]
+    fn backends_taking_caller_credentials_are_listed_in_the_refusal() {
+        // The sentence names each service the way a reader spells it, so the check's own
+        // subdomain spelling is matched case-insensitively against it.
+        let sentence = CALLER_CREDENTIALS_UNSUPPORTED.to_ascii_lowercase();
+        for service in CALLER_CREDENTIALS_SERVICES {
+            assert!(
+                sentence.contains(service),
+                "case the caller-credentials backend set: expected the refusal to name \
+                 {service:?}, got {CALLER_CREDENTIALS_UNSUPPORTED:?}"
+            );
+        }
+        // And it enumerates NO service beyond them: the enumeration carries one separator
+        // fewer than it has entries.
+        let enumerated = sentence.matches(',').count() + 1;
+        assert_eq!(
+            enumerated,
+            CALLER_CREDENTIALS_SERVICES.len(),
+            "case the caller-credentials backend set: expected the refusal to enumerate the \
+             {} admitted services, got {CALLER_CREDENTIALS_UNSUPPORTED:?}",
+            CALLER_CREDENTIALS_SERVICES.len()
         );
     }
 }

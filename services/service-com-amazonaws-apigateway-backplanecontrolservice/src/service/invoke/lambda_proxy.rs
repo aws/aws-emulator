@@ -588,7 +588,7 @@ async fn invoked(
 ) -> Result<ProxyAnswer, UnservedIntegration> {
     let within = invocation_made.within;
     let client = lambda_client(ctx, region);
-    if let Some(reason) = unpermitted(
+    if let Some(unserved) = unpermitted(
         ctx,
         region,
         &client,
@@ -598,10 +598,7 @@ async fn invoked(
     )
     .await
     {
-        return Err(UnservedIntegration {
-            refusal: API_CONFIGURATION_ERROR,
-            reason,
-        });
+        return Err(unserved);
     }
     let event = proxy_event(call);
     let payload = ::serde_json::to_vec(&event).map_err(|_| UnservedIntegration {
@@ -903,15 +900,22 @@ fn invocation_failed() -> IntegratedResponse {
     }
 }
 
-/// Why this invocation is not admitted, or `None` when it is — and when nothing about it
-/// could be shown, which refuses nothing.
+/// Why this invocation is not admitted, as the refusal the request is answered through and
+/// the reason the stage's execution log states, or `None` when it IS admitted — and when
+/// nothing about it could be shown, which refuses nothing.
 ///
 /// WHICH records decide it is what `Integration$credentials` chooses: an integration naming a
-/// ROLE has the call made under that role, so the role's own permissions admit it
+/// ROLE has the call made under that role, so the role has to be one this service can take on
+/// at all ([`role_unassumable`]) and then the role's own permissions admit the invocation
 /// ([`role_unpermitted`]); one naming none has it made as this service's own principal, so the
 /// FUNCTION's resource-based policy admits it. The phrase a refusal carries is the one AWS
 /// states in the execution log of a method whose integration's function admits it nothing
 /// ([`INVALID_PERMISSIONS_REASON`]).
+///
+/// The two role readings are answered through DIFFERENT gateway responses: a role that could
+/// not be ASSUMED is a failure API Gateway places in no specific response type
+/// ([`super::aws_integration::unassumable_role`]), while a role that may not make the call is
+/// the api's own configuration error — the same distinction the non-proxy integration takes.
 async fn unpermitted(
     ctx: &OperationContext<'_>,
     region: &str,
@@ -919,10 +923,18 @@ async fn unpermitted(
     function: &str,
     call: &MethodRequest,
     credentials: Option<&str>,
-) -> Option<String> {
+) -> Option<UnservedIntegration> {
     if let Some(role_arn) = stated_role(credentials) {
+        if let Some(reason) = role_unassumable(ctx, region, role_arn).await {
+            return Some(super::aws_integration::unassumable_role(&reason));
+        }
         let function_arn = resolved_function_arn(client, function).await;
-        return role_unpermitted(ctx, region, role_arn, &function_arn).await;
+        return role_unpermitted(ctx, region, role_arn, &function_arn)
+            .await
+            .map(|reason| UnservedIntegration {
+                refusal: API_CONFIGURATION_ERROR,
+                reason,
+            });
     }
     // A call that names no method at all leaves a grant's `aws:SourceArn` nothing to be
     // judged against, so there is no decision to take about it.
@@ -930,7 +942,10 @@ async fn unpermitted(
     if invocation_admitted(client, function, source_arn).await {
         return None;
     }
-    Some(INVALID_PERMISSIONS_REASON.to_string())
+    Some(UnservedIntegration {
+        refusal: API_CONFIGURATION_ERROR,
+        reason: INVALID_PERMISSIONS_REASON.to_string(),
+    })
 }
 
 /// What API Gateway states in the execution log of a call whose backing Lambda function
@@ -988,13 +1003,8 @@ pub(super) async fn role_unpermitted(
     role_arn: &str,
     function_arn: &str,
 ) -> Option<String> {
-    if ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, SERVICE_PRINCIPAL)
-        .await
-    {
-        return Some(format!(
-            "the role {role_arn} the api names for this call does not let {SERVICE_PRINCIPAL} \
-             assume it, so no invocation was made under it"
-        ));
+    if let Some(reason) = role_unassumable(ctx, region, role_arn).await {
+        return Some(reason);
     }
     if ::service_common::iam_role::role_withholds_action(
         ctx,
@@ -1008,6 +1018,29 @@ pub(super) async fn role_unpermitted(
         return Some(format!(
             "the role {role_arn} the api names for this call is allowed no \
              {INVOKE_FUNCTION_ACTION} on {function_arn}, so no invocation was made under it"
+        ));
+    }
+    None
+}
+
+/// Why the role `role_arn` cannot be TAKEN ON by this service at all, or `None` when it can —
+/// and when nothing about the role could be shown, which refuses nothing
+/// ([`::service_common::iam_role::role_is_unassumable`] states both).
+///
+/// The half of [`role_unpermitted`] that is about the ASSUME rather than about the
+/// permissions in force once the role is held, read on its own because the two are answered
+/// through different gateway responses where the role is an INTEGRATION's ([`unpermitted`]).
+pub(super) async fn role_unassumable(
+    ctx: &OperationContext<'_>,
+    region: &str,
+    role_arn: &str,
+) -> Option<String> {
+    if ::service_common::iam_role::role_is_unassumable(ctx, region, role_arn, SERVICE_PRINCIPAL)
+        .await
+    {
+        return Some(format!(
+            "the role {role_arn} the api names for this call does not let {SERVICE_PRINCIPAL} \
+             assume it, so no invocation was made under it"
         ));
     }
     None

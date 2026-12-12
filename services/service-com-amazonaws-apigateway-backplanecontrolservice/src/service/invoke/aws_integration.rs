@@ -136,7 +136,7 @@ use super::{
     IntegrationAnswer, MethodRequest, RequestMapping, UnservedIntegration,
     API_CONFIGURATION_ERROR, INTEGRATION_REQUEST_HEADER_PREFIX, INTEGRATION_TIMEOUT,
     METHOD_REQUEST_HEADER_PREFIX, METHOD_REQUEST_PATH_PREFIX, METHOD_REQUEST_QUERY_PREFIX,
-    UNSUPPORTED_MEDIA_TYPE,
+    UNASSUMABLE_INTEGRATION_ROLE, UNSUPPORTED_MEDIA_TYPE,
 };
 
 mod dynamodb;
@@ -951,7 +951,10 @@ async fn served(
     target: &ServiceCall,
 ) -> Result<Served, UnservedIntegration> {
     let backend = match authorization(ctx, integration, target).await {
-        Authorization::Unassumable(reason) => return Err(unanswered(&reason)),
+        // A role this service could not TAKE ON is not a reading of the api's configuration:
+        // it is answered through the catch-all gateway response of its class
+        // ([`UNASSUMABLE_INTEGRATION_ROLE`]).
+        Authorization::Unassumable(reason) => return Err(unassumable_role(&reason)),
         Authorization::Withheld => {
             match target.withheld(&acting_principal(
                 integration.credentials.as_deref().unwrap_or_default(),
@@ -1381,6 +1384,21 @@ fn unanswered(reason: &str) -> UnservedIntegration {
     }
 }
 
+/// An integration whose execution role this service could not ASSUME, for the reason `reason`
+/// gives: no call was made, and the request is answered through the gateway response a failure
+/// API Gateway places in no specific response type takes
+/// ([`UNASSUMABLE_INTEGRATION_ROLE`]).
+///
+/// `pub(super)` because the PROXY type's own invocation reads the same member of the same
+/// record and earns the same answer ([`super::lambda_proxy`]), so one failure has one gateway
+/// response however the integration names its backend.
+pub(super) fn unassumable_role(reason: &str) -> UnservedIntegration {
+    UnservedIntegration {
+        refusal: UNASSUMABLE_INTEGRATION_ROLE,
+        reason: reason.to_string(),
+    }
+}
+
 /// The body the integration request carries: the request template this call selects RENDERED,
 /// which is the text API Gateway sends the backend, or the method request's own payload where
 /// no template maps it and the `passthroughBehavior` lets it through — in the FORM the
@@ -1587,7 +1605,12 @@ async fn answered_in_process(
 /// `Integration$uri` documents for it: `{subdomain.service|service}`. So the service is the
 /// field itself, or the label after its last dot where the `uri` carries a subdomain in
 /// front of it — which names the same service either way.
-fn named_service(field: &str) -> &str {
+///
+/// `pub(crate)` because the operations that STORE a `uri` read the same field to hold the
+/// record to the rules that depend on which backend it names
+/// (`crate::ops::put_integration`), so the control plane and this plane cannot disagree
+/// about which service an integration addresses.
+pub(crate) fn named_service(field: &str) -> &str {
     match field.rsplit_once('.') {
         Some((_, service)) => service,
         None => field,

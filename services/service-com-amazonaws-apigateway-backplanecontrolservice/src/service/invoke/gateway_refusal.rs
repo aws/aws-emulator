@@ -255,6 +255,29 @@ pub(super) const API_CONFIGURATION_ERROR: GatewayRefusal = GatewayRefusal {
 /// through; see [`API_CONFIGURATION_ERROR`].
 pub(super) const API_CONFIGURATION_ERROR_TYPE: &str = "API_CONFIGURATION_ERROR";
 
+/// API Gateway could not ASSUME the role an integration's `credentials` names, so the call
+/// was never made: `500` `{"message": "Internal server error"}`, answered through the
+/// catch-all gateway response of the 5xx class rather than through a response type of its
+/// own.
+///
+/// The gateway response type is what a customized response reports as the class that fired
+/// (`$context.error.responseType`), and this failure is one API Gateway places in NO specific
+/// type: the credentials are a record of the integration the gateway holds, and taking the
+/// role on is a step of performing the call rather than a reading of the api's configuration,
+/// so it is the class fallback ([`DEFAULT_5XX`]) that selects it and that a developer's
+/// customization of it applies through.
+///
+/// Its status and sentence are the class's own, and its default body is one API Gateway
+/// serializes ITSELF, like every other answer the service renders for a failure of the call's
+/// own performance ([`SERVICE_SERIALIZED_RESPONSE_TYPES`]).
+pub(super) const UNASSUMABLE_INTEGRATION_ROLE: GatewayRefusal = GatewayRefusal {
+    response_type: DEFAULT_5XX,
+    message: Some(Cow::Borrowed("Internal server error")),
+    error_type: Some(INTERNAL_SERVER_ERROR_EXCEPTION),
+    validation_detail: Cow::Borrowed(""),
+    message_member: MESSAGE_MEMBER,
+};
+
 /// The integration's backend had not answered by the integration's own `timeoutInMillis`
 /// ("custom timeout between 50 and 29,000 milliseconds", `Integration$timeoutInMillis`), so
 /// the call has no backend answer to map: `504` through `INTEGRATION_TIMEOUT`
@@ -419,11 +442,16 @@ pub(super) const INTEGRATION_TIMEOUT_TYPE: &str = "INTEGRATION_TIMEOUT";
 /// `{"message":$context.error.messageString}`), which is compact and renders JSON `null` for
 /// a class the gateway sets no message for. One list, read by [`default_refusal_body`], so
 /// the two renderings cannot drift apart.
-pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 4] = [
+pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 5] = [
     BAD_REQUEST_BODY_TYPE,
     BAD_REQUEST_PARAMETERS_TYPE,
     INTEGRATION_TIMEOUT_TYPE,
     API_CONFIGURATION_ERROR_TYPE,
+    // The class fallback, which is the type a failure API Gateway places in no specific
+    // response type is answered through ([`UNASSUMABLE_INTEGRATION_ROLE`]): the body is the
+    // service's own 5xx envelope, like every other answer it renders for a failure of the
+    // call's own performance.
+    DEFAULT_5XX,
 ];
 
 /// The gateway response type an over-sized payload is refused through; see

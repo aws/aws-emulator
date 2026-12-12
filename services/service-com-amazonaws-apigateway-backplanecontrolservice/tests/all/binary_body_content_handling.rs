@@ -40,7 +40,10 @@ use crate::rest_api_lifecycle::{
 };
 
 /// The Region every request of this suite is addressed in.
-const REGION: &str = "us-east-1";
+///
+/// `pub(crate)` with the stream helpers below: a sibling suite that drives the same stream api
+/// addresses it in the same Region ([`crate::integration_role_assume_gateway_response`]).
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The stage the api is deployed to.
 const STAGE: &str = "live";
@@ -99,7 +102,11 @@ async fn kinesis(gateway: &Gateway, operation: &str, body: Value) -> (u16, Value
 }
 
 /// One call of the stream api that has to answer 200, answering its body.
-async fn kinesis_ok(gateway: &Gateway, operation: &str, body: Value) -> Value {
+///
+/// `pub(crate)` with the helpers built on it: a sibling suite whose methods integrate with the
+/// same stream api observes it through this one reader rather than a second one of its own
+/// ([`crate::integration_role_assume_gateway_response`]).
+pub(crate) async fn kinesis_ok(gateway: &Gateway, operation: &str, body: Value) -> Value {
     let (status, answered) = kinesis(gateway, operation, body).await;
     assert_eq!(
         status, 200,
@@ -110,7 +117,9 @@ async fn kinesis_ok(gateway: &Gateway, operation: &str, body: Value) -> Value {
 
 /// The ARN of the stream `name` in this account and Region, as that api's `StreamARN` pattern
 /// states one (`^arn:aws.*:kinesis:.*:\d{12}:stream/\S+$`).
-fn stream_arn(name: &str) -> String {
+///
+/// `pub(crate)` for the reason [`kinesis_ok`] gives.
+pub(crate) fn stream_arn(name: &str) -> String {
     format!(
         "arn:aws:kinesis:{REGION}:{account}:stream/{name}",
         account = engine::emulator_account_id()
@@ -119,7 +128,9 @@ fn stream_arn(name: &str) -> String {
 
 /// One stream, created through the stream api's OWN `CreateStream` and waited for until that
 /// service first reports it `ACTIVE` — a stream that is not is one no write lands on.
-async fn given_stream(gateway: &Gateway, name: &str) {
+///
+/// `pub(crate)` for the reason [`kinesis_ok`] gives.
+pub(crate) async fn given_stream(gateway: &Gateway, name: &str) {
     kinesis_ok(
         gateway,
         "CreateStream",
@@ -148,7 +159,9 @@ async fn given_stream(gateway: &Gateway, name: &str) {
 /// Every record the stream holds on its one shard, read through the stream api's OWN
 /// `ListShards`/`GetShardIterator`/`GetRecords` — so what this answers is what that service
 /// holds rather than what the stage said.
-async fn records_on(gateway: &Gateway, name: &str) -> Vec<Value> {
+///
+/// `pub(crate)` for the reason [`kinesis_ok`] gives.
+pub(crate) async fn records_on(gateway: &Gateway, name: &str) -> Vec<Value> {
     let shards = kinesis_ok(gateway, "ListShards", json!({"StreamName": name})).await;
     let shard = string_member(&shards["Shards"][0], "ShardId", "ListShards");
     let iterator = kinesis_ok(
