@@ -285,7 +285,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // owning database service recorded for this resource id in the shared
         // data-source directory ([`::service_common::db_data_sources`]), the
         // same record `GetResourceMetadata` projects its features from.
-        let recorded_engine = recorded_engine(&*self.engine, &input.identifier);
+        let recorded_engine = crate::state::recorded_engine(&*self.engine, &input.identifier);
         // The metrics of the requested types, in the order the caller named the
         // types and in catalog order within each one.
         let mut available: Vec<&CatalogMetric> = Vec::new();
@@ -436,15 +436,6 @@ fn engine_counters(family: EngineFamily) -> &'static [CatalogMetric] {
         EngineFamily::MySql => MYSQL_ENGINE_COUNTERS,
         EngineFamily::Postgres => POSTGRES_ENGINE_COUNTERS,
     }
-}
-
-/// The engine the owning database service recorded for the data source `identifier`,
-/// or `None` when the shared directory holds no record of the id at all — which is
-/// every id this emulator did not mint itself.
-fn recorded_engine<Eng: Send + Sync + 'static>(engine: &Eng, identifier: &str) -> Option<String> {
-    let directory = crate::state::data_source_directory(engine)?;
-    let guard = directory.lock();
-    guard.get(identifier).map(|record| record.engine.clone())
 }
 
 /// How the 501 above names the data source whose engine counters it cannot

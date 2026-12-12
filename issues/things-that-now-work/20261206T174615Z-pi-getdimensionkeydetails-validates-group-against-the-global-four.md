@@ -47,3 +47,33 @@ Source: services/service-com-amazonaws-pi-performanceinsightsv20180227/src/ops/g
    Actual: 400 InvalidArgumentException, message "db.wait_event group is unknown. Valid values are: db.execution_plan, db.lock_snapshot, db.query, db.sql".
 3. Repeat with Group='db.query' (DocumentDB-only) on the same MySQL source: AWS refuses with the same engine-scoped sentence; the emulator does not refuse the group at all.
 4. Replay check pi.instance-metric-and-dimension-vocabulary-rejected to confirm.
+
+## Resolution
+
+`GetDimensionKeyDetails` now resolves the data source BEFORE it judges any vocabulary, and
+admits only what the engine behind that data source publishes.
+
+* The dimension-group vocabulary moved out of the handler's flat table into
+  `src/state/dimension_vocabulary.rs`, beside the engine resolution the rest of the service
+  reads (`state::recorded_engine`, now one helper shared with
+  `ListAvailableResourceMetrics`). Each group carries the engines that publish it, from the
+  model's own engine scopes (`Group`/`RequestedDimensions`: "Amazon RDS and Aurora only",
+  "Aurora only", "Amazon DocumentDB only") narrowed by `DimensionGroup$Group`, which scopes
+  execution plans to one engine ("db.plans … only Aurora PostgreSQL").
+* A `Group` the engine does not publish — `db.wait_event` on any engine, `db.query` on a
+  relational engine, `db.sql` on Amazon DocumentDB, `db.lock_snapshot` outside Aurora — is
+  the modelled `InvalidArgumentException` naming that engine and the groups it does
+  publish; a `RequestedDimensions` entry outside the group is the engine-scoped dimension
+  refusal. A data source whose engine this emulator holds no record of stays UNDECIDED, as
+  it does for the `(ServiceType, Identifier)` cross-check, and is judged against the whole
+  documented list.
+* A `GroupIdentifier` that names no key of the group on the data source (the statement
+  groups are keyed by the id the key listing hands out) is refused with the service's
+  `This Key ID is not valid.`; only a key whose detail data nothing here captures (an
+  execution plan, a lock snapshot) is still reported `UNAVAILABLE`.
+
+Covered by the module's own unit tables (engine → published groups, the two refusal
+sentences, the key space of each group) and by
+`services/service-com-amazonaws-pi-performanceinsightsv20180227/tests/all/dimension_keys.rs`
+(one data source per engine, the undecided-engine arm, and the key-id refusal). The
+recorded unit `pi.instance-metric-and-dimension-vocabulary-rejected` now passes.

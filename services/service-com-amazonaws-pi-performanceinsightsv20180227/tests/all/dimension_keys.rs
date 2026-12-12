@@ -1233,23 +1233,57 @@ async fn activity_is_not_reported_for_a_data_source_the_feature_is_off_for() {
 // ---------------------------------------------------------------------------
 //
 // The rules under test are the ones this operation's own members document:
-// `Group` names one of the four dimension groups the operation searches
-// (db.execution_plan, db.lock_snapshot, db.query, db.sql) and
-// `RequestedDimensions` names dimensions of THAT group, by their full or their
-// documented short name — anything else is the modelled
-// `InvalidArgumentException`; and for a group it searches, the answer reports
-// one detail per requested dimension whose `Value` is what the data source's
-// engine RECORDED for the key the `GroupIdentifier` names, `AVAILABLE` when it
-// holds it and `UNAVAILABLE` with no value when nothing was collected for it.
+// `Group` names one of the dimension groups the operation searches ON THE
+// ADDRESSED DATA SOURCE — which groups those are is a property of the ENGINE
+// behind it, because the member documentation scopes every group name by engine
+// (db.execution_plan "Amazon RDS and Aurora only", db.lock_snapshot "Aurora
+// only", db.query "Amazon DocumentDB only", db.sql "Amazon RDS and Aurora
+// only") — and `RequestedDimensions` names dimensions of THAT group, by their
+// full or their documented short name; anything else is the modelled
+// `InvalidArgumentException`, refused with the sentence naming the engine it was
+// asked of and the groups that engine publishes. And for a group the data
+// source publishes, the answer reports one detail per requested dimension whose
+// `Value` is what the data source's engine RECORDED for the key the
+// `GroupIdentifier` names, `AVAILABLE` when it holds it and `UNAVAILABLE` with
+// no value when nothing was collected for it.
 
-/// The whole sentence a `Group` this operation does not search is refused with,
-/// written out here rather than read off the handler so a reworded refusal fails
-/// this suite. The offending value leads it, as it does in the service's other
-/// vocabulary refusal.
-fn group_not_supported(group: &str) -> String {
+/// The whole sentence a `Group` the data source's engine does not publish is
+/// refused with, written out here rather than read off the handler so a reworded
+/// refusal fails this suite. Its variable parts are the engine the request
+/// addressed and the groups that engine publishes.
+fn group_not_supported(db_engine: &str, published: &[&str]) -> String {
+    let alternatives: Vec<String> = published
+        .iter()
+        .map(|group| format!("\"{group}\""))
+        .collect();
+    format!(
+        "The specified group isn't supported. GetDimensionKeyDetails for engine {db_engine} \
+         supports only the {} dimension groups. Set Group to {}, and try again.",
+        published.join(", "),
+        alternatives.join(" or "),
+    )
+}
+
+/// The whole sentence a `Group` outside the documented vocabulary is refused
+/// with when this emulator holds no record of the data source's engine, so
+/// nothing scopes that vocabulary: the offending value leads it, as it does in
+/// the service's other vocabulary refusal.
+fn group_unknown(group: &str) -> String {
     format!(
         "{group} group is unknown. Valid values are: \
          db.execution_plan, db.lock_snapshot, db.query, db.sql"
+    )
+}
+
+/// The whole sentence a `RequestedDimensions` entry outside the group is refused
+/// with on a data source whose engine IS on record: it names that engine and the
+/// dimensions it publishes within the group, in both the short and the full form
+/// the member documents.
+fn dimensions_not_supported(db_engine: &str, full: &str, short: &str) -> String {
+    format!(
+        "The specified dimensions aren't supported. GetDimensionKeyDetails for engine \
+         {db_engine} supports only the [{full}] dimensions. Set RequestedDimensions to \
+         \"[{short}]\" or \"[{full}]\", and try again."
     )
 }
 
@@ -1267,7 +1301,81 @@ const DETAIL_GROUPS: &[(&str, &str, &str)] = &[
     ("db.sql", "db.sql.statement", "statement"),
 ];
 
-/// Group names this operation does NOT search: every dimension group the
+/// Which of the documented detail groups each DB ENGINE publishes: the `Engine`
+/// value a database control plane records for a resource, the monitoring
+/// `ServiceType` that serves it, and the groups a detail read admits for it, in
+/// the order `Group` documents them.
+///
+/// SOURCE: the engine scopes in this operation's own `Group` and
+/// `RequestedDimensions` documentation — "Amazon RDS and Aurora only" (every
+/// engine except Amazon DocumentDB), "Aurora only" (the Aurora editions),
+/// "Amazon DocumentDB only" — narrowed for execution plans by
+/// `smithy_query(query="doc",shape="DimensionGroup",member="Group")`, which
+/// scopes them to one engine: "db.plans - The execution plans for the query
+/// (only Aurora PostgreSQL)".
+///
+/// The rows span both engine families Amazon RDS runs, the Aurora editions of
+/// each, engines no recording cites (`mariadb`, `oracle-ee`, `sqlserver-ex`) and
+/// Amazon DocumentDB.
+const ENGINES: &[(&str, &str, &[&str])] = &[
+    ("mysql", "RDS", &["db.sql"]),
+    ("mariadb", "RDS", &["db.sql"]),
+    ("postgres", "RDS", &["db.sql"]),
+    ("oracle-ee", "RDS", &["db.sql"]),
+    ("sqlserver-ex", "RDS", &["db.sql"]),
+    ("aurora-mysql", "RDS", &["db.lock_snapshot", "db.sql"]),
+    (
+        "aurora-postgresql",
+        "RDS",
+        &["db.execution_plan", "db.lock_snapshot", "db.sql"],
+    ),
+    ("docdb", "DOCDB", &["db.query"]),
+];
+
+/// One registered data source of an [`ENGINES`] row.
+struct EngineSource {
+    /// The engine the control plane recorded for it, which decides its detail
+    /// vocabulary and is what a refusal names.
+    db_engine: &'static str,
+    /// The monitoring `ServiceType` that owns it.
+    service_type: &'static str,
+    /// The immutable resource id it was registered under.
+    identifier: String,
+    /// The detail groups its engine publishes.
+    published: &'static [&'static str],
+}
+
+/// One data source per [`ENGINES`] row in ONE emulator, each having recorded
+/// `statement` as the activity its engine ran: the detail vocabulary is a
+/// property of the engine, so every row is driven against the same emulator.
+fn emulator_with_one_source_per_engine(statement: &str) -> (MultiServiceRouter, Vec<EngineSource>) {
+    let (router, engine) = emulator_with_engine();
+    let t0 = past_start(WINDOW_SPAN);
+    let sources = ENGINES
+        .iter()
+        .enumerate()
+        .map(|(index, (db_engine, service_type, published))| {
+            // A resource id of the form a control plane mints: a kind prefix
+            // plus an uppercase-alphanumeric token.
+            let identifier = format!("db-ENGINE{index:017}");
+            register_data_source(&engine, &identifier, service_type, db_engine, None);
+            record_activity(
+                &engine,
+                &identifier,
+                activity(t0 + 10, 30.0, CPU, "appuser", statement),
+            );
+            EngineSource {
+                db_engine,
+                service_type,
+                identifier,
+                published,
+            }
+        })
+        .collect();
+    (router, sources)
+}
+
+/// Group names no engine publishes to a detail read: every dimension group the
 /// service publishes elsewhere (the ones `ListAvailableResourceDimensions`
 /// enumerates and `DescribeDimensionKeys` groups activity by), a group name in
 /// another case, and a name that is no group at all.
@@ -1288,6 +1396,26 @@ const GROUPS_WITHOUT_DETAILS: &[&str] = &[
     "DB.SQL",
     "db.sql.statement",
     "not.a.group",
+];
+
+/// Names a `RequestedDimensions` entry may carry that are not a dimension of
+/// every group: another detail group's dimension, another group's short name, a
+/// dimension the key LISTING reports, a misspelling, a name in another case, and
+/// a name that is no dimension at all. A row that IS a dimension of the group
+/// under test is skipped by the test that uses this list.
+const DIMENSION_NAMES: &[&str] = &[
+    "db.sql.statement",
+    "db.query.statement",
+    "db.execution_plan.raw_plan",
+    "statement",
+    "raw_plan",
+    "lock_trees",
+    "db.sql.id",
+    "db.sql.tokenized_id",
+    "db.wait_event.name",
+    "db.lock_snapshot.lock_tree",
+    "Statement",
+    "not.a.dimension",
 ];
 
 /// A `GetDimensionKeyDetails` request.
@@ -1511,18 +1639,127 @@ async fn the_recorded_statement_is_the_detail_a_query_id_reports() {
     );
 }
 
-/// RULE: `Group` names one of the dimension groups this operation searches; any
-/// other group name — including the groups the service publishes for a key
-/// LISTING — is refused with the modelled `InvalidArgumentException` (HTTP 400)
-/// under one sentence that names no request value.
+/// RULE: the dimension groups a detail read searches on a data source are the
+/// ones the ENGINE behind it publishes; a group that engine does not publish —
+/// whether the service publishes it for another engine or for no engine at all —
+/// is refused with the modelled `InvalidArgumentException` (HTTP 400) under the
+/// sentence naming that engine and the groups it does publish.
 #[tokio::test]
-async fn only_the_documented_detail_groups_are_searched() {
+async fn only_the_groups_the_data_sources_engine_publishes_are_searched() {
+    let statement = "SELECT 1";
+    let (emulator, sources) = emulator_with_one_source_per_engine(statement);
+    let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
+        statement,
+    );
+
+    for source in &sources {
+        let asked = DETAIL_GROUPS
+            .iter()
+            .map(|(name, _, _)| *name)
+            .chain(GROUPS_WITHOUT_DETAILS.iter().copied());
+        for group in asked {
+            let case = format!("the engine {} asked for {group}", source.db_engine);
+            let answer = call(
+                &emulator,
+                "GetDimensionKeyDetails",
+                details_input(source.service_type, &source.identifier, group, &id, None),
+            )
+            .await;
+
+            if source.published.contains(&group) {
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case}: expected the group searched, got {} {:?}",
+                    answer.status, answer.body
+                );
+                let dimension = DETAIL_GROUPS
+                    .iter()
+                    .find(|(name, _, _)| *name == group)
+                    .map(|(_, dimension, _)| (*dimension).to_string())
+                    .expect("a published group is one of the documented groups");
+                let answered: Vec<String> = details(&answer.body)
+                    .into_iter()
+                    .map(|(name, _, _)| name)
+                    .collect();
+                assert_eq!(
+                    answered,
+                    vec![dimension],
+                    "case {case}: expected the group's own dimension reported, got {:?}",
+                    answer.body
+                );
+            } else {
+                assert_eq!(
+                    answer.status, 400,
+                    "case {case}: expected 400, got {} {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    answer.error_code(),
+                    "InvalidArgumentException",
+                    "case {case}: expected InvalidArgumentException, got {:?}",
+                    answer.body
+                );
+                assert_eq!(
+                    answer.error_message(),
+                    group_not_supported(source.db_engine, source.published),
+                    "case {case}: expected the refusal to name the engine and the groups it \
+                     publishes, got {:?}",
+                    answer.body
+                );
+                assert!(
+                    answer.member("Dimensions").is_null(),
+                    "case {case}: expected no details in a refusal, got {:?}",
+                    answer.body
+                );
+            }
+        }
+    }
+}
+
+/// RULE: a data source whose engine this emulator holds no record of leaves the
+/// vocabulary UNDECIDED, as the same missing record does for the `(ServiceType,
+/// Identifier)` cross-check: every documented group is searched, and only a name
+/// outside the documented list is refused — under the sentence naming that list,
+/// because no engine was resolved to name.
+#[tokio::test]
+async fn an_unrecorded_engine_is_judged_against_the_documented_vocabulary() {
+    // No registration, so the directory holds no engine for this data source;
+    // its engine's activity is still reported, as a missing record decides
+    // nothing.
+    let (emulator, engine) = emulator_with_engine();
     let t0 = past_start(WINDOW_SPAN);
-    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
-    let emulator = emulator_with_activity(&samples, None);
+    record_activity(
+        &engine,
+        IDENTIFIER,
+        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1"),
+    );
     let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
         "SELECT 1",
     );
+
+    for (group, dimension, _) in DETAIL_GROUPS {
+        let answer = call(
+            &emulator,
+            "GetDimensionKeyDetails",
+            details_input("RDS", IDENTIFIER, group, &id, None),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case an unrecorded engine asked for {group}: expected it searched, got {} {:?}",
+            answer.status, answer.body
+        );
+        let answered: Vec<String> = details(&answer.body)
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect();
+        assert_eq!(
+            answered,
+            vec![(*dimension).to_string()],
+            "case an unrecorded engine asked for {group}: expected its own dimension, got {:?}",
+            answer.body
+        );
+    }
 
     for group in GROUPS_WITHOUT_DETAILS {
         let answer = call(
@@ -1533,49 +1770,21 @@ async fn only_the_documented_detail_groups_are_searched() {
         .await;
         assert_eq!(
             answer.status, 400,
-            "case the group {group}: expected 400, got {} {:?}",
+            "case an unrecorded engine asked for {group}: expected 400, got {} {:?}",
             answer.status, answer.body
         );
         assert_eq!(
             answer.error_code(),
             "InvalidArgumentException",
-            "case the group {group}: expected InvalidArgumentException, got {:?}",
+            "case an unrecorded engine asked for {group}: expected InvalidArgumentException, \
+             got {:?}",
             answer.body
         );
         assert_eq!(
             answer.error_message(),
-            group_not_supported(group),
-            "case the group {group}: expected the group refusal, got {:?}",
-            answer.body
-        );
-        assert!(
-            answer.member("Dimensions").is_null(),
-            "case the group {group}: expected no details in a refusal, got {:?}",
-            answer.body
-        );
-    }
-
-    // And every documented group IS searched, each reporting its own dimension.
-    for (group, dimension, _) in DETAIL_GROUPS {
-        let answer = call(
-            &emulator,
-            "GetDimensionKeyDetails",
-            details_input("RDS", IDENTIFIER, group, &id, None),
-        )
-        .await;
-        assert_eq!(
-            answer.status, 200,
-            "case the group {group}: expected it searched, got {} {:?}",
-            answer.status, answer.body
-        );
-        let answered: Vec<String> = details(&answer.body)
-            .into_iter()
-            .map(|(name, _, _)| name)
-            .collect();
-        assert_eq!(
-            answered,
-            vec![(*dimension).to_string()],
-            "case the group {group}: expected its own dimension reported, got {:?}",
+            group_unknown(group),
+            "case an unrecorded engine asked for {group}: expected the documented vocabulary \
+             named, got {:?}",
             answer.body
         );
     }
@@ -1584,134 +1793,140 @@ async fn only_the_documented_detail_groups_are_searched() {
 /// RULE: `RequestedDimensions` names dimensions of the group the request names,
 /// by their full or their short name; an entry naming anything else — another
 /// group's dimension, a dimension of the group's own key listing, a name that is
-/// no dimension — is refused with `InvalidArgumentException`, and the refusal
-/// leads with the entry it did not recognise and then the names that group
-/// admits.
+/// no dimension — is refused with `InvalidArgumentException`, naming the engine
+/// the detail read was asked of and the dimensions it publishes within that
+/// group, in both documented forms.
 #[tokio::test]
 async fn a_requested_dimension_outside_the_group_is_refused() {
-    let t0 = past_start(WINDOW_SPAN);
-    let samples = [activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1")];
-    let emulator = emulator_with_activity(&samples, None);
+    let statement = "SELECT 1";
+    let (emulator, sources) = emulator_with_one_source_per_engine(statement);
     let id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id(
-        "SELECT 1",
+        statement,
     );
 
-    // Each row is a group, a `RequestedDimensions` list naming something that is
-    // not a dimension of it, and the entry the refusal must name: another detail
-    // group's dimension, another group's short name, a dimension the key LISTING
-    // reports for the same group, a misspelling, a name in another case, and a
-    // name that is no dimension at all.
-    let rows: &[(&str, &[&str], &str)] = &[
-        ("db.sql", &["db.query.statement"], "db.query.statement"),
-        ("db.sql", &["raw_plan"], "raw_plan"),
-        ("db.sql", &["db.sql.id"], "db.sql.id"),
-        ("db.sql", &["db.wait_event.name"], "db.wait_event.name"),
-        (
-            "db.sql",
-            &["db.sql.statement", "db.sql.tokenized_id"],
-            "db.sql.tokenized_id",
-        ),
-        ("db.query", &["db.sql.statement"], "db.sql.statement"),
-        ("db.execution_plan", &["statement"], "statement"),
-        (
-            "db.lock_snapshot",
-            &["db.lock_snapshot.lock_tree"],
-            "db.lock_snapshot.lock_tree",
-        ),
-        ("db.execution_plan", &["lock_trees"], "lock_trees"),
-        ("db.sql", &["Statement"], "Statement"),
-    ];
+    for source in &sources {
+        for group in source.published {
+            let (full, short) = DETAIL_GROUPS
+                .iter()
+                .find(|(name, _, _)| name == group)
+                .map(|(_, full, short)| (*full, *short))
+                .expect("a published group is one of the documented groups");
+            // Every name that is not a dimension of THIS group: the rows that
+            // are one of its two documented names belong to the round-trip
+            // test above instead.
+            for offending in DIMENSION_NAMES
+                .iter()
+                .filter(|name| **name != full && **name != short)
+            {
+                let case = format!(
+                    "the engine {} / {group} / {offending}",
+                    source.db_engine
+                );
+                let answer = call(
+                    &emulator,
+                    "GetDimensionKeyDetails",
+                    details_input(
+                        source.service_type,
+                        &source.identifier,
+                        group,
+                        &id,
+                        Some(&[offending]),
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    answer.status, 400,
+                    "case {case}: expected 400, got {} {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    answer.error_code(),
+                    "InvalidArgumentException",
+                    "case {case}: expected InvalidArgumentException, got {:?}",
+                    answer.body
+                );
+                assert_eq!(
+                    answer.error_message(),
+                    dimensions_not_supported(source.db_engine, full, short),
+                    "case {case}: expected the refusal to name the engine and the dimensions \
+                     it publishes within the group, got {:?}",
+                    answer.body
+                );
+                assert!(
+                    answer.member("Dimensions").is_null(),
+                    "case {case}: expected no details in a refusal, got {:?}",
+                    answer.body
+                );
+            }
+        }
+    }
 
-    for (group, requested, offending) in rows {
-        let case = format!("{group} / {requested:?}");
-        let answer = call(
-            &emulator,
-            "GetDimensionKeyDetails",
-            details_input("RDS", IDENTIFIER, group, &id, Some(requested)),
-        )
-        .await;
-        assert_eq!(
-            answer.status, 400,
-            "case {case}: expected 400, got {} {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code(),
-            "InvalidArgumentException",
-            "case {case}: expected InvalidArgumentException, got {:?}",
-            answer.body
-        );
-        let (documented, short) = DETAIL_GROUPS
+    // With no engine on record nothing scopes the vocabulary, so the refusal
+    // states the entry it did not recognise and then the names the group admits.
+    let undecided = crate::pi_harness::emulator();
+    for (group, full, short) in DETAIL_GROUPS {
+        for offending in DIMENSION_NAMES
             .iter()
-            .find(|(name, _, _)| name == group)
-            .map(|(_, dimension, short)| (*dimension, *short))
-            .expect("every row names a documented detail group");
-        let message = answer.error_message();
-        assert_eq!(
-            message,
-            format!("{offending} dimension is unknown. Valid values are: {documented}, {short}"),
-            "case {case}: expected the refusal to lead with the entry it did not recognise \
-             and then the group's own dimension names, got {message:?}"
-        );
+            .filter(|name| *name != full && *name != short)
+        {
+            let case = format!("an unrecorded engine / {group} / {offending}");
+            let answer = call(
+                &undecided,
+                "GetDimensionKeyDetails",
+                details_input("RDS", IDENTIFIER, group, &id, Some(&[offending])),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case}: expected 400, got {} {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_message(),
+                format!("{offending} dimension is unknown. Valid values are: {full}, {short}"),
+                "case {case}: expected the refusal to lead with the entry it did not recognise \
+                 and then the group's own dimension names, got {:?}",
+                answer.body
+            );
+        }
     }
 }
 
 /// RULE: a dimension whose detail data was not collected for the key the
 /// `GroupIdentifier` names is reported with `Status` `UNAVAILABLE` and no
-/// `Value` — a statement id no session of THIS data source ran, and the
-/// execution plans and lock snapshots no engine here captures.
+/// `Value` — the execution plans and lock snapshots no engine here captures,
+/// whose keys this emulator therefore holds none of and cannot call invalid.
 #[tokio::test]
 async fn a_key_nothing_was_collected_for_is_reported_unavailable() {
-    /// A second monitored data source, whose engine ran a statement of its own.
-    const OTHER: &str = "db-ZYXWVUTSRQ987654";
+    /// An Aurora PostgreSQL cluster, the engine that publishes
+    /// `db.execution_plan` and `db.lock_snapshot`.
+    const AURORA_CLUSTER: &str = "cluster-AURORAPG0001";
 
     let (emulator, engine) = emulator_with_engine();
-    register_data_source(&engine, IDENTIFIER, "RDS", "mysql", None);
-    register_data_source(&engine, OTHER, "RDS", "postgres", None);
+    register_data_source(&engine, AURORA_CLUSTER, "RDS", "aurora-postgresql", None);
     let t0 = past_start(WINDOW_SPAN);
     record_activity(
         &engine,
-        IDENTIFIER,
+        AURORA_CLUSTER,
         activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1"),
-    );
-    record_activity(
-        &engine,
-        OTHER,
-        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 2"),
     );
 
     let stable_id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id;
-    let other_statement_id = stable_id("SELECT 2");
-    let never_run_id = stable_id("SELECT 'nothing ever ran this'");
-    let own_statement_id = stable_id("SELECT 1");
 
-    // Each row is a (Group, GroupIdentifier) naming a key this data source has
-    // no detail data for: a statement nothing ran, another data source's
-    // statement, an id of neither form, and the two groups whose attributes
-    // nothing here captures — including the id of a statement this data source
-    // DID run, which says nothing about its execution plan.
+    // Each row is a (Group, GroupIdentifier) naming a key whose detail data
+    // nothing here captures: the id of a statement the data source DID run
+    // (which says nothing about its execution plan), an id nothing captured at
+    // all, and a snapshot timestamp.
     let rows: Vec<(&str, &str, String)> = vec![
-        ("a statement id nothing ran", "db.sql", never_run_id.clone()),
-        (
-            "another data source's statement id",
-            "db.sql",
-            other_statement_id,
-        ),
-        ("an id of no statement form", "db.sql", "1".to_string()),
-        (
-            "a documentdb query id nothing ran",
-            "db.query",
-            never_run_id.clone(),
-        ),
         (
             "an execution plan of a statement that ran",
             "db.execution_plan",
-            own_statement_id,
+            stable_id("SELECT 1"),
         ),
         (
             "an execution plan id nothing captured",
             "db.execution_plan",
-            never_run_id,
+            stable_id("SELECT 'nothing ever ran this'"),
         ),
         (
             // Documented for `db.lock_snapshot`: "the GroupIdentifier is the
@@ -1727,7 +1942,7 @@ async fn a_key_nothing_was_collected_for_is_reported_unavailable() {
         let answer = call(
             &emulator,
             "GetDimensionKeyDetails",
-            details_input("RDS", IDENTIFIER, group, group_identifier, None),
+            details_input("RDS", AURORA_CLUSTER, group, group_identifier, None),
         )
         .await;
         assert_eq!(
@@ -1754,7 +1969,13 @@ async fn a_key_nothing_was_collected_for_is_reported_unavailable() {
     let served = call(
         &emulator,
         "GetDimensionKeyDetails",
-        details_input("RDS", IDENTIFIER, "db.sql", &stable_id("SELECT 1"), None),
+        details_input(
+            "RDS",
+            AURORA_CLUSTER,
+            "db.sql",
+            &stable_id("SELECT 1"),
+            None,
+        ),
     )
     .await;
     assert_eq!(
@@ -1767,6 +1988,192 @@ async fn a_key_nothing_was_collected_for_is_reported_unavailable() {
         "case the data source's own statement: expected it served, got {:?}",
         served.body
     );
+}
+
+/// RULE: a `GroupIdentifier` that names no key of the group on the addressed
+/// data source — the statement groups are keyed by the id of a statement the
+/// data source's engine ran, which is the id its key listing hands out — has no
+/// attributes to report, so it is refused with the modelled
+/// `InvalidArgumentException` (HTTP 400) under one sentence that names no
+/// request value, rather than answered about a key that does not exist.
+#[tokio::test]
+async fn a_group_identifier_naming_no_key_of_the_data_source_is_refused() {
+    /// The whole sentence such an id is refused with, written out here rather
+    /// than read off the handler so a reworded refusal fails this suite.
+    const INVALID_KEY_ID: &str = "This Key ID is not valid.";
+
+    /// A second RDS data source, whose engine ran a statement of its own.
+    const OTHER: &str = "db-ZYXWVUTSRQ987654";
+    /// An Amazon DocumentDB cluster, the engine that publishes `db.query`.
+    const DOCDB_CLUSTER: &str = "cluster-DOCDB0000001";
+
+    let (emulator, engine) = emulator_with_engine();
+    register_data_source(&engine, IDENTIFIER, "RDS", "mysql", None);
+    register_data_source(&engine, OTHER, "RDS", "postgres", None);
+    register_data_source(&engine, DOCDB_CLUSTER, "DOCDB", "docdb", None);
+    let t0 = past_start(WINDOW_SPAN);
+    record_activity(
+        &engine,
+        IDENTIFIER,
+        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 1"),
+    );
+    record_activity(
+        &engine,
+        OTHER,
+        activity(t0 + 10, 30.0, CPU, "appuser", "SELECT 2"),
+    );
+    record_activity(
+        &engine,
+        DOCDB_CLUSTER,
+        activity(t0 + 10, 12.0, CPU, "appuser", "{\"find\": \"orders\"}"),
+    );
+
+    let stable_id = service_com_amazonaws_pi_performanceinsightsv20180227::state::activity::stable_id;
+    let own_id = stable_id("SELECT 1");
+
+    // The rows vary what the id is: a statement nothing ran, another data
+    // source's statement, the data source's own id in another case, an id of no
+    // statement form at all, an epoch timestamp (a key of ANOTHER group), and —
+    // on the Amazon DocumentDB source — a query id nothing ran. Each is asked
+    // with the group's dimensions left out, by its full name and by its short
+    // name, because the key is judged whichever way the dimensions were asked
+    // for.
+    let rows: Vec<(&str, &str, &str, &str, String)> = vec![
+        (
+            "a statement id nothing ran",
+            "RDS",
+            IDENTIFIER,
+            "db.sql",
+            stable_id("SELECT 'nothing ever ran this'"),
+        ),
+        (
+            "another data source's statement id",
+            "RDS",
+            IDENTIFIER,
+            "db.sql",
+            stable_id("SELECT 2"),
+        ),
+        (
+            "the data source's own id in another case",
+            "RDS",
+            IDENTIFIER,
+            "db.sql",
+            own_id.to_uppercase(),
+        ),
+        (
+            "an id of no statement form",
+            "RDS",
+            IDENTIFIER,
+            "db.sql",
+            "1".to_string(),
+        ),
+        (
+            "an epoch timestamp",
+            "RDS",
+            IDENTIFIER,
+            "db.sql",
+            (t0 + 10).to_string(),
+        ),
+        (
+            "a documentdb query id nothing ran",
+            "DOCDB",
+            DOCDB_CLUSTER,
+            "db.query",
+            stable_id("{\"find\": \"invoices\"}"),
+        ),
+        (
+            "an rds statement id under the documentdb source",
+            "DOCDB",
+            DOCDB_CLUSTER,
+            "db.query",
+            own_id.clone(),
+        ),
+    ];
+
+    let asked: &[(&str, Option<&[&str]>)] = &[
+        ("every dimension of the group", None),
+        ("the dimension's full name", Some(&["db.sql.statement"])),
+        ("the dimension's short name", Some(&["statement"])),
+    ];
+
+    for (label, service_type, identifier, group, group_identifier) in &rows {
+        for (asked_case, requested) in asked {
+            // The full-name row names a `db.sql` dimension, so it is only asked
+            // of that group; the other two hold for both statement groups.
+            if *group != "db.sql" && requested == &Some(&["db.sql.statement"][..]) {
+                continue;
+            }
+            let case = format!("{label} / {asked_case}");
+            let answer = call(
+                &emulator,
+                "GetDimensionKeyDetails",
+                details_input(
+                    service_type,
+                    identifier,
+                    group,
+                    group_identifier,
+                    *requested,
+                ),
+            )
+            .await;
+            assert_eq!(
+                answer.status, 400,
+                "case {case}: expected 400, got {} {:?}",
+                answer.status, answer.body
+            );
+            assert_eq!(
+                answer.error_code(),
+                "InvalidArgumentException",
+                "case {case}: expected InvalidArgumentException, got {:?}",
+                answer.body
+            );
+            assert_eq!(
+                answer.error_message(),
+                INVALID_KEY_ID,
+                "case {case}: expected the key-id refusal, got {:?}",
+                answer.body
+            );
+            assert!(
+                answer.member("Dimensions").is_null(),
+                "case {case}: expected no details in a refusal, got {:?}",
+                answer.body
+            );
+        }
+    }
+
+    // The keys the data sources DO hold are served, so the refusal above
+    // narrowed nothing it should not have.
+    for (service_type, identifier, group, key, statement) in [
+        ("RDS", IDENTIFIER, "db.sql", own_id, "SELECT 1"),
+        (
+            "DOCDB",
+            DOCDB_CLUSTER,
+            "db.query",
+            stable_id("{\"find\": \"orders\"}"),
+            "{\"find\": \"orders\"}",
+        ),
+    ] {
+        let answer = call(
+            &emulator,
+            "GetDimensionKeyDetails",
+            details_input(service_type, identifier, group, &key, None),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case the key {identifier} holds: expected 200, got {} {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            details(&answer.body)
+                .into_iter()
+                .map(|(_, value, status)| (value, status))
+                .collect::<Vec<_>>(),
+            vec![(Some(statement.to_string()), "AVAILABLE".to_string())],
+            "case the key {identifier} holds: expected the recorded statement served, got {:?}",
+            answer.body
+        );
+    }
 }
 
 /// RULE: retrieving a dimension's details is a READ — repeating it answers

@@ -24,12 +24,39 @@
 
 use serde_json::{json, Value};
 
-use crate::pi_harness::{call, emulator_with_engine, register_data_source, Answer};
+use crate::pi_harness::{
+    call, emulator_with_engine, record_activity, register_data_source, Answer,
+};
 
 use service_com_amazonaws_pi_performanceinsightsv20180227::state;
 
 /// 2026-01-01T00:00:00Z. `awsJson1_1` carries an `ISOTimestamp` as epoch seconds.
 const T0: f64 = 1_767_225_600.0;
+
+/// A statement every data source below has on record, so the detail read's
+/// `GroupIdentifier` names a key the data source HOLDS and the cross-check is
+/// the only reason that row could be refused.
+const RECORDED_STATEMENT: &str = "SELECT 1";
+
+/// One unit of DB session activity holding [`RECORDED_STATEMENT`], the way a
+/// database data plane records what a statement cost as its engine finishes it.
+fn recorded_sample() -> ::service_common::db_activity_samples::ActivitySample {
+    ::service_common::db_activity_samples::ActivitySample {
+        at_epoch_seconds: T0,
+        active_seconds: 1.0,
+        wait_event: ::service_common::db_activity_samples::WaitEvent {
+            name: "CPU".to_string(),
+            event_type: "CPU".to_string(),
+        },
+        session_id: 42,
+        user: "appuser".to_string(),
+        host: "10.0.1.7".to_string(),
+        database: "appdb".to_string(),
+        application: String::new(),
+        statement: RECORDED_STATEMENT.to_string(),
+        statement_digest: RECORDED_STATEMENT.to_string(),
+    }
+}
 
 /// A pattern-valid `AnalysisReportId` no Create ever minted.
 const UNMINTED_REPORT_ID: &str = "report-0123456789abcdef0";
@@ -104,6 +131,9 @@ fn register(engine: &engine::InMemoryEngine, source: &DataSource) {
         source.engine,
         None,
     );
+    // And one statement on record, so the detail read below names a key the data
+    // source holds.
+    record_activity(engine, source.resource_id, recorded_sample());
 }
 
 /// The requests that name a `(ServiceType, Identifier)` pair and are IMPLEMENTED, so
@@ -153,17 +183,19 @@ fn requests(service_type: &str, identifier: &str) -> Vec<(&'static str, Value)> 
                 "GroupBy": {"Group": "db.user"},
             }),
         ),
-        // So does the detail read: which attributes a key has is a property of
-        // the engine behind the data source. `db.sql` is one of the four groups
-        // this operation searches, so the cross-check is the only reason this row
-        // could be refused.
+        // So does the detail read: which attributes a key has — and which
+        // dimension groups a data source has keys in at all — is a property of
+        // the engine behind the data source. The group each row asks for is one
+        // the engines of its `ServiceType` publish (`db.sql` for the relational
+        // engines, `db.query` for Amazon DocumentDB), so the cross-check is the
+        // only reason this row could be refused.
         (
             "GetDimensionKeyDetails",
             json!({
                 "ServiceType": service_type,
                 "Identifier": identifier,
-                "Group": "db.sql",
-                "GroupIdentifier": "0123456789abcdef",
+                "Group": if service_type == "DOCDB" { "db.query" } else { "db.sql" },
+                "GroupIdentifier": state::activity::stable_id(RECORDED_STATEMENT),
             }),
         ),
         (
@@ -327,6 +359,12 @@ async fn an_unrecorded_identifier_is_served_under_either_service_type() {
     // One row IS registered, so the suite proves the two kinds of identifier coexist
     // in one directory rather than that the directory is simply empty.
     register(&engine, &REGISTERED[0]);
+    // The unrecorded data sources' engines still recorded activity — a missing
+    // directory record suppresses nothing — so the detail read's key id names a
+    // key they hold.
+    for (_, identifier) in UNREGISTERED {
+        record_activity(&engine, identifier, recorded_sample());
+    }
 
     for (form, identifier) in UNREGISTERED {
         for service_type in SERVICE_TYPES {

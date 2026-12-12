@@ -44,6 +44,10 @@ use crate::ops::types::{Insight, Tag};
 /// filters that activity by.
 pub mod activity;
 
+/// The dimension VOCABULARY of a data source: which dimension groups a detail read
+/// searches on the engine behind it, and which dimensions of each that engine publishes.
+pub mod dimension_vocabulary;
+
 /// The ANALYSIS of a report's window: the insights the recorded activity of that window
 /// holds, and the recommendations each insight carries.
 pub mod insights;
@@ -629,6 +633,25 @@ pub fn service_type_refusal<Eng: Send + Sync + 'static>(
             .map(|record| record.engine.clone())?
     };
     Some(wrong_service_type_message(&db_engine))
+}
+
+/// The engine the owning database control plane recorded for the data source
+/// `identifier` names, or `None` when the shared directory holds no record of the
+/// id at all — which is every id this emulator did not mint itself.
+///
+/// ONE resolver for every answer that is a property of the ENGINE behind a data
+/// source rather than of the request: which counter catalog it publishes
+/// (`ListAvailableResourceMetrics`), and which dimension groups and dimensions a
+/// detail read admits for it ([`dimension_vocabulary`]). A missing record leaves
+/// the engine UNDECIDED, never "no engine": see [`service_type_refusal`] for the
+/// same reading of the same directory.
+pub fn recorded_engine<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identifier: &str,
+) -> Option<String> {
+    let directory = data_source_directory(engine)?;
+    let guard = directory.lock();
+    guard.get(identifier).map(|record| record.engine.clone())
 }
 
 /// The message a `ServiceType` that does not own the addressed data source is
