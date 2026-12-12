@@ -715,9 +715,20 @@ impl Interpreter<'_> {
         // layers ([`variables`]). A state nested inside this one installs its own and
         // puts this one back, which is how the language scopes an `Assign`.
         let _scope = VariableScope::of(&self.variables);
-        let effective = self
-            .input_value(state, &raw, &context)
-            .map_err(|failure| failure.clone().at(at))?;
+        let effective = match self.input_value(state, &raw, &context) {
+            Ok(effective) => effective,
+            // The state was ENTERED first and its input-side data flow applied
+            // afterwards — "the string that contains the JSON input data for the state"
+            // is the document it was HANDED — so a state whose `InputPath` raised ends
+            // its turn with its entry already recorded, and the diagnosis naming the
+            // event it was entered at names an event the history holds.
+            Err(failure) => {
+                if let Some(event_type) = entered_event(state_type) {
+                    self.push_entered(event_type, name, at, &raw);
+                }
+                return Err(failure.at(at));
+            }
+        };
 
         match state_type {
             "Pass" => {
@@ -2059,7 +2070,10 @@ impl Interpreter<'_> {
     /// Each member is a FIELD of one type ([`Interpreter::typed_field`]): a JSONata
     /// expression written in it is held to that type and diagnosed under the
     /// language's own query-evaluation failure, while the figure the member carries
-    /// being out of range is this state's own refusal.
+    /// being out of range is this state's own refusal — stated as the range the language
+    /// publishes for the member where a reference path resolved a whole number outside it
+    /// ([`outside_published_range`]), and as the span this service waits for where the
+    /// figure is one the language admits and this emulator does not.
     pub(super) fn wait_duration(
         &self,
         state: &Map<String, Value>,
@@ -2095,6 +2109,13 @@ impl Interpreter<'_> {
             (None, None) => ("Seconds", None),
         };
         if let Some(seconds) = seconds {
+            // A `*Path` member's resolved whole number outside the range the language
+            // publishes for the member is told that range, wherever the member is read
+            // ([`outside_published_range`]): the figure WAS read, so what it broke is the
+            // range and not the member's own type.
+            if let Some(refusal) = outside_published_range(member, &seconds, WINDOW_SECONDS_RANGE) {
+                return Err(runtime(refusal));
+            }
             let Some(whole) = seconds.as_u64() else {
                 return Err(self.invalid_field_value(
                     language,
@@ -3747,17 +3768,21 @@ impl Interpreter<'_> {
     /// execution's own outcome is this failure, and every task of it goes when that
     /// outcome comes due — but the state holding one is a state this failure caught IN
     /// FLIGHT just the same, so it records the aborted event of its own kind
-    /// ([`OutstandingWork::state_name`]).
+    /// ([`OutstandingWork::state_name`]), and so does every CONCURRENT state enclosing it
+    /// inside the unit it sits in ([`OutstandingWork::frames`]): such a state was entered
+    /// by the call that handed the work over and never left, so this walk holds no entry
+    /// of it for [`Interpreter::abort_units`] to read and the record's own frames are what
+    /// name it.
     pub(super) fn abort_handed_over(
         &mut self,
         waiting_before: usize,
         refreshed_before: usize,
         when: Duration,
     ) -> Duration {
-        let held: Vec<String> = self
+        let held: Vec<(String, Vec<ParkedFrame>)> = self
             .refreshed
             .drain(refreshed_before.min(self.refreshed.len())..)
-            .map(|work| work.state_name)
+            .map(|work| (work.state_name, work.frames))
             .collect();
         let aborted: Vec<ScheduledActivity> = match waiting_before < self.waiting.len() {
             true => self.waiting.drain(waiting_before..).collect(),
@@ -3779,9 +3804,22 @@ impl Interpreter<'_> {
             for state_name in aborted
                 .iter()
                 .map(|aborted| &aborted.state_name)
-                .chain(held.iter())
+                .chain(held.iter().map(|(state_name, _)| state_name))
             {
                 self.push(event_type, state_name, stopped);
+            }
+        }
+        // And the concurrent states that work sits INSIDE, innermost first — the order
+        // the teardown of the units this walk did walk reports them in
+        // ([`Interpreter::abort_units`]) — and ONCE per state however many of its own
+        // units were holding work, because a state is entered once.
+        let mut reported: BTreeSet<&str> = BTreeSet::new();
+        for frame in held.iter().flat_map(|(_, frames)| frames.iter().rev()) {
+            if !reported.insert(frame.state_name.as_str()) {
+                continue;
+            }
+            if let Some(event_type) = aborted_event(frame.state_type) {
+                self.push(event_type, &frame.state_name, stopped);
             }
         }
         self.aborted_task.extend(aborted);
@@ -4454,9 +4492,62 @@ fn member_path_value(
 ///
 /// A value that is not is one such a member cannot be parsed from at all, which is the
 /// failure [`parameter_not_a_long`] words; a whole number outside the range the member
-/// allows was read and is reported as the value it is.
+/// allows was read and is reported as that range instead
+/// ([`outside_published_range`]).
 fn is_whole_number(value: &Value) -> bool {
     value.is_i64() || value.is_u64()
+}
+
+/// The suffix the Amazon States Language spells the REFERENCE-PATH form of a member with
+/// — `TimeoutSecondsPath` beside `TimeoutSeconds` — which is what tells a figure read out
+/// of the execution's own data from one the definition STATED.
+const REFERENCE_PATH_SUFFIX: &str = "Path";
+
+/// The range of whole seconds the language publishes for a WINDOW it documents as a count
+/// of them: a `Task`'s `TimeoutSeconds` and `HeartbeatSeconds`, and a `Wait`'s `Seconds`
+/// ([`MAX_WINDOW_SECONDS`], the maximum the language publishes for each of them).
+const WINDOW_SECONDS_RANGE: (u64, u64) = (0, MAX_WINDOW_SECONDS);
+
+/// The refusal the member `member` states for a value that IS a whole number and sits
+/// outside `range`, and `None` for one inside it, for one the member's integer cannot be
+/// read from at all, and for a figure the definition STATED rather than read through a
+/// reference path.
+///
+/// The three are kept apart because a client classifying a [`RUNTIME_ERROR`] by its cause
+/// acts on which of them happened: a value that is no integer at all could not be PARSED
+/// from the reference path ([`parameter_not_a_long`]), one that was read and the range
+/// does not admit is told that range ([`referenced_value_out_of_range`]), and a figure the
+/// definition states is refused when the definition is created ([`diagnose`]).
+fn outside_published_range(member: &str, value: &Value, range: (u64, u64)) -> Option<String> {
+    if !member.ends_with(REFERENCE_PATH_SUFFIX) || !is_whole_number(value) {
+        return None;
+    }
+    let (lowest, highest) = range;
+    let inside = value
+        .as_u64()
+        .is_some_and(|read| (lowest..=highest).contains(&read));
+    (!inside).then(|| referenced_value_out_of_range(member, range, value))
+}
+
+/// The event a state of type `state_type` records when it is ENTERED, where the service
+/// models one.
+///
+/// `HistoryEventType` models one `<Type>StateEntered` per state type the language defines
+/// (`smithy_query(query="shape",shape="HistoryEventType")`), and this is the reading of
+/// that set for the state whose turn ended before it reached the branch that records its
+/// own entry — a state whose input-side data flow raised ([`Interpreter::run_state`]).
+fn entered_event(state_type: &str) -> Option<&'static str> {
+    match state_type {
+        "Pass" => Some("PassStateEntered"),
+        "Wait" => Some("WaitStateEntered"),
+        "Choice" => Some("ChoiceStateEntered"),
+        "Succeed" => Some("SucceedStateEntered"),
+        "Fail" => Some(super::super::EVENT_FAIL_STATE_ENTERED),
+        "Map" => Some("MapStateEntered"),
+        "Task" => Some("TaskStateEntered"),
+        "Parallel" => Some("ParallelStateEntered"),
+        _ => None,
+    }
 }
 
 /// What a task fails with when the turn that had already STARTED a call reached another

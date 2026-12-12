@@ -882,6 +882,28 @@ fn referenced_value_must_be(member: &str, must_be: &str, value: &Value) -> Strin
     format!("{REFERENCED_VALUE_OPENING}{member} must be {must_be}, but the value was: {value}")
 }
 
+/// The diagnosis for a `*Path` member whose resolved value IS a whole number and sits
+/// outside the range the language publishes for that member: the member, the two ends of
+/// that range, and the figure that was read.
+///
+/// RECORDED text. A value the member's integer cannot be read from at all is a different
+/// failure and is worded as the parse failure it is ([`parameter_not_a_long`]); this one
+/// was READ, so what a reader has to be told is the range the member admits beside the
+/// figure that broke it — which is what tells a bad reference path from an out-of-range
+/// figure. The state names itself around the whole of it ([`executing_state`], through
+/// [`names_its_state`]).
+pub(super) fn referenced_value_out_of_range(
+    member: &str,
+    range: (u64, u64),
+    value: &Value,
+) -> String {
+    let (lowest, highest) = range;
+    format!(
+        "{REFERENCED_VALUE_OPENING}{member} must be an integer between {lowest} and {highest} but \
+         was {value}"
+    )
+}
+
 /// The diagnosis for a `Task` state's REQUEST DOCUMENT member — `Arguments` in JSONata,
 /// which the state hands its work — whose expression produced a value that is no
 /// document: the value as the compact JSON of what was produced, and then, in brackets,
@@ -1979,6 +2001,11 @@ pub struct ParkedJob {
 pub struct ParkedFrame {
     /// The `Parallel` state's own name, as the state list that declares it spells it.
     pub state_name: String,
+    /// That state's `Type` ([`PARALLEL_STATE_TYPE`], [`MAP_STATE_TYPE`]): what the
+    /// aborted event the teardown writes for the state is read off ([`aborted_event`])
+    /// when a sibling's failure stops work this execution handed over inside it
+    /// ([`Interpreter::abort_handed_over`]).
+    pub state_type: &'static str,
     /// The RAW input that state was entered with, so the walk that re-enters it sees
     /// the data it saw.
     pub state_input: Value,
@@ -2511,6 +2538,13 @@ pub const SIBLING_STOP_CAUSE: &str =
 /// The `Type` of a `Task` state, which is what the aborted event of a hand-over the
 /// enclosing state's failure stopped is read off ([`aborted_event`]).
 const TASK_STATE_TYPE: &str = "Task";
+
+/// The `Type` of each state whose own work is OTHER STATES', which is what the aborted
+/// event of a concurrent state a frame names is read off ([`ParkedFrame::state_type`],
+/// [`aborted_event`]): the two states the language runs concurrent units inside, and so
+/// the only two a frame is ever recorded for.
+pub const PARALLEL_STATE_TYPE: &str = "Parallel";
+pub const MAP_STATE_TYPE: &str = "Map";
 
 /// The event a state of a given type records when the work around it was aborted,
 /// where the service models one.

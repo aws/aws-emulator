@@ -400,7 +400,9 @@ impl Interpreter<'_> {
     /// read as the integer the member holds, which is a different failure from a whole
     /// number the member does not allow: it is reported as the parse failure it is,
     /// naming the reference path the definition wrote and the value that path selected
-    /// ([`parameter_not_a_long`]).
+    /// ([`parameter_not_a_long`]). A whole number that WAS read and sits outside the
+    /// range the language publishes for the member is told that range instead
+    /// ([`outside_published_range`]).
     pub(crate) fn task_seconds(
         &self,
         state: &Map<String, Value>,
@@ -439,19 +441,23 @@ impl Interpreter<'_> {
             // which is no span this service could ever close — so a state that resolved
             // one fails for it rather than waiting at a window nothing closes.
             //
-            // Which diagnosis says so follows from WHERE the value came from: one a
-            // REFERENCE PATH resolved is reported as the parse failure of the member the
-            // definition wrote, naming the path and the value that path selected — the
-            // service's own wording for a value that member's long cannot be read from
-            // ([`parameter_not_a_long`]) — while a figure the definition STATED is
+            // Which diagnosis says so follows from WHERE the value came from and from
+            // whether the member could be read from it at all: a value a REFERENCE PATH
+            // resolved that is no whole number could not be PARSED as the member's long,
+            // which is reported naming the path and the value that path selected
+            // ([`parameter_not_a_long`]); one that WAS read and sits outside the range
+            // the language publishes for the member is told that range
+            // ([`outside_published_range`]); and a figure the definition STATED, like a
+            // resolved figure inside the range the member still does not allow, is
             // reported as the value the member cannot take.
             _ => {
-                let above = value
-                    .as_u64()
-                    .is_some_and(|seconds| seconds > MAX_WINDOW_SECONDS);
-                match reference.filter(|_| !is_whole_number(&value) || above) {
-                    Some(path) => Err(runtime(parameter_not_a_long(&wrote, &path, &value))),
-                    None => Err(self.invalid_field_value(
+                let out_of_range = outside_published_range(&wrote, &value, WINDOW_SECONDS_RANGE);
+                match (reference, out_of_range) {
+                    (Some(_), Some(refusal)) => Err(runtime(refusal)),
+                    (Some(path), None) if !is_whole_number(&value) => {
+                        Err(runtime(parameter_not_a_long(&wrote, &path, &value)))
+                    }
+                    _ => Err(self.invalid_field_value(
                         language,
                         state.get(wrote.as_str()),
                         &wrote,

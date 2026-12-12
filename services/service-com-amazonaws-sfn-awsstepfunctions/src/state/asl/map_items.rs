@@ -351,6 +351,7 @@ impl Interpreter<'_> {
         for (index, waiting, refreshed) in &tallied.suspended {
             let frame = ParkedFrame {
                 state_name: plan.name.to_string(),
+                state_type: MAP_STATE_TYPE,
                 state_input: plan.raw_input.clone(),
                 branch: *index,
                 done: done.clone(),

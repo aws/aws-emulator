@@ -472,6 +472,7 @@ impl Interpreter<'_> {
             // a branch is waiting at, or a task a branch was ALREADY waiting at.
             let frame = |branch: usize| ParkedFrame {
                 state_name: state_name.to_string(),
+                state_type: PARALLEL_STATE_TYPE,
                 state_input: state_input.clone(),
                 branch,
                 done: done.clone(),
