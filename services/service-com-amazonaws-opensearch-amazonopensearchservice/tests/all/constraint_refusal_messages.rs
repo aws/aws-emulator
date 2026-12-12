@@ -35,9 +35,10 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::ops::types::{
     INSIGHT_FEEDBACK_THUMBS_VALUES, INSIGHT_SORT_ORDER_VALUES, MAINTENANCE_STATUS_VALUES,
-    MAINTENANCE_TYPE_VALUES,
 };
-use service_com_amazonaws_opensearch_amazonopensearchservice::state::published_engine_versions;
+use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
+    published_engine_versions, PUBLISHED_MAINTENANCE_ACTIONS,
+};
 use service_common::validation_message::hashed_enum_order;
 
 use super::domain_lifecycle::{error_code, Answer, Emulator, PREFIX, RECORDED_NOT_FOUND_STATUS};
@@ -249,19 +250,24 @@ async fn a_pattern_requirement_quotes_the_expression_without_its_whole_value_pai
 /// RULE 2: a member whose live validation surface the model has not caught up with states
 /// THAT surface — the expression the service validates it against, and the length bound it
 /// states a clause of its own for, in that order.
+///
+/// An `applicationId` is held to TWO statements of its syntax, applied in the order the
+/// service applies them — widest first: the WIDTH over the class that admits a hyphen, then
+/// the class that does not — so a clause quotes the first of them the value is outside of.
 #[tokio::test]
 async fn a_member_the_model_lags_states_the_surface_the_service_validates() {
     let emulator = Emulator::new();
 
     /// The expression an application `id` is validated against and quoted with.
     const ID_EXPRESSION: &str = r"^(?!-)[a-z0-9\-]{3,30}$";
-    /// The expression an `applicationId` is quoted with.
-    const APPLICATION_ID_EXPRESSION: &str = "[a-z0-9-]{3,30}";
+    /// The expression an `applicationId` outside the widest published requirement is quoted
+    /// with: the one carrying the published width.
+    const APPLICATION_ID_WIDTH: &str = "[a-z0-9-]{3,30}";
     /// The bound an `applicationId` states its own clause for.
     const APPLICATION_ID_LENGTH: &str = "Member must have length less than or equal to 30";
     /// An `applicationId` past that bound: 31 characters.
     const OVER_LONG_APPLICATION_ID: &str = "thirty-one-characters-long-x-id";
-    /// One the bound admits and the expression does not.
+    /// One outside both published requirements: it carries characters neither admits.
     const MALFORMED_APPLICATION_ID: &str = "probe_BAD";
 
     // (case, method, uri, body, the whole message). The rows differ in the member, in the
@@ -294,14 +300,14 @@ async fn a_member_the_model_lags_states_the_surface_the_service_validates() {
             report(&[clause("probe_BAD", "id", &expression(ID_EXPRESSION))]),
         ),
         (
-            "an applicationId the expression refuses and the bound admits",
+            "an applicationId outside both published requirements",
             "GET",
             format!("{PREFIX}/opensearch/app-migrations?applicationId={MALFORMED_APPLICATION_ID}"),
             None,
             report(&[clause(
                 MALFORMED_APPLICATION_ID,
                 "applicationId",
-                &expression(APPLICATION_ID_EXPRESSION),
+                &expression(APPLICATION_ID_WIDTH),
             )]),
         ),
         (
@@ -315,7 +321,7 @@ async fn a_member_the_model_lags_states_the_surface_the_service_validates() {
                 clause(
                     OVER_LONG_APPLICATION_ID,
                     "applicationId",
-                    &expression(APPLICATION_ID_EXPRESSION),
+                    &expression(APPLICATION_ID_WIDTH),
                 ),
                 clause(
                     OVER_LONG_APPLICATION_ID,
@@ -343,7 +349,7 @@ async fn a_member_the_model_lags_states_the_surface_the_service_validates() {
                 clause(
                     OVER_LONG_APPLICATION_ID,
                     "applicationId",
-                    &expression(APPLICATION_ID_EXPRESSION),
+                    &expression(APPLICATION_ID_WIDTH),
                 ),
                 clause(
                     OVER_LONG_APPLICATION_ID,
@@ -369,7 +375,7 @@ async fn a_member_the_model_lags_states_the_surface_the_service_validates() {
                 clause(
                     MALFORMED_APPLICATION_ID,
                     "applicationId",
-                    &expression(APPLICATION_ID_EXPRESSION),
+                    &expression(APPLICATION_ID_WIDTH),
                 ),
             ]),
         ),
@@ -600,9 +606,11 @@ async fn an_enum_value_set_is_stated_in_the_order_the_front_door_walks_it() {
             requirement: value_set(&hashed_enum_order(INSIGHT_FEEDBACK_THUMBS_VALUES)),
         },
         OneClause {
-            // `MaintenanceType`, declared
-            // `[REBOOT_NODE, RESTART_SEARCH_PROCESS, RESTART_DASHBOARD]`.
-            case: "a three-value set the model declares unsorted",
+            // The maintenance actions, whose admitted set is the one this service PUBLISHES
+            // rather than the three `MaintenanceType` declares
+            // (`crate::state::PUBLISHED_MAINTENANCE_ACTIONS`): a clause lists the set a
+            // request is held to.
+            case: "a set the service publishes beyond the model's",
             method: "GET",
             uri: format!(
                 "{PREFIX}/opensearch/domain/{WELL_FORMED_DOMAIN}/domainMaintenances\
@@ -611,7 +619,7 @@ async fn an_enum_value_set_is_stated_in_the_order_the_front_door_walks_it() {
             body: None,
             value: "RESTART_EVERYTHING",
             path: "action",
-            requirement: value_set(&hashed_enum_order(MAINTENANCE_TYPE_VALUES)),
+            requirement: value_set(&hashed_enum_order(PUBLISHED_MAINTENANCE_ACTIONS)),
         },
         OneClause {
             // `MaintenanceStatus`, declared

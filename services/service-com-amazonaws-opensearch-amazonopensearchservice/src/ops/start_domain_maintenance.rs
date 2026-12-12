@@ -176,6 +176,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 
+        // `Action` names the maintenance action to start, and the set a request may name is
+        // the one this service PUBLISHES rather than the three this model declares
+        // ([`crate::state::maintenance_action_refusal`]), so the member is off the request
+        // boundary (`skip_validation` in [`super::types::start_domain_maintenance_types`])
+        // and the set is applied here. It is applied BEFORE the domain is resolved: a value
+        // outside the set is a malformed request whatever this account holds.
+        if let Some(refusal) = crate::state::maintenance_action_refusal("Action", &input.action) {
+            return Err(StartDomainMaintenanceErrorModeled::ValidationException(refusal).into());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 

@@ -158,14 +158,15 @@ async fn a_member_with_several_violations_is_stated_without_its_value() {
         },
         Several {
             // The other bound, on another operation's label: below the floor AND outside
-            // the expression.
+            // the expression. The floor is stated BEHIND the expression, which is the
+            // order a member's clauses run in (ceiling, expression, floor).
             case: "a URI label too short and outside its pattern",
             method: "DELETE",
             uri: format!("{PREFIX}/opensearch/domain/A"),
             body: None,
             member: "domainName",
             value: "A".to_string(),
-            requirements: vec![AT_LEAST_3, NAME_EXPRESSION],
+            requirements: vec![NAME_EXPRESSION, AT_LEAST_3],
         },
         Several {
             // The same member on the mutation path, which carries a body as well.

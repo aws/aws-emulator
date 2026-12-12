@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-opensearch-amazonopensearchservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.opensearch#StartDomainMaintenanceRequest")]
+// `skip_validation = ["Action"]`: the maintenance actions a request may name are the ones
+// this service PUBLISHES, which this model's `MaintenanceType` does not list in full (see
+// `crate::state::maintenance_actions`) — the boundary walk can only hold the member to the
+// modelled set, and would refuse an action the service takes. The operation applies the
+// published set itself, in the clause and the order a boundary refusal states.
+// `skip_validation` drops only this member's constraint traits, so `DomainName` and `NodeId`
+// are still judged by the boundary walk exactly as the model declares them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.opensearch#StartDomainMaintenanceRequest",
+    skip_validation = ["Action"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct StartDomainMaintenanceInput {
     pub domain_name: String,

@@ -571,25 +571,25 @@ async fn every_capability_operation_refuses_an_id_that_names_no_application() {
 
     // Ids this account holds no application under, differing in length and in the
     // characters the service admits, so the refusal is not a property of one value. Each
-    // operation states the miss in ITS own wording: the register says the application does
-    // not exist, the two that address a registration say it was not found.
+    // operation states the miss in ITS own wording: the register and the deregistration say
+    // the application does not exist, the read of a registration says it was not found.
     for absent in ["noapplication0", "abc", "a1b2c3d4e5f6g7h8i9j0"] {
-        let not_found = format!("Application {absent} not found");
+        let does_not_exist = format!("Application {absent} does not exist");
         for (case, answer, expected) in [
             (
                 "register",
                 register(&emulator, absent, name, ai_config()).await,
-                format!("Application {absent} does not exist"),
+                does_not_exist.clone(),
             ),
             (
                 "get",
                 get_capability(&emulator, absent, name).await,
-                not_found.clone(),
+                format!("Application {absent} not found"),
             ),
             (
                 "deregister",
                 deregister(&emulator, absent, name).await,
-                not_found.clone(),
+                does_not_exist.clone(),
             ),
         ] {
             refused(
@@ -905,16 +905,19 @@ async fn the_register_states_a_missing_application_as_one_that_does_not_exist() 
             "ResourceNotFoundException",
             &format!("Application {absent} does not exist"),
         );
-        // The two operations that address a registration state the same miss in their own
-        // wording, so the sentence belongs to the operation rather than to the lookup.
-        for (operation, answer) in [
+        // The REGISTRATION paths — the register and the deregistration — state a missing
+        // application as the application's own CRUD surface does, naming the id the request
+        // carried; the READ of a registration states it as not found.
+        for (operation, answer, expected) in [
             (
                 "a read",
                 get_capability(&emulator, &absent, CAPABILITY).await,
+                format!("Application {absent} not found"),
             ),
             (
                 "a deregistration",
                 deregister(&emulator, &absent, CAPABILITY).await,
+                format!("Application {absent} does not exist"),
             ),
         ] {
             refused(
@@ -922,7 +925,7 @@ async fn the_register_states_a_missing_application_as_one_that_does_not_exist() 
                 &format!("{operation} on {case}"),
                 RECORDED_NOT_FOUND_STATUS,
                 "ResourceNotFoundException",
-                &format!("Application {absent} not found"),
+                &expected,
             );
         }
     }

@@ -29,7 +29,11 @@
 //! otherwise be missing from the clause. Codegen attaches a collection member's element
 //! constraints to that member's schema as an
 //! [`ElementConstraintsTrait`](aws_smithy_schema_server::constraints::ElementConstraintsTrait),
-//! and [`ELEMENT_CONSTRAINTS`] indexes them for every input shape of this service.
+//! and [`ELEMENT_CONSTRAINTS`] indexes them for every input shape of this service and for
+//! every structure those inputs carry below them ([`nested_schemas`]), so a collection
+//! member states its element shape's whole set wherever in the input it sits. A bound the
+//! API publishes for an element shape the MODEL declares none for is part of that set too
+//! ([`STATED_ELEMENT_LENGTHS`]).
 //!
 //! What the refusal does NOT carry is the value a collection member held — only the
 //! elements that offended, each already elided to the framework's echo cap — so the
@@ -71,20 +75,29 @@
 //!   and there is no model order to normalise;
 //! * the MEMBERSHIP of one such set is the service's too, for the instance-type set: it is
 //!   the catalog the service publishes rather than the older snapshot of it this model
-//!   carries ([`in_published_instance_types`]);
+//!   carries ([`in_published_instance_types`]). A set whose MEMBERSHIP the service publishes
+//!   beyond what the model declares at all is applied by the operations that take it rather
+//!   than by the boundary, and stated through [`enum_value_set_report`] — the maintenance
+//!   actions (`crate::state::maintenance_actions`) are that case, because a clause may offer
+//!   a caller only values the service accepts;
 //! * a member whose live validation surface the model has not caught up with states THAT
-//!   surface ([`STATED`]): the expression the service quotes, and a bound it states a
-//!   clause of its own for. Which members those are, and why each is there, is recorded
-//!   on that table.
+//!   surface ([`STATED`]): the expression the service quotes — the first of several it
+//!   publishes that the value is outside of, where it publishes several — and a bound it
+//!   states a clause of its own for. Which members those are, and why each is there, is
+//!   recorded on that table.
 //!
 //! One thing about a clause's VALUE half is the service's as well: a member the request
 //! broke SEVERAL constraints of is stated without the value it submitted
 //! ([`members_stated_without_their_value`]) — this front door echoes a member's value while
 //! it has ONE thing to say about that member, and names the member and its requirements
-//! alone once it has several.
+//! alone once it has several. What the drop takes out is the value's TEXT, repeated in each
+//! of those clauses, so a member sent EMPTY keeps the `''` every one of its clauses states:
+//! that is the whole of what is wrong with it.
 //!
 //! Two things about the message as a WHOLE are the service's too: the order the clauses
-//! are stated in ([`STATED_FIRST`]), and two refusals that replace the report entirely —
+//! are stated in — the members in the order [`STATED_FIRST`] gives, and the clauses of ONE
+//! member ceiling, expression, floor ([`in_length_floor_last_order`]) — and two refusals
+//! that replace the report entirely —
 //! a request whose IAM role ARN cannot be read as one is answered with
 //! [`invalid_role_arn`], and one whose DOMAIN ARN cannot be read as one with
 //! [`invalid_domain_arn`], each with no constraint report at all, because both checks run
@@ -107,7 +120,9 @@ use aws_smithy_schema_server::constraints::{
     self, ElementConstraintsTrait, EnumTrait, LengthTrait, PatternTrait, RangeTrait,
 };
 use aws_smithy_schema_server::{Violation, ViolationKind};
-use service_common::validation_message::{in_hashed_enum_order, valueless_clause};
+use service_common::validation_message::{
+    hashed_enum_order, in_hashed_enum_order, valueless_clause,
+};
 use smithy_server_runtime::{Refusal, Refused};
 
 /// The error code AWS answers a constraint refusal with on the JSON protocols, and the
@@ -272,12 +287,69 @@ fn members_stated_without_their_value(violations: &[Violation]) -> BTreeSet<Stri
             several.insert(violation.path.clone());
         }
     }
+    // A member that submitted NO CHARACTERS keeps the echo in every one of its clauses.
+    // What the drop takes out of a clause is the TEXT of the value, repeated in each of
+    // them; an empty value has no text to repeat, and the `''` a clause states for it is
+    // what tells a caller the member was sent empty — the whole of what is wrong with it.
+    for violation in violations {
+        if violation.value.as_deref().is_some_and(str::is_empty) {
+            several.remove(&violation.path);
+        }
+    }
     several
+}
+
+/// `violations` in the order this service states ONE MEMBER's own clauses: that member's
+/// `@length` FLOOR last, behind the expression it also broke, with every other requirement
+/// left where the validating walk found it.
+///
+/// The floor is the one requirement this front door states behind the others: a member
+/// refused for being too LONG and outside its expression states the ceiling first and the
+/// expression second, while one refused for being too SHORT and outside its expression
+/// states the expression first — so the clauses of one member run ceiling, expression,
+/// floor. (The fleet's shared home for clause orders carries the mirror of this, a floor
+/// stated AHEAD of the expression, and neither order is derived from the other:
+/// [`::service_common::validation_message::in_length_floor_first_order`].)
+///
+/// Only the ORDER changes: each clause, its member path, its echoed value and its
+/// requirement stay the framework's. MEMBERS keep their own order, because each violation
+/// is keyed by where its member was FIRST reported, so only the clauses of one member move;
+/// the key is computed once per violation in a single pass rather than inside the
+/// comparator, and the sort is STABLE, so two clauses this key cannot separate stay as the
+/// walk collected them.
+fn in_length_floor_last_order(violations: &[Violation]) -> Vec<Violation> {
+    let mut first_reported_at: HashMap<&str, usize> = HashMap::with_capacity(violations.len());
+    let mut keyed: Vec<((usize, bool), &Violation)> = violations
+        .iter()
+        .enumerate()
+        .map(|(position, violation)| {
+            let member = *first_reported_at
+                .entry(violation.path.as_str())
+                .or_insert(position);
+            (
+                (member, matches!(violation.kind, ViolationKind::MinLength(_))),
+                violation,
+            )
+        })
+        .collect();
+    keyed.sort_by_key(|(key, _)| *key);
+    keyed
+        .into_iter()
+        .map(|(_, violation)| violation.clone())
+        .collect()
 }
 
 // =============================================================================
 // The constraints this service VALIDATES, where the model has not caught up
 // =============================================================================
+
+/// One statement of a member's syntax this service PUBLISHES: the expression a clause
+/// quotes, beside the values that expression admits.
+///
+/// The admitted values arrive as the fleet's own reading of a published class
+/// ([`::service_common::unapplied_patterns::AdmittedValues`]) — a predicate over the value
+/// rather than a match, for the reason recorded on [`Stated::Patterns`].
+type PublishedSyntax = (&'static str, ::service_common::unapplied_patterns::AdmittedValues);
 
 /// One requirement this service states for an input member, in the class the framework
 /// words the sentence for.
@@ -287,6 +359,20 @@ enum Stated {
     /// text. Stated verbatim: it is the expression the service advertises, not a model
     /// `@pattern` to take the whole-value pair off.
     Pattern(&'static str),
+    /// SEVERAL expressions this service publishes for ONE member, in the order it applies
+    /// them, each beside the class of values that expression admits: the clause quotes the
+    /// FIRST expression the value is OUTSIDE of.
+    ///
+    /// A member can be held to more than one statement of its syntax — a width over one
+    /// character class, and a narrower class inside it — and the clause names the first the
+    /// value already fails, so a caller is told the WIDEST requirement wrong with it. Every
+    /// expression is stated verbatim, for the reason [`Stated::Pattern`]'s is.
+    ///
+    /// The admitted class travels as a PREDICATE over the value rather than as a match of
+    /// the expression: a counted repetition is not what decides a clause, and reading the
+    /// value is linear. The two statements of each requirement are held to one another by
+    /// this module's own `the_published_classes_are_the_expressions_they_quote`.
+    Patterns(&'static [PublishedSyntax]),
     /// A maximum length this service states a clause of its own for, which this model
     /// declares no `@length` for at all.
     MaxLength(i64),
@@ -302,11 +388,13 @@ enum Stated {
 ///   the id and refuses a leading one, and that whole expression — a lookahead included,
 ///   which is no model `@pattern` wrapping — is what the clause quotes. The model's
 ///   `@pattern` for `Id` admits neither hyphens nor the lookahead;
-/// * an `applicationId` is validated against the hyphen-admitting character class too,
-///   and its length is bounded SEPARATELY, so a value past 30 characters is refused with
-///   two clauses: the expression it is outside of, then the bound it is past. The model
-///   declares the bound inside the pattern's repetition and no `@length` beside it, so
-///   the boundary can only ever report the one clause;
+/// * an `applicationId` is held to TWO statements of its syntax, applied widest first: a
+///   WIDTH over the class that admits hyphens, then the class that does not — so a value
+///   outside the first is refused quoting it, and one that class admits is refused quoting
+///   the narrower one. Its length is bounded SEPARATELY as well, so a value past 30
+///   characters is refused with two clauses: the expression it is outside of, then the bound
+///   it is past. The model declares the bound inside its pattern's repetition and no
+///   `@length` beside it, so the boundary can only ever report the one clause;
 /// * a `capabilityName` is validated against an expression the service states WITH the
 ///   anchors, so that member's clause quotes the expression as the model writes it rather
 ///   than without the pair every other member's clause drops.
@@ -332,9 +420,35 @@ const STATED: &[(&str, &[Stated])] = &[
     ),
     (
         "applicationId",
-        &[Stated::Pattern("[a-z0-9-]{3,30}"), Stated::MaxLength(30)],
+        &[
+            Stated::Patterns(APPLICATION_ID_SYNTAX),
+            Stated::MaxLength(30),
+        ],
     ),
     ("capabilityName", &[Stated::Pattern("^[a-zA-Z0-9-]+$")]),
+];
+
+/// The statements of an `applicationId`'s syntax this service publishes, widest first:
+/// three to thirty characters of the class that admits a hyphen, then the class that does
+/// not.
+///
+/// Each expression sits beside the values it admits, read as a pass over the value
+/// ([`Stated::Patterns`] records why a predicate rather than a match). Their ORDER is what
+/// a clause follows: a value outside the first is refused quoting it, and one that
+/// requirement admits is refused quoting the next.
+const APPLICATION_ID_SYNTAX: &[PublishedSyntax] = &[
+    ("[a-z0-9-]{3,30}", |value| {
+        (3..=30).contains(&value.chars().count())
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-')
+    }),
+    ("[a-z0-9]+", |value| {
+        !value.is_empty()
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit())
+    }),
 ];
 
 /// The clauses this service states for one ALREADY-RESTATED violation: the requirements
@@ -365,6 +479,23 @@ fn stated_violations(violation: &Violation) -> Vec<Violation> {
         .filter_map(|requirement| match requirement {
             Stated::Pattern(expression) => matches!(violation.kind, ViolationKind::Pattern(_))
                 .then(|| ViolationKind::Pattern((*expression).to_owned())),
+            Stated::Patterns(published) => {
+                // The FIRST published requirement the value fails, which is the widest of
+                // them it is outside of. A value every one of them admits is stated with
+                // none of them: the violation the walk reported keeps its own clause, which
+                // is what a refusal of a value no published requirement rejects has to say.
+                let value = violation.value.as_deref().unwrap_or_default();
+                matches!(violation.kind, ViolationKind::Pattern(_))
+                    .then(|| {
+                        published
+                            .iter()
+                            .find(|(_, admits)| !admits(value))
+                            .map(|(expression, _)| {
+                                ViolationKind::Pattern((*expression).to_owned())
+                            })
+                    })
+                    .flatten()
+            }
             Stated::MaxLength(max) => length
                 .is_some_and(|length| length > *max)
                 .then_some(ViolationKind::MaxLength(*max)),
@@ -542,6 +673,29 @@ fn report_at(path: String, value: &str, kind: ViolationKind) -> String {
         .unwrap_or_else(|| restated(&violation).message())
 }
 
+/// The `ValidationException` message for a value outside an enumerated value SET this
+/// service PUBLISHES rather than this model declares — the set a HANDLER holds a member to,
+/// because the model's own set is not the one the service accepts, so no boundary violation
+/// of it ever reaches the refusal seam.
+///
+/// The envelope, the clause, the member path and the ORDER the set is listed in are the
+/// ones a boundary refusal states ([`report_at`] over the framework's own sentence, and
+/// [`in_hashed_enum_order`]'s order, applied here through the same derivation), so a caller
+/// cannot tell a set this service publishes from one the model declares. `member` is the
+/// member's name as the MODEL spells it and `admitted` the values the service takes, in any
+/// order: the order the clause lists them in is this front door's own.
+pub(crate) fn enum_value_set_report(member: &str, value: &str, admitted: &[&str]) -> String {
+    let listed = hashed_enum_order(admitted)
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    report_at(
+        constraints::path::member(member),
+        value,
+        ViolationKind::EnumValue(listed),
+    )
+}
+
 /// The `ValidationException` message for a MAP whose KEY broke a constraint the map's KEY
 /// SHAPE declares — the one constraint class no walk ahead of a handler reports, because
 /// that walk treats a map's key as a path SEGMENT rather than as a constrained leaf, so
@@ -584,6 +738,42 @@ fn constraint_trait<'map, T: 'static>(traits: &'map TraitMap, id: &ShapeId) -> O
     traits.get(id)?.as_any().downcast_ref::<T>()
 }
 
+/// The syntax a package id has to satisfy, as this model declares it
+/// (`smithy_query(query="shape",shape="PackageID")`).
+///
+/// Named because it is the KEY of [`STATED_ELEMENT_LENGTHS`] below: this model declares no
+/// `@length` for the shape at all, while the API publishes one.
+const PACKAGE_ID_PATTERN: &str = r"^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$";
+
+/// The `@length` bounds this API publishes for an ELEMENT shape this model declares none
+/// for, keyed by the expression that shape's `@pattern` declares, as `(minimum, maximum)`.
+///
+/// A collection member's clause states the element shape's WHOLE requirement set, so a
+/// bound the model has not caught up with would otherwise be missing from it. Keyed by the
+/// EXPRESSION rather than by a member path for the reason [`PUBLISHED_AS_DECLARED`] is:
+/// what is published belongs to the SHAPE, so every collection whose elements target it —
+/// in any operation, at any depth — states the one set.
+///
+/// A shape absent from here states the bounds the model declares for it, which is every
+/// other element shape of this model.
+const STATED_ELEMENT_LENGTHS: &[(&str, i64, i64)] = &[(PACKAGE_ID_PATTERN, 1, 70)];
+
+/// The `@length` bounds an element shape's clause states, as `(minimum, maximum)`: the
+/// model's own where it declares them, and the published ones ([`STATED_ELEMENT_LENGTHS`])
+/// for a shape it declares none for.
+///
+/// `None` for a shape neither bounds, whose clause states no length requirement at all.
+fn element_length(traits: &TraitMap) -> Option<(i64, Option<i64>)> {
+    if let Some(length) = constraint_trait::<LengthTrait>(traits, &LengthTrait::TRAIT_ID) {
+        return Some((length.min.unwrap_or(0), length.max));
+    }
+    let expression = constraint_trait::<PatternTrait>(traits, &PatternTrait::TRAIT_ID)?.regex;
+    STATED_ELEMENT_LENGTHS
+        .iter()
+        .find(|(stated, _, _)| *stated == expression)
+        .map(|(_, min, max)| (*min, Some(*max)))
+}
+
 /// Every requirement an element shape declares, in the order a clause states them.
 ///
 /// The ORDER is the one the service's recorded refusals show: the `@length` maximum,
@@ -599,11 +789,11 @@ fn constraint_trait<'map, T: 'static>(traits: &'map TraitMap, id: &ShapeId) -> O
 /// Empty when the element shape declares no constraint at all.
 fn element_requirements(traits: &TraitMap) -> Vec<String> {
     let mut kinds: Vec<ViolationKind> = Vec::new();
-    if let Some(length) = constraint_trait::<LengthTrait>(traits, &LengthTrait::TRAIT_ID) {
-        if let Some(max) = length.max {
+    if let Some((min, max)) = element_length(traits) {
+        if let Some(max) = max {
             kinds.push(ViolationKind::MaxLength(max));
         }
-        kinds.push(ViolationKind::MinLength(length.min.unwrap_or(0)));
+        kinds.push(ViolationKind::MinLength(min));
     }
     if let Some(range) = constraint_trait::<RangeTrait>(traits, &RangeTrait::TRAIT_ID) {
         if let Some(max) = range.max {
@@ -625,7 +815,8 @@ fn element_requirements(traits: &TraitMap) -> Vec<String> {
 }
 
 /// The element constraint sets this service's input shapes declare, keyed by the member
-/// path the validation walk reports that collection member under.
+/// path the validation walk reports that collection member under, with the POSITION of
+/// every collection step taken out ([`without_positions`]).
 ///
 /// Built once, from the generated schemas — so what a clause states is the model's, and a
 /// member whose element constraints change in the model changes here with it. A path can
@@ -633,37 +824,56 @@ fn element_requirements(traits: &TraitMap) -> Vec<String> {
 /// different element shapes; which one a clause states is decided by the constraints that
 /// actually failed (see [`element_constraint_set`]).
 ///
-/// Only the members of the INPUT shapes themselves are indexed, so a collection nested
-/// inside a structure member is reported against its collection member with the
-/// constraints the request broke rather than with the element shape's whole set.
+/// The members of the INPUT shapes themselves are indexed, and so are the members of the
+/// structures those inputs carry BELOW them ([`nested_schemas`]): a collection member is
+/// reported against itself whether the input holds it directly or inside a structure, so
+/// its clause states its element shape's whole set either way.
 static ELEMENT_CONSTRAINTS: LazyLock<HashMap<String, Vec<Vec<String>>>> = LazyLock::new(|| {
     let mut catalog: HashMap<String, Vec<Vec<String>>> = HashMap::new();
     for schema in input_schemas() {
-        for member in schema.members() {
-            let Some(name) = member.member_name() else {
-                continue;
-            };
-            let Some(traits) = member.traits() else {
-                continue;
-            };
-            let Some(wrapper) = constraint_trait::<ElementConstraintsTrait>(
-                traits,
-                &ElementConstraintsTrait::TRAIT_ID,
-            ) else {
-                continue;
-            };
-            let requirements = element_requirements(wrapper.inner());
-            if requirements.is_empty() {
-                continue;
-            }
-            let sets = catalog.entry(constraints::path::member(name)).or_default();
-            if !sets.contains(&requirements) {
-                sets.push(requirements);
-            }
-        }
+        index_element_constraints(&mut catalog, "", schema);
+    }
+    for (prefix, schema) in nested_schemas() {
+        index_element_constraints(&mut catalog, prefix, schema);
     }
     catalog
 });
+
+/// Every element constraint set `schema`'s own members declare, indexed into `catalog`
+/// under the member path a clause about them is reported at — `prefix` for a structure the
+/// input carries below itself, and empty for an input shape's own members.
+fn index_element_constraints(
+    catalog: &mut HashMap<String, Vec<Vec<String>>>,
+    prefix: &str,
+    schema: &'static Schema,
+) {
+    for member in schema.members() {
+        let Some(name) = member.member_name() else {
+            continue;
+        };
+        let Some(traits) = member.traits() else {
+            continue;
+        };
+        let Some(wrapper) =
+            constraint_trait::<ElementConstraintsTrait>(traits, &ElementConstraintsTrait::TRAIT_ID)
+        else {
+            continue;
+        };
+        let requirements = element_requirements(wrapper.inner());
+        if requirements.is_empty() {
+            continue;
+        }
+        let at = constraints::path::member(name);
+        let path = match prefix.is_empty() {
+            true => at,
+            false => format!("{prefix}.{at}"),
+        };
+        let sets = catalog.entry(path).or_default();
+        if !sets.contains(&requirements) {
+            sets.push(requirements);
+        }
+    }
+}
 
 /// The element constraint set a clause at `path` states, given every requirement the walk
 /// reported `path`'s elements as having broken.
@@ -677,7 +887,7 @@ static ELEMENT_CONSTRAINTS: LazyLock<HashMap<String, Vec<Vec<String>>>> = LazyLo
 /// be true of the request, where a guessed set would not be.
 fn element_constraint_set(path: &str, failing: &[String]) -> Vec<String> {
     let alone = || failing.to_vec();
-    let Some(sets) = ELEMENT_CONSTRAINTS.get(path) else {
+    let Some(sets) = ELEMENT_CONSTRAINTS.get(&without_positions(path)) else {
         return alone();
     };
     let mut matching = sets
@@ -714,6 +924,36 @@ fn enclosing_collection(path: &str) -> Option<&str> {
         return None;
     }
     Some(head)
+}
+
+/// `path` with the POSITION of every collection step it still carries dropped.
+///
+/// The validating walk spells a step into a collection as the element's 1-based position
+/// followed by the collection step, so a path reaching INSIDE a collection names a position
+/// no model declares (`packageList.1.member.prerequisitePackageIDList`). The element
+/// constraints indexed off the model are keyed by that path with the positions taken out
+/// (`packageList.member.prerequisitePackageIDList`), which is the one spelling every element
+/// of that collection shares.
+///
+/// A segment is dropped only where it is all digits AND the step it precedes is the
+/// collection step — the same reading [`enclosing_collection`] applies — so a member merely
+/// NAMED `member`, and a map entry under a key of a caller's own, are left exactly as the
+/// walk spelled them.
+fn without_positions(path: &str) -> String {
+    let segments: Vec<&str> = path.split('.').collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(segments.len());
+    let mut at = 0;
+    while at < segments.len() {
+        let position = !segments[at].is_empty()
+            && segments[at].bytes().all(|byte| byte.is_ascii_digit())
+            && segments.get(at + 1) == Some(&&COLLECTION_STEP[1..]);
+        at += 1;
+        if position {
+            continue;
+        }
+        kept.push(segments[at - 1]);
+    }
+    kept.join(".")
 }
 
 /// `path` with its collection steps walked out of: the member a clause is reported at,
@@ -1024,8 +1264,9 @@ pub(super) fn aws_validation_refusal(refusal: &Refusal) -> Option<Refused> {
             message: invalid_domain_arn(domain_arn),
         });
     }
+    let ordered = in_length_floor_last_order(violations);
     worded(
-        violations
+        ordered
             .iter()
             .map(in_published_instance_types)
             .map(|violation| in_hashed_enum_order(&violation))
@@ -1182,6 +1423,35 @@ fn input_schemas() -> Vec<&'static Schema> {
         t::UPDATE_SCHEDULED_ACTION_INPUT_SCHEMA,
         t::UPDATE_VPC_ENDPOINT_INPUT_SCHEMA,
         t::UPGRADE_DOMAIN_INPUT_SCHEMA,
+    ]
+}
+
+/// The structures this model carries BELOW an input member whose own members declare
+/// ELEMENT constraints, each at the member path the validating walk reports those members
+/// under, with the position of every collection step taken out ([`without_positions`]).
+///
+/// WHY A TABLE and not a walk: a member schema carries its member's NAME and TYPE rather
+/// than the members of the shape it TARGETS, so a walk over the input schemas alone cannot
+/// reach inside a structure member. The schemas themselves are the model's, as the input
+/// schemas above are, and what this adds is only WHERE each sits. One row covers every
+/// operation that carries the structure at that path.
+///
+/// A structure absent from here is not a wrong clause, only a clause stating the
+/// constraints that failed rather than the element shape's whole set.
+fn nested_schemas() -> Vec<(&'static str, &'static Schema)> {
+    use crate::ops::types as t;
+    vec![
+        // The service options the VPC-endpoint access operations take (`ServiceOptions`,
+        // whose `SupportedRegions` is a list of a constrained Region shape), carried at the
+        // one member by `AuthorizeVpcEndpointAccess` and `RevokeVpcEndpointAccess`.
+        ("serviceOptions", t::SERVICE_OPTIONS_SCHEMA),
+        // One entry of `AssociatePackages`'s package list
+        // (`PackageDetailsForAssociation`, whose `PrerequisitePackageIDList` is a list of
+        // package ids).
+        (
+            "packageList.member",
+            t::PACKAGE_DETAILS_FOR_ASSOCIATION_SCHEMA,
+        ),
     ]
 }
 
@@ -1353,6 +1623,11 @@ mod tests {
     /// RULE: the clauses are stated in the order this service states its input members,
     /// which for a capability's name and the application id that scopes it is not the
     /// order the walk reported them in.
+    ///
+    /// The id's clause quotes the WIDTH-bearing expression here, because the value is
+    /// outside the class that carries it: a member's published requirements are applied
+    /// widest first, and the sibling suite pins the other half of that rule over a value
+    /// that class admits.
     #[test]
     fn a_capability_name_is_stated_before_the_application_that_scopes_it() {
         let refusal = Refusal::Invalid(vec![
@@ -1420,6 +1695,54 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {:?}",
                 stated.message
             );
+        }
+    }
+
+    /// RULE: each published statement of a member's syntax admits exactly the values the
+    /// expression it QUOTES describes, so the clause a value earns is the requirement that
+    /// value was held to.
+    ///
+    /// Asserted over a generated set rather than a list: every string of up to three
+    /// characters over an alphabet carrying an admitted letter, an admitted digit, the
+    /// hyphen and two characters neither class admits, plus the values at and either side of
+    /// the published width bounds. The expressions are run as WHOLE-value matches, by the
+    /// look-around-capable engine this crate already compiles an expression the boundary
+    /// cannot with.
+    #[test]
+    fn the_published_classes_are_the_expressions_they_quote() {
+        let alphabet = ['a', '7', '-', '_', 'Z'];
+        let mut cases: Vec<String> = vec![String::new()];
+        for _ in 0..3 {
+            let grown: Vec<String> = cases
+                .iter()
+                .flat_map(|held| {
+                    alphabet.into_iter().map(move |ch| {
+                        let mut candidate = held.clone();
+                        candidate.push(ch);
+                        candidate
+                    })
+                })
+                .collect();
+            cases.extend(grown);
+        }
+        for width in [2, 3, 4, 29, 30, 31] {
+            cases.push("a".repeat(width));
+            cases.push(format!("a{}", "-".repeat(width - 1)));
+        }
+
+        for (expression, admits) in super::APPLICATION_ID_SYNTAX {
+            let published = ::fancy_regex::Regex::new(&format!("^(?:{expression})$"))
+                .expect("a published expression compiles");
+            for case in &cases {
+                let matched = published
+                    .is_match(case)
+                    .expect("a published expression runs within its own budget");
+                assert_eq!(
+                    admits(case),
+                    matched,
+                    "case {case:?}: the class applied and {expression:?} disagree"
+                );
+            }
         }
     }
 

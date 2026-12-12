@@ -279,6 +279,8 @@ mod reserved_instances;
 mod projections;
 /// The payloads this service refuses a request with, one per condition.
 mod refusals;
+/// The maintenance actions a request may name, which is the set a refusal lists.
+mod maintenance_actions;
 /// The `ARN` the tagging operations take, read for its FORM.
 mod tagged_resource_arns;
 
@@ -294,6 +296,7 @@ pub use ingestion::*;
 pub use managed_cluster_settings::*;
 pub use index_schema::*;
 pub use instance_types::*;
+pub use maintenance_actions::*;
 pub use package_catalog::*;
 pub use packages::*;
 pub use projections::*;

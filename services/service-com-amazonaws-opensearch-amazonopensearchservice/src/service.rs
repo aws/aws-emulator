@@ -472,12 +472,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // the `@pattern` expression it advertises, an enumerated value set in the order
         // this front door's own hash table over the admitted values is walked, the
         // surface it validates a member against where the model has not caught up — plus
-        // three statements about the message as a whole: a violation on an ELEMENT
+        // four statements about the message as a whole: a violation on an ELEMENT
         // of a collection member becomes ONE validation error about that member carrying
         // the element shape's whole constraint set, a member the request broke SEVERAL
-        // constraints of is stated without the value it submitted, and a role ARN that
-        // cannot be read as one replaces the report entirely. The code travels with the
-        // message, as it must.
+        // constraints of is stated without the value it submitted unless that value is
+        // empty, one member's clauses run ceiling then expression then floor, and a role
+        // ARN that cannot be read as one replaces the report entirely. The code travels
+        // with the message, as it must.
         validation::aws_validation_refusal(refusal)
     }
 

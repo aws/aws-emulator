@@ -170,6 +170,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state =
             crate::state::service_state(&*self.engine).ok_or_else(crate::state::state_unavailable)?;
 
+        // `ARN` is `@pattern(".*")`, and a `@pattern` is a requirement on the WHOLE value:
+        // an expression that cannot account for the value end to end does not admit it. The
+        // framework's boundary SEARCHES the expression instead
+        // (`vendor/smithy-schema-server/src/constraints.rs`, read-only from here), which
+        // admits every value for this one, so the modelled requirement is applied here —
+        // and FIRST, ahead of the stricter shape this service holds an application ARN to:
+        // the member's own declared expression is the requirement the boundary would have
+        // stated, so a value outside it is refused quoting that expression rather than one
+        // of this service's own.
+        if let Some(refusal) = modelled_pattern_refusal(&input.application_arn) {
+            return Err(
+                PutDefaultApplicationSettingErrorModeled::ValidationException(refusal).into(),
+            );
+        }
+
         // `ARN`'s modelled constraint is a length bound and the pattern `.*`, so the
         // boundary accepts any 20..2048-character string: a value outside the
         // expression this service validates an application ARN against is a bad request
@@ -347,4 +362,96 @@ fn malformed_application_arn(value: &str) -> ValidationException {
             ::aws_smithy_schema_server::ViolationKind::Pattern(APPLICATION_ARN_PATTERN.to_owned()),
         )),
     }
+}
+
+// =============================================================================
+// The member's OWN modelled expression, applied to the whole value
+// =============================================================================
+
+/// The `@pattern` this model declares for the member, read off the operation's input
+/// schema rather than copied: the requirement a clause states is then the model's own
+/// text, and a model that changes it changes the refusal with it.
+///
+/// `None` for a member the model declares no expression for, which leaves the whole-value
+/// requirement unstated — the fail-safe direction, and the framework's own treatment of an
+/// expression it cannot apply.
+fn modelled_expression() -> Option<&'static str> {
+    super::types::PUT_DEFAULT_APPLICATION_SETTING_INPUT_SCHEMA
+        .members()
+        .iter()
+        .find(|member| member.member_name() == Some(APPLICATION_ARN_MEMBER))?
+        .traits()?
+        .get(&PatternTrait::TRAIT_ID)?
+        .as_any()
+        .downcast_ref::<PatternTrait>()
+        .map(|pattern| pattern.regex)
+}
+
+/// [`modelled_expression`] anchored at both ends, inside a non-capturing group, so the
+/// WHOLE value has to match it — the reading the validator in front of this service
+/// applies to a member's declared expression.
+static ANCHORED_MODELLED_PATTERN: LazyLock<Option<String>> = LazyLock::new(|| {
+    modelled_expression().map(|expression| format!("^(?:{expression})$"))
+});
+
+/// The second shadow member's constraints: the anchored MODELLED expression, and nothing
+/// for a member the model declares none for.
+static MODELLED_MEMBER_TRAITS: LazyLock<TraitMap> = LazyLock::new(|| {
+    let mut traits = TraitMap::new();
+    if let Some(anchored) = ANCHORED_MODELLED_PATTERN.as_deref() {
+        traits.insert(Box::new(PatternTrait::new(anchored)));
+    }
+    traits
+});
+
+/// The member schema the validating walk reads for that expression.
+static M_MODELLED_APPLICATION_ARN: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "com.amazonaws.opensearch#ModelledDefaultApplicationSetting$applicationArn",
+        NAMESPACE,
+        APPLICATION_ARN_MEMBER,
+    ),
+    ShapeType::String,
+    APPLICATION_ARN_MEMBER,
+    0,
+)
+.with_traits(&MODELLED_MEMBER_TRAITS);
+
+/// One request's ARN, written for the walk over the MODELLED expression.
+struct ModelledInput<'a> {
+    application_arn: &'a str,
+}
+
+impl SerializableStruct for ModelledInput<'_> {
+    fn serialize_members(&self, s: &mut dyn ShapeSerializer) -> Result<(), SerdeError> {
+        s.write_string(&M_MODELLED_APPLICATION_ARN, self.application_arn)
+    }
+}
+
+/// Whether `value`'s WHOLE value is outside the expression the MODEL declares for the
+/// member.
+///
+/// The check is the framework's own walk ([`validate`]), as the one above is, so the two
+/// requirements this operation applies are run by one checker.
+fn outside_the_modelled_expression(value: &str) -> bool {
+    !validate(&ModelledInput { application_arn: value }, &STATED_INPUT_SCHEMA).is_empty()
+}
+
+/// The `ValidationException` payload for an `applicationArn` the member's own modelled
+/// expression does not admit, and `None` for a value it admits: the constraint report
+/// quoting THAT expression, through the one builder of this service's envelope.
+///
+/// `None` as well for a member the model declares no expression for, which is the one case
+/// [`outside_the_modelled_expression`] can report nothing about.
+fn modelled_pattern_refusal(value: &str) -> Option<ValidationException> {
+    if !outside_the_modelled_expression(value) {
+        return None;
+    }
+    Some(ValidationException {
+        message: Some(crate::service::validation::constraint_report(
+            APPLICATION_ARN_MEMBER,
+            value,
+            ::aws_smithy_schema_server::ViolationKind::Pattern(modelled_expression()?.to_owned()),
+        )),
+    })
 }

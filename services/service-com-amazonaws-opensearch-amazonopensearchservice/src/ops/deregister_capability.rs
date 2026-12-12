@@ -22,8 +22,10 @@
 //! ([`crate::state::capability_removal_conflict`]), with the stored record left exactly
 //! where it stood.
 //!
-//! An `applicationId` naming no application of this account, or a `capabilityName` that
-//! application holds no registration under, is the modelled not-found refusal.
+//! An `applicationId` naming no application of this account is the modelled not-found
+//! refusal, worded as the application's own CRUD surface words that miss
+//! ([`crate::state::application_does_not_exist_named`]); a `capabilityName` that
+//! application holds no registration under is the modelled not-found refusal too.
 //!
 //! ## Shape of an operation
 //!
@@ -98,8 +100,8 @@
 use super::types::*;
 
 use crate::state::{
-    application_not_found_named, capability_not_found, capability_removal_conflict, service_state,
-    state_unavailable,
+    application_does_not_exist_named, capability_not_found, capability_removal_conflict,
+    service_state, state_unavailable,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -186,13 +188,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         store.settle_for_capabilities(now);
 
         // The capability belongs to the application, so an id naming none holds no
-        // capability to remove.
+        // capability to remove. The sentence is the one the application's own CRUD surface
+        // states for a miss ([`crate::state::application_does_not_exist_named`]), which is
+        // what the recorded refusal of this operation words it as — the same sentence the
+        // REGISTER of a capability states.
         let application = store
             .applications
             .get_mut(&input.application_id)
             .ok_or_else(|| {
                 DeregisterCapabilityErrorModeled::ResourceNotFoundException(
-                    application_not_found_named(&input.application_id),
+                    application_does_not_exist_named(&input.application_id),
                 )
             })?;
         let capability = application
