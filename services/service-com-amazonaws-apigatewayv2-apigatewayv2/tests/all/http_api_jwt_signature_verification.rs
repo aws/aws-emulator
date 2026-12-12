@@ -69,7 +69,12 @@ const REPORTS_THE_MARKER: &str = "import json\n\
 
 /// `token` with its SIGNATURE segment replaced by `signature`, its header and claim set left
 /// exactly as the issuer signed them.
-fn with_signature(token: &str, signature: &str) -> String {
+///
+/// `pub(crate)` because the suite that pins the ORDER the gate's clauses are decided in
+/// (`http_api_jwt_signature_precedes_scope`) presents the same forgeries at a route whose
+/// `AuthorizationScopes` the token would otherwise meet, and a second copy of a forgery would
+/// be a second statement of what "the issuer did not sign this" means.
+pub(crate) fn with_signature(token: &str, signature: &str) -> String {
     let segments: Vec<&str> = token.split('.').collect();
     assert_eq!(
         segments.len(),
@@ -80,13 +85,13 @@ fn with_signature(token: &str, signature: &str) -> String {
 }
 
 /// The SIGNATURE segment of `token`.
-fn signature_of(token: &str) -> String {
+pub(crate) fn signature_of(token: &str) -> String {
     token.split('.').nth(2).unwrap_or_default().to_string()
 }
 
 /// Every byte of `segment` inverted, re-encoded as the base64url segment a JWS carries: the
 /// same number of signature bytes, none of them the issuer's.
-fn inverted(segment: &str) -> String {
+pub(crate) fn inverted(segment: &str) -> String {
     let bytes = service_common::jwt::decode_base64url(segment)
         .unwrap_or_else(|| panic!("a minted token's signature must be base64url, got {segment:?}"));
     let flipped: Vec<u8> = bytes.iter().map(|byte| !byte).collect();
@@ -94,7 +99,7 @@ fn inverted(segment: &str) -> String {
 }
 
 /// `segment` with its last four signature bytes taken off.
-fn truncated(segment: &str) -> String {
+pub(crate) fn truncated(segment: &str) -> String {
     let mut bytes = service_common::jwt::decode_base64url(segment)
         .unwrap_or_else(|| panic!("a minted token's signature must be base64url, got {segment:?}"));
     bytes.truncate(bytes.len().saturating_sub(4));
@@ -118,17 +123,43 @@ fn with_rewritten_claims(token: &str) -> String {
 /// `token` with its JOSE header's `kid` pointed at a key the published set does not hold, its
 /// claim set and signature untouched.
 fn with_unknown_key_id(token: &str) -> String {
+    with_key_id(token, "a-key-the-pool-never-published")
+}
+
+/// `token` with its JOSE header's `kid` pointed at `key_id`, its claim set and signature
+/// untouched — the forgery that keeps every signed byte and changes only WHICH key a verifier
+/// is told to check them against.
+pub(crate) fn with_key_id(token: &str, key_id: &str) -> String {
     let segments: Vec<&str> = token.split('.').collect();
+    assert_eq!(
+        segments.len(),
+        3,
+        "a minted token must be a compact JWS of three segments, got {token:?}"
+    );
     let decoded = service_common::jwt::decode_base64url(segments[0])
         .unwrap_or_else(|| panic!("a minted token's header must be base64url, got {token:?}"));
     let mut header: Value = serde_json::from_slice(&decoded).expect("the header is JSON");
     if let Some(object) = header.as_object_mut() {
-        object.insert("kid".to_string(), json!("a-key-the-pool-never-published"));
+        object.insert("kid".to_string(), json!(key_id));
     }
     let encoded = service_common::jwt::encode_base64url(
         &serde_json::to_vec(&header).expect("the header serializes"),
     );
     format!("{encoded}.{}.{}", segments[1], segments[2])
+}
+
+/// The key id a minted token's JOSE header names (RFC 7515 §4.1.4): WHICH key of the issuer's
+/// published set signed it.
+pub(crate) fn key_id_of(token: &str) -> String {
+    let segment = token.split('.').next().unwrap_or_default();
+    let decoded = service_common::jwt::decode_base64url(segment)
+        .unwrap_or_else(|| panic!("a minted token's header must be base64url, got {token:?}"));
+    let header: Value = serde_json::from_slice(&decoded).expect("the header is JSON");
+    header
+        .get("kid")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("a minted token's header must name its key, got {header}"))
+        .to_string()
 }
 
 /// Mount this service, AWS Lambda and Amazon Cognito user pools on one engine.
