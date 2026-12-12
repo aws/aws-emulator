@@ -42,6 +42,9 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 sha2 = { workspace = true }
 hex = { workspace = true }
+# Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being
+# there rather than by a hand-maintained list.
+automod = { workspace = true }
 
 [lints]
 workspace = true

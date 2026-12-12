@@ -442,28 +442,28 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
                 "This control objective focuses on the use of encryption to protect data both in transit and at rest minimize the risk of data loss, corruption, or compromise. This includes using encryption for email, file transfer, and storage encryption.",
                 // The three common controls the library publishes under this objective,
                 // each under the identifier it names that record by (recorded in
-                // PUBLISHED_CATALOG_IDENTIFIERS below) and under the library's own name for
-                // THAT identifier: the encryption of stored data, the encryption of data on
-                // the wire, and the protocols either of them is carried out with. Their
-                // paragraphs are this table's own voice, which is all an entry whose
-                // published paragraph this crate does not have can be served with. The key
-                // material that protects the data is a published objective of its own (the
-                // next entry), not a common control of this one.
+                // PUBLISHED_CATALOG_IDENTIFIERS below), under the library's own name for
+                // THAT identifier, and with the library's own paragraph for it, which a
+                // recorded `ListCommonControls` page narrowed to this objective quotes in
+                // full: the encryption of stored data, the encryption of data on the wire,
+                // and the standards and algorithms either of them is carried out with. The
+                // key material that protects the data is a published objective of its own
+                // (the next entry), not a common control of this one.
                 &[
                     (
                         "encrypt-data-at-rest-in-storage-services",
                         "Encrypt data at rest",
-                        "Require server-side encryption for data held by storage services.",
+                        "Define, document, and implement encryption processes and solutions to protect data at rest with appropriate cryptographic methods, strengths, and key management practices. This includes the use of both logical and disk-level encryption mechanisms.",
                     ),
                     (
                         "enforce-encryption-in-transit",
                         "Encrypt data in transit",
-                        "Require TLS for connections that carry data between endpoints.",
+                        "Define, document, and implement encryption policies, processes, and solutions to secure data in transit via any communication mechanisms, and enforce the use of secure platforms, applications, and tools when transmitting or sharing data between systems and parties, and over trusted and untrusted networks.",
                     ),
                     (
                         "weak-protocol-deprecation",
                         "Secure encryption protocols",
-                        "Require current protocol versions and cipher suites, and refuse the ones that are no longer considered safe.",
+                        "Define appropriate standards and algorithms for encrypting and decrypting data. This involves identification of authorized encryption protocols based on data sensitivity, security requirements, and implementation considerations.",
                     ),
                 ],
             ),
@@ -477,20 +477,55 @@ pub(super) const PUBLISHED_ONTOLOGY: &[DomainSeed] = &[
             // destruction, and claims nothing about the certificates that carry them, so
             // nothing of this table's own wording is added to it.
             //
-            // Its published common-control set is not recorded in this project, so the one
-            // entry below is the record that published controls of this catalog name as the
-            // common control they implement, written in this table's voice and served under
-            // an identifier minted from its slug; no further record is authored here for an
-            // identifier the library assigns and this crate does not hold.
+            // Its published common-control set is the seven records below, each served
+            // under the identifier the library names it by (recorded in
+            // PUBLISHED_CATALOG_IDENTIFIERS below) — the stages the objective's paragraph
+            // enumerates, from the creation of key material to its destruction, and the
+            // certificates that carry it. The library's own name and paragraph are used
+            // where this crate has them; the remaining records carry the library's subject
+            // written in this table's voice, which is all a record whose published wording
+            // this crate does not hold can be served with. No record of this table's own
+            // making is served here: a minted identifier would hand a client a reference
+            // no other call of this catalog resolves.
             (
                 "cryptographic-key-management",
                 "Cryptographic key management",
                 "This control objective focuses on processes for managing cryptographic keys throughout their lifecycle, from creation to destruction, to minimize the risk of data loss, corruption, or compromise.",
                 &[
                     (
+                        "key-generation",
+                        "Key generation",
+                        "Create new cryptographic keys based on established criteria, such as key length and randomness. Use appropriate cryptographic methods to generate strong and unique keys.",
+                    ),
+                    (
+                        "key-distribution",
+                        "Key distribution",
+                        "Deliver cryptographic keys to the parties and systems authorized to hold them over protected channels, and confirm the identity of the recipient before key material is released.",
+                    ),
+                    (
+                        "key-storage",
+                        "Key storage",
+                        "Hold cryptographic keys in protected key stores, separated from the data they protect, with access restricted to the parties authorized to use them.",
+                    ),
+                    (
+                        "key-rotation",
+                        "Key rotation",
+                        "Replace cryptographic keys on a defined schedule, and on evidence that key material may have been exposed. Retain a superseded key only for as long as the data encrypted under it must be read.",
+                    ),
+                    (
+                        "key-backup-and-recovery",
+                        "Key backup and recovery",
+                        "Keep protected copies of cryptographic keys so that the data they protect can be recovered, and restrict the recovery of key material to the parties authorized to perform it.",
+                    ),
+                    (
+                        "key-destruction",
+                        "Key destruction",
+                        "Destroy cryptographic keys that are no longer needed so that the key material cannot be reconstructed, and record the destruction of each key.",
+                    ),
+                    (
                         "certificate-lifecycle-management",
                         "Certificate lifecycle management",
-                        "Issue, renew and revoke the certificates that endpoints present.",
+                        "Issue, renew, and revoke the certificates that carry public key material, and track their validity so that an expired or revoked certificate is replaced.",
                     ),
                 ],
             ),
@@ -1863,6 +1898,34 @@ const PUBLISHED_CATALOG_IDENTIFIERS: &[(&str, &str, &str)] = &[
         COMMON_CONTROL,
         "weak-protocol-deprecation",
         "6mn0c6gjithof5ehkf20ot45",
+    ),
+    // The seven common controls the library publishes under the
+    // `cryptographic-key-management` objective: a recorded `ListCommonControls` page
+    // filtered to that objective carries these seven identifiers, and names the records
+    // served under the first three of them "Key generation", "Key distribution" and "Key
+    // storage".
+    (COMMON_CONTROL, "key-generation", "c2h49as2hqd6saatmiba3zle8"),
+    (
+        COMMON_CONTROL,
+        "key-distribution",
+        "1iqk9nq631bzekw37u2lltruq",
+    ),
+    (COMMON_CONTROL, "key-storage", "415gx5sriza6sq2jtmxdkby1u"),
+    (COMMON_CONTROL, "key-rotation", "2yc35ur3imug41z6r0vzz6oap"),
+    (
+        COMMON_CONTROL,
+        "key-backup-and-recovery",
+        "6t8w2wjlti9bo06g9ouomz7al",
+    ),
+    (
+        COMMON_CONTROL,
+        "key-destruction",
+        "avq8a325v0wcin32ggdolysoc",
+    ),
+    (
+        COMMON_CONTROL,
+        "certificate-lifecycle-management",
+        "e3f0gb7mtp8fs0b81vqx882w1",
     ),
     // The two common controls the library publishes under the `data-backup-and-recovery`
     // objective: a recorded `ListCommonControls` page filtered to that objective carries

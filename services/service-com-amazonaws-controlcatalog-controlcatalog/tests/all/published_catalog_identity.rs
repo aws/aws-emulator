@@ -2002,8 +2002,8 @@ const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
     },
     // The objective the catalog publishes for the encryption of data, with the three common
     // controls published under it; the one it publishes for backup and recovery, with its
-    // two; and the one it publishes for key management, whose set this project does not
-    // record.
+    // two; and the one it publishes for key management, with the seven it publishes under
+    // that objective.
     PublishedParentage {
         domain: "884eyhr622uy73h6i1mjb9lfb",
         objective: "6zexoeom75aipfqx1qfamrld7",
@@ -2021,7 +2021,15 @@ const PUBLISHED_PARENTAGE: &[PublishedParentage] = &[
     PublishedParentage {
         domain: "884eyhr622uy73h6i1mjb9lfb",
         objective: "bfdbiwlvw3h0qvaeom9s1hrha",
-        common_controls: &[],
+        common_controls: &[
+            "1iqk9nq631bzekw37u2lltruq",
+            "2yc35ur3imug41z6r0vzz6oap",
+            "415gx5sriza6sq2jtmxdkby1u",
+            "6t8w2wjlti9bo06g9ouomz7al",
+            "avq8a325v0wcin32ggdolysoc",
+            "c2h49as2hqd6saatmiba3zle8",
+            "e3f0gb7mtp8fs0b81vqx882w1",
+        ],
     },
     // The de-identification objective of the same domain, and the identity-management
     // objective of a fifth domain: the published common-control set of neither is recorded
