@@ -3296,10 +3296,10 @@ pub use rules_engine::{dispatch_published_message, SERVICE_PRINCIPAL};
 // reaches them as `crate::state::<name>`.
 pub mod topic_rule_destinations;
 pub use topic_rule_destinations::{
-    awaiting_confirmation_reason, http_action_is_allowed, invalid_confirmation_url_message,
-    invalid_status_transition_message, settle_destinations, start_confirmation_challenge,
-    topic_rule_destination_arn, unaddressable_arn, unreadable_topic_rule_destination_message,
-    RegisteredTopicRuleDestination, CONFIRMATION_NOT_SENT_REASON, DESTINATION_DELETING,
+    http_action_is_allowed, invalid_confirmation_url_message, invalid_status_transition_message,
+    settle_destinations, start_confirmation_challenge, topic_rule_destination_arn,
+    unaddressable_arn, unreadable_topic_rule_destination_message, RegisteredTopicRuleDestination,
+    CONFIRMATION_NOT_SENT_REASON, CONFIRMATION_SENT_REASON, DESTINATION_DELETING,
     DESTINATION_DISABLED, DESTINATION_ENABLED, DESTINATION_ERROR, DESTINATION_IN_PROGRESS,
     INVALID_CONFIRMATION_TOKEN_MESSAGE, MAX_TOPIC_RULE_DESTINATIONS,
 };
@@ -3724,7 +3724,8 @@ pub use thing_type_deletion::{
 // `state/thing_type_properties.rs`.
 pub mod thing_type_properties;
 pub use thing_type_properties::{
-    over_long_thing_type_property_list, ThingTypeUpdate, ThingTypeUpdateRefusal,
+    over_long_thing_type_property_list, unupdatable_thing_type_properties, ThingTypeUpdate,
+    ThingTypeUpdateRefusal, UNUPDATABLE_THING_TYPE_PROPERTIES_MESSAGE,
 };
 
 // What a DOMAIN CONFIGURATION is — the record one holds, the server certificate it
@@ -3828,8 +3829,9 @@ pub use mqtt_jobs::{
 pub mod streams;
 pub use streams::{
     absent_stream_file, absent_stream_file_message, missing_stream_message, stream_arn,
-    unassumable_stream_role_message, RegisteredStream, FIRST_STREAM_VERSION, MAX_STREAMS,
-    MAX_STREAM_TAGS,
+    stream_version_ceiling_message, unassumable_stream_role_message, RegisteredStream,
+    StreamUpdate, StreamUpdateRefusal, FIRST_STREAM_VERSION, MAX_STREAMS, MAX_STREAM_TAGS,
+    MAX_STREAM_VERSION,
 };
 
 // WHEN an authorizer may be deleted — the status a record must carry before a delete of

@@ -976,24 +976,19 @@ async fn certificates_by_ca_reports_the_device_certificates_that_ca_signed() {
                 "case {label:?}: the listing and the reader of one certificate must report \
                  one status, got {entry:?} against {described:?}"
             );
-            // A listing reports the mode only where it is not the default one, and the mode
-            // is the one the reader of that certificate reports: the signing CA's.
-            let described_mode = described
-                .described("certificateMode")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            let listed_mode = described_mode
-                .clone()
-                .filter(|mode| mode != CERTIFICATE_MODE_DEFAULT);
+            // This listing enumerates the certificates ONE CA signed, so every entry is a
+            // certificate registered with an issuer CA and none of them reports a
+            // `certificateMode`; the mode is what the reader of that certificate reports.
+            assert!(
+                described.described("certificateMode").is_some(),
+                "case {label:?}: the reader of one certificate reports its mode, got \
+                 {described:?}"
+            );
             assert_eq!(
-                entry
-                    .get("certificateMode")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                listed_mode,
-                "case {label:?}: expected the entry to report the mode the reader of that \
-                 certificate reports ({described_mode:?}) only where it is not \
-                 {CERTIFICATE_MODE_DEFAULT}, got {entry:?}"
+                entry.get("certificateMode"),
+                None,
+                "case {label:?}: expected the CA's listing to report no certificateMode, got \
+                 {entry:?}"
             );
             assert!(
                 entry.get("certificatePem").is_none(),

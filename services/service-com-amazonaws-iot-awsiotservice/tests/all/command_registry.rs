@@ -871,11 +871,12 @@ async fn the_index_records_the_payload_kind_the_create_decided() {
 
 /// RULE: `UpdateCommand` writes the members its request NAMES — "update information
 /// about a command or mark a command for deprecation" — and leaves every other one as it
-/// was, so one call changes exactly what it names; it answers the record it just stored,
-/// which is what the next `GetCommand` reads. Because a deprecation decides whether
-/// another plane may start new executions of the command, it is recorded in the shared
-/// index as well. A `commandId` no command exists under is 404
-/// `ResourceNotFoundException`.
+/// was, so one call changes exactly what it names; its ANSWER confirms that delta, carrying
+/// the members the request stated plus the command's id and the instant of the write and
+/// nothing else, while the whole post-update record is what the next `GetCommand` reads.
+/// Because a deprecation decides whether another plane may start new executions of the
+/// command, it is recorded in the shared index as well. A `commandId` no command exists
+/// under is 404 `ResourceNotFoundException`.
 ///
 /// The rows span which members one update names (each alone, several together, none at
 /// all), the values they are set to (including the empty string both members' patterns
@@ -969,20 +970,25 @@ async fn an_update_writes_the_members_it_names_and_leaves_the_rest() {
         assert_eq!(
             (
                 updated.text("commandId").as_deref(),
-                updated.text("displayName").as_deref(),
-                updated.text("description").as_deref(),
-                updated.member("deprecated").and_then(Value::as_bool),
+                updated.member("displayName").cloned(),
+                updated.member("description").cloned(),
+                updated.member("deprecated").cloned(),
             ),
             (
                 Some(COMMAND_ID),
-                Some(display_name),
-                Some(description),
-                Some(deprecated),
+                body.get("displayName").cloned(),
+                body.get("description").cloned(),
+                body.get("deprecated").cloned(),
             ),
-            "case {case:?}: the update must answer the command it stored, got {updated:?}"
+            "case {case:?}: the update must answer the delta it was asked to apply, got \
+             {updated:?}"
         );
-
-        // What the update answered is what the reader reports: one value, not two.
+        assert!(
+            updated.instant("lastUpdatedAt").is_some(),
+            "case {case:?}: the update must answer the instant of its own write, got \
+             {updated:?}"
+        );
+        // The whole post-update record is what the READER reports: one value, not two.
         let read = emulator.get_command(COMMAND_ID).await;
         assert_eq!(
             (

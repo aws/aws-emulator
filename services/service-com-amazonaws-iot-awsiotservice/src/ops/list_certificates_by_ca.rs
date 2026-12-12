@@ -7,6 +7,11 @@
 //! one `Certificate` per record whose signer is the CA the request names, ordered by
 //! creation date in the direction `ascendingOrder` names, one page at a time.
 //!
+//! Each element carries the certificate's ARN and id, its status and its creation date, and
+//! no `certificateMode`: every certificate this listing enumerates is one registered WITH
+//! an issuer CA, so there is nothing about its mode for this listing to state (recorded
+//! behaviour; the mode is read back per certificate through `DescribeCertificate`).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -216,13 +221,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::page_of(rows, &scope, resume_after.as_deref(), page_size);
 
         // Each entry is projected from the stored record, so what this listing reports and
-        // what `DescribeCertificate` reports cannot drift.
+        // what `DescribeCertificate` reports cannot drift — in the projection this
+        // operation has, which reports a certificate's identity, status and creation date
+        // and no `certificateMode`
+        // ([`crate::state::RegisteredCertificate::ca_signed_summary`]).
         Ok(ListCertificatesByCAOutput {
             certificates: Some(
                 page.iter()
                     .filter_map(|row| crate::state::certificate_listing_row_id(row))
                     .filter_map(|certificate_id| store.certificates.get(certificate_id))
-                    .map(crate::state::RegisteredCertificate::summary)
+                    .map(crate::state::RegisteredCertificate::ca_signed_summary)
                     .collect(),
             ),
             next_marker,

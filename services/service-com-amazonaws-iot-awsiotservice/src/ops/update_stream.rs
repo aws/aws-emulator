@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateStream
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateStream`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateStream::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Changes a stream the account already holds: the members the request PROVIDES replace the
+//! stored ones, the ones it omits are left as they stand, and "the stream version will be
+//! incremented by one" — see [`crate::state::streams`], where that rule and the one store
+//! write that applies it live.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +153,128 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateStream` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateStreamErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateStream"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateStreamErrorModeled::InternalFailureException(InternalFailureException {
+                message: Some("the IoT emulator has no state store attached".to_string()),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+
+        // An id the account holds no stream under is the modelled
+        // `ResourceNotFoundException` (HTTP 404), worded the way every operation addressing
+        // ONE stream words that miss. It is answered FIRST, so a request against a stream
+        // that is not there asks nothing of the account's object store or of IAM.
+        if !state.lock().streams.contains_key(&input.stream_id) {
+            return Err(UpdateStreamErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::missing_stream_message(&input.stream_id)),
+                },
+            )
+            .into());
+        }
+
+        // A stream serves FILES, and a file is the S3 object it names: an entry naming no
+        // bucket and key names no file, so the stream would serve nothing. The modelled
+        // `InvalidRequestException` (HTTP 400) is the refusal, as it is for the create that
+        // first wrote the record (`ops::create_stream`).
+        if let Some(files) = input.files.as_deref() {
+            for file in files {
+                let names_an_object = file.s3_location.as_ref().is_some_and(|location| {
+                    location.bucket.as_deref().is_some_and(|bucket| !bucket.is_empty())
+                        && location.key.as_deref().is_some_and(|key| !key.is_empty())
+                });
+                if !names_an_object {
+                    return Err(UpdateStreamErrorModeled::InvalidRequestException(
+                        InvalidRequestException {
+                            message: Some(
+                                "every entry of files must carry an s3Location naming a bucket \
+                                 and a key"
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
+        }
+
+        // A stream is READ UNDER the role it names, so a role IAM answered this service
+        // cannot assume is a stream whose files could never be fetched — the same
+        // pre-flight the create makes, under the same sentence, because it is the same rule
+        // about the same member. The hop is this emulator's own in-process callback
+        // (`service_common::iam_role`), so it opens no socket and reaches nothing off this
+        // process, and it is asked with no lock held.
+        if let Some(role_arn) = input.role_arn.as_deref() {
+            if ::service_common::iam_role::role_is_unassumable(
+                ctx,
+                &region,
+                role_arn,
+                crate::state::SERVICE_PRINCIPAL,
+            )
+            .await
+            {
+                return Err(UpdateStreamErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(crate::state::unassumable_stream_role_message(role_arn)),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // A file is the S3 object it names, so a file pointed at an object the account's
+        // object storage ANSWERS it holds nothing at could never be streamed to a device:
+        // the update is refused and the record is left as it stands. The read goes to the
+        // emulator's OWN Amazon S3 over the in-process callback and is made BEFORE the
+        // store is locked, exactly as the create makes it.
+        if let Some(files) = input.files.as_deref() {
+            if let Some(absent) = crate::state::absent_stream_file(ctx, &region, files).await {
+                return Err(UpdateStreamErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(absent),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The ONE store write that changes a stream
+        // (`crate::state::ComAmazonawsIotAwsiotserviceState::update_stream`): it resolves
+        // the id before it writes, so a stream deleted since the look-up above leaves the
+        // store untouched, and it is what increments the version.
+        let update = crate::state::StreamUpdate {
+            description: input.description,
+            files: input.files,
+            role_arn: input.role_arn,
+        };
+        let updated = state
+            .lock()
+            .update_stream(&input.stream_id, update, now)
+            .map_err(|refusal| {
+                let message = Some(refusal.message());
+                match refusal {
+                    crate::state::StreamUpdateRefusal::NotRegistered(_) => {
+                        UpdateStreamErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException { message },
+                        )
+                    }
+                    crate::state::StreamUpdateRefusal::VersionCeilingReached(_) => {
+                        UpdateStreamErrorModeled::LimitExceededException(LimitExceededException {
+                            message,
+                        })
+                    }
+                }
+            })?;
+
+        // The answer is built from the record that was just stored, so what this call
+        // reports and what the next `DescribeStream` reads are one value.
+        Ok(UpdateStreamOutput {
+            stream_id: Some(updated.stream_id.clone()),
+            stream_arn: Some(updated.stream_arn.clone()),
+            description: updated.description.clone(),
+            stream_version: Some(updated.stream_version),
+        })
     }
 }

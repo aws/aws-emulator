@@ -282,6 +282,23 @@ impl RegisteredCertificate {
         }
     }
 
+    /// This record as one element of the listing of the certificates ONE CA signed —
+    /// `ListCertificatesByCA`, "all registered device certificate that were signed by this
+    /// CA certificate".
+    ///
+    /// The same record [`RegisteredCertificate::summary`] reports, with no
+    /// `certificateMode`: every certificate this listing enumerates is one registered WITH
+    /// an issuer CA — that stored signer is what puts it in the result at all — so the
+    /// listing reports a certificate's identity, its status and its creation date and says
+    /// nothing about the mode, which is read back per certificate
+    /// ([`RegisteredCertificate::description`]) and in the account-wide listing.
+    pub fn ca_signed_summary(&self) -> crate::ops::types::Certificate {
+        crate::ops::types::Certificate {
+            certificate_mode: None,
+            ..self.summary()
+        }
+    }
+
     /// `Certificate$certificateMode` as a LISTING of certificates reports it: the mode of
     /// a certificate whose mode a registration had to ask for, and NOTHING for one in the
     /// default mode.

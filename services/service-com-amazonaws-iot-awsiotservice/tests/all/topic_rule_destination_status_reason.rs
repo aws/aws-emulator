@@ -10,11 +10,13 @@
 //! your confirmation endpoint" (`smithy_query(query="shape",shape="TopicRuleDestinationStatus")`),
 //! so an unconfirmed destination passes through two phases and the reason states the one it is
 //! in: the call that asks for a challenge answers while the message is still to go out, and
-//! once this service has sent it the record states that it went out at a named instant and
-//! that nothing has come back — never that the message was not sent, which would send a reader
-//! to delete and re-create the destination instead of handing back the token its endpoint
-//! already received. Neither phase reports a FAILURE of the challenge: a confirmation that
-//! cannot be completed is the `ERROR` status ("Confirmation could not be completed, for
+//! once this service has sent it the record states that it went out and that the confirmation
+//! is awaited — never that the message was not sent, which would send a reader to delete and
+//! re-create the destination instead of handing back the token its endpoint already received.
+//! Each phase has ONE fixed sentence: the reason explains the phase, so it carries nothing of
+//! the request, of the record or of the clock, and two reads of a destination nothing happened
+//! to report the same value. Neither phase reports a FAILURE of the challenge: a confirmation
+//! that cannot be completed is the `ERROR` status ("Confirmation could not be completed, for
 //! example if the confirmation timed out"). A destination whose token has come back has
 //! nothing left to explain and reports no reason at all, and a fresh challenge walks the two
 //! phases again.
@@ -59,26 +61,11 @@ pub(crate) const CONFIRMATION_NOT_SENT: &str = "Awaiting confirmation. The confi
                                                 message has not been sent to the destination \
                                                 endpoint yet.";
 
-/// The fixed opening of the sentence it states once that message HAS gone out, and the fixed
-/// closing it ends in. Between them stands the one variable part: the instant the message was
-/// sent, as UTC calendar time to the millisecond.
-pub(crate) const AWAITING_OPENING: &str =
-    "Awaiting confirmation. The confirmation message was sent to the destination endpoint on ";
-pub(crate) const AWAITING_CLOSING: &str = ".";
-
-/// How long the instant in that sentence is: `2019-12-02T22:17:23.390Z`.
-const INSTANT_WIDTH: usize = "2019-12-02T22:17:23.390Z".len();
-
-/// `at` as the sentence states an instant, which is also how the test compares two of them:
-/// a fixed-width UTC calendar time sorts lexicographically in time order.
-fn as_stated_instant(at: f64) -> String {
-    #[allow(clippy::cast_possible_truncation)]
-    let millis = (at * 1_000.0).round() as i64;
-    ::chrono::DateTime::from_timestamp_millis(millis)
-        .unwrap_or_default()
-        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
-        .to_string()
-}
+/// The sentence it states once that message HAS gone out: fixed text too, with no instant and
+/// no other per-read part in it, so every reader of a destination in that phase reports the
+/// same value.
+pub(crate) const CONFIRMATION_SENT: &str = "Awaiting confirmation. The confirmation message \
+                                            has been sent to the destination endpoint.";
 
 /// Words a reason that denied the DISPATCH of the challenge would carry: once this service
 /// has sent the confirmation message, no reason may say nothing went out — a reader that
@@ -370,30 +357,20 @@ pub(crate) fn assert_message_not_sent_yet(case: &str, reported_by: &str, record:
 }
 
 /// Assert the record `reported_by` reports explains itself the way a destination whose
-/// challenge HAS been dispatched has to: the awaited sentence, stating the instant the
-/// message was sent — which cannot precede the instant the destination was created at —
-/// claiming neither that nothing was sent nor that the delivery failed.
+/// challenge HAS been dispatched has to: the one fixed sentence of that phase, which carries
+/// no instant and no other part that could differ between two reads, and claims neither that
+/// nothing was sent nor that the delivery failed.
 pub(crate) fn assert_awaits_dispatched_confirmation(case: &str, reported_by: &str, record: &Value) {
     let reason = record["statusReason"].as_str().unwrap_or_default();
-    let stated = reason
-        .strip_prefix(AWAITING_OPENING)
-        .and_then(|rest| rest.strip_suffix(AWAITING_CLOSING))
-        .unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: expected {reported_by} to state that the confirmation message \
-                 was sent and is awaited, got {reason:?}"
-            )
-        });
-    assert!(
-        stated.len() == INSTANT_WIDTH && stated.ends_with('Z'),
-        "case {case:?}: expected {reported_by} to state the instant as UTC calendar time to \
-         the millisecond, got {stated:?}"
+    assert_eq!(
+        reason, CONFIRMATION_SENT,
+        "case {case:?}: expected {reported_by} to state that the confirmation message was sent \
+         and is awaited ({CONFIRMATION_SENT:?}), got {reason:?}"
     );
-    let created_at = as_stated_instant(record["createdAt"].as_f64().unwrap_or_default());
     assert!(
-        stated >= created_at.as_str(),
-        "case {case:?}: expected {reported_by} to state an instant no earlier than the one the \
-         destination was created at ({created_at:?}), got {stated:?}"
+        !reason.chars().any(char::is_numeric),
+        "case {case:?}: expected {reported_by} to state a reason with no instant or other \
+         per-read value in it, got {reason:?}"
     );
     assert!(
         !claims_nothing_was_sent(reason),
@@ -606,10 +583,9 @@ async fn a_confirmed_destination_explains_nothing_and_a_fresh_challenge_awaits_a
 }
 
 /// RULE: the confirmation message's dispatch is what moves the reason from one phase to the
-/// other, and the instant it states is the instant it went out: the call that asks for a
-/// challenge answers before the message is sent, every reader after it states the dispatched
-/// phase with an instant no earlier than the destination's own creation, and the readers
-/// agree on that one instant.
+/// other, and each phase's sentence is FIXED: the call that asks for a challenge answers
+/// before the message is sent, every reader after it states the dispatched phase in the same
+/// words, and a fresh challenge walks the two phases again with those same two sentences.
 ///
 /// The rows differ along the confirmation URL (a path-only URL, one carrying a query string,
 /// one naming a port), which neither phase depends on.
@@ -637,13 +613,14 @@ async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_p
         assert_message_not_sent_yet(case, "the create", created.destination());
 
         // The create's own dispatch has gone out by the time it answered, so a reader states
-        // the sent phase — with an instant of its own, not the create's sentence.
+        // the sent phase instead.
         let read = emulator.get_destination(&arn).await;
         assert_awaits_dispatched_confirmation(case, "the read", read.destination());
-        let first_instant = stated_instant(case, read.destination());
+        let first_reason = stated_reason(case, read.destination());
 
-        // A requested fresh challenge dispatches another message, so the reason states that
-        // dispatch's instant: no earlier than the first one, and still the same phase.
+        // A requested fresh challenge dispatches another message, and the record states that
+        // same phase in that same sentence: nothing of one dispatch distinguishes it from
+        // another.
         let challenged = emulator
             .update_destination(&arn, DESTINATION_IN_PROGRESS)
             .await;
@@ -655,15 +632,15 @@ async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_p
         );
         let reread = emulator.get_destination(&arn).await;
         assert_awaits_dispatched_confirmation(case, "the re-challenged read", reread.destination());
-        let second_instant = stated_instant(case, reread.destination());
-        assert!(
-            second_instant >= first_instant,
-            "case {case:?}: expected the fresh dispatch's instant not to precede the first \
-             one's ({first_instant:?}), got {second_instant:?}"
+        let second_reason = stated_reason(case, reread.destination());
+        assert_eq!(
+            second_reason, first_reason,
+            "case {case:?}: expected a fresh dispatch to state the phase in the same words as \
+             the first one ({first_reason:?}), got {second_reason:?}"
         );
 
-        // Every reader of the record states that same instant, so a listing and a read of one
-        // destination cannot disagree about when the message went out.
+        // Every reader of the record states that same reason, so a listing and a read of one
+        // destination cannot disagree about what the destination is waiting for.
         let listed = emulator.list_destinations().await;
         assert_awaits_dispatched_confirmation(
             case,
@@ -671,25 +648,18 @@ async fn the_dispatch_of_the_confirmation_message_moves_the_reason_to_the_sent_p
             listed.listed_summary(case, &arn),
         );
         assert_eq!(
-            stated_instant(case, listed.listed_summary(case, &arn)),
-            second_instant,
-            "case {case:?}: expected the listing and the reader to state one instant"
+            stated_reason(case, listed.listed_summary(case, &arn)),
+            second_reason,
+            "case {case:?}: expected the listing and the reader to state one reason"
         );
     }
 }
 
-/// The instant the reason `record` reports states: the text between the sentence's fixed
-/// opening and its fixed closing.
-fn stated_instant(case: &str, record: &Value) -> String {
-    let reason = record["statusReason"]
+/// The reason `record` reports, which every reader of a record in one phase states alike.
+fn stated_reason(case: &str, record: &Value) -> String {
+    record["statusReason"]
         .as_str()
-        .unwrap_or_else(|| panic!("case {case:?}: the record states a reason: {record:?}"));
-    reason
-        .strip_prefix(AWAITING_OPENING)
-        .and_then(|rest| rest.strip_suffix(AWAITING_CLOSING))
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected the awaited sentence, got {reason:?}")
-        })
+        .unwrap_or_else(|| panic!("case {case:?}: the record states a reason: {record:?}"))
         .to_string()
 }
 

@@ -2,12 +2,12 @@
 
 //! @op UpdateThingType
 //!
-//! Changes the configuration of a thing type the registry already holds. The properties
-//! the request PROVIDES are the ones the type carries afterwards; the ones it omits are
-//! left as they stand, and the type's identity and its creation and deprecation instants
-//! are not part of an update at all — see
-//! [`crate::state::thing_type_properties`], where that rule and the one registry write
-//! that applies it live.
+//! Changes the one part of a registered thing type's configuration an update may change:
+//! its MQTT 5 configuration. A request that states any OTHER member of
+//! `thingTypeProperties` asks for a change this operation cannot make and is refused whole,
+//! with nothing written; the type's identity and its creation and deprecation instants are
+//! not part of an update at all — see [`crate::state::thing_type_properties`], where those
+//! rules and the one registry write that applies them live.
 //!
 //! ## Shape of an operation
 //!
@@ -152,13 +152,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The properties the request carried, bounded by the ONE rule both writers of a
-        // thing type enforce: the lists a record keeps have no modelled maximum, so an
-        // update may no more grow one past the ceiling than a create may. The refusal is
-        // the modelled `InvalidRequestException` ("The request is not valid", HTTP 400),
-        // naming the member and the limit.
+        // The properties the request carried, held to the TWO rules a write of them
+        // satisfies before the registry is reached, both of them the modelled
+        // `InvalidRequestException` ("The request is not valid", HTTP 400):
+        //
+        // * only the MQTT 5 configuration is updatable, so a request stating any other
+        //   member of `thingTypeProperties` is refused in the one sentence that refusal
+        //   carries (`crate::state::unupdatable_thing_type_properties`) — BEFORE anything
+        //   is written, so the member it was refused on is not applied either;
+        // * the lists a record keeps have no modelled maximum, so an update may no more
+        //   grow one past the ceiling than a create may
+        //   (`crate::state::over_long_thing_type_property_list`), and that refusal names
+        //   the member and the limit.
         let properties = input.thing_type_properties.unwrap_or_default();
-        if let Some(message) = crate::state::over_long_thing_type_property_list(&properties) {
+        let refusal = crate::state::unupdatable_thing_type_properties(&properties)
+            .map(str::to_string)
+            .or_else(|| crate::state::over_long_thing_type_property_list(&properties));
+        if let Some(message) = refusal {
             return Err(UpdateThingTypeErrorModeled::InvalidRequestException(
                 InvalidRequestException {
                     message: Some(message),

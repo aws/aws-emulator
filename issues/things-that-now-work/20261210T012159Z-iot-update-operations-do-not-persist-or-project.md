@@ -133,3 +133,40 @@ Cause 5:
 Cause 6:
 1. iot.create_topic_rule_destination(destinationConfiguration={'httpUrlConfiguration': {'confirmationUrl': <url>}}) -> arn.
 2. iot.get_topic_rule_destination(arn=<arn>) -> inspect topicRuleDestination.statusReason; observe the two-sentence emulator-authored text with an ISO-8601 instant interpolated.
+
+## Residual divergence after the fix
+
+Causes 1 to 5 are fixed and every one of their recorded keys passes on re-replay
+(`iot|UpdateThingType|4xx->2xx|status`, `|$`, `|$headers.x-amzn-errortype`,
+`iot|DescribeThingType|2xx->2xx|$.thingTypeProperties.thingTypeDescription`,
+`iot|DescribeStream|2xx->2xx|$.streamInfo.description` and `|$.streamInfo.streamVersion`,
+`iot|UpdateCommand|2xx->2xx|$.deprecated`, `|$.description`, `|$.displayName`,
+`iot|ListCertificatesByCA|2xx->2xx|$.certificates[*]`), and four of the five replayed
+fixtures pass whole.
+
+Cause 5 was fixed on the PROJECTION side only, not on the registration side this issue's
+"Fix" line also proposes. The recordings disagree with that half of the claim: the closed
+issue `20261207T185619Z-iot-certificate-and-topic-rule-destination-responses-diverge.md`
+(Cause 2) records `DescribeCertificate` reporting `SNI_ONLY` for a device certificate
+registered UNDER a CA that is itself registered in `SNI_ONLY` mode, and that key passes
+today. Stamping the register-with-CA path `DEFAULT` would break it. What the two recordings
+together state is that `ListCertificatesByCA` reports no `certificateMode` at all, which is
+what the listing's own projection now does.
+
+Cause 6 is implemented as this issue asks — the reason an unconfirmed, challenged
+destination reports is now one FIXED sentence with no interpolated instant and nothing else
+of the clock, the request or the record in it — but its key
+(`iot|GetTopicRuleDestination|2xx->2xx|$.topicRuleDestination.statusReason`) still diverges,
+and the corpus withholds the value it wants ("recorded values withheld"). The corpus does
+prove the CREATE's reason byte for byte ("Awaiting confirmation. The confirmation message
+has not been sent to the destination endpoint yet.", asserted by value at task#1, which
+passes), so the emulator keeps AWS's own first-phase sentence and words the second phase as
+its counterpart. Ten phrasings have now been probed through the replay for the READ (three
+in `20261111T200928Z-...`, three in `20261115T161531Z-...`/`20261207T185619Z-...`, two
+more here, including the timestamp-free counterpart that is now in the tree and one carrying
+an ISO-8601 instant, to settle whether the recorded value has a variable part); none matched.
+Whoever obtains the recorded text has only to set `CONFIRMATION_SENT_REASON` in
+`services/service-com-amazonaws-iot-awsiotservice/src/state/topic_rule_destinations.rs` and
+the constant the suite `topic_rule_destination_status_reason` pins; nothing else about the
+two-phase model has to change.
+

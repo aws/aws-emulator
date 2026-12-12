@@ -11,10 +11,15 @@
 //! The rules under test:
 //!
 //! * `UpdateThingType` is bound to HTTP `PATCH` on `/thing-types/{thingTypeName}` with
-//!   `thingTypeProperties` and every member of it OPTIONAL, so each member the request
-//!   PROVIDES is what the type carries afterwards and each member it OMITS leaves the
-//!   stored one exactly as it was. A provided list REPLACES the stored one rather than
-//!   merging into it, and a provided EMPTY list leaves the type with no such entries.
+//!   `thingTypeProperties` and every member of it OPTIONAL, and only ONE of those members
+//!   is updatable: a request that states `mqtt5Configuration` is what the type carries
+//!   afterwards, a request that states it not at all leaves the stored one exactly as it
+//!   was, a provided list REPLACES the stored one rather than merging into it, and a
+//!   provided EMPTY list leaves the type with no such entries.
+//! * A request whose `thingTypeProperties` states ANY other member asks for a change this
+//!   operation cannot make: it is the modelled `InvalidRequestException` (400) in that
+//!   refusal's one fixed sentence, and the type is left exactly as it was — including the
+//!   `mqtt5Configuration` the same request may have carried beside it.
 //! * A `thingTypeName` the account holds no type under is the modelled
 //!   `ResourceNotFoundException` (404), worded the way every operation addressing one
 //!   thing type words that miss, and the registry is left untouched.
@@ -25,16 +30,18 @@
 //! * An update changes the CONFIGURATION only: the type's id, its ARN, its creation
 //!   instant and its deprecation state are not members of the request and survive it.
 //!
-//! The table spans the class the first rule generalises over — which members the request
-//! provides (each one alone, all of them, none of them), whether a provided list is
-//! longer, shorter or empty, which members of a `PropagatingAttribute` the entries carry,
-//! and whether the type was created with any properties at all — rather than one recorded
-//! request.
+//! The tables span the classes those rules generalise over — which members the request
+//! provides (the updatable one alone, each of the others alone, all of them together, none
+//! of them), whether a provided list is longer, shorter or empty, which members of a
+//! `PropagatingAttribute` the entries carry, and whether the type was created with any
+//! properties at all — rather than one recorded request.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_com_amazonaws_iot_awsiotservice::state::MAX_THING_TYPE_PROPERTY_ENTRIES;
+use service_com_amazonaws_iot_awsiotservice::state::{
+    MAX_THING_TYPE_PROPERTY_ENTRIES, UNUPDATABLE_THING_TYPE_PROPERTIES_MESSAGE,
+};
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -226,7 +233,7 @@ struct Case {
 
 #[tokio::test]
 async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
-    let cases = vec![
+    let cases = [
         Case {
             label: "the MQTT 5 configuration alone replaces that list and preserves the rest",
             created: created_properties(),
@@ -252,44 +259,19 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             }),
         },
         Case {
-            label: "the description alone replaces the description and preserves the rest",
-            created: created_properties(),
-            update: json!({
-                "thingTypeProperties": { "thingTypeDescription": "sensors on the south line" }
-            }),
-            expected: json!({
-                "thingTypeDescription": "sensors on the south line",
+            label: "a shorter propagating-attribute list replaces the stored one",
+            created: json!({
+                "thingTypeDescription": "sensors on the north line",
                 "searchableAttributes": ["serial", "floor"],
                 "mqtt5Configuration": {
                     "propagatingAttributes": [
-                        { "userPropertyKey": "serial", "thingAttribute": "serial" }
+                        { "userPropertyKey": "serial", "thingAttribute": "serial" },
+                        { "userPropertyKey": "floor", "thingAttribute": "floor" }
                     ]
                 }
             }),
-        },
-        Case {
-            label: "a provided searchable-attribute list REPLACES the stored one",
-            created: created_properties(),
-            update: json!({
-                "thingTypeProperties": { "searchableAttributes": ["bay"] }
-            }),
-            expected: json!({
-                "thingTypeDescription": "sensors on the north line",
-                "searchableAttributes": ["bay"],
-                "mqtt5Configuration": {
-                    "propagatingAttributes": [
-                        { "userPropertyKey": "serial", "thingAttribute": "serial" }
-                    ]
-                }
-            }),
-        },
-        Case {
-            label: "every member at once",
-            created: created_properties(),
             update: json!({
                 "thingTypeProperties": {
-                    "thingTypeDescription": "rebuilt",
-                    "searchableAttributes": ["serial", "floor", "bay"],
                     "mqtt5Configuration": {
                         "propagatingAttributes": [
                             { "connectionAttribute": "iot:Connection.Thing.ThingName" }
@@ -298,8 +280,8 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
                 }
             }),
             expected: json!({
-                "thingTypeDescription": "rebuilt",
-                "searchableAttributes": ["serial", "floor", "bay"],
+                "thingTypeDescription": "sensors on the north line",
+                "searchableAttributes": ["serial", "floor"],
                 "mqtt5Configuration": {
                     "propagatingAttributes": [
                         { "connectionAttribute": "iot:Connection.Thing.ThingName" }
@@ -328,21 +310,6 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             expected: created_properties(),
         },
         Case {
-            label: "an empty searchable-attribute list leaves the type with none",
-            created: created_properties(),
-            update: json!({
-                "thingTypeProperties": { "searchableAttributes": [] }
-            }),
-            expected: json!({
-                "thingTypeDescription": "sensors on the north line",
-                "mqtt5Configuration": {
-                    "propagatingAttributes": [
-                        { "userPropertyKey": "serial", "thingAttribute": "serial" }
-                    ]
-                }
-            }),
-        },
-        Case {
             label: "an empty propagating-attribute list leaves the type with no MQTT 5 \
                     configuration to report",
             created: created_properties(),
@@ -355,12 +322,11 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             }),
         },
         Case {
-            label: "a type created with no properties takes the ones the update states",
+            label: "a type created with no properties takes the MQTT 5 configuration the \
+                    update states",
             created: Value::Null,
             update: json!({
                 "thingTypeProperties": {
-                    "thingTypeDescription": "created bare",
-                    "searchableAttributes": ["serial"],
                     "mqtt5Configuration": {
                         "propagatingAttributes": [
                             { "userPropertyKey": "serial", "thingAttribute": "serial" }
@@ -369,8 +335,6 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
                 }
             }),
             expected: json!({
-                "thingTypeDescription": "created bare",
-                "searchableAttributes": ["serial"],
                 "mqtt5Configuration": {
                     "propagatingAttributes": [
                         { "userPropertyKey": "serial", "thingAttribute": "serial" }
@@ -384,7 +348,6 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
     for (index, case) in cases.iter().enumerate() {
         let label = case.label;
         let thing_type_name = format!("update-case-{index}");
-
         let created = emulator.create_type(&thing_type_name, &case.created).await;
         assert_eq!(
             created.status, 200,
@@ -407,6 +370,118 @@ async fn an_update_applies_the_members_it_states_and_preserves_the_rest() {
             case.expected,
             "case {label:?}: expected thingTypeProperties {:?}, got {:?}",
             case.expected,
+            described.properties()
+        );
+    }
+}
+
+/// RULE: the MQTT 5 configuration is the only member of `thingTypeProperties` an update may
+/// change, so a request stating any other member is refused 400 `InvalidRequestException`
+/// with that refusal's one fixed sentence and the type is left exactly as it was.
+#[tokio::test]
+async fn an_update_of_a_member_other_than_the_mqtt5_configuration_is_refused() {
+    // The rows span which unupdatable member the request states — each alone, both
+    // together, beside the updatable one, and in every form the member's own type takes
+    // (a value, the empty value, an empty list, a list at the property ceiling).
+    let bodies: Vec<(&str, Value)> = vec![
+        (
+            "a description alone",
+            json!({ "thingTypeProperties": { "thingTypeDescription": "renamed" } }),
+        ),
+        (
+            "an empty description",
+            json!({ "thingTypeProperties": { "thingTypeDescription": "" } }),
+        ),
+        (
+            "a searchable-attribute list alone",
+            json!({ "thingTypeProperties": { "searchableAttributes": ["bay"] } }),
+        ),
+        (
+            "an empty searchable-attribute list",
+            json!({ "thingTypeProperties": { "searchableAttributes": [] } }),
+        ),
+        (
+            "a searchable-attribute list at the property ceiling",
+            json!({
+                "thingTypeProperties": {
+                    "searchableAttributes": searchable_attributes(MAX_THING_TYPE_PROPERTY_ENTRIES)
+                }
+            }),
+        ),
+        (
+            "both unupdatable members together",
+            json!({
+                "thingTypeProperties": {
+                    "thingTypeDescription": "renamed",
+                    "searchableAttributes": ["bay"]
+                }
+            }),
+        ),
+        (
+            "a description beside the MQTT 5 configuration the update MAY change",
+            json!({
+                "thingTypeProperties": {
+                    "thingTypeDescription": "renamed",
+                    "mqtt5Configuration": {
+                        "propagatingAttributes": [
+                            { "userPropertyKey": "bay", "thingAttribute": "bay" }
+                        ]
+                    }
+                }
+            }),
+        ),
+        (
+            "every member at once",
+            json!({
+                "thingTypeProperties": {
+                    "thingTypeDescription": "rebuilt",
+                    "searchableAttributes": ["serial", "floor", "bay"],
+                    "mqtt5Configuration": {
+                        "propagatingAttributes": [
+                            { "connectionAttribute": "iot:Connection.Thing.ThingName" }
+                        ]
+                    }
+                }
+            }),
+        ),
+    ];
+
+    let emulator = Emulator::new();
+    for (index, (case, body)) in bodies.iter().enumerate() {
+        let thing_type_name = format!("mqtt5-only-case-{index}");
+        let created = emulator
+            .create_type(&thing_type_name, &created_properties())
+            .await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: CreateThingType must succeed, got {created:?}"
+        );
+
+        let refused = emulator.update_type(&thing_type_name, body).await;
+        assert_eq!(
+            refused.status, 400,
+            "case {case:?}: UpdateThingType must be refused 400, got {refused:?}"
+        );
+        assert_eq!(
+            refused.error_code.as_deref(),
+            Some(INVALID_REQUEST),
+            "case {case:?}: expected InvalidRequestException, got {refused:?}"
+        );
+        assert_eq!(
+            refused.message(),
+            Some(UNUPDATABLE_THING_TYPE_PROPERTIES_MESSAGE),
+            "case {case:?}: expected message {UNUPDATABLE_THING_TYPE_PROPERTIES_MESSAGE:?}, \
+             got {:?}",
+            refused.message()
+        );
+
+        // A refused update writes NOTHING — not the member it was refused on, and not the
+        // MQTT 5 configuration a request may have carried beside it.
+        let described = emulator.describe_type(&thing_type_name).await;
+        assert_eq!(
+            described.properties(),
+            created_properties(),
+            "case {case:?}: a refused update must leave the configuration alone, got {:?}",
             described.properties()
         );
     }
@@ -439,7 +514,15 @@ async fn an_update_of_a_name_the_registry_holds_no_type_under_is_not_found() {
         let refused = emulator
             .update_type(
                 name,
-                &json!({ "thingTypeProperties": { "thingTypeDescription": "whatever" } }),
+                &json!({
+                    "thingTypeProperties": {
+                        "mqtt5Configuration": {
+                            "propagatingAttributes": [
+                                { "userPropertyKey": "bay", "thingAttribute": "bay" }
+                            ]
+                        }
+                    }
+                }),
             )
             .await;
         assert_eq!(
@@ -492,18 +575,11 @@ struct CeilingCase {
 
 #[tokio::test]
 async fn an_update_past_the_property_list_ceiling_is_refused_and_changes_nothing() {
-    // Each published bound and one past it, for both bounded lists.
+    // The updatable list's published bound and one past it. The other bounded list is
+    // `searchableAttributes`, which an update may not state at all, so the ceiling is
+    // unreachable through this operation for it — the refusal a request carrying it gets is
+    // the mqtt5-only one the sibling case above pins.
     let cases = [
-        CeilingCase {
-            member: "searchableAttributes",
-            count: MAX_THING_TYPE_PROPERTY_ENTRIES,
-            accepted: true,
-        },
-        CeilingCase {
-            member: "searchableAttributes",
-            count: MAX_THING_TYPE_PROPERTY_ENTRIES + 1,
-            accepted: false,
-        },
         CeilingCase {
             member: "mqtt5Configuration.propagatingAttributes",
             count: MAX_THING_TYPE_PROPERTY_ENTRIES,
@@ -519,7 +595,6 @@ async fn an_update_past_the_property_list_ceiling_is_refused_and_changes_nothing
     let emulator = Emulator::new();
     for (index, case) in cases.iter().enumerate() {
         let CeilingCase {
-
             member,
             count,
             accepted,
@@ -534,15 +609,11 @@ async fn an_update_past_the_property_list_ceiling_is_refused_and_changes_nothing
             "case {label:?}: CreateThingType must succeed, got {created:?}"
         );
 
-        let body = if *member == "searchableAttributes" {
-            json!({ "thingTypeProperties": { "searchableAttributes": searchable_attributes(*count) } })
-        } else {
-            json!({
-                "thingTypeProperties": {
-                    "mqtt5Configuration": { "propagatingAttributes": propagating_attributes(*count) }
-                }
-            })
-        };
+        let body = json!({
+            "thingTypeProperties": {
+                "mqtt5Configuration": { "propagatingAttributes": propagating_attributes(*count) }
+            }
+        });
         let updated = emulator.update_type(&thing_type_name, &body).await;
 
         if *accepted {
@@ -552,14 +623,10 @@ async fn an_update_past_the_property_list_ceiling_is_refused_and_changes_nothing
             );
             let described = emulator.describe_type(&thing_type_name).await;
             let stored = described.properties();
-            let entries = if *member == "searchableAttributes" {
-                stored.get("searchableAttributes").cloned()
-            } else {
-                stored
-                    .get("mqtt5Configuration")
-                    .and_then(|configuration| configuration.get("propagatingAttributes"))
-                    .cloned()
-            };
+            let entries = stored
+                .get("mqtt5Configuration")
+                .and_then(|configuration| configuration.get("propagatingAttributes"))
+                .cloned();
             assert_eq!(
                 entries.as_ref().and_then(Value::as_array).map(Vec::len),
                 Some(*count),
@@ -627,7 +694,15 @@ async fn an_update_changes_the_configuration_alone() {
     let updated = emulator
         .update_type(
             thing_type_name,
-            &json!({ "thingTypeProperties": { "thingTypeDescription": "re-described" } }),
+            &json!({
+                "thingTypeProperties": {
+                    "mqtt5Configuration": {
+                        "propagatingAttributes": [
+                            { "userPropertyKey": "bay", "thingAttribute": "bay" }
+                        ]
+                    }
+                }
+            }),
         )
         .await;
     assert_eq!(
@@ -663,11 +738,11 @@ async fn an_update_changes_the_configuration_alone() {
     assert_eq!(
         after.properties(),
         json!({
-            "thingTypeDescription": "re-described",
+            "thingTypeDescription": "sensors on the north line",
             "searchableAttributes": ["serial", "floor"],
             "mqtt5Configuration": {
                 "propagatingAttributes": [
-                    { "userPropertyKey": "serial", "thingAttribute": "serial" }
+                    { "userPropertyKey": "bay", "thingAttribute": "bay" }
                 ]
             }
         }),

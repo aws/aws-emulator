@@ -18,10 +18,17 @@
 //! back, because the reference lives on the OTA update's record and not on the
 //! stream's, so the delete is not a reference count and the OTA update keeps the
 //! `streamId` it was created with.
+//!
+//! An UPDATE of a stream is the one write that moves a record after its create: what the
+//! request provided replaces the stored value, what it omitted is left alone, and "the
+//! stream version will be incremented by one" (`UpdateStream`) — see [`StreamUpdate`] and
+//! [`ComAmazonawsIotAwsiotserviceState::update_stream`], which is where that rule lives so
+//! the writer and `DescribeStream` cannot drift.
 
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
+use super::ComAmazonawsIotAwsiotserviceState;
 use crate::ops::types::{StreamFile, StreamInfo};
 
 /// How many streams this emulator keeps for the account.
@@ -42,6 +49,15 @@ pub const MAX_STREAM_TAGS: usize = super::MAX_POLICY_TAGS;
 /// write (its create), and `UpdateStream` moves it on from there — the same rule
 /// [`super::FIRST_POLICY_VERSION_ID`] states for a policy's first version.
 pub const FIRST_STREAM_VERSION: i32 = 1;
+
+/// The highest `streamVersion` a stream's record may hold: the modelled maximum of
+/// `StreamVersion` (`@range 0..65535`, `smithy_query(query="operation",operation="UpdateStream")`).
+///
+/// "The stream version will be incremented by one" on every update (`UpdateStream`), so the
+/// version is the one member of a stream a caller moves without bound; a record already at
+/// the modelled maximum cannot take another increment, and the update is refused rather
+/// than reporting a version the model's own range does not admit.
+pub const MAX_STREAM_VERSION: i32 = 65535;
 
 /// The ARN of a stream: `arn:aws:iot:<region>:<account>:stream/<streamId>`.
 ///
@@ -241,5 +257,117 @@ impl RegisteredStream {
             last_updated_at: Some(super::to_date_time(self.last_updated_at)),
             role_arn: Some(self.role_arn.clone()),
         }
+    }
+
+    /// Apply `update` to this record at `now`: what the request PROVIDED replaces the
+    /// stored value, what it omitted is left as it stands, and the version moves on.
+    ///
+    /// "Updates an existing stream. The stream version will be incremented by one"
+    /// (`UpdateStream`), so the increment is what an accepted update does to the record
+    /// whichever members it moved — a caller that pins a version after an update of the
+    /// files alone sees it move too — and `lastUpdatedAt` is that write's instant.
+    fn apply_update(&mut self, update: StreamUpdate, now: SystemTime) {
+        if let Some(description) = update.description {
+            self.description = Some(description);
+        }
+        if let Some(files) = update.files {
+            self.files = files;
+        }
+        if let Some(role_arn) = update.role_arn {
+            self.role_arn = role_arn;
+        }
+        self.stream_version += 1;
+        self.last_updated_at = now;
+    }
+}
+
+/// What one `UpdateStream` asks the store to change about a stream: the members the
+/// request PROVIDED, each in the form the record keeps it.
+///
+/// `UpdateStream` is bound to `PUT /streams/{streamId}` with `description`, `files` and
+/// `roleArn` all OPTIONAL (`smithy_query(query="operation",operation="UpdateStream")`), so
+/// the update is kept as what was provided rather than as a whole record: a whole-record
+/// write could not tell "no files given" from "no files wanted", and a request that states
+/// only the description has to leave the files and the role alone.
+#[derive(Debug, Clone, Default)]
+pub struct StreamUpdate {
+    /// `UpdateStream$description` — "The description of the stream", when the request
+    /// carried one.
+    pub description: Option<String>,
+    /// `UpdateStream$files` — "The files associated with the stream", when the request
+    /// carried the list. A provided list REPLACES the stored one: the files are what the
+    /// stream serves, not entries to merge.
+    pub files: Option<Vec<StreamFile>>,
+    /// `UpdateStream$roleArn` — "An IAM role that allows the IoT service principal assumes
+    /// to access your S3 files", when the request carried one.
+    pub role_arn: Option<String>,
+}
+
+/// Why a stream cannot take an update — what
+/// [`ComAmazonawsIotAwsiotserviceState::update_stream`] answers instead of the updated
+/// record.
+///
+/// It is the store's reason, not a wire error: the handler maps it onto the error ITS model
+/// declares, and the wording lives here so one rule is stated once.
+#[derive(Debug, Clone)]
+pub enum StreamUpdateRefusal {
+    /// `streamId` names no stream this account holds: the family's miss
+    /// ([`missing_stream_message`]).
+    NotRegistered(String),
+    /// The record is already at [`MAX_STREAM_VERSION`], so the increment every accepted
+    /// update makes would leave the modelled range of `streamVersion`.
+    VersionCeilingReached(String),
+}
+
+impl StreamUpdateRefusal {
+    /// What the refusal reports, in the wording this service states it in.
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotRegistered(stream_id) => missing_stream_message(stream_id),
+            Self::VersionCeilingReached(stream_id) => {
+                stream_version_ceiling_message(stream_id)
+            }
+        }
+    }
+}
+
+/// The message an update of a stream already at the highest version the model admits is
+/// refused with: the modelled `LimitExceededException` ("A limit has been exceeded").
+///
+/// The variable parts are the id the request named and the limit the model states
+/// ([`MAX_STREAM_VERSION`]); the fixed text says what the limit is about.
+pub fn stream_version_ceiling_message(stream_id: &str) -> String {
+    format!(
+        "Stream {stream_id} is already at stream version {MAX_STREAM_VERSION}, the highest a \
+         stream can reach"
+    )
+}
+
+impl ComAmazonawsIotAwsiotserviceState {
+    /// Apply `update` to the stream held under `stream_id`: the ONE store write that
+    /// changes a stream after it was created, answering the record it left.
+    ///
+    /// An id the account holds no stream under is refused and writes nothing, so the store
+    /// never grows a record an update addressed. The stream's IDENTITY — its id and its ARN
+    /// — and its creation instant are not part of an update: the model carries no member
+    /// for any of them, so the record keeps what it was created with and only the members
+    /// the request provided, the version and `lastUpdatedAt` move.
+    pub fn update_stream(
+        &mut self,
+        stream_id: &str,
+        update: StreamUpdate,
+        now: SystemTime,
+    ) -> Result<RegisteredStream, StreamUpdateRefusal> {
+        let stream = self
+            .streams
+            .get_mut(stream_id)
+            .ok_or_else(|| StreamUpdateRefusal::NotRegistered(stream_id.to_string()))?;
+        if stream.stream_version >= MAX_STREAM_VERSION {
+            return Err(StreamUpdateRefusal::VersionCeilingReached(
+                stream_id.to_string(),
+            ));
+        }
+        stream.apply_update(update, now);
+        Ok(stream.clone())
     }
 }

@@ -12,9 +12,10 @@
 //! qualifier "in DEFAULT mode" is what decides the registered case: a certificate
 //! `RegisterCertificate` resolved a signing CA for is in the mode that CA is registered in, a
 //! certificate `RegisterCertificateWithoutCA` registered is in `SNI_ONLY` mode and under no
-//! `caCertificateId`, and a LISTING reports the member only where the certificate is not in
-//! the default mode — so an entry of `ListCertificatesByCA` carries a `certificateMode`
-//! exactly when the CA it enumerates is itself registered in the other mode.
+//! `caCertificateId`, and the ACCOUNT's listing reports the member only where the certificate
+//! is not in the default mode. `ListCertificatesByCA` reports it nowhere: every certificate
+//! that listing enumerates is one registered with an issuer CA, so its entries carry the
+//! identity, the status and the creation date alone (recorded behaviour).
 //!
 //! The rows span what that rule generalises over rather than one request: both
 //! `CertificateMode`s the signing CA is registered in, the registration naming the signing CA
@@ -159,8 +160,8 @@ fn signed_cases() -> Vec<SignedCase> {
 
 /// RULE: a certificate registered under an issuer CA is in the certificate mode that CA is
 /// registered in — `DEFAULT` only for a CA "registered … in DEFAULT mode" — so the reader of
-/// one certificate reports that mode and every listing, the CA's own among them, reports it
-/// exactly where it is not the default one.
+/// one certificate reports that mode, the account's listing reports it exactly where it is not
+/// the default one, and the CA's own listing reports no mode at all.
 #[tokio::test]
 async fn a_certificate_registered_under_an_issuer_ca_carries_the_signing_cas_mode() {
     let emulator = Emulator::new();
@@ -215,8 +216,9 @@ async fn a_certificate_registered_under_an_issuer_ca_carries_the_signing_cas_mod
             "case {label:?}: expected the signing CA's id on the record, got {described:?}"
         );
 
-        // …and the CA's own listing reports that mode exactly where it is not the default
-        // one, which is the one thing a listing's reader cannot assume.
+        // …and the CA's own listing enumerates it with no mode: every certificate that
+        // listing reports is one registered with an issuer CA, whichever mode the CA — and
+        // so the certificate — is in.
         let listed_mode = (case.ca_mode != CERTIFICATE_MODE_DEFAULT).then_some(case.ca_mode);
         let page = list_by_ca(&emulator, &ca_certificate_id).await;
         assert_eq!(
@@ -232,12 +234,14 @@ async fn a_certificate_registered_under_an_issuer_ca_carries_the_signing_cas_mod
             "case {label:?}: expected the certificate's own ARN in the entry, got {entry:?}"
         );
         assert_eq!(
-            entry.get("certificateMode").and_then(Value::as_str),
-            listed_mode,
-            "case {label:?}: expected the CA's listing to report {listed_mode:?}, got {entry:?}"
+            entry.get("certificateMode"),
+            None,
+            "case {label:?}: expected the CA's listing to report no certificateMode, got \
+             {entry:?}"
         );
 
-        // The account-wide listing reads the same record, so it reports the same.
+        // The account-wide listing reads the same record and reports the mode where it is
+        // not the default one.
         let certificates = list_certificates(&emulator).await;
         let listing_entry = listed(&certificates, &certificate_id).unwrap_or_else(|| {
             panic!(

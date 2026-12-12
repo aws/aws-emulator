@@ -5,9 +5,10 @@
 //! WRITES the command the request names: the members it supplies become the command's
 //! (`displayName`, `description`) and `deprecated` moves its deprecation flag — "update
 //! information about a command or mark a command for deprecation". A member the request
-//! omits is left as it was, so one call changes exactly what it names, and the answer is
-//! built from the record that was just stored, which is what the next `GetCommand`
-//! reads.
+//! omits is left as it was, so one call changes exactly what it names, and the ANSWER
+//! confirms that delta: it carries the members the request stated, plus the command's id
+//! and the instant of this write, and nothing else. The whole post-update record is what
+//! the next `GetCommand` reads.
 //!
 //! A deprecation is also recorded in the SHARED command index
 //! (`service_common::iot_commands`, [`crate::state::command_registry`]): the IoT Jobs
@@ -221,6 +222,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // What this call CONFIRMS is the delta it was asked to apply: `UpdateCommand` is a
+        // PATCH, and its answer carries the members the REQUEST stated and no others, so a
+        // caller diffing the answer against its own request finds nothing it did not send
+        // and no member it left alone is reported as changed. The whole post-update record
+        // is what `GetCommand` reports; it is not this call's answer.
+        let submitted_display_name = input.display_name.clone();
+        let submitted_description = input.description.clone();
+        let submitted_deprecation = input.deprecated;
+
         // Each member the request carries is written as supplied; one it omits names no
         // change, which is what makes this a partial update (`PATCH /commands/{id}`)
         // rather than a replace.
@@ -240,13 +250,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // write, whichever members it moved.
         command.last_updated_at = now;
 
-        // The answer is built from the record that was just stored, so what this call
-        // reports and what the next `GetCommand` reads are one value.
+        // The command's identity and the instant of the write this call just made are the
+        // two members the answer carries beyond the submitted delta: the id addresses the
+        // record it wrote, and `lastUpdatedAt` is that write's own instant, read from the
+        // record that now holds it.
         let output = UpdateCommandOutput {
             command_id: Some(command.command_id.clone()),
-            display_name: command.display_name.clone(),
-            description: command.description.clone(),
-            deprecated: Some(command.deprecated),
+            display_name: submitted_display_name,
+            description: submitted_description,
+            deprecated: submitted_deprecation,
             last_updated_at: Some(crate::state::to_date_time(command.last_updated_at)),
         };
         let command_arn = command.command_arn.clone();
