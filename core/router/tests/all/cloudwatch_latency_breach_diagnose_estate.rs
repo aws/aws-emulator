@@ -23,6 +23,11 @@
 //!   the flag says it is degraded and falls back under it when the flag says it is healthy.
 //! * **A container that RUNS delivers its output to the stream its `awslogs` configuration
 //!   names**, so the log group the stack publishes holds a stream under the declared prefix.
+//! * **A deployed alarm's `StateValue` is the verdict of its own declaration over the datapoints
+//!   its series holds**: "the number of periods over which data is compared to the specified
+//!   threshold" is `EvaluationPeriods`, so the alarm reports `ALARM` once every one of those
+//!   periods stands on the breaching side of its `Threshold`, and does not while one of them does
+//!   not — whichever of the windows the datapoints were published into.
 //! * **A stack that has been deleted is answered for by name no longer**: `DescribeStackResources`
 //!   refuses with the sentence that names the stack the request asked about.
 //!
@@ -752,22 +757,40 @@ async fn lambda(
     (parts.status.as_u16(), parsed)
 }
 
-/// Publish one backfill of `row`'s window THROUGH the function the estate deployed for it:
-/// [`BACKFILL_SAMPLES`] observations stamped inside `[base, base + BACKFILL_WINDOW_SECS)`, at the
-/// storage resolution the row states.
-async fn backfill(router: &MultiServiceRouter, function: &str, row: &Backfill, base: i64) {
+/// One publish THROUGH the function the estate deployed for a backfill: the observations it fills
+/// a window of an already-live series with.
+struct Publish<'a> {
+    case: &'a str,
+    /// The `Operation` dimension the samples carry, which is the component series they fill.
+    component: &'a str,
+    /// The instant the first sample is stamped at; the rest follow one per second.
+    base: i64,
+    /// How many observations the publish carries.
+    samples: i64,
+    /// The reading each of them states, in the unit the series carries.
+    value: i64,
+    /// `MetricDatum$StorageResolution`: 1 for a high-resolution series, 60 for a regular one.
+    storage_resolution: i64,
+}
+
+/// Run one [`Publish`] through `function` and hold it to the samples it says it published.
+async fn publish_through_backfill(
+    router: &MultiServiceRouter,
+    function: &str,
+    publish: &Publish<'_>,
+) {
     let event = json!({
         "namespace": NAMESPACE,
         "metric": METRIC,
         "dimensions": [
             [CAMERA_DIMENSION, CAMERA_ALL],
-            [OPERATION_DIMENSION, row.component],
+            [OPERATION_DIMENSION, publish.component],
         ],
-        "base": base,
-        "samples": BACKFILL_SAMPLES,
-        "value": HEALTHY_LATENCY,
+        "base": publish.base,
+        "samples": publish.samples,
+        "value": publish.value,
         "unit": UNIT,
-        "storageResolution": row.storage_resolution,
+        "storageResolution": publish.storage_resolution,
     });
     let (status, answer) = lambda(
         router,
@@ -779,15 +802,75 @@ async fn backfill(router: &MultiServiceRouter, function: &str, row: &Backfill, b
     assert_eq!(
         status, 200,
         "case {:?}: the backfill function must answer 200, got {status} with {answer}",
-        row.case
+        publish.case
     );
     assert_eq!(
-        answer["published"].as_u64(),
-        Some(BACKFILL_SAMPLES as u64),
-        "case {:?}: expected the backfill to publish {BACKFILL_SAMPLES} samples, got {answer}",
-        row.case
+        answer["published"].as_i64(),
+        Some(publish.samples),
+        "case {:?}: expected the backfill to publish {} samples, got {answer}",
+        publish.case,
+        publish.samples
     );
 }
+
+/// Publish one backfill of `row`'s window THROUGH the function the estate deployed for it:
+/// [`BACKFILL_SAMPLES`] observations stamped inside `[base, base + BACKFILL_WINDOW_SECS)`, at the
+/// storage resolution the row states.
+async fn backfill(router: &MultiServiceRouter, function: &str, row: &Backfill, base: i64) {
+    publish_through_backfill(
+        router,
+        function,
+        &Publish {
+            case: row.case,
+            component: row.component,
+            base,
+            samples: i64::try_from(BACKFILL_SAMPLES).unwrap_or_default(),
+            value: HEALTHY_LATENCY,
+            storage_resolution: row.storage_resolution,
+        },
+    )
+    .await;
+}
+
+/// The `count` newest CLOSED windows of an alarm whose period is `period`, at the instant `at`,
+/// newest first: the window still being published into is the one `at` falls in, so the windows an
+/// evaluation has to work from are the whole ones before it.
+fn closed_windows(at: i64, period: i64, count: i64) -> Vec<i64> {
+    let newest_closed = at / period * period - period;
+    (0..count)
+        .map(|back| newest_closed - back * period)
+        .collect()
+}
+
+/// One row of the alarm-verdict rule: how many of the periods the alarm evaluates are filled with
+/// a breaching reading, and whether the alarm therefore reports `ALARM`.
+struct Breach {
+    case: &'static str,
+    /// How many of the newest closed windows the row fills, counted off the alarm's own
+    /// `EvaluationPeriods`.
+    filled_windows: i64,
+    alarms: bool,
+}
+
+/// The rows that rule is asserted over: one short of the periods the alarm evaluates, and every
+/// one of them — the one thing the verdict turns on.
+const BREACHES: &[Breach] = &[
+    Breach {
+        case: "one window short of the periods the alarm evaluates",
+        filled_windows: ALARM_EVALUATION_PERIODS - 1,
+        alarms: false,
+    },
+    Breach {
+        case: "every period the alarm evaluates",
+        filled_windows: ALARM_EVALUATION_PERIODS,
+        alarms: true,
+    },
+];
+
+/// How many observations one window of the alarmed series is filled with: one per second of the
+/// alarm's own period, so the window the publisher is also writing healthy readings into stands
+/// where the filled readings put its percentile.
+const BREACH_SAMPLES_PER_WINDOW: i64 = ALARM_PERIOD;
 
 /// How many samples `row`'s backfilled window reports in total, read back at the row's period.
 async fn backfilled_samples(router: &MultiServiceRouter, row: &Backfill, base: i64) -> f64 {
@@ -1080,6 +1163,74 @@ async fn a_deployed_latency_estate_reaches_a_verdict_on_its_breach() {
                 "case {case:?}: expected the newest p90 window of {ALARMED_COMPONENT:?} to stand \
                  {} the threshold {THRESHOLD} under the {mode:?} flag, last read {newest:?}",
                 if breaching { "above" } else { "under" }
+            );
+            tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+        }
+    }
+
+    // ---- ...and the DEPLOYED alarm's own verdict is the one its declaration asks for over those
+    // datapoints: it reports ALARM once every period it evaluates stands on the breaching side of
+    // its threshold, and not while one of them does not — which is what an automation keyed on the
+    // transition fires off, and what makes the breach attributable to the series rather than to
+    // the clock.
+    for row in BREACHES {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            for window in closed_windows(now_secs(), ALARM_PERIOD, row.filled_windows) {
+                publish_through_backfill(
+                    &router,
+                    &backfill_function,
+                    &Publish {
+                        case: row.case,
+                        component: ALARMED_COMPONENT,
+                        base: window,
+                        samples: BREACH_SAMPLES_PER_WINDOW,
+                        value: DEGRADED_LATENCY,
+                        storage_resolution: 1,
+                    },
+                )
+                .await;
+            }
+            let reported = described_alarm(&router, row.case, &alarm_name).await;
+            let state = reported["StateValue"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            assert!(
+                STATE_VALUES.contains(&state.as_str()),
+                "case {:?}: expected a modelled StateValue, got {state:?} in {reported}",
+                row.case
+            );
+            if !row.alarms {
+                assert_ne!(
+                    state, "ALARM",
+                    "case {:?}: expected an alarm one window short of its {ALARM_EVALUATION_PERIODS} \
+                     evaluation periods NOT to report ALARM, got {reported}",
+                    row.case
+                );
+                break;
+            }
+            if state == "ALARM" {
+                // ...and the transition leaves the configuration the stack declared alone: the
+                // verdict is a reading of the series, not a rewrite of the alarm.
+                for (member, wanted) in &declared {
+                    assert_eq!(
+                        reported.get(*member),
+                        Some(wanted),
+                        "case {:?}: expected the alarm in ALARM to still report {member} as \
+                         declared ({wanted}), got {:?} in {reported}",
+                        row.case,
+                        reported.get(*member)
+                    );
+                }
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {:?}: expected the alarm to report ALARM once each of its \
+                 {ALARM_EVALUATION_PERIODS} evaluation periods breaches the threshold \
+                 {THRESHOLD}, last read {reported}",
+                row.case
             );
             tokio::time::sleep(LOOK_AGAIN_AFTER).await;
         }

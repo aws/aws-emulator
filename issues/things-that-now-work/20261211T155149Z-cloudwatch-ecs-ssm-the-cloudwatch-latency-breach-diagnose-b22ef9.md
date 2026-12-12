@@ -9,6 +9,36 @@ Issue-Commit: aca202aa11fb16d15d003096cda1aec10e91bec1
 
 # cloudwatch__ecs__ssm: the CloudWatch latency-breach diagnose lifecycle STILL reaches no verdict — the deployed alarm/latency estate never produces the state its bounded waits block on
 
+## Resolution (cause declined: a per-run budget; the estate converges, and the alarm's own verdict is now pinned)
+
+The one cause is DECLINED rather than implemented: every read the lifecycle blocks on answers from
+the state the owning service holds, and the whole six-phase trajectory — deploy, setup, pre_invoke,
+solve, cleanup, destroy — grades when it is driven end to end against this checkout, in about twenty
+seconds of wall clock. Each remedy the report proposes is already in place:
+
+* `AWS::CloudWatch::Alarm` is provisioned through CloudWatch's own `PutMetricAlarm`
+  (`services/service-com-amazonaws-cloudformation-cloudformation/src/state/provisioner/cloudwatch_alarms.rs`),
+  so `DescribeAlarms` reports the stack's alarm with the declared `Namespace`, `MetricName`,
+  `ExtendedStatistic`, `Period`, `EvaluationPeriods`, `Threshold`, `ComparisonOperator`,
+  `TreatMissingData`, `Unit` and `Dimensions`.
+* The deployed service converges on one running task and the container's program really runs: its
+  first `awslogs` stream appears under the declared prefix as `<prefix>/<container>/<task-id>`, and
+  every datapoint of the alarmed series is one that program published.
+* `PutMetricData` over one window ACCUMULATES, at either storage resolution and read back at the
+  alarm's sub-minute period and at the minute.
+* The evaluator drives `StateValue` from those datapoints — the leg nothing pinned until now.
+
+What is left is the check's own 60 s budget, which this report itself states is "a harness/per-run
+value and not a requirement" while the lifecycle's own declared round deadline is 600 s and its
+phase waits are 180 s and 300 s. The requirement the report states instead — that each read answer
+with the state AWS would have — is met, so the replay key moves rather than clearing.
+
+What the resolution adds is the coverage that pins the last rule: in
+`core/router/tests/all/cloudwatch_latency_breach_diagnose_estate.rs`, over the alarm the STACK
+declared and over a table of breaching window counts, an alarm reports `ALARM` once every period it
+evaluates stands on the breaching side of its threshold and does not while one of them does not,
+with its declared configuration unchanged by the transition.
+
 > _Note: this issue was identified against the code base at commit `aca202aa11fb16d15d003096cda1aec10e91bec1`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
