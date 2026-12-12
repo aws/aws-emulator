@@ -16,6 +16,11 @@
 //! that will never arrive, and a copy whose source is not there is observable at all: EC2
 //! accepts that call and the failure surfaces afterwards.
 //!
+//! Every resource one of these events names — the snapshot in `resources` and in
+//! `detail.snapshot_id`, and what it was made from in `detail.source` — is named by the ARN
+//! form these events use for one: the Region in the field an ARN carries the account in, the
+//! Region field left empty.
+//!
 //! The rows span what the rule generalises over: WHICH action started the snapshot (a single
 //! create, a multi-volume create, a copy), what the snapshot was made FROM (a volume of the
 //! account, a snapshot of this Region, a snapshot of another Region), and the OUTCOME (a
@@ -349,8 +354,8 @@ async fn settled_state(router: &MultiServiceRouter, case: &str, snapshot_id: &st
     }
 }
 
-/// One volume of `size` GiB in [`ZONE`], answering its id and the ARN the account knows it
-/// by — the ARN a snapshot of it names as its source, read off EC2's own answer.
+/// One volume of `size` GiB in [`ZONE`], answering its id and the ARN a SNAPSHOT EVENT names
+/// it by — the ARN a snapshot of it reports as its source.
 async fn create_volume(router: &MultiServiceRouter, case: &str, size: i32) -> (String, String) {
     let body = ec2_ok(
         router,
@@ -364,31 +369,22 @@ async fn create_volume(router: &MultiServiceRouter, case: &str, size: i32) -> (S
     .await;
     let volume_id = element(&body, "volumeId")
         .unwrap_or_else(|| panic!("case {case:?}: CreateVolume reports a volumeId, got {body}"));
-    let volume_arn = element(&body, "volumeArn")
-        .unwrap_or_else(|| panic!("case {case:?}: CreateVolume reports a volumeArn, got {body}"));
-    (volume_id, volume_arn)
+    let source_arn = volume_event_arn(REGION, &volume_id);
+    (volume_id, source_arn)
 }
 
-/// The ARN the account knows the volume `volume_id` by, read back through `DescribeVolumes`.
-async fn described_volume_arn(router: &MultiServiceRouter, case: &str, volume_id: &str) -> String {
-    let body = ec2_ok(
-        router,
-        case,
-        "DescribeVolumes",
-        &vec![p("VolumeId.1", volume_id)],
-    )
-    .await;
-    element(&body, "volumeArn")
-        .unwrap_or_else(|| panic!("case {case:?}: DescribeVolumes reports a volumeArn, got {body}"))
-}
-
-/// The ARN the account knows the snapshot `snapshot_id` of `region` by, as EC2 addresses a
-/// snapshot: `arn:aws:ec2:<region>:<account>:snapshot/<id>`.
+/// The ARN an EBS SNAPSHOT event names the snapshot `snapshot_id` of `region` by, spelled out
+/// here rather than imported so a wrong builder in the implementation cannot make a test pass:
+/// these events carry the Region in the field an ARN carries the ACCOUNT in and leave the
+/// Region field empty — `arn:aws:ec2::<region>:snapshot/<id>` — which is not the form the API
+/// reports the same snapshot by.
 fn snapshot_arn(region: &str, snapshot_id: &str) -> String {
-    format!(
-        "arn:aws:ec2:{region}:{account}:snapshot/{snapshot_id}",
-        account = engine::emulator_account_id()
-    )
+    format!("arn:aws:ec2::{region}:snapshot/{snapshot_id}")
+}
+
+/// The ARN those same events name a source VOLUME by, in the same form.
+fn volume_event_arn(region: &str, volume_id: &str) -> String {
+    format!("arn:aws:ec2::{region}:volume/{volume_id}")
 }
 
 /// What a row requires of the event's `cause`: a failed outcome states WHY, and one that did
@@ -484,7 +480,7 @@ async fn every_snapshot_action_publishes_the_outcome_of_each_snapshot_it_started
     for (snapshot_id, source_volume) in set.iter().zip(&sources) {
         expected.push(Expected {
             snapshot_id: snapshot_id.clone(),
-            source_arn: described_volume_arn(&router, case, source_volume).await,
+            source_arn: volume_event_arn(REGION, source_volume),
             event: CREATE_SNAPSHOTS_EVENT,
             state: COMPLETED,
             result: SUCCEEDED,

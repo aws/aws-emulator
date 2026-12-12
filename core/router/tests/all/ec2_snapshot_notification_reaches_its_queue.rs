@@ -9,7 +9,9 @@
 //! Notification`, naming the snapshot in the envelope's `resources` and carrying in the event
 //! `detail` the action it is the outcome of (`createSnapshot`, `copySnapshot`), the `state`
 //! the snapshot settled in, the `result` saying whether that is the state the action set out
-//! to reach, the `cause` of a result that failed, and the snapshot and its source.**
+//! to reach, the `cause` of a result that failed, and the snapshot and its source — each
+//! resource named by the ARN form these events use for one: the Region in the field an ARN
+//! carries the account in, the Region field left empty.**
 //! EventBridge then routes it by its CONTENT, so a rule whose `EventPattern` names the failed
 //! result delivers only the envelopes that carry it.
 //!
@@ -333,13 +335,17 @@ async fn delivered_for(
     }
 }
 
-/// The ARN the account knows the snapshot `snapshot_id` by, as EC2 addresses a snapshot:
-/// `arn:aws:ec2:<region>:<account>:snapshot/<id>`.
+/// The ARN an EBS SNAPSHOT event names the snapshot `snapshot_id` by: these events carry the
+/// Region in the field an ARN carries the ACCOUNT in and leave the Region field empty —
+/// `arn:aws:ec2::<region>:snapshot/<id>` — which is not the form the API reports the same
+/// snapshot by.
 fn snapshot_arn(snapshot_id: &str) -> String {
-    format!(
-        "arn:aws:ec2:{REGION}:{account}:snapshot/{snapshot_id}",
-        account = engine::emulator_account_id()
-    )
+    format!("arn:aws:ec2::{REGION}:snapshot/{snapshot_id}")
+}
+
+/// The ARN those same events name a source VOLUME by, in the same form.
+fn volume_event_arn(volume_id: &str) -> String {
+    format!("arn:aws:ec2::{REGION}:volume/{volume_id}")
 }
 
 /// What one row asks for and must therefore see.
@@ -400,7 +406,7 @@ async fn an_ebs_snapshot_outcome_reaches_the_rule_that_matches_it() {
     )
     .await;
     let volume_id = element(&created_volume, "volumeId");
-    let volume_arn = element(&created_volume, "volumeArn");
+    let volume_arn = volume_event_arn(&volume_id);
     let created = ec2(
         &router,
         case,

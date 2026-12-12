@@ -11,9 +11,14 @@
 //! ([`super::EC2_EVENT_SOURCE`]) and the `detail-type` of a multi-volume completion
 //! ([`MULTI_VOLUME_SNAPSHOTS_COMPLETION_DETAIL_TYPE`]) — naming every snapshot of the set in
 //! the envelope's `resources` and listing, in the event `detail`, each snapshot with the
-//! volume it was taken of, the state it settled in and the interval it ran over. So a client
-//! that promotes a backup set only once the WHOLE set is safe has one signal to wait for
-//! instead of joining the snapshots' own events itself.
+//! volume it was taken of and the state it settled in, beside the interval the SET ran over.
+//! So a client that promotes a backup set only once the WHOLE set is safe has one signal to
+//! wait for instead of joining the snapshots' own events itself.
+//!
+//! Every resource named here — each snapshot of the set and each volume one was taken of, in
+//! `resources` and in the `detail` alike — is named by the ARN Amazon EBS's snapshot events
+//! use for one ([`super::snapshot_arn`]), so a rule written against this event and one written
+//! against a snapshot's own event read the same ARN for the same snapshot.
 //!
 //! The completion is built from the snapshots' own published outcomes
 //! ([`MultiVolumeSnapshotsCompletion::of`]), so the set and each snapshot of it cannot say
@@ -36,7 +41,7 @@ use ::smithy_server_runtime::EmbeddedEmulator;
 
 use super::{
     DEFAULT_EVENT_BUS, EC2_EVENT_SOURCE, SNAPSHOT_RESULT_FAILED, SNAPSHOT_RESULT_SUCCEEDED,
-    SnapshotNotification, event_timestamp,
+    SnapshotNotification, event_timestamp_with_millis,
 };
 
 /// The `detail-type` the completion of one multi-volume snapshot set is published under —
@@ -59,19 +64,18 @@ pub const MAX_CONCURRENT_SET_PUBLICATIONS: usize = 64;
 static PUBLICATION_SLOTS: ::tokio::sync::Semaphore =
     ::tokio::sync::Semaphore::const_new(MAX_CONCURRENT_SET_PUBLICATIONS);
 
-/// One snapshot of the set, as the completion event lists it.
+/// One snapshot of the set, as the completion event lists it: the snapshot, what it was taken
+/// of, and the state it settled in — the three members such an entry carries, the interval
+/// being the SET's and reported once for the whole set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompletedSnapshot {
-    /// The snapshot, as the ARN the account knows it by.
+    /// The snapshot, as the ARN these events name a resource by
+    /// ([`super::snapshot_arn`]).
     pub snapshot_arn: String,
-    /// The volume it was taken of, as the ARN the account knows that volume by.
+    /// The volume it was taken of, as the ARN these events name a resource by.
     pub source_arn: String,
     /// The state the snapshot settled in.
     pub status: String,
-    /// WHEN the action that started it was initiated, in epoch milliseconds.
-    pub started_millis: i64,
-    /// WHEN its outcome fell due, in epoch milliseconds.
-    pub at_millis: i64,
 }
 
 /// The completion of one multi-volume snapshot set, rendered from the snapshots' own
@@ -124,8 +128,6 @@ impl MultiVolumeSnapshotsCompletion {
                 snapshot_arn: outcome.snapshot_arn.clone(),
                 source_arn: outcome.source_arn.clone(),
                 status: outcome.state.to_string(),
-                started_millis: outcome.started_millis,
-                at_millis: outcome.at_millis,
             })
             .collect();
         let failed = outcomes
@@ -168,14 +170,13 @@ impl MultiVolumeSnapshotsCompletion {
             .snapshots
             .iter()
             .map(|snapshot| {
+                // One entry names the snapshot, the volume it was taken of and the state it
+                // settled in, and nothing else: the interval belongs to the SET and is
+                // reported once for the whole of it, below.
                 ::serde_json::json!({
                     "snapshot_id": snapshot.snapshot_arn,
                     "source": snapshot.source_arn,
                     "status": snapshot.status,
-                    // The interval that snapshot ran over, held to its own outcome's instant
-                    // for the reason the set's interval below is.
-                    "startTime": event_timestamp(snapshot.started_millis.min(snapshot.at_millis)),
-                    "endTime": event_timestamp(snapshot.at_millis),
                 })
             })
             .collect();
@@ -184,11 +185,12 @@ impl MultiVolumeSnapshotsCompletion {
             "result": self.result,
             "cause": self.cause,
             "request-id": self.request_id,
-            // The interval the set ran over. The start is held to the completion's instant,
-            // so a wall clock adjusted backwards between the write and the publication cannot
-            // make a set end before it started.
-            "startTime": event_timestamp(self.started_millis.min(self.at_millis)),
-            "endTime": event_timestamp(self.at_millis),
+            // The interval the set ran over, stamped with MILLISECONDS, which is the
+            // precision this class of event reports one in. The start is held to the
+            // completion's instant, so a wall clock adjusted backwards between the write and
+            // the publication cannot make a set end before it started.
+            "startTime": event_timestamp_with_millis(self.started_millis.min(self.at_millis)),
+            "endTime": event_timestamp_with_millis(self.at_millis),
             "snapshots": snapshots,
         })
     }

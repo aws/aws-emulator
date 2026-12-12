@@ -8,11 +8,15 @@
 //! `pending`. Once they have completed, ONE event for the SET is published onto the account's
 //! default EventBridge bus as `source` `aws.ec2` / `detail-type` `EBS Multi-Volume Snapshots
 //! Completion Status`, naming every snapshot of the set in the envelope's `resources` and
-//! listing each of them in the event `detail` with the volume it was taken of, the state it
-//! settled in and the interval it ran over, beside the action the set is the outcome of, the
-//! result it reached and the interval the set ran over. So a client that promotes a backup set
-//! only once the whole set is safe has one signal to wait for instead of joining the
-//! snapshots' own events itself.
+//! listing each of them in the event `detail` with the volume it was taken of and the state it
+//! settled in, beside the action the set is the outcome of, the result it reached and the
+//! interval the SET ran over. So a client that promotes a backup set only once the whole set is
+//! safe has one signal to wait for instead of joining the snapshots' own events itself.
+//!
+//! Every resource the event names — each snapshot and each volume one was taken of, in
+//! `resources` and in the `detail` alike — is named by the ARN form Amazon EBS's snapshot
+//! events use for one: the Region in the field an ARN carries the account in, the Region field
+//! left empty.
 //!
 //! The rows span what the rule generalises over: HOW MANY volumes the set covers — every
 //! volume of the instance, and the same instance with its boot volume excluded — the detail
@@ -28,7 +32,7 @@ use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::ec2_event_bus::{
-    DELIVERY_BUDGET, POLL_INTERVAL, assert_envelope, drain, ec2_ok, emulator, p, resources,
+    DELIVERY_BUDGET, POLL_INTERVAL, REGION, assert_envelope, drain, ec2_ok, emulator, p, resources,
     watched_queue,
 };
 use super::ec2_query::{element, elements, indexed};
@@ -42,6 +46,33 @@ const SUCCEEDED: &str = "succeeded";
 
 /// The state every snapshot of a set that held its source's data settles in.
 const COMPLETED: &str = "completed";
+
+/// The members one entry of `detail.snapshots` carries, and nothing besides: the snapshot, the
+/// volume it was taken of, and the state it settled in — the interval belongs to the SET and
+/// is reported once for the whole of it.
+const ENTRY_MEMBERS: [&str; 3] = ["snapshot_id", "source", "status"];
+
+/// The ARN these events name a snapshot by, spelled out here rather than imported so a wrong
+/// builder in the implementation cannot make a test pass: the Region sits in the field an ARN
+/// carries the ACCOUNT in and the Region field is left empty, which is not the form the API
+/// reports the same snapshot by.
+fn snapshot_event_arn(region: &str, snapshot_id: &str) -> String {
+    format!("arn:aws:ec2::{region}:snapshot/{snapshot_id}")
+}
+
+/// The ARN those same events name a source VOLUME by, in the same form.
+fn volume_event_arn(region: &str, volume_id: &str) -> String {
+    format!("arn:aws:ec2::{region}:volume/{volume_id}")
+}
+
+/// Whether `at` is an instant stamped with MILLISECONDS, which is the precision this class of
+/// event reports its interval at: `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+fn is_instant_with_millis(at: &str) -> bool {
+    at.len() == "2026-01-01T00:00:00.000Z".len()
+        && at.ends_with('Z')
+        && at.as_bytes().get(19) == Some(&b'.')
+        && at[20..23].bytes().all(|digit| digit.is_ascii_digit())
+}
 
 /// An AMI id of the right FORM that this account holds no image for: the launch is still
 /// served, and its root device is the one the image this crate publishes by default carries.
@@ -228,6 +259,14 @@ async fn every_multi_volume_snapshot_set_publishes_one_completion_listing_its_sn
             "case {case:?}: one snapshot per volume of the set, got {snapshot_ids:?} in \
              {created}"
         );
+        // The volume each of those snapshots was taken of, as the same answer pairs them: the
+        // event lists that pairing, so the test reads it off the call rather than restating it.
+        let source_volumes = elements(&created, "volumeId");
+        assert_eq!(
+            source_volumes.len(),
+            snapshot_ids.len(),
+            "case {case:?}: every snapshot of the set names the volume it is of, got {created}"
+        );
 
         let (event, others) = completion_for(&router, case, &url, &snapshot_ids).await;
         assert!(
@@ -235,9 +274,17 @@ async fn every_multi_volume_snapshot_set_publishes_one_completion_listing_its_sn
             "case {case:?}: only this set's own completion is published, got {others:?}"
         );
         assert_envelope(case, MULTI_VOLUME_COMPLETION, &event);
+        // The envelope names EXACTLY the set's snapshots, each by the ARN these events name a
+        // snapshot by.
+        let mut named = resources(&event);
+        named.sort();
+        let mut expected_resources: Vec<String> = snapshot_ids
+            .iter()
+            .map(|snapshot_id| snapshot_event_arn(REGION, snapshot_id))
+            .collect();
+        expected_resources.sort();
         assert_eq!(
-            resources(&event).len(),
-            snapshot_ids.len(),
+            named, expected_resources,
             "case {case:?}: the event names every snapshot of the set and nothing else, got \
              {event}"
         );
@@ -270,56 +317,63 @@ async fn every_multi_volume_snapshot_set_publishes_one_completion_listing_its_sn
         // The detail LISTS the set: one entry per snapshot the call answered with, each naming
         // the snapshot, the volume it was taken of and the state it settled in.
         let listed = detail["snapshots"].as_array().cloned().unwrap_or_default();
-        let mut listed_snapshots: Vec<String> = listed
+        let mut listed_entries: Vec<(String, String, String)> = listed
             .iter()
             .map(|entry| {
-                entry["snapshot_id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or_default()
-                    .to_string()
+                let mut members: Vec<&str> = entry
+                    .as_object()
+                    .map(|entry| entry.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                members.sort_unstable();
+                let mut required = ENTRY_MEMBERS;
+                required.sort_unstable();
+                assert_eq!(
+                    members,
+                    required.to_vec(),
+                    "case {case:?}: an entry of the set names the snapshot, its source and its \
+                     status, got {entry}"
+                );
+                (
+                    entry["snapshot_id"].as_str().unwrap_or_default().to_string(),
+                    entry["source"].as_str().unwrap_or_default().to_string(),
+                    entry["status"].as_str().unwrap_or_default().to_string(),
+                )
             })
             .collect();
-        listed_snapshots.sort();
-        let mut answered = snapshot_ids.clone();
-        answered.sort();
+        listed_entries.sort();
+        let mut expected_entries: Vec<(String, String, String)> = snapshot_ids
+            .iter()
+            .zip(&source_volumes)
+            .map(|(snapshot_id, volume_id)| {
+                (
+                    snapshot_event_arn(REGION, snapshot_id),
+                    volume_event_arn(REGION, volume_id),
+                    COMPLETED.to_string(),
+                )
+            })
+            .collect();
+        expected_entries.sort();
         assert_eq!(
-            listed_snapshots, answered,
-            "case {case:?}: the detail lists exactly the snapshots the call answered with, \
-             got {event}"
+            listed_entries, expected_entries,
+            "case {case:?}: the detail pairs exactly the snapshots the call answered with with \
+             the volumes they were taken of, every one of them completed, got {event}"
         );
-        for entry in &listed {
-            assert_eq!(
-                entry["status"].as_str(),
-                Some(COMPLETED),
-                "case {case:?}: a snapshot of a succeeded set settled completed, got {entry}"
-            );
-            let source = entry["source"].as_str().unwrap_or_default();
-            assert!(
-                source.contains("volume/vol-"),
-                "case {case:?}: each entry names the volume it was taken of, got {entry}"
-            );
-            assert!(
-                entry["startTime"].as_str().is_some_and(|at| !at.is_empty()),
-                "case {case:?}: each entry reports when it was initiated, got {entry}"
-            );
-            assert!(
-                entry["endTime"].as_str().is_some_and(|at| !at.is_empty()),
-                "case {case:?}: each entry reports when it completed, got {entry}"
-            );
-        }
 
-        // The set's own interval, read off the same instants: the completion cannot end before
-        // it started.
+        // The set's own interval, stamped with milliseconds and read off the same instants: the
+        // completion cannot end before it started.
         let started = detail["startTime"].as_str().unwrap_or_default();
         let ended = detail["endTime"].as_str().unwrap_or_default();
         assert!(
-            !started.is_empty() && !ended.is_empty() && started <= ended,
+            started <= ended,
             "case {case:?}: the set reports an interval that does not end before it started, \
              got {event}"
         );
+        for (member, at) in [("startTime", started), ("endTime", ended)] {
+            assert!(
+                is_instant_with_millis(at),
+                "case {case:?}: {member} is a UTC instant with milliseconds, got {at:?}"
+            );
+        }
 
         // Every snapshot the event lists is a snapshot of this account, completed as the event
         // says it is — the event and the API cannot say two different things about one

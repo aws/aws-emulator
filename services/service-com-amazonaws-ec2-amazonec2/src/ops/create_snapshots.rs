@@ -35,7 +35,14 @@
 //! assembled from the request. Every snapshot of one request carries the same `StartTime`
 //! ("This is the same for all snapshots initiated by the same request",
 //! `SnapshotInfo$StartTime`) and is `pending` with no progress yet; reaching `completed` is
-//! owed by the clock, which [`crate::state::SnapshotRecord::view_at`] derives on every read.\n//! Each snapshot's OUTCOME is published onto the account's default EventBridge bus once that\n//! outcome falls due ([`crate::state::SnapshotNotification`]) — one event per snapshot of the\n//! set, because each one settles on its own. Beside them the SET's own completion is\n//! published once the LAST of those outcomes falls due\n//! ([`crate::state::MultiVolumeSnapshotsCompletion`]), listing every snapshot the call\n//! produced, so a client that promotes a backup set has one signal to wait for.
+//! owed by the clock, which [`crate::state::SnapshotRecord::view_at`] derives on every read.
+//!
+//! Each snapshot's OUTCOME is published onto the account's default EventBridge bus once that
+//! outcome falls due ([`crate::state::SnapshotNotification`]) — one event per snapshot of the
+//! set, because each one settles on its own. Beside them the SET's own completion is
+//! published once the LAST of those outcomes falls due
+//! ([`crate::state::MultiVolumeSnapshotsCompletion`]), listing every snapshot the call
+//! produced, so a client that promotes a backup set has one signal to wait for.
 //!
 //! `DryRun` sits after every parameter has been validated and before the first write, so it
 //! reports whether the request WOULD have succeeded and leaves the store untouched. The
@@ -206,8 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             MultiVolumeSnapshotsCompletion, SNAPSHOT_LOCATION_LOCAL, SNAPSHOT_LOCATION_REGIONAL,
             SNAPSHOT_STORAGE_TIER_STANDARD, SNAPSHOT_TAGGABLE_RESOURCE, SnapshotNotification,
             SnapshotView, invalid_volume_id_malformed, request_region, require_service_state,
-            snapshot_limit_exceeded, snapshot_payload_bytes, tag_list, tags_from_specifications,
-            volume_id_is_well_formed,
+            snapshot_limit_exceeded, snapshot_payload_bytes, snapshot_source_volume_arn, tag_list,
+            tags_from_specifications, volume_id_is_well_formed,
         };
 
         let specification = &input.instance_specification;
@@ -344,10 +351,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             sources.push(SourceVolume {
                 volume_id: volume_id.clone(),
-                // The ARN the account knows the volume by, which is what the published
-                // outcome of its snapshot names as that snapshot's SOURCE: read off the
-                // stored volume, the one place it is written.
-                volume_arn: record.view.volume_arn.clone().unwrap_or_default(),
                 size: record.view.size,
                 encrypted: record.view.encrypted,
                 kms_key_id: record.view.kms_key_id.clone(),
@@ -494,7 +497,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
                 started_at,
             );
-            minted.push((snapshot_id, source.volume_arn.clone()));
+            minted.push((
+                snapshot_id,
+                // The ARN a snapshot event names the source volume by, which is what the
+                // published outcome of this snapshot names as its SOURCE: built by the one
+                // builder those events name a resource with.
+                snapshot_source_volume_arn(&region, &source.volume_id),
+            ));
         }
 
         // Read the answer back OUT of the store, so the caller sees what a later read of
@@ -585,9 +594,6 @@ fn require_instance_with_volumes<'a, E>(
 struct SourceVolume {
     /// The volume's id, which its snapshot reports as the source volume.
     volume_id: String,
-    /// The ARN the account knows the volume by, which the published outcome of its snapshot
-    /// names as that snapshot's source.
-    volume_arn: String,
     /// "Size of the volume from which this snapshot was created", in GiB.
     size: Option<i32>,
     /// Whether the volume is encrypted, which decides whether its snapshot is.

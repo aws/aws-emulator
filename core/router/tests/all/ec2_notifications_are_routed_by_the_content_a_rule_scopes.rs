@@ -441,12 +441,11 @@ fn instance_arn(instance_id: &str) -> String {
     )
 }
 
-/// The ARN the account knows the snapshot `snapshot_id` by.
+/// The ARN an EBS SNAPSHOT event names the snapshot `snapshot_id` by: these events carry the
+/// Region in the field an ARN carries the ACCOUNT in and leave the Region field empty, which is
+/// not the form the API reports the same snapshot by.
 fn snapshot_arn(snapshot_id: &str) -> String {
-    format!(
-        "arn:aws:ec2:{REGION}:{account}:snapshot/{snapshot_id}",
-        account = engine::emulator_account_id()
-    )
+    format!("arn:aws:ec2::{REGION}:snapshot/{snapshot_id}")
 }
 
 /// The pattern of a rule scoped to ONE instance's state changes, optionally narrowed to one

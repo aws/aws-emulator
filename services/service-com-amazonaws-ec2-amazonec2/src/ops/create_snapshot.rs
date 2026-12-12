@@ -217,10 +217,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             request_region, require_service_state, snapshot_limit_exceeded,
-            snapshot_payload_bytes, tags_from_specifications, SnapshotNotification, SnapshotView,
-            CREATE_SNAPSHOT_EVENT, MAX_STORED_BYTES, MAX_STORED_SNAPSHOTS,
-            SNAPSHOT_LOCATION_LOCAL, SNAPSHOT_LOCATION_REGIONAL, SNAPSHOT_STORAGE_TIER_STANDARD,
-            SNAPSHOT_TAGGABLE_RESOURCE,
+            snapshot_payload_bytes, snapshot_source_volume_arn, tags_from_specifications,
+            SnapshotNotification, SnapshotView, CREATE_SNAPSHOT_EVENT, MAX_STORED_BYTES,
+            MAX_STORED_SNAPSHOTS, SNAPSHOT_LOCATION_LOCAL, SNAPSHOT_LOCATION_REGIONAL,
+            SNAPSHOT_STORAGE_TIER_STANDARD, SNAPSHOT_TAGGABLE_RESOURCE,
         };
 
         // Nothing a snapshot REPORTS is derived from the Region the request was signed for
@@ -282,9 +282,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let volume_size = volume.view.size;
         let encrypted = volume.view.encrypted.unwrap_or(false);
         let kms_key_id = volume.view.kms_key_id.clone();
-        // The ARN the account knows that volume by, which is what the published outcome names
-        // this snapshot's SOURCE: read off the stored volume, the one place it is written.
-        let source_arn = volume.view.volume_arn.clone().unwrap_or_default();
+        // The ARN a snapshot event names that volume by, which is what the published outcome
+        // names this snapshot's SOURCE: built by the one builder those events name a resource
+        // with, off the id the volume was resolved by.
+        let source_arn = snapshot_source_volume_arn(&region, &input.volume_id);
 
         // The ceilings this store is bounded by, asked BEFORE anything is minted.
         if !store.has_snapshot_capacity(1) {

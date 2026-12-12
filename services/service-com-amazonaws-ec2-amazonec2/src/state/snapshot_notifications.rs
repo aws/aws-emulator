@@ -34,7 +34,8 @@
 //!   nothing having caused it.
 //! * `snapshot_id` and `source` name the snapshot the outcome is about and what it was made
 //!   from — the source volume of a create, the source snapshot of a copy — each as the ARN
-//!   the account knows that resource by.
+//!   THESE EVENTS name a resource by ([`snapshot_arn`]), which is also what the envelope's
+//!   `resources` carries.
 //! * `startTime` and `endTime` are when the action was initiated and when its outcome fell
 //!   due, so a consumer reads how long the snapshot took; both are read off the record, so
 //!   `startTime` never follows `endTime`.
@@ -96,15 +97,36 @@ pub const MAX_CONCURRENT_SNAPSHOT_PUBLICATIONS: usize = 64;
 static PUBLICATION_SLOTS: ::tokio::sync::Semaphore =
     ::tokio::sync::Semaphore::const_new(MAX_CONCURRENT_SNAPSHOT_PUBLICATIONS);
 
-/// The ARN the account knows the snapshot `snapshot_id` of `region` by.
+/// The ARN form Amazon EBS's SNAPSHOT events name a resource by:
+/// `arn:aws:ec2::<region>:<resource>`.
 ///
-/// The one place a snapshot's ARN is built, so the event's `resources` and its `detail`
-/// cannot name one snapshot two ways. It is the form every ARN this emulator emits takes
-/// (`::engine::emulator_arn`), with the resource type a snapshot is addressed under — the
-/// same `snapshot/<id>` the service's own authorization layer judges one by.
+/// These events name a snapshot, and the resource it was made from, in a form of their own —
+/// the Region in the field an ARN carries the ACCOUNT in, and the Region field left EMPTY —
+/// rather than in the form the API reports the same resource by (`::engine::emulator_arn`,
+/// which is what the volume's own notifications beside these carry). The envelope's
+/// `resources` and the event `detail` both carry it, and so does the completion of a
+/// multi-volume set ([`super::MultiVolumeSnapshotsCompletion`]), so this is the ONE place it
+/// is built: a rule written against any of these events reads one ARN for one resource.
+///
+/// The partition is the one every ARN this emulator emits is in.
+fn snapshot_event_arn(region: &str, resource: &str) -> String {
+    format!("arn:aws:ec2::{region}:{resource}")
+}
+
+/// The ARN a snapshot event names the snapshot `snapshot_id` of `region` by.
+///
+/// The resource type is the one a snapshot is addressed under — the same `snapshot/<id>` the
+/// service's own authorization layer judges one by — in the form above.
 #[must_use]
 pub fn snapshot_arn(region: &str, snapshot_id: &str) -> String {
-    ::engine::emulator_arn("ec2", region, &format!("snapshot/{snapshot_id}"))
+    snapshot_event_arn(region, &format!("snapshot/{snapshot_id}"))
+}
+
+/// The ARN a snapshot event names the SOURCE VOLUME `volume_id` of `region` by: what the
+/// snapshot was taken of, in the same form as the snapshot itself.
+#[must_use]
+pub fn snapshot_source_volume_arn(region: &str, volume_id: &str) -> String {
+    snapshot_event_arn(region, &format!("volume/{volume_id}"))
 }
 
 /// Why a snapshot COPY whose source could not be resolved failed, in AWS's own words for
@@ -311,13 +333,28 @@ impl SnapshotNotification {
 /// notification's `startTime` and `endTime` in (`2019-05-01T19:04:21Z`), so the two read as
 /// one kind of value and compare as one.
 ///
-/// Shared with the completion of a multi-volume snapshot SET
-/// ([`super::MultiVolumeSnapshotsCompletion`]), which stamps the same two members of the same
-/// class of event, so one notification's interval and another's are the same kind of value.
+/// The completion of a multi-volume snapshot SET stamps its own interval with milliseconds
+/// instead ([`event_timestamp_with_millis`]), which is the precision that class of event is
+/// documented with.
 #[must_use]
 pub fn event_timestamp(millis: i64) -> String {
     ::aws_smithy_types::DateTime::from_secs(millis.div_euclid(1_000))
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .unwrap_or_default()
+}
+
+/// One instant as an event timestamp carrying MILLISECONDS, the form AWS stamps the interval
+/// of a multi-volume snapshot set's completion in (`2019-05-01T19:04:04.843Z`), so a consumer
+/// reads a set's interval at the precision the event is documented with.
+///
+/// The calendar conversion is `chrono`'s, as every other civil-calendar rendering of this
+/// crate's is, and the fraction is always three digits so two of these compare as one kind of
+/// value. An instant no calendar can hold leaves the member empty, exactly as
+/// [`event_timestamp`] does.
+#[must_use]
+pub fn event_timestamp_with_millis(millis: i64) -> String {
+    ::chrono::DateTime::from_timestamp_millis(millis)
+        .map(|at| at.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
         .unwrap_or_default()
 }
 
@@ -351,4 +388,78 @@ pub fn epoch_millis_in(due_in: Duration) -> i64 {
 /// computation of an event's time ([`epoch_millis_in`]) is asked for.
 fn outcome_millis(record: &SnapshotRecord, now: Instant) -> i64 {
     epoch_millis_in(record.completed_at.saturating_duration_since(now))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{event_timestamp_with_millis, snapshot_arn, snapshot_source_volume_arn};
+
+    /// THE RULE: Amazon EBS's snapshot events name a resource by an ARN of their own — the
+    /// Region in the field an ARN carries the ACCOUNT in and the Region field left EMPTY —
+    /// whatever the Region and whichever id form the resource carries.
+    ///
+    /// The rows span what the rule generalises over: the Region (one per partition's
+    /// geography, including one whose name is longer than the others) and the id FORM a
+    /// snapshot or a volume can carry (the short eight-character one and the long
+    /// seventeen-character one).
+    #[test]
+    fn a_snapshot_event_names_a_resource_with_the_region_where_the_account_goes() {
+        for (case, region, resource_id) in [
+            ("a short id", "us-east-1", "1a2b3c4d"),
+            ("a long id", "eu-west-1", "0a1b2c3d4e5f60718"),
+            ("a Region with a longer name", "ap-southeast-4", "0f1e2d3c4b5a69788"),
+        ] {
+            let snapshot_id = format!("snap-{resource_id}");
+            let volume_id = format!("vol-{resource_id}");
+            for (member, actual, expected) in [
+                (
+                    "the snapshot",
+                    snapshot_arn(region, &snapshot_id),
+                    format!("arn:aws:ec2::{region}:snapshot/{snapshot_id}"),
+                ),
+                (
+                    "the source volume",
+                    snapshot_source_volume_arn(region, &volume_id),
+                    format!("arn:aws:ec2::{region}:volume/{volume_id}"),
+                ),
+            ] {
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: {member} is named {expected:?}, got {actual:?}"
+                );
+            }
+        }
+    }
+
+    /// THE RULE's timestamp half: a multi-volume set's completion stamps its interval as a UTC
+    /// instant carrying THREE digits of milliseconds, whatever the instant.
+    ///
+    /// The rows span the epoch itself, the first millisecond after it, an instant whose
+    /// millisecond ends in a zero that has to survive the rendering, an instant before the
+    /// epoch, and one no calendar can hold — which is stamped with nothing rather than with a
+    /// time of this service's choosing.
+    #[test]
+    fn a_set_completion_stamps_an_instant_with_three_digits_of_milliseconds() {
+        for (case, millis, expected) in [
+            ("the epoch", 0_i64, "1970-01-01T00:00:00.000Z"),
+            ("the first millisecond", 1, "1970-01-01T00:00:00.001Z"),
+            (
+                "a trailing zero in the fraction",
+                1_700_000_000_120,
+                "2023-11-14T22:13:20.120Z",
+            ),
+            (
+                "an instant before the epoch",
+                -1,
+                "1969-12-31T23:59:59.999Z",
+            ),
+            ("an instant no calendar holds", i64::MAX, ""),
+        ] {
+            let stamped = event_timestamp_with_millis(millis);
+            assert_eq!(
+                stamped, expected,
+                "case {case:?}: expected {expected:?}, got {stamped:?}"
+            );
+        }
+    }
 }
