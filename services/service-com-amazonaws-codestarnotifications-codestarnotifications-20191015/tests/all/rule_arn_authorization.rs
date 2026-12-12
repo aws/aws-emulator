@@ -17,13 +17,23 @@
 //! all) crossed with every operation that carries the member, rather than pinning the one
 //! malformed value an issue happened to quote.
 //!
+//! "Every operation that carries the member" includes the one that carries it somewhere
+//! other than the JSON body: `UntagResource` binds `Arn` to `@httpLabel` and `TagKeys` to
+//! `@httpQuery` (`POST /untagResource/{Arn}`), so the value under test travels in the
+//! request URI and its 403 answer travels a different plumbing path from the body-carried
+//! rows. Each row therefore builds a request LINE as well as a body.
+//!
 //! The harness (`Emulator`, `error_code`, `message`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
-//! `MultiServiceRouter` dispatch the emulator serves production requests with.
+//! `MultiServiceRouter` dispatch the emulator serves production requests with; the
+//! `UntagResource` request line is the one `list_tags_for_resource` already builds.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
+use crate::list_tags_for_resource::untag_path;
 use crate::notification_rule_lifecycle::{error_code, message, string, Emulator};
+use crate::tag_resource::{over_tag_limit_message, reserved_message};
 
 /// The region every call in this suite is signed for.
 const REGION: &str = "us-east-1";
@@ -51,8 +61,10 @@ fn not_authorized(arn: &str) -> String {
     )
 }
 
-/// Every operation that names a notification rule by ARN, with a body that carries that
-/// ARN and is otherwise well formed, so the ARN is the only thing under test.
+/// Every operation of this service that names a notification rule by ARN — the whole set
+/// whose input carries `NotificationRuleArn`, which is the set that applies the check —
+/// each sent with a request that is otherwise well formed, so the ARN is the only thing
+/// under test.
 const RULE_ARN_OPERATIONS: &[(&str, &str)] = &[
     ("DescribeNotificationRule", "/describeNotificationRule"),
     ("DeleteNotificationRule", "/deleteNotificationRule"),
@@ -60,19 +72,37 @@ const RULE_ARN_OPERATIONS: &[(&str, &str)] = &[
     ("Subscribe", "/subscribe"),
     ("Unsubscribe", "/unsubscribe"),
     ("TagResource", "/tagResource"),
+    ("ListTagsForResource", "/listTagsForResource"),
+    ("UntagResource", "/untagResource"),
 ];
 
-/// The request each of those operations sends for `arn`.
-fn request_for(path: &str, arn: &str) -> Value {
+/// The request each of those operations sends for `arn`: the request LINE (the URI path,
+/// with whatever the operation binds into it) and the JSON body.
+fn request_for(path: &str, arn: &str) -> (String, Value) {
     match path {
-        "/updateNotificationRule" => json!({ "Arn": arn, "Status": "DISABLED" }),
-        "/subscribe" => json!({
-            "Arn": arn,
-            "Target": { "TargetType": "SNS", "TargetAddress": TARGET },
-        }),
-        "/unsubscribe" => json!({ "Arn": arn, "TargetAddress": TARGET }),
-        "/tagResource" => json!({ "Arn": arn, "Tags": { "team": "dev" } }),
-        _ => json!({ "Arn": arn }),
+        "/updateNotificationRule" => (
+            path.to_string(),
+            json!({ "Arn": arn, "Status": "DISABLED" }),
+        ),
+        "/subscribe" => (
+            path.to_string(),
+            json!({
+                "Arn": arn,
+                "Target": { "TargetType": "SNS", "TargetAddress": TARGET },
+            }),
+        ),
+        "/unsubscribe" => (
+            path.to_string(),
+            json!({ "Arn": arn, "TargetAddress": TARGET }),
+        ),
+        "/tagResource" => (
+            path.to_string(),
+            json!({ "Arn": arn, "Tags": { "team": "dev" } }),
+        ),
+        // The one operation that carries neither member in the body: the ARN is a path
+        // segment and the keys are the query string, so the whole request is its line.
+        "/untagResource" => (untag_path(arn, &["team"]), json!({})),
+        _ => (path.to_string(), json!({ "Arn": arn })),
     }
 }
 
@@ -143,7 +173,8 @@ async fn an_arn_that_names_no_rule_of_this_service_is_not_authorized() {
     for (form, value) in malformed_forms(&id) {
         for (operation, path) in RULE_ARN_OPERATIONS {
             let case = format!("{operation} with {form}");
-            let (status, body) = emulator.post(path, &request_for(path, &value)).await;
+            let (line, request) = request_for(path, &value);
+            let (status, body) = emulator.post(&line, &request).await;
             assert_eq!(
                 status, 403,
                 "case {case:?}: expected 403, got {status} with {body}"
@@ -221,6 +252,20 @@ async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_denial() {
         ),
         ("Subscribe", "/subscribe", 404, "ResourceNotFoundException"),
         ("TagResource", "/tagResource", 404, "ResourceNotFoundException"),
+        (
+            "ListTagsForResource",
+            "/listTagsForResource",
+            404,
+            "ResourceNotFoundException",
+        ),
+        // The ARN travels in the URI here, so this row is also what shows the absence
+        // answer of the label-carried path is the operation's own and not the denial.
+        (
+            "UntagResource",
+            "/untagResource",
+            404,
+            "ResourceNotFoundException",
+        ),
         // Models no not-found error, so it states the absence in the one client error it
         // does model.
         ("Unsubscribe", "/unsubscribe", 400, "ValidationException"),
@@ -236,7 +281,8 @@ async fn a_well_formed_arn_no_rule_holds_is_not_answered_as_a_denial() {
             format!("arn:aws:codestar-notifications:{REGION}:000000000000:notificationrule/{id}");
         for (operation, path, expected_status, expected_code) in expectations {
             let case = format!("{operation} on an absent {id}");
-            let (status, body) = emulator.post(path, &request_for(path, &arn)).await;
+            let (line, request) = request_for(path, &arn);
+            let (status, body) = emulator.post(&line, &request).await;
             assert_eq!(
                 status, *expected_status,
                 "case {case:?}: expected {expected_status}, got {status} with {body}"
@@ -308,4 +354,123 @@ async fn a_rule_arn_from_another_region_is_absent_rather_than_denied() {
             "case {case:?}: got {body}"
         );
     }
+}
+
+/// RULE: the check runs FIRST — before an operation tests anything else the request
+/// carries — so a value outside the rule-ARN form is answered 403 `AccessDeniedException`
+/// even when the rest of the request would itself be refused.
+///
+/// The rows are the two paths that take tag keys from a caller (one carrying them in the
+/// body, one in the query string beside a `@httpLabel` ARN) crossed with the conditions
+/// those keys would otherwise be refused for — the reserved key prefix and the per-rule
+/// tag count bound, taken from the constant rather than a literal — so neither the path
+/// the keys travel nor the refusal they would earn can displace the denial.
+#[tokio::test]
+async fn the_check_precedes_every_other_test_a_request_is_subject_to() {
+    let emulator = Emulator::new();
+    let max = codestar::state::MAX_TAGS_PER_RULE;
+
+    // A rule that really exists, so each row's key set can first be shown to earn its own
+    // refusal when the ARN is in form — without that, a 403 for the malformed ARN would
+    // say nothing about which test ran first.
+    let created = emulator
+        .ok("seed", "/createNotificationRule", &create_body("authz-order"))
+        .await;
+    let seeded = string(&created, "Arn");
+
+    let over_limit: Vec<String> = (0..=max).map(|index| format!("key-{index}")).collect();
+    let over_limit: Vec<&str> = over_limit.iter().map(String::as_str).collect();
+
+    // (case, the keys the request names, and the status, code and text those keys earn on
+    // their own — the answer the ARN check must displace)
+    let key_sets: &[(&str, &[&str], u16, &str, String)] = &[
+        (
+            "a reserved key",
+            &["aws:reserved"],
+            400,
+            "ValidationException",
+            reserved_message(&["aws:reserved"]),
+        ),
+        (
+            "more keys than one rule holds",
+            &over_limit,
+            400,
+            "LimitExceededException",
+            over_tag_limit_message(),
+        ),
+    ];
+
+    // The two paths that take tag keys from a caller: one carrying them in the body beside
+    // the ARN, one carrying them in the query string beside a `@httpLabel` ARN.
+    fn requests_for(arn: &str, keys: &[&str]) -> Vec<(&'static str, String, Value)> {
+        vec![
+            (
+                "TagResource",
+                "/tagResource".to_string(),
+                json!({
+                    "Arn": arn,
+                    "Tags": keys
+                        .iter()
+                        .map(|key| ((*key).to_string(), json!("v")))
+                        .collect::<serde_json::Map<String, Value>>(),
+                }),
+            ),
+            ("UntagResource", untag_path(arn, keys), json!({})),
+        ]
+    }
+
+    for (keys_case, keys, own_status, own_code, own_message) in key_sets {
+        // First: in form, on a rule that exists, the key set earns its own refusal — so
+        // the row's keys really are a condition that answers for itself.
+        for (operation, line, request) in requests_for(&seeded, keys) {
+            let case = format!("{operation} on a rule that exists with {keys_case}");
+            let (status, body) = emulator.post(&line, &request).await;
+            assert_eq!(
+                status, *own_status,
+                "case {case:?}: expected {own_status}, got {status} with {body}"
+            );
+            assert_eq!(error_code(&body), *own_code, "case {case:?}: got {body}");
+            let stated = message(&body);
+            assert_eq!(
+                &stated, own_message,
+                "case {case:?}: expected {own_message:?}, got {stated:?}"
+            );
+        }
+
+        // Then: the same keys with an ARN outside the form are answered by the check that
+        // runs first, for every field of the form the value breaks.
+        for (form, value) in malformed_forms("11111111-1111-4111-8111-111111111111") {
+            for (operation, line, request) in requests_for(&value, keys) {
+                let case = format!("{operation} with {form} and {keys_case}");
+                let (status, body) = emulator.post(&line, &request).await;
+                assert_eq!(
+                    status, 403,
+                    "case {case:?}: expected 403, got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "AccessDeniedException",
+                    "case {case:?}: got {body}"
+                );
+                let stated = message(&body);
+                let expected = not_authorized(&value);
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?}: expected {expected:?}, got {stated:?}"
+                );
+            }
+        }
+    }
+
+    // Nothing above tagged the rule that exists: every call was refused.
+    let described = emulator
+        .ok("seed", "/describeNotificationRule", &json!({ "Arn": seeded }))
+        .await;
+    assert!(
+        described
+            .get("Tags")
+            .and_then(Value::as_object)
+            .is_some_and(serde_json::Map::is_empty),
+        "a refused tagging must not have tagged the rule, got {described}"
+    );
 }
