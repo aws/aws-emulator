@@ -1513,7 +1513,9 @@ const ONLINE_INDEX_ACTIONS_AT_ONCE: usize = 1;
 /// * a DELETE of the very index that is being built CANCELS that build rather than asking
 ///   for a second one, so it is served — cancelling a build is the escape hatch a caller
 ///   that mis-specified an index has, and the index moves to `DELETING` from there,
-///   whichever KIND of index it is and whatever its build still had to do;
+///   whichever KIND of index it is — EXCEPT while a VECTOR index is still having its
+///   resources allocated, the one phase AWS does not tear an index down in
+///   ([`vector_index_allocating_refusal`]);
 /// * everything else asked of a table that is still UPDATING is the plain in-use refusal,
 ///   over the table this request addressed.
 ///
@@ -1533,6 +1535,14 @@ fn index_build_refusal(
         })
         .into()
     };
+    // A vector index whose resources are still being allocated is not torn down on request,
+    // whatever else this call asks for: that refusal is decided before the cancellation
+    // allowance below, because it is the one delete of a building index AWS does not serve
+    // ([`vector_index_allocating_refusal`]).
+    if let Some(message) = vector_index_allocating_refusal(stored, name, vector_index_updates, now)
+    {
+        return Some(in_use(message));
+    }
     // Every index of this table the clock still owes its build, whichever KIND it is, as
     // the name it answers to. One list, because both the per-table limit and the
     // cancellation below are about an index being BUILT and neither is about its kind.
@@ -1601,6 +1611,43 @@ fn index_build_refusal(
             "Attempt to change a resource which is still in use: {detail}"
         ))
     })
+}
+
+/// Why a `VectorIndexUpdates` DELETE this request carries cannot be served yet, or `None`
+/// when every index it names is one the table tears down on request.
+///
+/// A vector index's build has two phases, and a caller may act in only one of them: its
+/// resources are allocated first, and the items the table already held are read from there
+/// ([`crate::state::VectorIndex::allocating`]). AWS states which phase is which in the
+/// refusal itself — "Index creation is in resource allocation phase. Retry deletion during
+/// backfilling phase or when the index is active" — so a delete naming an index whose
+/// resources are still being allocated is answered `ResourceInUseException`, the modelled
+/// error for "you tried to update a resource that was already being updated", and the index
+/// is left exactly where it was: still there, and still `CREATING`. Everything up to
+/// "Table:" is the fixed text of that class; the table and the index are the ones the
+/// request named.
+fn vector_index_allocating_refusal(
+    stored: &crate::state::Table,
+    name: &str,
+    vector_index_updates: &[VectorIndexUpdate],
+    now: ::std::time::SystemTime,
+) -> Option<String> {
+    vector_index_updates
+        .iter()
+        .filter_map(|update| update.delete.as_ref())
+        .find(|delete| {
+            stored.vector_indexes.iter().any(|index| {
+                index.name == delete.index_name && index.allocating(now)
+            })
+        })
+        .map(|delete| {
+            format!(
+                "Attempt to change a resource which is still in use: Index creation is in \
+                 resource allocation phase. Retry deletion during backfilling phase or when \
+                 the index is active. Table: {name} Index: {}",
+                delete.index_name
+            )
+        })
 }
 
 /// Why one request asks for more VECTOR-index lifecycle work than a single `UpdateTable`

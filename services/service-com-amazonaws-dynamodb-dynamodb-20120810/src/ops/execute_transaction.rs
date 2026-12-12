@@ -651,11 +651,11 @@ fn read_transaction<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
         *per_table.entry(name.clone()).or_default() += units;
         responses.push(ItemResponse {
             // What a statement reports is the pairs its read projected, under the rule this
-            // envelope's slots are built by: the `Item` member is there for every key that
-            // resolved to an item, holding the pairs the statement selected and the map with
-            // nothing in it where it selected none, and absent for a key that resolved to no
-            // item at all ([`crate::state::item_response_item`] — `TransactGetItems` answers
-            // the same envelope under that same slot rule).
+            // envelope's slots are built by: the `Item` member is there for every slot that has
+            // an attribute to report, holding the pairs the statement selected, and absent for
+            // a slot that has none — a key that resolved to no item, or a row the statement
+            // selected nothing of ([`crate::state::item_response_item`], the rule
+            // `TransactGetItems` answers its own slots by too).
             item: crate::state::item_response_item(
                 found.map(|item| crate::state::project_item(&item, select.projection.as_ref())),
             ),
@@ -1371,9 +1371,8 @@ impl Planned {
 /// it writes ([`crate::state::transactional_write_units`]), weighed on the item the statement
 /// LEAVES or — for one that writes none — on the item its key held.
 ///
-/// The bound the admission is settled against, and the units the per-partition-key ceiling is
-/// charged ([`crate::state::Table::key_write_admits`]); the figure the CALL is billed is the
-/// ledger's, read back out of the tables the writes landed in.
+/// The bound the admission is settled against; the figure the CALL is billed is the ledger's,
+/// read back out of the tables the writes landed in.
 fn transactional_draw(statement: &Planned) -> f64 {
     crate::state::transactional_write_units(match &statement.write {
         PlannedWrite::Put(item) => crate::state::item_size(item),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! That a `TransactGetItems` slot answers exactly what the SINGLE-ITEM read of the same key under
-//! the same projection answers, lifted into the `ItemResponse` envelope — driven end to end over
+//! the same projection came TO, lifted into the `ItemResponse` envelope — driven end to end over
 //! the wire.
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
@@ -275,8 +275,7 @@ async fn single_item_member(router: &MultiServiceRouter, row: &Row) -> Option<Va
         .cloned()
 }
 
-/// Whether the key `row` addresses HOLDS an item at all, read bare through `GetItem`: the fact the
-/// slot's member presence has to follow.
+/// Whether the key `row` addresses HOLDS an item at all, read bare through `GetItem`.
 async fn holds_an_item(router: &MultiServiceRouter, row: &Row) -> bool {
     ok(
         router,

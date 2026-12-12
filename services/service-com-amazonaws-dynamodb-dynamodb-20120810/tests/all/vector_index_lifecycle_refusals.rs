@@ -10,9 +10,11 @@
 //!    `LimitExceededException` — the code a client backs off and retries one index at a
 //!    time on — rather than the in-use code it would abort on;
 //! 2. a `Delete` of the index that is itself being built CANCELS that build, so it is served
-//!    whatever the build still had to do and reports the index `DELETING` from there, which
-//!    is how a caller undoes an index it mis-specified — and so is the delete of one that has
-//!    already settled;
+//!    from the moment that index is backfilling, whatever the build still had to do, and
+//!    reports the index `DELETING` from there, which is how a caller undoes an index it
+//!    mis-specified — and so is the delete of one that has already settled (the resource
+//!    ALLOCATION phase ahead of the backfilling one is the single phase that delete is refused
+//!    in, which `vector_index_allocation_phase_delete` pins);
 //! 3. a vector index exists only on an on-demand table, so an `UpdateTable` that would
 //!    leave a table carrying one in the provisioned capacity mode is refused — whether it
 //!    adds the index or switches the mode — while one that removes the last of them in the
@@ -341,8 +343,9 @@ fn gsi_status(description: &Value, index: &str) -> Option<String> {
 async fn deleting_a_vector_index_that_is_still_being_built_cancels_the_build() {
     let router = emulator();
     // Rows differ in how many items the table holds for the index to read, which decides only
-    // how long the build runs: a delete that arrives while the build is still running cancels
-    // it either way, which is the escape hatch a caller that mis-specified an index has.
+    // how long the build runs: a delete that arrives while the build is still running, past the
+    // phase its resources are allocated in, cancels it either way — which is the escape hatch a
+    // caller that mis-specified an index has.
     for (case, table, items) in [
         ("an index over pre-existing items", "VectorAllocFilled", 2usize),
         ("an index over one pre-existing item", "VectorAllocOne", 1),
@@ -350,6 +353,17 @@ async fn deleting_a_vector_index_that_is_still_being_built_cancels_the_build() {
     ] {
         on_demand_table(&router, table, items).await;
         ok(&router, "UpdateTable", add_vector_index(table, "vidx-a")).await;
+        // The index leaves its resource-allocation phase when the table's own update settles,
+        // which is the phase a delete of it is refused in
+        // (`vector_index_allocation_phase_delete`). The CONDITION is polled, not waited out.
+        crate::emulator::table_when(
+            &router,
+            case,
+            crate::emulator::REGION,
+            table,
+            |described| described["TableStatus"] == json!("ACTIVE"),
+        )
+        .await;
 
         let answered = ok(&router, "UpdateTable", remove_vector_index(table, "vidx-a")).await;
         assert_eq!(

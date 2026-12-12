@@ -3,10 +3,13 @@
 //! @op TransactGetItems
 //! IMPLEMENTED: reports one `ItemResponse` per `TransactItems` entry, in request order,
 //! each carrying the projected attributes of the stored item behind that `Get`'s `Key` as its
-//! `Item` member — a member a slot carries wherever its get RETRIEVED the item it addressed,
-//! holding the map that item projected to (the one with nothing in it included), and leaves out
-//! wherever the key held no item at all, which is what a client indexing `Responses` reads a get
-//! that retrieved nothing by ([`crate::state::item_response_item`], over the map every
+//! `Item` member — a member a slot carries wherever it has an attribute to report, and leaves out
+//! wherever it has none: "if a requested item could not be retrieved, the corresponding
+//! ItemResponse object is Null, or if the requested item has no projected attributes, the
+//! corresponding ItemResponse object is an empty Map" (`TransactGetItems$Responses`), so a key
+//! that held no item and a projection that named no location of the item it found are both the
+//! slot with no member, which is what a client indexing `Responses` reads a get that retrieved
+//! nothing by ([`crate::state::item_response_item`], over the map every
 //! read of this service reports an addressed item as, [`crate::state::reported_item`]).
 //!
 //! The items are read against the SAME stored items `GetItem` reads, so a transactional
@@ -372,14 +375,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // retrieve from the table. [...] If no attribute names are specified, then
                 // all attributes of the specified item are returned" (`Get`): what this
                 // element asked for of the item it found, which is its `Item` member — carried
-                // wherever the get RETRIEVED the item it addressed, holding the map that item
-                // projected to even where the projection named no location of it, and LEFT OUT
-                // wherever the key held no item at all ("If a requested item could
-                // not be retrieved, the corresponding ItemResponse object is Null, or if the
-                // requested item has no projected attributes, the corresponding ItemResponse
-                // object is an empty Map", `TransactGetItems$Responses`), which is the rule
-                // [`crate::state::item_response_item`] states for every slot
-                // of this envelope.
+                // wherever the slot has an attribute to report, and LEFT OUT wherever it has
+                // none, the key that held no item and the projection that named no location of
+                // the item it found alike ("If a requested item could not be retrieved, the
+                // corresponding ItemResponse object is Null, or if the requested item has no
+                // projected attributes, the corresponding ItemResponse object is an empty
+                // Map", `TransactGetItems$Responses`: the empty map is the OBJECT), which is
+                // the rule [`crate::state::item_response_item`] states for every
+                // slot of this envelope.
                 item: crate::state::item_response_item(crate::state::reported_item(
                     item,
                     projected.as_deref(),

@@ -25,7 +25,7 @@
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
-//! `GetItem`, which states the same two conditions in its own `Item` member.
+//! `GetItem`, whose own `Item` member is the map every slot's contents are held to.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;

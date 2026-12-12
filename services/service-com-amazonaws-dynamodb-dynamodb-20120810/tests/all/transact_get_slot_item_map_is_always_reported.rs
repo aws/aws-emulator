@@ -218,7 +218,7 @@ fn assert_slot_reports(case: &str, responses: &Value, at: usize, expected: &Opti
 }
 
 #[tokio::test]
-async fn every_slot_reports_the_item_map_its_own_get_retrieved() {
+async fn every_slot_reports_the_item_map_its_own_get_came_to() {
     let router = seeded().await;
 
     for row in rows() {

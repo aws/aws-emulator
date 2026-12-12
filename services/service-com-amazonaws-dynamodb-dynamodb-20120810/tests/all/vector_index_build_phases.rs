@@ -5,20 +5,22 @@
 //!
 //! RULE: a delete naming an index that is still being built CANCELS that build — it is the
 //! escape hatch a caller that mis-specified an index has, and the only alternative to it is an
-//! index the caller can never take away — so it is SERVED in every phase the build passes
-//! through, and the index is reported `DELETING` from then on, as a global secondary index's
+//! index the caller can never take away — so it is SERVED from the moment the index is
+//! BACKFILLING, and the index is reported `DELETING` from then on, as a global secondary index's
 //! delete is in exactly the same situation. A table that is still UPDATING serves it too,
 //! because it is that very update the delete stops. Nothing of the index survives the span:
-//! once the removal falls due the table carries no index by that name.
+//! once the removal falls due the table carries no index by that name. The ONE phase it is not
+//! served in is the index's resource ALLOCATION, which AWS states in the refusal itself — "Index
+//! creation is in resource allocation phase. Retry deletion during backfilling phase or when the
+//! index is active" — and that phase is pinned by `vector_index_allocation_phase_delete`.
 //!
-//! The rows span what the rule generalises over: the phase the delete arrives in — straight
-//! after the create, while the index is still reading the items its table already held
-//! (`Backfilling` true), and once it has settled `ACTIVE` — together with whether the table
-//! holds items for the index to read at all, and the index's own name and distance
-//! function.
+//! The rows span what the rule generalises over: the phase the delete arrives in — while the
+//! index is still reading the items its table already held (`Backfilling` true) and once it has
+//! settled `ACTIVE` — together with whether the table holds items for the index to read at all,
+//! and the index's own name and distance function.
 //!
-//! Sources: `UpdateTable`'s `ResourceInUseException` (the refusal this is NOT) and
-//! `VectorIndexDescription$IndexStatus`/`$Backfilling`
+//! Sources: `UpdateTable`'s `ResourceInUseException` (the refusal this is NOT, outside the
+//! allocation phase) and `VectorIndexDescription$IndexStatus`/`$Backfilling`
 //! (`smithy_query(query="shape",shape="VectorIndexDescription")`).
 
 use serde_json::{json, Value};
@@ -92,10 +94,10 @@ fn vector_index_entry(description: &Value, index: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// RULE: a delete arriving STRAIGHT AFTER the create cancels the build, whether the table
-/// holds items the index would read or none at all.
+/// RULE: a delete arriving once the index has left its allocation phase cancels the build,
+/// whether the table holds items the index would read or none at all.
 #[tokio::test]
-async fn a_delete_straight_after_the_create_cancels_the_build() {
+async fn a_delete_after_the_allocation_phase_cancels_the_build() {
     let router = emulator();
     // Rows differ in whether the table holds items for the index to read — so in whether the
     // build has a backfill ahead of it at all — and in the names and distance function the
@@ -124,6 +126,12 @@ async fn a_delete_straight_after_the_create_cancels_the_build() {
             "case {case:?}: the created index must report CREATING for this test to be about \
              that, got {created}"
         );
+        // The delete is served from the BACKFILLING phase on, which the table's own update
+        // settling is what starts: the CONDITION is polled rather than waited out.
+        table_when(&router, case, REGION, table, |described| {
+            described["TableStatus"] == json!("ACTIVE")
+        })
+        .await;
 
         let answered = ok(&router, "UpdateTable", remove(table, index)).await;
         assert_eq!(

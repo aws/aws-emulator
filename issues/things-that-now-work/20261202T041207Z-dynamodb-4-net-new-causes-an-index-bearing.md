@@ -20,6 +20,28 @@ Issue-Commit: 1346a049102c9f5e6b96624a0603c99f45b0d532
 
 # dynamodb: 4 net-new causes — an index-bearing table never reaches ACTIVE in a client's wait, PROVISIONED write capacity is never enforced on DeleteItem/Transact/PartiQL, TransactGetItems emits an empty Item, and a CREATING vector index is deletable
 
+> _Resolution: causes 2, 3 and 4 are FIXED and their seven checks replay green. (2) A write is
+> admitted only while the table's own write credit still holds capacity to serve a request; the size
+> of one draw no longer exempts it, and a draw past what that rate's burst window could ever hold is
+> served while the table has not already lent a window's worth ahead of its refill and charged that
+> lending, so a run of such writes is refused `ProvisionedThroughputExceededException` with the
+> quota's sentence and its `ThrottlingReasons` entry instead of being admitted without end
+> (`src/state/table.rs`, `src/state/capacity.rs`). (3) An `ItemResponse` slot carries its `Item`
+> member only where the read came to at least one pair, so a key that held no item and a projection
+> that named no location of the item it found are both the empty `ItemResponse` object; that rule
+> landed on mainline from a sibling report while this fix was in review (`src/state/reads.rs`), and
+> what this change adds beside it is the suites' agreement with it. (4) `UpdateTable` refuses a
+> `VectorIndexUpdates` `Delete` of an index still in its resource-allocation phase with
+> `ResourceInUseException` and leaves the index CREATING; from the backfilling phase on the delete
+> still cancels the build (`src/ops/update_table.rs`, `src/state/vector_index.rs`).
+> Cause 1 is DECLINED as not a defect of this emulator, on the evidence recorded in
+> `issues/things-that-now-work/20261205T000000Z-dynamodb-a-table-with-a-gsi-does-not-settle-inside-the-checks-wait-and-the-paced-hot-key-load.md`:
+> a table created with a GSI and/or an LSI settles `ACTIVE` with every index `ACTIVE` on the FIRST
+> `DescribeTable` poll, pinned by `tests/all/secondary_index_first_poll.rs`,
+> `tests/all/new_table_polling.rs` and `tests/all/index_bearing_table_capacity_arms.rs`, and the
+> request stream those checks actually send carries no `DescribeTable` at all, so no answer this
+> emulator gives changes their assertion._
+
 > _Note: this issue was identified against the code base at commit `1346a049102c9f5e6b96624a0603c99f45b0d532`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

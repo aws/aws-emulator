@@ -57,6 +57,19 @@ impl VectorIndex {
         self.deleting_at.is_some_and(|due_at| now >= due_at)
     }
 
+    /// Whether this index is still having its RESOURCES ALLOCATED at `now` — the first phase
+    /// of its build, before it starts reading the items its table already held
+    /// ([`IndexBackfill::backfill_starts_at`]).
+    ///
+    /// It is the one phase of an index's life a DELETE of it is not served in: AWS states that
+    /// in the refusal itself — "Index creation is in resource allocation phase. Retry deletion
+    /// during backfilling phase or when the index is active" — so an index is torn down on
+    /// request once it is backfilling or `ACTIVE`, and the request that arrives while its
+    /// resources are still being allocated is the one refused `ResourceInUseException`.
+    pub fn allocating(&self, now: SystemTime) -> bool {
+        !self.being_deleted() && now < self.backfill.backfill_starts_at(self.active_at)
+    }
+
     /// Every attribute of the TABLE this index consumes: the vector attribute, and each
     /// attribute its search schema names.
     ///

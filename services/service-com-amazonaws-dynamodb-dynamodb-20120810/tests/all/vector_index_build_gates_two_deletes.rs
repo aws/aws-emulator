@@ -10,10 +10,12 @@
 //! still in use: Cannot delete table while indexes are being created, updated, or deleted.`,
 //! fixed text naming no resource at all — and the refusal writes nothing: the index keeps
 //! building, still listed and still `CREATING`. The INDEX's own delete is the other half: it
-//! CANCELS that build, so it is served whatever the build still had to do, and the index moves
-//! to `DELETING` from there. Once the build has settled the index reports no `Backfilling`
-//! member at all ("after all items have been processed the backfilling operation is complete")
-//! and the very `DeleteTable` that was refused is served.
+//! CANCELS that build, so it is served from the moment the index is backfilling, whatever the
+//! build still had to do, and the index moves to `DELETING` from there (the resource-allocation
+//! phase before that is the one a delete is refused in —
+//! `vector_index_allocation_phase_delete`). Once the build has settled the index reports no
+//! `Backfilling` member at all ("after all items have been processed the backfilling operation is
+//! complete") and the very `DeleteTable` that was refused is served.
 //!
 //! The rows span what the rule generalises over: how many items the table already holds for
 //! the index to read — which decides how long the build runs — and the index's own name form
@@ -193,7 +195,14 @@ async fn the_tables_delete_waits_for_a_build_the_indexs_own_delete_cancels() {
             build.case
         );
 
-        // The INDEX's own delete is the build's cancellation, so it is served.
+        // The INDEX's own delete is the build's cancellation, so it is served — from the
+        // BACKFILLING phase on, which the table's own update settling is what starts (the
+        // allocation phase before it is `vector_index_allocation_phase_delete`'s). The
+        // CONDITION is polled through the harness's bounded poll.
+        table_when(&router, build.case, REGION, build.table, |table| {
+            table["TableStatus"] == json!("ACTIVE")
+        })
+        .await;
         let answered = ok(&router, "UpdateTable", remove(build.table, build.index)).await;
         assert_eq!(
             vector_index_entry(&answered["TableDescription"], build.index)["IndexStatus"],

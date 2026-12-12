@@ -278,6 +278,22 @@ pub fn burst_ceiling(units_per_second: i64, window: Duration) -> f64 {
     units_as_f64(units_per_second) * window.as_secs_f64()
 }
 
+/// How far AHEAD of its own refill a table lends for a single write no credit of its rate
+/// could ever cover: one burst window's worth of that rate.
+///
+/// Such a draw is the one case the credit cannot decide. A budget never holds more than the
+/// window's worth of its rate ([`burst_ceiling`]), so no amount of waiting would cover the
+/// draw, and refusing it outright would mean an item of that size could never be written to
+/// such a table at all. It is therefore served while the table has not already lent that much
+/// ahead, and charged the lending it took — the capacity that could have accrued, since
+/// capacity that was never provisioned cannot have gone unused — which leaves the budget in
+/// deficit by it ([`CapacityBudget::take_borrowing`]). So a stream of such writes is served a
+/// couple of times over and then refused until the rate has paid the lending back, which holds
+/// the sustained rate to the rate the table is provisioned for.
+pub fn table_lending_allowance(units_per_second: i64) -> f64 {
+    burst_ceiling(units_per_second, BURST_CAPACITY_WINDOW)
+}
+
 /// What is left of the per-partition-key write capacity of one table: one budget per
 /// partition key value that has been written to recently.
 ///

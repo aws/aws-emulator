@@ -1284,9 +1284,8 @@ impl Planned {
 /// writes ([`crate::state::transactional_write_units`]), weighed on the item the action LEAVES
 /// or — for an action that writes none — on the item its key held.
 ///
-/// The bound the admission is settled against, and the units the per-partition-key ceiling is
-/// charged ([`crate::state::Table::key_write_admits`]); the figure the CALL is billed is the
-/// ledger's, read back out of the tables the writes landed in.
+/// The bound the admission is settled against; the figure the CALL is billed is the ledger's,
+/// read back out of the tables the writes landed in.
 fn transactional_draw(action: &Planned) -> f64 {
     crate::state::transactional_write_units(match &action.write {
         PlannedWrite::Put(item) | PlannedWrite::Update(item) => crate::state::item_size(item),

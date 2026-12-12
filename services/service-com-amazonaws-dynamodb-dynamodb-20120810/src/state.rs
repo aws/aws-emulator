@@ -2142,10 +2142,10 @@ pub enum Borrowing {
 /// surface it arrived on because the two surfaces answer a caller differently:
 ///
 /// * a SINGLE write — the item API, a statement, a transaction — is served or refused whole,
-///   so a draw no credit of the table's rate could EVER cover has to be served: refusing it
-///   would mean an item of that size could never be written to the table at all. It is
-///   charged in full and what it costs the writes after it is the credit it spent
-///   ([`CapacityBudget::spend`]), which bottoms out at nothing;
+///   so it is admitted exactly while the credit holds capacity to serve a request and refused
+///   once that credit is spent, whatever ITS own draw comes to. It is charged in full and what
+///   it costs the writes after it is the credit it spent ([`CapacityBudget::spend`]), which
+///   bottoms out at nothing rather than carrying a debt forward;
 /// * a BATCHED write hands back what it did not do, "which you can provide directly to a
 ///   subsequent BatchWriteItem operation", so there is always another attempt: a draw past
 ///   what the ceilings can ever hold is turned down rather than served ahead of the
@@ -2153,8 +2153,7 @@ pub enum Borrowing {
 ///   short of, so the residue a caller resends meets the capacity that has refilled since.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Shortfall {
-    /// Served whatever the credit holds, and charged against credit that bottoms out at
-    /// nothing.
+    /// Charged against credit that bottoms out at nothing.
     SpendsTheCredit,
     /// Turned down when no credit could ever cover it, and charged as the deficit it was
     /// short of otherwise.

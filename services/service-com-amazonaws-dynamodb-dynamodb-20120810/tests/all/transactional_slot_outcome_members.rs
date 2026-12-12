@@ -14,8 +14,9 @@
 //! What is pinned here is the INVARIANT per slot, over rows that span EVERY composition of
 //! the three outcomes across three slots (27 of them) — so no position, neighbour or count
 //! changes what a slot reports — and both readers that answer in that envelope
-//! (`TransactGetItems` and the PartiQL read transaction). Each slot addresses a key of its
-//! own, because "Transaction requests cannot include multiple operations on one item".
+//! (`TransactGetItems` and the PartiQL read transaction). Each slot
+//! addresses a key of its own, because "Transaction requests cannot include multiple operations on
+//! one item".
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;

@@ -17,9 +17,10 @@
 //!   operation="PutItem")`) with the fixed sentence the Developer Guide states for that quota,
 //!   and it stores nothing;
 //! * a draw PAST that window's worth is one no amount of waiting would ever have admitted, so
-//!   it spends the credit to nothing and nothing beyond it: the write after it is served too,
-//!   because refusing it would mean an item of that size could never be written to such a
-//!   table at all.
+//!   refusing it outright would mean an item of that size could never be written to such a table
+//!   at all: it is served while the table has not already lent a window's worth ahead of its own
+//!   refill, and charged that lending — so a RUN of them is served a couple of times over and
+//!   then refused with the same sentence, rather than being admitted without end.
 //!
 //! The rows are a TABLE spanning what the rule generalises over: the surface the write arrives
 //! on (the item API's put and its update, a PartiQL statement, a transaction, a PartiQL
@@ -157,32 +158,57 @@ async fn holds(router: &MultiServiceRouter, table: &str, key: &str) -> bool {
     read.get("Item").is_some()
 }
 
+/// How many writes of an item past the window's worth a row drives before it gives up waiting
+/// for the refusal: generous, because what is under test is that such a run ENDS on the quota's
+/// refusal rather than how many of them the lending covers.
+const RUN_ATTEMPTS: usize = 20;
+
 #[tokio::test]
-async fn a_draw_no_credit_of_the_rate_could_cover_is_served_whatever_the_credit_holds() {
+async fn a_run_of_draws_no_credit_could_cover_is_served_and_then_refused() {
     for (at, (case, write)) in SURFACES.iter().enumerate() {
         let router = emulator();
         let table = format!("Oversized{at}");
         one_unit_table(&router, &table).await;
 
-        // Three of them, back to back: each costs more units than the whole window could ever
-        // hold, so each is served out of whatever credit stands behind the table — the one
-        // after a draw that spent it included.
-        for slot in 0..3 {
+        // The first one is served out of the lending the table allows for a draw no credit of
+        // its rate could ever cover — so an item of this size IS writable — and the run then
+        // ends on the quota's own refusal, which stores nothing.
+        let mut served = 0_usize;
+        let mut refusal: Option<(u16, String, String)> = None;
+        for slot in 0..RUN_ATTEMPTS {
             let key = format!("k{slot}");
             let (operation, request) = write(&table, &key, OVERSIZED_BYTES);
             let (status, body) = call(&router, operation, request).await;
-            assert_eq!(
-                status, 200,
-                "case {case:?}: write {slot} of an item past what this rate's window could \
-                 ever hold must be served, got {status} with {code:?} {stated:?}",
-                code = error_code(&body),
-                stated = message(&body)
-            );
+            if status == 200 {
+                served += 1;
+                assert!(
+                    holds(&router, &table, &key).await,
+                    "case {case:?}: the served write {slot} is stored"
+                );
+                continue;
+            }
+            refusal = Some((status, error_code(&body), message(&body)));
             assert!(
-                holds(&router, &table, &key).await,
-                "case {case:?}: the served write {slot} is stored"
+                !holds(&router, &table, &key).await,
+                "case {case:?}: the refused write {slot} stored nothing"
             );
+            break;
         }
+        assert!(
+            served >= 1,
+            "case {case:?}: an item past what this rate's window could ever hold must be \
+             writable at all, got {served} served"
+        );
+        assert_eq!(
+            refusal,
+            Some((
+                400,
+                "ProvisionedThroughputExceededException".to_string(),
+                THROUGHPUT_EXCEEDED.to_string()
+            )),
+            "case {case:?}: the run must end on the quota's refusal within {RUN_ATTEMPTS} \
+             writes, got {served} served and {refusal:?}"
+        );
     }
 }
 

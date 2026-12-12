@@ -125,6 +125,24 @@ impl IndexBackfill {
             Self::Added { complete_at } => (with_table + INDEX_BACKFILL_SPAN).max(*complete_at),
         }
     }
+
+    /// When this index's resource-ALLOCATION phase ends and its BACKFILLING phase begins,
+    /// where `built_at` is the instant the index becomes `ACTIVE` ([`Self::settled_at`]).
+    ///
+    /// An index's build runs through two phases a caller can act differently in: its resources
+    /// are allocated while the table's own update settles, and the items the table already held
+    /// are read from there ([`INDEX_BACKFILL_SPAN`]). So an index ADDED to a table is allocating
+    /// until one backfill span before it is built, and one defined WITH its table never reaches a
+    /// backfilling phase at all: there was nothing for it to read, so its whole `CREATING` span
+    /// is the allocation of its resources.
+    pub fn backfill_starts_at(&self, built_at: SystemTime) -> SystemTime {
+        match self {
+            Self::WithTable => built_at,
+            Self::Added { .. } => built_at
+                .checked_sub(INDEX_BACKFILL_SPAN)
+                .unwrap_or(built_at),
+        }
+    }
 }
 
 #[cfg(test)]
