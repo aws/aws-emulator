@@ -24,9 +24,6 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# `base64`: the payload of the opaque continuation cursor a paginated read hands back travels
-# under this codec rather than one written here (see `state::pagination`).
-base64 = "0.22"
 # Mints the `<RequestId>` the awsQuery error envelope carries (see
 # `service::query_error_envelope`), the same v4 UUID form the framework's query
 # renderer puts in a successful response's `ResponseMetadata/RequestId`.
@@ -120,6 +117,10 @@ emulator-core-build-support = { workspace = true }
 automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# `base64`: the suite that pins the FORM of a continuation cursor writes out the values a
+# caller could assemble for a position, in each rendering one could travel in — this codec
+# among them (`tests/all/page_cursor_selection_binding.rs`).
+base64 = "0.22"
 # EventBridge and Amazon SQS are mounted beside Amazon EC2 Auto Scaling on one engine in the
 # integration tests, because this service publishes an instance lifecycle event onto the
 # default event bus as a group scales and a rule on that bus delivers it to an SQS queue:

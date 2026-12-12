@@ -166,6 +166,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The criteria this read SELECTS by, read before the cursor that pages what they
+        // select: the filters the request carries, and whether the tags of a group another
+        // service manages are reported at all — which is what a read stating nothing asks
+        // for ([`crate::state::managed_resources`]).
+        let filters = input.filters.unwrap_or_default();
+        let include_managed = crate::state::includes_managed(input.include_managed_resources);
+
+        // WHAT this read is paging over, and the cursor that pages it: the token a page hands
+        // back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]). The key is taken
+        // off the store here and nothing of the guard outlives this statement:
+        // `PageTokenKey` is `Copy`.
+        let cursor = crate::state::PageCursor::new(
+            state.lock().page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .filters("Filters", &filters)
+                .flag("IncludeManagedResources", include_managed),
+            input.max_records,
+        );
+
         // The requested cursor: the offset it decodes to, and the token itself, kept so a
         // later refusal can name the token the caller actually submitted. A token this
         // read did not issue is a bad VALUE for the member that carried it, which this
@@ -173,7 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the value submitted for it.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(crate::scaffolded::Scaffolded::validation_error(
@@ -194,7 +214,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every filter is checked BEFORE a single tag is matched, and each refusal is the
         // sentence the service states for THAT unusable criterion; none of them quotes
         // anything from the request.
-        let filters = input.filters.unwrap_or_default();
         // A filter entry that carries no Name says nothing about WHICH criterion it
         // applies, so the attribute is required rather than defaulted.
         if filters.iter().any(|filter| filter.name.is_none()) {
@@ -237,11 +256,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The tags of a group another service manages are reported only by a read that asked
-        // for the managed resources, which is what a read stating nothing asks for
-        // ([`crate::state::managed_resources`]).
-        let include_managed = crate::state::includes_managed(input.include_managed_resources);
-
         let mut state = state.lock();
         state.materialize_due(&*self.engine, ::std::time::SystemTime::now());
 
@@ -265,7 +279,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::next_token_value_violation_message(&token),
             ));
         }
-        let (tags, next_token) = crate::state::page(&matching, offset, input.max_records);
+        let (tags, next_token) = cursor.page(&matching, offset);
 
         // "If there's no match, no special message is returned": a request that selects
         // nothing answers an empty list, not a refusal.

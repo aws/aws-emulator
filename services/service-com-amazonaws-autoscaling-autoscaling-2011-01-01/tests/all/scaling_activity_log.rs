@@ -639,6 +639,9 @@ async fn the_activities_are_paged_and_an_unissued_cursor_is_refused() {
     // One page at a time, in the order the unpaged read reported them.
     let mut paged = Vec::new();
     let mut token = String::new();
+    // The cursor the first page issued, kept so the forged forms below are built from a token
+    // this read really did hand out.
+    let mut issued = String::new();
     for page in 0..3 {
         let mut params = vec![p("MaxRecords", "1")];
         if !token.is_empty() {
@@ -653,6 +656,9 @@ async fn the_activities_are_paged_and_an_unissued_cursor_is_refused() {
         );
         paged.extend(ids);
         token = tag_value(&body, "NextToken");
+        if page == 0 {
+            issued = token.clone();
+        }
         let expected_more = page < 2;
         assert_eq!(
             !token.is_empty(),
@@ -665,12 +671,18 @@ async fn the_activities_are_paged_and_an_unissued_cursor_is_refused() {
         "the pages together hold the activities in the order the unpaged read reports them"
     );
 
-    // A cursor this service never issued, and one that points past the end of the list
-    // it would resume: neither names a page.
+    // A cursor this service never issued: text that is no cursor at all, no cursor, and two
+    // values of the issued FORM built out of a cursor this read DID hand out — neither of
+    // which this store sealed, so neither names a page.
+    assert!(
+        !issued.is_empty(),
+        "a page that stopped short of the log must have issued a cursor"
+    );
     for token in [
         "not-a-token-this-service-issued",
         "",
-        &autoscaling::state::encode_next_token(9),
+        &format!("{issued}00"),
+        &format!("00{issued}"),
     ] {
         let (status, body) = activities(&router, &[("NextToken", token)]).await;
         assert_eq!(

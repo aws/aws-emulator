@@ -187,6 +187,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialize_due(&*self.engine, now);
 
+        // WHAT this read is paging over, and the cursor that pages it: the attachments of
+        // THIS group of the type the request asked about, so the token a page hands back
+        // resumes that list and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]).
+        let cursor = crate::state::PageCursor::new(
+            state.page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .value("AutoScalingGroupName", Some(group_name.as_str()))
+                .value("TrafficSourceType", selected_type.as_deref()),
+            Some(
+                input
+                    .max_records
+                    .unwrap_or(MAX_TRAFFIC_SOURCE_MAX_RECORDS),
+            ),
+        );
+
         // The group is resolved BEFORE the rest of the request is read: this read reports the
         // traffic sources of the group it names, so a name no group answers to is refused for
         // the group whatever else the request carries — in the detail form the sibling read of
@@ -244,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service-common `ValidationError` naming the member and the value submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(crate::scaffolded::Scaffolded::validation_error(
@@ -275,15 +291,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::next_token_value_violation_message(&token),
             ));
         }
-        let (traffic_sources, next_token) = crate::state::page(
-            &reported,
-            offset,
-            Some(
-                input
-                    .max_records
-                    .unwrap_or(MAX_TRAFFIC_SOURCE_MAX_RECORDS),
-            ),
-        );
+        let (traffic_sources, next_token) = cursor.page(&reported, offset);
 
         crate::state::audit(
             ctx.parts(),

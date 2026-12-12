@@ -201,11 +201,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The requested cursor, read against WHAT this read is paging over: the token a page
+        // hands back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]). "The earliest
+        // scheduled start time to return. If scheduled action names are provided, this
+        // property is ignored" (`DescribeScheduledActionsType$StartTime`, and `EndTime` says
+        // the same of the latest), so the window selects only where the request named no
+        // actions — which is the selection the cursor is bound to as well.
+        let (earliest, latest) = if wanted_names.is_empty() {
+            (input.start_time, input.end_time)
+        } else {
+            (None, None)
+        };
+        let cursor = crate::state::PageCursor::new(
+            state.page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .value(
+                    "AutoScalingGroupName",
+                    input.auto_scaling_group_name.as_deref(),
+                )
+                .values(
+                    "ScheduledActionNames",
+                    wanted_names.iter().map(String::as_str),
+                )
+                .instant("StartTime", earliest)
+                .instant("EndTime", latest)
+                .flag("IncludeManagedResources", include_managed),
+            input.max_records,
+        );
+
         // The requested cursor: the offset it decodes to, and the token itself, kept so a
         // later refusal can name the token the caller actually submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(DescribeScheduledActionsErrorModeled::InvalidNextToken(
@@ -232,17 +261,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::max_records_violation_message(max_records),
             ));
         }
-
-        // "The earliest scheduled start time to return. If scheduled action names are
-        // provided, this property is ignored"
-        // (`DescribeScheduledActionsType$StartTime`, and `EndTime` says the same of the
-        // latest): the window selects by the action's own start time, and a request that
-        // names the actions it wants selects by those names alone.
-        let (earliest, latest) = if wanted_names.is_empty() {
-            (input.start_time, input.end_time)
-        } else {
-            (None, None)
-        };
 
         // "If you omit this property, all scheduled actions are described. If you specify
         // an unknown scheduled action, it is ignored with no error"
@@ -283,8 +301,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let (scheduled_update_group_actions, next_token) =
-            crate::state::page(&matching, offset, input.max_records);
+        let (scheduled_update_group_actions, next_token) = cursor.page(&matching, offset);
 
         Ok(DescribeScheduledActionsOutput {
             scheduled_update_group_actions: Some(scheduled_update_group_actions),

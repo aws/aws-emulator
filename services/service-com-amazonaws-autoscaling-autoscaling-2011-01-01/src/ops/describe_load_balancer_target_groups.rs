@@ -189,6 +189,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut state = state.lock();
         state.materialize_due(&*self.engine, now);
 
+        // WHAT this read is paging over, and the cursor that pages it: the attachments of
+        // THIS group, so the token a page hands back resumes that group's list and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]).
+        let cursor = crate::state::PageCursor::new(
+            state.page_token_key(),
+            &crate::state::PageSelection::of("DescribeLoadBalancerTargetGroups")
+                .value("AutoScalingGroupName", Some(group_name.as_str())),
+            // This operation's own documented default page size, which is larger than the
+            // one the name-ordered describes take.
+            Some(
+                input
+                    .max_records
+                    .unwrap_or(crate::state::DEFAULT_ATTACHMENT_MAX_RECORDS),
+            ),
+        );
+
         // The group is resolved BEFORE the rest of the request is read: this read reports
         // the target groups of the group it names, so a name no group answers to is
         // refused for the group whatever else the request carries, in the detail form this
@@ -228,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // caller actually submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(crate::scaffolded::Scaffolded::validation_error(
@@ -255,17 +271,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::next_token_value_violation_message(&token),
             ));
         }
-        let (load_balancer_target_groups, next_token) = crate::state::page(
-            &reported,
-            offset,
-            // This operation's own documented default page size, which is larger than the
-            // one the name-ordered describes take.
-            Some(
-                input
-                    .max_records
-                    .unwrap_or(crate::state::DEFAULT_ATTACHMENT_MAX_RECORDS),
-            ),
-        );
+        let (load_balancer_target_groups, next_token) = cursor.page(&reported, offset);
 
         crate::state::audit(
             ctx.parts(),

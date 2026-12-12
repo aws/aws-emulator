@@ -165,11 +165,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The criteria this read SELECTS by, read before the cursor that pages what they
+        // select. Absent means "every group of the account", exactly as this service's other
+        // group-list reads: an EMPTY list is the same request, since it names no group to
+        // narrow to, and a name no group answers to simply selects nothing rather than
+        // refusing the read. The notification configurations of a group another service
+        // manages are reported only by a read that asked for the managed resources, which is
+        // what a read stating nothing asks for ([`crate::state::managed_resources`]).
+        let wanted = input.auto_scaling_group_names.unwrap_or_default();
+        let include_managed = crate::state::includes_managed(input.include_managed_resources);
+
+        // WHAT this read is paging over, and the cursor that pages it: the token a page hands
+        // back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]). The key is taken
+        // off the store here and nothing of the guard outlives this statement:
+        // `PageTokenKey` is `Copy`.
+        let cursor = crate::state::PageCursor::new(
+            store.lock().page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .values("AutoScalingGroupNames", wanted.iter().map(String::as_str))
+                .flag("IncludeManagedResources", include_managed),
+            input.max_records,
+        );
+
         // The requested cursor: the offset it decodes to, and the token itself, kept so a
         // later refusal can name the token the caller actually submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(
@@ -194,16 +217,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::max_records_violation_message(max_records),
             ));
         }
-
-        // Absent means "every group of the account", exactly as this service's other
-        // group-list reads: an EMPTY list is the same request, since it names no group to
-        // narrow to, and a name no group answers to simply selects nothing rather than
-        // refusing the read.
-        let wanted = input.auto_scaling_group_names.unwrap_or_default();
-        // The notification configurations of a group another service manages are reported only
-        // by a read that asked for the managed resources, which is what a read stating nothing
-        // asks for ([`crate::state::managed_resources`]).
-        let include_managed = crate::state::includes_managed(input.include_managed_resources);
 
         let mut state = store.lock();
         state.materialize_due(&*self.engine, ::std::time::SystemTime::now());
@@ -246,8 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
-        let (notification_configurations, next_token) =
-            crate::state::page(&matching, offset, input.max_records);
+        let (notification_configurations, next_token) = cursor.page(&matching, offset);
 
         Ok(DescribeNotificationConfigurationsOutput {
             notification_configurations,

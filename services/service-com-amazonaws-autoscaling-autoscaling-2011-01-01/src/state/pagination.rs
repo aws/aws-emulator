@@ -2,33 +2,24 @@
 
 //! How a paginated read of this service pages over the list it answers from.
 //!
-//! One list, one position in it: a `NextToken` this service issues CARRIES the position the
-//! next page starts at without stating it ([`encode_next_token`], [`decode_next_token`]), so a
-//! token it never issued resumes nothing and is refused instead — in the wording the read that
-//! was asked for states it. How large a page is comes from that request's own `MaxRecords`, bounded by what the
-//! model documents for the member and by the cap the read holds its pages to
-//! ([`page_limit`], [`max_records_out_of_range_within`]), so no read answers more than it says
-//! it does.
+//! One SELECTION, one position in it: a `NextToken` this service issues carries the position
+//! the next page starts at, SEALED under the secret its own store holds and bound to the
+//! selection the page was computed under ([`PageCursor`]) — so nothing of the position is
+//! readable in the token, no caller can assemble one, and a token issued for another
+//! selection resumes nothing. A token this service did not issue for the read presenting it
+//! is refused instead, in the wording that read states it. How large a page is comes from
+//! that request's own `MaxRecords`, bounded by what the model documents for the member and by
+//! the cap the read holds its pages to ([`page_limit`],
+//! [`max_records_out_of_range_within`]), so no read answers more than it says it does.
 
 use super::*;
 
-use ::base64::Engine as _;
+use crate::ops::types::Filter;
 
-/// Decode a `NextToken` into the position it carries, or `None` when the token is not
-/// one this service issued.
-///
-/// A pagination token is OPAQUE, so the ONLY tokens that decode are the exact byte strings
-/// this service hands out: the position read out of the payload is re-encoded and the result
-/// has to equal the token presented, character for character. That identity check is what
-/// refuses every other spelling of the same position — a payload `str::parse::<usize>()` also
-/// accepts (a leading `+`, leading zeros) and every other encoding of the same payload — none of
-/// which any call of this service ever handed out. The position 0 is refused with them: the
-/// first page is reached with no token at all, so no token for it is ever issued.
-pub fn decode_next_token(token: &str) -> Option<usize> {
-    let payload = String::from_utf8(NEXT_TOKEN_CODEC.decode(token).ok()?).ok()?;
-    let offset: usize = payload.strip_prefix(NEXT_TOKEN_PAYLOAD)?.parse().ok()?;
-    (offset > 0 && encode_next_token(offset) == token).then_some(offset)
-}
+/// The secret ONE store's continuation tokens are sealed under: the workspace's own reading
+/// of a page-token key, re-exported here so this service's state holds one of those rather
+/// than a secret of its own invention.
+pub use ::service_common::page_tokens::PageTokenKey;
 
 /// The message a paginated read refuses an unusable `NextToken` with in the PAST tense,
 /// the form `DescribeAutoScalingGroups` and `DescribeScalingActivities` serve.
@@ -101,49 +92,221 @@ pub fn invalid_pagination_token_message(token: &str) -> String {
     format!("The pagination token '{token}' is invalid")
 }
 
-/// Encode the position the next page starts at as the `NextToken` a read hands back.
+/// WHAT a paginated read is paging over: the read's own name followed by the criteria that
+/// decide which items its list holds, as the request stated them.
 ///
-/// "The token for the next set of items to return. (You received this token from a previous
-/// call.)" (`DescribeScalingActivitiesType$NextToken`) is the whole of what a caller is told
-/// about a token: it is a CURSOR this service resolves back into a position
-/// ([`decode_next_token`]) and nothing a caller reads, counts or constructs. So the position
-/// travels inside the token's payload rather than as a number a caller can see — a client that
-/// read one as a counter would walk a list this service never promised to page that way — and
-/// the payload is written under the marker below, so a string from anywhere else decodes to
-/// nothing.
-pub fn encode_next_token(offset: usize) -> String {
-    NEXT_TOKEN_CODEC.encode(format!("{NEXT_TOKEN_PAYLOAD}{offset}"))
+/// A continuation token names a position in ONE list, so the token a read hands back has to
+/// carry which list that was: resumed against another selection the same ordinal is a
+/// different item, and a walk that changed its criteria mid-way would silently skip or repeat
+/// items instead of being told the token does not belong to it. The criteria are the
+/// EFFECTIVE ones — the values the read selects by after its own defaults are applied — so a
+/// request that spells one of them out and one that leaves it to the default are one
+/// selection, and a conjunction of criteria is order-independent, so a list of values is
+/// rendered as the set it selects by ([`Self::values`], [`Self::filters`]).
+///
+/// The page SIZE is not a criterion: it decides how many of the selected items one call
+/// answers with, not which items the list holds, so a read resumes a token of its own
+/// selection whatever page size the next call asks for.
+#[derive(Debug, Clone)]
+pub struct PageSelection(String);
+
+impl PageSelection {
+    /// The selection of `read`, before any criterion is stated: the read's own name, so a
+    /// token one paginated read of this service issued never names a position in another's
+    /// list.
+    pub fn of(read: &str) -> Self {
+        Self(read.to_string())
+    }
+
+    /// A criterion the request states as ONE value, absent where the request carries none —
+    /// "every group of the account" and "the group of this name" are two selections, not one.
+    pub fn value(self, member: &str, value: Option<&str>) -> Self {
+        self.criterion(
+            member,
+            value.map_or_else(|| ABSENT_CRITERION.to_string(), rendered_value),
+        )
+    }
+
+    /// A criterion the request states as a LIST of values, which selects by the SET of them:
+    /// the same values in another order select the same items, so the rendering is sorted and
+    /// deduplicated.
+    pub fn values<'a>(self, member: &str, values: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut rendered: Vec<String> = values.into_iter().map(rendered_value).collect();
+        rendered.sort();
+        rendered.dedup();
+        self.criterion(member, rendered.join(CRITERION_VALUE_SEPARATOR))
+    }
+
+    /// A criterion that is on or off, as the read resolved it from the request and its own
+    /// documented default.
+    pub fn flag(self, member: &str, value: bool) -> Self {
+        self.criterion(member, value.to_string())
+    }
+
+    /// A criterion the request states as an INSTANT, absent where it carries none: rendered
+    /// to the nanosecond, so two bounds a nanosecond apart are two selections.
+    pub fn instant(self, member: &str, value: Option<::aws_smithy_types::DateTime>) -> Self {
+        self.criterion(
+            member,
+            value.map_or_else(
+                || ABSENT_CRITERION.to_string(),
+                |instant| format!("{}.{:09}", instant.secs(), instant.subsec_nanos()),
+            ),
+        )
+    }
+
+    /// The `Filters` a request limits its results by: each filter is its own name and the set
+    /// of values it admits, and the filters are ANDed, so the filters themselves are a set
+    /// too.
+    pub fn filters(self, member: &str, filters: &[Filter]) -> Self {
+        let mut rendered: Vec<String> = filters
+            .iter()
+            .map(|filter| {
+                let mut values: Vec<String> = filter
+                    .values
+                    .iter()
+                    .flatten()
+                    .map(|value| rendered_value(value.as_str()))
+                    .collect();
+                values.sort();
+                values.dedup();
+                format!(
+                    "{}{CRITERION_VALUE_SEPARATOR}{}",
+                    filter
+                        .name
+                        .as_deref()
+                        .map_or_else(|| ABSENT_CRITERION.to_string(), rendered_value),
+                    values.join(CRITERION_VALUE_SEPARATOR)
+                )
+            })
+            .collect();
+        rendered.sort();
+        rendered.dedup();
+        self.criterion(member, rendered.join(CRITERION_SEPARATOR))
+    }
+
+    /// This selection as the text a cursor is bound to.
+    pub fn text(&self) -> &str {
+        &self.0
+    }
+
+    /// Append one criterion, under the member the request carried it on.
+    fn criterion(mut self, member: &str, rendered: String) -> Self {
+        self.0.push_str(CRITERION_SEPARATOR);
+        self.0.push_str(member);
+        self.0.push_str(CRITERION_VALUE_SEPARATOR);
+        self.0.push_str(&rendered);
+        self
+    }
 }
 
-/// The codec a token's payload travels under: the one every continuation token of this service
-/// is written and read with, so a token is one string of printable characters whatever its
-/// payload holds.
-///
-/// URL-safe and unpadded, so the token a caller received survives being sent back verbatim — in
-/// a form-encoded body or a query string — without an escape of the caller's for this service to
-/// resume from the wrong position.
-const NEXT_TOKEN_CODEC: ::base64::engine::general_purpose::GeneralPurpose =
-    ::base64::engine::general_purpose::URL_SAFE_NO_PAD;
-
-/// The marker the payload of every `NextToken` this service issues carries, so a token it
-/// never issued is refused rather than read as a position.
-const NEXT_TOKEN_PAYLOAD: &str = "autoscaling:offset:";
-
-/// One page of a name-ordered list, plus the `NextToken` that follows it.
-///
-/// `max_records` is the request's `MaxRecords`; absent or out of range it falls
-/// back to [`DEFAULT_MAX_RECORDS`], and it is capped at [`MAX_MAX_RECORDS`].
-///
-/// A token follows the page only when items remain BEYOND it: "this value is null when there
-/// are no more items to return" (`ActivitiesType$NextToken`), so a page that holds everything
-/// the read selected advertises no continuation.
-pub fn page<T: Clone>(items: &[T], offset: usize, max_records: Option<i32>) -> (Vec<T>, Option<String>) {
-    let limit = page_limit(max_records);
-    let start = offset.min(items.len());
-    let end = start.saturating_add(limit).min(items.len());
-    let next = (end < items.len()).then(|| encode_next_token(end));
-    (items[start..end].to_vec(), next)
+/// One value of a criterion, written under its own length: a selection is built from request
+/// text, so "a" and "b" beside each other must not render as the one value "ab" whatever
+/// separator a request happens to carry inside a name.
+fn rendered_value(value: &str) -> String {
+    format!("{}:{value}", value.len())
 }
+
+/// What a criterion the request does not carry renders as, which no value of the length-prefixed
+/// form above can collide with.
+const ABSENT_CRITERION: &str = "-";
+
+/// How one criterion of a selection is separated from the next.
+const CRITERION_SEPARATOR: &str = "\u{1e}";
+
+/// How a criterion is separated from its values, and one value from the next.
+const CRITERION_VALUE_SEPARATOR: &str = "\u{1f}";
+
+/// The cursor ONE paginated read pages its list with: the store's own secret, the selection
+/// the page is computed under, and how many items one page holds.
+///
+/// Built once per call, so the token a page hands back and the token the NEXT call presents
+/// are read against one selection and cannot drift apart: a read mints with
+/// [`Self::page`] or [`Self::token_for`] and resolves with [`Self::offset_of`].
+#[derive(Debug)]
+pub struct PageCursor {
+    /// The secret this store seals its cursors under ([`PageTokenKey`]).
+    key: PageTokenKey,
+    /// A fixed-width stand-in for the selection the page belongs to, so the token a read
+    /// issues is the same size whatever the request spent stating its criteria.
+    selection: String,
+    /// How many items one page of this read holds ([`page_limit`]).
+    limit: usize,
+}
+
+impl PageCursor {
+    /// The cursor of a read of `selection`, paging with the request's `max_records`, sealed
+    /// under the secret `key` its store holds.
+    pub fn new(key: PageTokenKey, selection: &PageSelection, max_records: Option<i32>) -> Self {
+        Self {
+            key,
+            selection: ::service_common::page_tokens::scope_digest(selection.text()),
+            limit: page_limit(max_records),
+        }
+    }
+
+    /// How many items one page of this read holds.
+    ///
+    /// For a read that walks its list lazily rather than handing a slice to [`Self::page`]:
+    /// one page size, whichever way the page is cut.
+    pub fn limit(&self) -> usize {
+        self.limit
+    }
+
+    /// The `NextToken` this read hands back to resume at `offset`.
+    ///
+    /// "The token for the next set of items to return. (You received this token from a
+    /// previous call.)" (`DescribeScalingActivitiesType$NextToken`) is the whole of what a
+    /// caller is told about a token: it is a CURSOR this service resolves back into a
+    /// position ([`Self::offset_of`]) and nothing a caller reads, counts or constructs. So
+    /// the position travels SEALED under this store's secret, beside the selection it is a
+    /// position in: a caller reads no position out of the token it is holding, cannot
+    /// produce the token for a position this read never offered, and cannot carry a token
+    /// over to a read of another selection. The sealed bytes are rendered the ONE way this
+    /// workspace renders a sealed cursor, so a token is one string of base64 characters
+    /// whatever the selection it belongs to.
+    pub fn token_for(&self, offset: usize) -> String {
+        ::service_common::page_tokens::sealed_page_token(&self.key, &self.payload(offset))
+    }
+
+    /// The position a `NextToken` resumes at, or `None` for every value THIS read did not
+    /// issue: one this store did not seal at all, one sealed for another selection, and one
+    /// that is not the exact string handed out for the position it carries.
+    ///
+    /// The identity check re-seals the position read out of the payload and requires the
+    /// result to equal the token presented, character for character — which refuses every
+    /// other spelling of the same position a payload `str::parse::<usize>()` would also
+    /// accept (a leading `+`, leading zeros). The position 0 is refused with them: the first
+    /// page is reached with no token at all, so no token for it is ever issued.
+    pub fn offset_of(&self, token: &str) -> Option<usize> {
+        let payload = ::service_common::page_tokens::sealed_page_cursor(&self.key, token)?;
+        let (selection, offset) = payload.split_once(CURSOR_FIELD_SEPARATOR)?;
+        let offset: usize = offset.parse().ok()?;
+        (selection == self.selection && offset > 0 && self.token_for(offset) == token)
+            .then_some(offset)
+    }
+
+    /// One page of `items` from `offset`, plus the `NextToken` that follows it.
+    ///
+    /// A token follows the page only when items remain BEYOND it: "this value is null when
+    /// there are no more items to return" (`ActivitiesType$NextToken`), so a page that holds
+    /// everything the read selected advertises no continuation.
+    pub fn page<T: Clone>(&self, items: &[T], offset: usize) -> (Vec<T>, Option<String>) {
+        let start = offset.min(items.len());
+        let end = start.saturating_add(self.limit).min(items.len());
+        let next = (end < items.len()).then(|| self.token_for(end));
+        (items[start..end].to_vec(), next)
+    }
+
+    /// What one token seals: the selection the position belongs to, then the position.
+    fn payload(&self, offset: usize) -> String {
+        format!("{}{CURSOR_FIELD_SEPARATOR}{offset}", self.selection)
+    }
+}
+
+/// How the selection a sealed cursor belongs to is separated from the position inside it: a
+/// unit separator, which the fixed-width stand-in for a selection never carries.
+const CURSOR_FIELD_SEPARATOR: char = '\u{1f}';
 
 /// How many items one page holds, from the request's `MaxRecords`: absent or
 /// non-positive it falls back to [`DEFAULT_MAX_RECORDS`], and it is capped at

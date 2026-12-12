@@ -215,13 +215,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The criteria this read SELECTS by, read before the cursor that pages what they
+        // select: the activity ids and the filters the request carries, and whether a group
+        // another service manages is reported at all — which is what a read stating nothing
+        // asks for ([`crate::state::managed_resources`]).
+        let wanted_ids = input.activity_ids.unwrap_or_default();
+        let filters = input.filters.unwrap_or_default();
+        let include_managed = crate::state::includes_managed(input.include_managed_resources);
+
+        // WHAT this read is paging over, and the cursor that pages it: the token a page hands
+        // back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]).
+        let cursor = crate::state::PageCursor::new(
+            state.page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .value("AutoScalingGroupName", group_name.as_deref())
+                .values("ActivityIds", wanted_ids.iter().map(String::as_str))
+                .filters("Filters", &filters)
+                .flag("IncludeDeletedGroups", include_deleted_groups)
+                .flag("IncludeManagedResources", include_managed),
+            // This operation's own documented default page size, which is larger than
+            // the one the name-ordered describes take.
+            Some(
+                input
+                    .max_records
+                    .unwrap_or(crate::state::DEFAULT_ACTIVITY_MAX_RECORDS),
+            ),
+        );
+
         // The requested cursor: the offset it decodes to, and the token itself, kept so
         // a later refusal can name the token the caller actually submitted. The cursor is
         // read before any criterion, because a token this service never issued names no
         // page of any list, however the request asked for it to be filtered.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(DescribeScalingActivitiesErrorModeled::InvalidNextToken(
@@ -244,7 +272,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Array Members: Maximum number of 50 IDs": a request naming more activities
         // than one call may name is refused rather than silently truncated.
-        let wanted_ids = input.activity_ids.unwrap_or_default();
         if wanted_ids.len() > crate::state::MAX_ACTIVITY_IDS_PER_CALL {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::too_many_activity_ids_message(wanted_ids.len()),
@@ -255,18 +282,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one is refused rather than quietly selecting nothing, and the criteria the walk
         // below applies are a fixed-size value however many filters the request spent
         // stating them.
-        let criteria =
-            ActivityCriteria::read(&input.filters.unwrap_or_default(), group_name.is_some())
-                .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+        let criteria = ActivityCriteria::read(&filters, group_name.is_some())
+            .map_err(crate::scaffolded::Scaffolded::validation_error)?;
         // "Indicates whether to include scaling activity from deleted Auto Scaling
         // groups" (`IncludeDeletedGroups`): the activities of a group the account no
         // longer holds are reported only when the request asks for them — read above,
         // where the group this read reports from is resolved.
-        //
-        // The scaling activities of a group another service manages are reported only by a
-        // read that asked for the managed resources, which is what a read stating nothing asks
-        // for ([`crate::state::managed_resources`]).
-        let include_managed = crate::state::includes_managed(input.include_managed_resources);
 
         let state = &*state;
 
@@ -330,17 +351,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let (activities, next_token) = crate::state::page(
-            &matching,
-            offset,
-            // This operation's own documented default page size, which is larger than
-            // the one the name-ordered describes take.
-            Some(
-                input
-                    .max_records
-                    .unwrap_or(crate::state::DEFAULT_ACTIVITY_MAX_RECORDS),
-            ),
-        );
+        let (activities, next_token) = cursor.page(&matching, offset);
 
         Ok(DescribeScalingActivitiesOutput {
             activities,

@@ -194,11 +194,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // WHAT this read is paging over, and the cursor that pages it: the token a page hands
+        // back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]).
+        let cursor = crate::state::PageCursor::new(
+            state.page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .value(
+                    "AutoScalingGroupName",
+                    input.auto_scaling_group_name.as_deref(),
+                )
+                .values("PolicyNames", wanted_names.iter().map(String::as_str))
+                .values("PolicyTypes", wanted_types.iter().map(String::as_str))
+                .flag("IncludeManagedResources", include_managed),
+            input.max_records,
+        );
+
         // The requested cursor: the offset it decodes to, and the token itself, kept so a
         // later refusal can name the token the caller actually submitted.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(DescribePoliciesErrorModeled::InvalidNextToken(
@@ -253,7 +269,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let (scaling_policies, next_token) = crate::state::page(&matching, offset, input.max_records);
+        let (scaling_policies, next_token) = cursor.page(&matching, offset);
 
         Ok(DescribePoliciesOutput {
             scaling_policies: Some(scaling_policies),

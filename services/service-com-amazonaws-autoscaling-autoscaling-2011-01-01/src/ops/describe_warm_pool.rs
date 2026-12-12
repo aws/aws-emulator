@@ -176,13 +176,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
 
+        // WHAT this read is paging over, and the cursor that pages it: the instances of THIS
+        // group's warm pool, so the token a page hands back resumes that pool and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]).
+        let cursor = crate::state::PageCursor::new(
+            state.page_token_key(),
+            &crate::state::PageSelection::of("DescribeWarmPool")
+                .value("AutoScalingGroupName", Some(group_name.as_str())),
+            input.max_records,
+        );
+
         // The page this read resumes at, from the token a previous one issued: a token
         // this service never issued names no page, which is the operation's own modelled
         // `InvalidNextToken` — stating the token in the sentence THIS read answers with
         // ([`crate::state::invalid_next_token_message_in_present_tense`]).
         let (offset, token) = match input.next_token.clone() {
             None => (0, None),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, Some(token)),
                 None => {
                     return Err(DescribeWarmPoolErrorModeled::InvalidNextToken(
@@ -222,7 +232,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let warm_pool_configuration = group
             .warm_pool()
             .map(crate::state::StoredWarmPool::to_configuration);
-        let (page, next_token) = crate::state::page(&instances, offset, input.max_records);
+        let (page, next_token) = cursor.page(&instances, offset);
         // A token that names a page past the instances the pool holds is not a page this
         // read can resume from.
         if page.is_empty() && offset > 0 {

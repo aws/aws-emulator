@@ -173,12 +173,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The criteria this read SELECTS by, read before the cursor that pages what they
+        // select: the names and filters the request carries, whether a group's instances are
+        // reported ("the model documents `IncludeInstances` as defaulting to true"), and
+        // whether a group another service manages is reported at all — which is what a read
+        // stating nothing asks for ([`crate::state::managed_resources`]).
+        let wanted = input.auto_scaling_group_names.unwrap_or_default();
+        let filters = input.filters.unwrap_or_default();
+        let include_instances = input.include_instances.unwrap_or(true);
+        let include_managed = crate::state::includes_managed(input.include_managed_resources);
+
+        // WHAT this read is paging over, and the cursor that pages it: the token a page hands
+        // back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]). The key is taken
+        // off the store here and nothing of the guard outlives this statement:
+        // `PageTokenKey` is `Copy`.
+        let cursor = crate::state::PageCursor::new(
+            state.lock().page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .values("AutoScalingGroupNames", wanted.iter().map(String::as_str))
+                .filters("Filters", &filters)
+                .flag("IncludeInstances", include_instances)
+                .flag("IncludeManagedResources", include_managed),
+            input.max_records,
+        );
+
         // The requested cursor: the offset it decodes to, and the token itself, kept so
         // a later refusal can name the token the caller actually submitted rather than
         // re-reading the option.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(DescribeAutoScalingGroupsErrorModeled::InvalidNextToken(
@@ -203,7 +228,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the sentence the service states for THAT unusable criterion: the four below are
         // four different refusals, each with its own fixed text, and none of them quotes
         // anything from the request.
-        let filters = input.filters.unwrap_or_default();
         // A filter entry that does not carry a Name at all says nothing about WHICH
         // criterion it applies, so the attribute is required rather than defaulted.
         if filters.iter().any(|filter| filter.name.is_none()) {
@@ -224,10 +248,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The documented filter types all select on TAGS, so a request that filters
                 // and also names the groups it wants asks for that same criterion on the
                 // group's own name.
-                let names_groups = input
-                    .auto_scaling_group_names
-                    .as_ref()
-                    .is_some_and(|names| !names.is_empty());
+                let names_groups = !wanted.is_empty();
                 (!filters.is_empty() && names_groups).then_some(CRITERION_GROUP_NAME)
             })
         {
@@ -256,7 +277,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        let wanted = input.auto_scaling_group_names.unwrap_or_default();
         if wanted.len() > crate::state::max_filter_names(input.max_records) {
             return Err(crate::scaffolded::Scaffolded::validation_error(format!(
                 "The AutoScalingGroupNames value names {} groups, more than the {} this request \
@@ -265,12 +285,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::max_filter_names(input.max_records)
             )));
         }
-        // The model documents `IncludeInstances` as defaulting to true.
-        let include_instances = input.include_instances.unwrap_or(true);
-        // A group another service manages is reported only by a read that asked for the
-        // managed groups, which is what a read stating nothing asks for
-        // ([`crate::state::managed_resources`]).
-        let include_managed = crate::state::includes_managed(input.include_managed_resources);
 
         let mut state = state.lock();
         state.materialize_due(&*self.engine, ::std::time::SystemTime::now());
@@ -307,8 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let (auto_scaling_groups, next_token) =
-            crate::state::page(&matching, offset, input.max_records);
+        let (auto_scaling_groups, next_token) = cursor.page(&matching, offset);
 
         Ok(DescribeAutoScalingGroupsOutput {
             auto_scaling_groups,

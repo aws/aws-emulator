@@ -167,12 +167,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
+        // The criteria this read SELECTS by, read before the cursor that pages what they
+        // select: "if you omit this property, all Auto Scaling instances are described. If
+        // you specify an ID that does not exist, it is ignored with no error" (this
+        // operation's own documentation), so the ids are a filter and nothing else — and the
+        // instances of a group another service manages are reported only by a read that asked
+        // for the managed resources, which is what a read stating nothing asks for
+        // ([`crate::state::managed_resources`]).
+        let requested = input.instance_ids.unwrap_or_default();
+        let include_managed = crate::state::includes_managed(input.include_managed_resources);
+
+        // WHAT this read is paging over, and the cursor that pages it: the token a page hands
+        // back resumes THIS selection and no other
+        // ([`crate::state::PageSelection`], [`crate::state::PageCursor`]). The key is taken
+        // off the store here and nothing of the guard outlives this statement:
+        // `PageTokenKey` is `Copy`.
+        let cursor = crate::state::PageCursor::new(
+            state.lock().page_token_key(),
+            &crate::state::PageSelection::of(Self::NAME)
+                .values("InstanceIds", requested.iter().map(String::as_str))
+                .flag("IncludeManagedResources", include_managed),
+            input.max_records,
+        );
+
         // The page this read resumes at, from the token a previous one issued: a token
         // this service never issued names no page, which is this operation's own modelled
         // `InvalidNextToken`.
         let (offset, token) = match input.next_token.clone() {
             None => (0, String::new()),
-            Some(token) => match crate::state::decode_next_token(&token) {
+            Some(token) => match cursor.offset_of(&token) {
                 Some(offset) => (offset, token),
                 None => {
                     return Err(DescribeAutoScalingInstancesErrorModeled::InvalidNextToken(
@@ -207,13 +230,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // "If you omit this property, all Auto Scaling instances are described. If you
-        // specify an ID that does not exist, it is ignored with no error" (this
-        // operation's own documentation), so the ids are a filter and nothing else — and
         // "Array Members: Maximum number of 50 items"
         // (`DescribeAutoScalingInstancesType$InstanceIds`) is how many one call may name,
         // so a longer list is refused before anything is read rather than scanned.
-        let requested = input.instance_ids.unwrap_or_default();
         if requested.len() > crate::state::MAX_INSTANCE_IDS_PER_CALL {
             return Err(crate::scaffolded::Scaffolded::validation_error(
                 crate::state::constraint_violation_message(
@@ -230,14 +249,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request's length for every instance the account holds.
         let wanted: ::std::collections::BTreeSet<&str> =
             requested.iter().map(String::as_str).collect();
-        // The instances of a group another service manages are reported only by a read that
-        // asked for the managed resources, which is what a read stating nothing asks for
-        // ([`crate::state::managed_resources`]).
-        let include_managed = crate::state::includes_managed(input.include_managed_resources);
         // How many entries this page holds, which is also how many instances this call
         // projects: the work one request makes is the page it is served, not the account's
         // whole inventory.
-        let limit = crate::state::page_limit(input.max_records);
+        let limit = cursor.limit();
 
         let mut state = state.lock();
         state.materialize_due(&*self.engine, ::std::time::SystemTime::now());
@@ -288,8 +303,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let next_token =
-            further_page.then(|| crate::state::encode_next_token(offset + page.len()));
+        let next_token = further_page.then(|| cursor.token_for(offset + page.len()));
 
         Ok(DescribeAutoScalingInstancesOutput {
             auto_scaling_instances: Some(page),

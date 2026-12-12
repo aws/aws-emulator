@@ -25,8 +25,6 @@ use std::time::{Duration, Instant};
 
 use smithy_server_runtime::MultiServiceRouter;
 
-use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
-
 use crate::support::{
     borrowed, create_launch_template, emulator, p, query, seed_subnets, tag_value, xml_unescape,
 };
@@ -667,18 +665,18 @@ async fn the_account_read_refuses_a_token_that_names_no_page() {
         "case {case:?}: the token a page issues must resume AFTER that page, got {second:?}"
     );
 
-    // The rows differ in why the token names no page: text no page token is, a token of the
-    // issued form naming a page past the end of the list, and the empty token.
+    // The rows differ in why the token names no page: text no page token is, and two values
+    // of the issued FORM built out of the cursor this read DID hand out, neither of which
+    // this store sealed.
     let rows: [(&str, String); 3] = [
         ("text this read never issued", "not-a-token".to_string()),
         (
-            "a token of the issued form, naming a page past the end",
-            autoscaling::state::encode_next_token(MAX_RECORDS_CEILING),
+            "a token of the issued form, with a character appended",
+            format!("{token}00"),
         ),
         (
-            "a token of the issued form, naming the first page, which is reached with no \
-             token at all",
-            autoscaling::state::encode_next_token(0),
+            "a token of the issued form, with a character put in front",
+            format!("00{token}"),
         ),
     ];
 

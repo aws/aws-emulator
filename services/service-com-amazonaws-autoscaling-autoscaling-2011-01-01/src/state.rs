@@ -2063,6 +2063,11 @@ pub struct ComAmazonawsAutoscalingAutoscaling20110101State {
     /// group's collected metrics are next published at, and when that minute comes due
     /// ([`group_metrics`]). A group that collects nothing has no schedule here.
     group_metrics: GroupMetricPublisher,
+    /// The secret this store's continuation tokens are sealed under, drawn from the system's
+    /// randomness when the store is created and never reported: it is what tells a
+    /// `NextToken` a paginated read of this service ISSUED from one a caller assembled
+    /// ([`PageCursor`], and [`PageTokenKey`], whose own `Debug` renders nothing of it).
+    page_token_key: PageTokenKey,
 }
 
 /// A shorter name for this service's state, for use inside the crate.
@@ -2076,6 +2081,13 @@ fn uuid_shaped(seq: u64) -> String {
 }
 
 impl AutoScalingState {
+    /// The key this store seals and reads its continuation cursors under. Handed back by
+    /// value — [`PageTokenKey`] is `Copy` — so a paginated read takes it off the store
+    /// before it borrows the records it is about to page.
+    pub fn page_token_key(&self) -> PageTokenKey {
+        self.page_token_key
+    }
+
     /// Mint the next activity id.
     pub fn mint_activity_id(&mut self) -> String {
         self.next_activity_seq += 1;
