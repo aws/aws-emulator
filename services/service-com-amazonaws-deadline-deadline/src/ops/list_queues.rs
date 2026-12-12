@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListQueues
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListQueues`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListQueues::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one page of the queues held under a farm, oldest first, filtered by whatever
+//! the request asks for.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +154,80 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListQueues` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListQueuesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListQueues"))
+        // A read: nothing here writes, so a later caller sees exactly what it would have
+        // seen had this call never happened.
+        let _ = ctx;
+        // `principalId` asks for the queues one Identity Center principal is a member of.
+        // Queue memberships are not persisted yet (AssociateMemberToQueue /
+        // ListQueueMembers are still scaffolded), so that filter cannot be answered from
+        // state — and answering it with the unfiltered list would be a wrong answer, not
+        // a missing one.
+        if input.principal_id.is_some() {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListQueues with a principalId filter (queue memberships are not persisted yet)",
+            ));
+        }
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListQueuesErrorModeled::InternalServerErrorException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+        let store = state.lock();
+
+        // A queue is reached only through its own farm's path, so there is no list to
+        // report until the farm itself is held.
+        let Some(farm) = store.farm(&input.farm_id) else {
+            return Err(ListQueuesErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::RESOURCE_TYPE_FARM, &input.farm_id),
+            )
+            .into());
+        };
+
+        // `status` selects by an exact value of the member it names, so a queue is
+        // reported only when it matches the filter the request carries. Oldest first, with
+        // the id breaking a tie, so paging over the list is stable.
+        let mut ordered: Vec<(::std::time::SystemTime, String)> = farm
+            .queues
+            .values()
+            .filter(|queue| {
+                input
+                    .status
+                    .as_deref()
+                    .is_none_or(|wanted| queue.status == wanted)
+            })
+            .map(|queue| (queue.created_at, queue.queue_id.clone()))
+            .collect();
+        ordered.sort();
+        let ids: Vec<String> = ordered.into_iter().map(|(_, queue_id)| queue_id).collect();
+
+        let (page, next_token) =
+            crate::state::page_keys(&ids, input.next_token.as_deref(), input.max_results).map_err(
+                |message| {
+                    ListQueuesError::from(ListQueuesErrorModeled::ValidationException(
+                        crate::state::field_validation_failed("nextToken", &message),
+                    ))
+                },
+            )?;
+
+        let queues = page
+            .iter()
+            .filter_map(|queue_id| farm.queues.get(queue_id))
+            .map(|queue| QueueSummary {
+                farm_id: queue.farm_id.clone(),
+                queue_id: queue.queue_id.clone(),
+                display_name: queue.display_name.clone(),
+                status: queue.status.clone(),
+                default_budget_action: queue.default_budget_action.clone(),
+                blocked_reason: queue.blocked_reason.clone(),
+                created_at: crate::state::timestamp(queue.created_at),
+                created_by: queue.created_by.clone(),
+                updated_at: queue.updated_at.map(crate::state::timestamp),
+                updated_by: queue.updated_by.clone(),
+            })
+            .collect();
+
+        Ok(ListQueuesOutput { queues, next_token })
     }
 }
