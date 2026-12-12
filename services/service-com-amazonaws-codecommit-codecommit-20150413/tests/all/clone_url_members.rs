@@ -2,25 +2,24 @@
 
 //! The two clone-URL members of `RepositoryMetadata`, read as ONE announcement.
 //!
-//! The rule under test: a repository's `cloneUrlHttp` and `cloneUrlSsh` are the form
-//! CodeCommit PUBLISHES a clone URL in — the git host of the repository's Region
-//! (`git-codecommit.<region>.amazonaws.com`) with the repository under `/v1/repos/` —
-//! differing ONLY in the scheme each member documents ("The URL to use for cloning
-//! the repository over HTTPS" and "The URL to use for cloning the repository over
-//! SSH", `smithy_query(query="shape",shape="RepositoryMetadata")`). The Region and the
-//! repository's name are the only variable parts, so the pair does not vary with the
-//! endpoint the asking request arrived at, with the face that reports it, or with
-//! whether this process has opened a git address of its own.
+//! The rule under test: a repository's `cloneUrlHttp` and `cloneUrlSsh` are ONE address
+//! of this EMULATOR with the repository named under the `/v1/repos/` path its git
+//! transport serves, differing ONLY in the scheme each member documents ("The URL to use
+//! for cloning the repository over HTTPS" and "The URL to use for cloning the repository
+//! over SSH", `smithy_query(query="shape",shape="RepositoryMetadata")`). A clone URL is
+//! handed to a git client, so it names the address this emulator answers that transport
+//! on — the one this machine holds open for it when there is one, and the endpoint the
+//! reading request reached otherwise — and never a host of AWS's own, which no client of
+//! this emulator can reach.
 //!
-//! The rows span what the announcement varies with (the repository name at both
-//! published bounds of `RepositoryName` and every character class its pattern admits,
-//! the Region, the face that reports the metadata, and a rename) and what it must NOT
-//! vary with (the endpoint a read arrives at: an AWS-style host with no port, a loopback
-//! address with one, an IPv6 literal with one, a container endpoint, and no `Host` at
-//! all).
+//! The rows span what the announcement varies with (the repository name at both published
+//! bounds of `RepositoryName` and every character class its pattern admits, the face that
+//! reports it, a rename, and — where this process holds no address open — the endpoint
+//! the read arrived at) and what it must NOT vary with: the Region the repository was
+//! created in, since one emulator serves every repository it holds.
 //!
 //! [`crate::announced_clone_url`] asserts what the announced host SERVES; this suite
-//! asserts that the two members are one announcement of one published address.
+//! asserts that the two members are one announcement of one served address.
 
 use std::collections::BTreeMap;
 
@@ -28,31 +27,32 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::repository_lifecycle::{
-    emulator, emulator_with_engine, ok, published_clone_url, string_at, ENDPOINT_AUTHORITY, REGION,
+    announced_clone_url, emulator_with_engine, ok, served_git_authority, string_at,
+    ENDPOINT_AUTHORITY, REGION,
 };
 
-/// Assert that the pair of clone-URL members `metadata` carries is the published
-/// announcement of `repository` in `region`, and answer the host both of them name.
+/// Assert that the pair of clone-URL members `metadata` carries is the one announcement
+/// of `repository` on `authority`, and answer the host both of them name.
 fn announced_host(
     label: &str,
     metadata: &Value,
     http: &str,
     ssh: &str,
-    region: &str,
+    authority: &str,
     repository: &str,
 ) -> String {
     let announced_http = string_at(metadata, http);
     let announced_ssh = string_at(metadata, ssh);
     assert_eq!(
         announced_http,
-        published_clone_url("https", region, repository),
-        "case {label:?}: cloneUrlHttp is the published URL for cloning over HTTPS, got \
+        announced_clone_url("https", authority, repository),
+        "case {label:?}: cloneUrlHttp is the served URL for cloning over HTTPS, got \
          {announced_http:?}"
     );
     assert_eq!(
         announced_ssh,
-        published_clone_url("ssh", region, repository),
-        "case {label:?}: cloneUrlSsh is the published URL for cloning over SSH, got \
+        announced_clone_url("ssh", authority, repository),
+        "case {label:?}: cloneUrlSsh is the served URL for cloning over SSH, got \
          {announced_ssh:?}"
     );
     // One repository has ONE git address: the two members differ in their scheme and in
@@ -86,8 +86,8 @@ fn name_rows() -> Vec<(&'static str, String)> {
 }
 
 #[tokio::test]
-async fn both_clone_url_members_announce_the_one_published_address_of_the_repository() {
-    let router = emulator();
+async fn both_clone_url_members_announce_the_one_served_address_of_the_repository() {
+    let (router, engine) = emulator_with_engine();
 
     let mut hosts: Vec<(String, String)> = Vec::new();
     for (label, name) in name_rows() {
@@ -104,9 +104,12 @@ async fn both_clone_url_members_announce_the_one_published_address_of_the_reposi
             &json!({ "repositoryNames": [name] }),
         )
         .await;
+        // The address this machine holds open for the transport, which the create above
+        // opened: the authority every face announces the repository on.
+        let authority = served_git_authority(&engine);
 
         // Every face that reports a RepositoryMetadata announces the same pair: the
-        // values are rendered from the repository's Region and name, not stored per
+        // values are rendered from the serving endpoint and the name, not stored per
         // face.
         for (face, payload, http, ssh) in [
             (
@@ -129,13 +132,13 @@ async fn both_clone_url_members_announce_the_one_published_address_of_the_reposi
             ),
         ] {
             let case = format!("{label} through {face}");
-            let host = announced_host(&case, payload, http, ssh, REGION, &name);
+            let host = announced_host(&case, payload, http, ssh, &authority, &name);
             hosts.push((case, host));
         }
     }
 
-    // ONE host serves every repository of a Region, because the repository is named by
-    // the path: every row and every face names that one host.
+    // ONE address serves every repository this emulator holds, because the repository is
+    // named by the path: every row and every face names that one host.
     let (first_label, first) = hosts
         .first()
         .cloned()
@@ -169,7 +172,7 @@ async fn both_clone_url_members_announce_the_one_published_address_of_the_reposi
         &after,
         "/repositoryMetadata/cloneUrlHttp",
         "/repositoryMetadata/cloneUrlSsh",
-        REGION,
+        &served_git_authority(&engine),
         renamed,
     );
     assert_eq!(
@@ -179,18 +182,19 @@ async fn both_clone_url_members_announce_the_one_published_address_of_the_reposi
 }
 
 #[tokio::test]
-async fn both_members_name_the_published_host_of_the_repositorys_own_region() {
-    let router = emulator();
+async fn both_members_name_the_served_address_whatever_region_the_repository_is_in() {
+    let (router, engine) = emulator_with_engine();
 
-    // The rows span the Region a repository is created in — the one variable part of
-    // the published host — read back through the endpoint of ANOTHER Region, since the
-    // repository's own Region is what addresses its git transport.
+    // The rows span the Region a repository is created in. It is NOT part of the
+    // announced address: one emulator answers the git transport for every repository it
+    // holds, whichever Region the repository belongs to, so the Region is carried by the
+    // repository's ARN and not by its clone URLs.
     for (label, region) in [
         ("the harness's Region", REGION),
         ("another Region", "eu-west-1"),
         ("a Region whose name is longer", "ap-southeast-4"),
     ] {
-        let name = format!("published-host-{region}");
+        let name = format!("served-host-{region}");
         let created = crate::wire::ok_as_in_region(
             &router,
             crate::wire::DEFAULT_ACCESS_KEY_ID,
@@ -206,6 +210,15 @@ async fn both_members_name_the_published_host_of_the_repositorys_own_region() {
             &json!({ "repositoryNames": [name] }),
         )
         .await;
+        let authority = served_git_authority(&engine);
+        assert_eq!(
+            string_at(&created, "/repositoryMetadata/Arn"),
+            format!(
+                "arn:aws:codecommit:{region}:{}:{name}",
+                engine::emulator_account_id()
+            ),
+            "case {label:?}: the repository's ARN carries its Region"
+        );
         for (face, payload, http, ssh) in [
             (
                 "CreateRepository",
@@ -227,12 +240,11 @@ async fn both_members_name_the_published_host_of_the_repositorys_own_region() {
             ),
         ] {
             let case = format!("{label} through {face}");
-            let host = announced_host(&case, payload, http, ssh, region, &name);
+            let host = announced_host(&case, payload, http, ssh, &authority, &name);
             assert_eq!(
-                host,
-                format!("git-codecommit.{region}.amazonaws.com"),
-                "case {case:?}: both members name the published git host of the \
-                 repository's own Region, got {host:?}"
+                host, authority,
+                "case {case:?}: both members name the address this emulator serves the \
+                 transport at, whatever Region the repository is in, got {host:?}"
             );
         }
     }
@@ -278,12 +290,12 @@ async fn metadata_arriving_at(
 }
 
 #[tokio::test]
-async fn both_members_announce_the_published_address_whatever_endpoint_the_read_arrived_at() {
+async fn both_members_name_the_endpoint_the_read_reached_when_this_process_holds_none_open() {
     let (router, engine) = emulator_with_engine();
-    // This store was never written through `CreateRepository`, so this process opened no
-    // git address of its own (`crate::state::git_endpoint`) — which changes nothing: the
-    // announcement is the published form of the repository's Region and name, not a
-    // reading of where this emulator happens to answer.
+    // This store was never written through `CreateRepository`, so this process holds no
+    // git address of its own open (`crate::state::git_endpoint`): the announcement is
+    // then the endpoint the READ reached this emulator at, which is where the client
+    // handed the URL is already talking.
     let repository = "fallback-endpoint";
     let seeded_key = crate::harness::seeded_encryption_key(&engine, REGION);
     engine
@@ -304,18 +316,38 @@ async fn both_members_announce_the_published_address_whatever_endpoint_the_read_
 
     // The rows span the forms an endpoint's authority takes: a host with no port, a
     // host with one, a loopback address with one, an IPv6 literal with one (whose
-    // brackets hold colons of their own), and no endpoint at all. None of them changes
-    // what the members announce.
-    let endpoints: [(&str, Option<&str>); 5] = [
-        ("the endpoint the harness addresses", Some(ENDPOINT_AUTHORITY)),
-        ("a container endpoint with a port", Some("emulator.internal:8080")),
-        ("a loopback endpoint with a port", Some("127.0.0.1:9297")),
-        ("an IPv6 endpoint with a port", Some("[::1]:9297")),
+    // brackets hold colons of their own), and no endpoint at all — a request that
+    // reached no address, which is answered CodeCommit's published git host.
+    let endpoints: [(&str, Option<&str>, String); 5] = [
+        (
+            "the endpoint the harness addresses",
+            Some(ENDPOINT_AUTHORITY),
+            ENDPOINT_AUTHORITY.to_string(),
+        ),
+        (
+            "a container endpoint with a port",
+            Some("emulator.internal:8080"),
+            "emulator.internal:8080".to_string(),
+        ),
+        (
+            "a loopback endpoint with a port",
+            Some("127.0.0.1:9297"),
+            "127.0.0.1:9297".to_string(),
+        ),
+        (
+            "an IPv6 endpoint with a port",
+            Some("[::1]:9297"),
+            "[::1]:9297".to_string(),
+        ),
         // Only an in-process caller sends no Host at all.
-        ("no endpoint at all", None),
+        (
+            "no endpoint at all",
+            None,
+            format!("git-codecommit.{REGION}.amazonaws.com"),
+        ),
     ];
 
-    for (label, host) in endpoints {
+    for (label, host, expected_authority) in endpoints {
         let read = metadata_arriving_at(
             &router,
             host,
@@ -345,12 +377,11 @@ async fn both_members_announce_the_published_address_whatever_endpoint_the_read_
             ),
         ] {
             let case = format!("{label} through {face}");
-            let announced = announced_host(&case, payload, http, ssh, REGION, repository);
+            let announced =
+                announced_host(&case, payload, http, ssh, &expected_authority, repository);
             assert_eq!(
-                announced,
-                format!("git-codecommit.{REGION}.amazonaws.com"),
-                "case {case:?}: the announced host is the published git host of the \
-                 repository's Region, whatever endpoint the read arrived at, got \
+                announced, expected_authority,
+                "case {case:?}: the announced host is the endpoint the read reached, got \
                  {announced:?}"
             );
         }

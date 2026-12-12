@@ -387,20 +387,16 @@ async fn the_git_transport_is_dialled_at_the_address_this_machine_serves() {
     let role = hold_role_with_policy(&engine, &allow_all_git(&repo.arn).to_string());
     let session = assume_push_role(&router, "dialable", &role).await;
 
-    // What the API announces is the clone URL CodeCommit publishes for the repository
-    // (`crate::clone_url_members` asserts its form), and the PATH it names is the one
-    // the transport answers on. The socket below opens that path on the address THIS
-    // MACHINE serves the same transport at: ONE address answers both halves in band,
-    // and this exchange speaks the clear one, while the encrypted half is driven in
-    // `crate::git_transport`.
+    // What the API announces is the clone URL this emulator serves the repository's git
+    // transport at (`crate::clone_url_members` asserts its form), and the PATH it names
+    // is the one the transport answers on. The socket below opens that path on the
+    // address THIS MACHINE serves the same transport at: ONE address answers both halves
+    // in band, and this exchange speaks the clear one, while the encrypted half is driven
+    // in `crate::git_transport`.
     assert_eq!(
         repo.clone_url,
-        crate::repository_lifecycle::published_clone_url(
-            "https",
-            crate::repository_lifecycle::REGION,
-            &repo.name
-        ),
-        "the announced clone URL must be the published one, got {:?}",
+        crate::repository_lifecycle::served_clone_url(&engine, "https", &repo.name),
+        "the announced clone URL must be the one this emulator serves, got {:?}",
         repo.clone_url
     );
     let authority = crate::repository_lifecycle::served_git_authority(&engine);

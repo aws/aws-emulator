@@ -116,26 +116,59 @@ pub(crate) fn string_at(payload: &Value, pointer: &str) -> String {
         .to_string()
 }
 
-/// The clone URL CodeCommit PUBLISHES for the repository `name` of `region`, under
-/// `scheme`: the fixed form
-/// `<scheme>://git-codecommit.<region>.amazonaws.com/v1/repos/<name>`, whose only
-/// variable parts are the Region and the repository's name.
+/// The clone URL this emulator ANNOUNCES for the repository `name` under `scheme`: the
+/// `authority` it serves the git transport at, with the repository named under the
+/// `/v1/repos/` path that transport serves it at.
 ///
-/// Spelled here as the published form rather than read back off the service, so every
-/// suite checks the announcement against the form instead of against itself, and all of
-/// them check it against ONE spelling of it.
-pub(crate) fn published_clone_url(scheme: &str, region: &str, name: &str) -> String {
-    format!("{scheme}://git-codecommit.{region}.amazonaws.com/v1/repos/{name}")
+/// Spelled here as the composition rather than read back off the service, so every suite
+/// checks the announcement against the rule instead of against itself, and all of them
+/// check it against ONE spelling of it.
+pub(crate) fn announced_clone_url(scheme: &str, authority: &str, name: &str) -> String {
+    format!("{scheme}://{authority}/v1/repos/{name}")
+}
+
+/// That announcement for the address THIS MACHINE holds open for the transport, read from
+/// the service's own store: the value every face announces for a repository of an
+/// emulator that has opened one.
+pub(crate) fn served_clone_url(
+    engine: &engine::InMemoryEngine,
+    scheme: &str,
+    name: &str,
+) -> String {
+    announced_clone_url(scheme, &served_git_authority(engine), name)
+}
+
+/// The authority an announced clone URL names, with the form asserted: the scheme the
+/// member documents, the repository under `/v1/repos/`, and an authority of this
+/// EMULATOR rather than one of AWS's own published endpoint hosts, which no client of
+/// this emulator can reach.
+pub(crate) fn announced_authority(label: &str, scheme: &str, announced: &str, name: &str) -> String {
+    let rest = announced
+        .strip_prefix(&format!("{scheme}://"))
+        .unwrap_or_else(|| panic!("case {label:?}: {announced:?} is not a {scheme} URL"));
+    let (authority, path) = rest
+        .split_once('/')
+        .unwrap_or_else(|| panic!("case {label:?}: {announced:?} names no host and path"));
+    assert_eq!(
+        format!("/{path}"),
+        format!("/v1/repos/{name}"),
+        "case {label:?}: expected the repository under /v1/repos/, got {announced:?}"
+    );
+    assert!(
+        !authority.ends_with("amazonaws.com"),
+        "case {label:?}: expected an address this emulator serves, got {announced:?}"
+    );
+    authority.to_string()
 }
 
 /// The `<scheme>://host:port` THIS MACHINE serves the git transport at: the address
 /// the listener this emulator opened for it answers on, read from the service's own
 /// store.
 ///
-/// It is NOT what a repository's metadata announces (that is the published clone URL
-/// above): it is the address a client dialling this process reaches the same transport
-/// at, which a suite that opens a socket has to be told. The listener is opened by the
-/// call that creates a repository, so a suite reads this after one.
+/// It is the address a repository's metadata announces its clone URLs on
+/// ([`served_clone_url`]), and the one a client dialling this process reaches the
+/// transport at. The listener is opened by the call that creates a repository, so a
+/// suite reads this after one.
 pub(crate) fn served_git_origin(engine: &engine::InMemoryEngine) -> String {
     engine
         .state::<service_com_amazonaws_codecommit_codecommit_20150413::ComAmazonawsCodecommitCodecommit20150413State>()
@@ -262,7 +295,7 @@ fn lifecycle_cases() -> Vec<Case> {
 
 #[tokio::test]
 async fn a_written_repository_and_file_are_read_back_from_state() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     let mut ids: BTreeSet<String> = BTreeSet::new();
 
     for case in lifecycle_cases() {
@@ -312,16 +345,16 @@ async fn a_written_repository_and_file_are_read_back_from_state() {
             engine::emulator_account_id(),
             "case {label:?}: accountId"
         );
-        // The clone URLs are the form CodeCommit PUBLISHES them in: the git host of the
-        // repository's Region, with the repository under `/v1/repos/`, under the scheme
-        // each member documents. Only the Region and the name vary, so neither member
-        // carries this process's own address or a port.
+        // The clone URLs are composed on the address this emulator SERVES the git
+        // transport at, with the repository under `/v1/repos/`, under the scheme each
+        // member documents: a client handed either value reaches this repository on this
+        // emulator, which is the only thing a clone URL is for.
         for (member, scheme) in [("/cloneUrlHttp", "https"), ("/cloneUrlSsh", "ssh")] {
             let announced = string_at(&metadata, member);
             assert_eq!(
                 announced,
-                published_clone_url(scheme, REGION, &case.name),
-                "case {label:?}: {member} must be the published clone URL form, got \
+                served_clone_url(&engine, scheme, &case.name),
+                "case {label:?}: {member} must be the clone URL this emulator serves, got \
                  {announced:?}"
             );
         }

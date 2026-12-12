@@ -261,12 +261,11 @@ impl Repository {
     /// that projection is written, so `CreateRepository`, `GetRepository` and
     /// `BatchGetRepositories` cannot disagree about a stored repository.
     ///
-    /// The clone URLs are rendered from this repository's OWN Region and current name
-    /// ([`clone_urls`]), which is what CodeCommit composes them from: a repository
-    /// lives in one Region, so the Region that addresses its git transport is the one
-    /// that addresses the repository — the same Region its ARN names. They are not
-    /// stored, so a rename follows for free and nothing can go stale.
-    pub fn metadata(&self) -> RepositoryMetadata {
+    /// The clone URLs are rendered from `endpoint` — the address this emulator serves
+    /// the git transport at ([`clone_urls`]) — and this repository's CURRENT name, so a
+    /// client handed either of them reaches this repository on this emulator. They are
+    /// not stored, so a rename follows for free and nothing can go stale.
+    pub fn metadata(&self, endpoint: &clone_urls::ServingEndpoint) -> RepositoryMetadata {
         RepositoryMetadata {
             account_id: Some(self.account_id.clone()),
             repository_id: Some(self.repository_id.clone()),
@@ -275,8 +274,8 @@ impl Repository {
             default_branch: self.default_branch.clone(),
             last_modified_date: Some(to_date_time(self.last_modified_date)),
             creation_date: Some(to_date_time(self.creation_date)),
-            clone_url_http: Some(clone_urls::clone_url_http(&self.region, &self.name)),
-            clone_url_ssh: Some(clone_urls::clone_url_ssh(&self.region, &self.name)),
+            clone_url_http: Some(endpoint.clone_url_http(&self.name)),
+            clone_url_ssh: Some(endpoint.clone_url_ssh(&self.name)),
             arn: Some(self.arn.clone()),
             kms_key_id: Some(self.kms_key_id.clone()),
         }
@@ -285,7 +284,7 @@ impl Repository {
     /// Rename this repository, recomputing every field CodeCommit derives from the
     /// repository name — the ARN addresses a repository BY name — and moving the
     /// last-modified instant to the rename. Both clone URLs name the repository too,
-    /// and follow the rename for free: they are rendered from the stored Region and
+    /// and follow the rename for free: they are rendered from the serving endpoint and
     /// the stored name on every read (see [`Repository::metadata`]).
     ///
     /// Everything that belongs to the resource rather than to its name (the

@@ -23,8 +23,8 @@
 pub mod approval_rule_content;
 /// The EventBridge envelope a change to an approval rule template is published as.
 pub mod approval_rule_template_events;
-/// The two clone URLs a repository's metadata announces, and the published form both
-/// of them take.
+/// The two clone URLs a repository's metadata announces, and the address this emulator
+/// composes both of them on.
 pub mod clone_urls;
 /// How a read of a repository's comments is grouped into the entries it reports.
 mod comment_groups;

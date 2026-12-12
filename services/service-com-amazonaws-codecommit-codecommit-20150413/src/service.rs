@@ -59,9 +59,8 @@ pub mod git_pack;
 /// signing name is `codecommit` — so a git request carrying it is this service's
 /// to claim.
 ///
-/// The same label the clone URLs a repository's metadata announces are composed on
-/// ([`crate::state::clone_urls`]), read from there rather than written twice: the host
-/// this service claims a git request under and the host it hands out are one host.
+/// The label is read from [`crate::state::clone_urls`] rather than written twice: that
+/// is where this service's reading of CodeCommit's published git host lives.
 const GIT_HOST_LABEL: &str = crate::state::clone_urls::GIT_ENDPOINT_PREFIX;
 
 /// Run `work` without occupying an async worker.

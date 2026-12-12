@@ -3,14 +3,12 @@
 //! The ADDRESS on THIS MACHINE a git client may dial this repository's git transport
 //! at, and the listener that answers there.
 //!
-//! What a repository's metadata ANNOUNCES is CodeCommit's own published clone URL
-//! ([`super::clone_urls`]), which names the git host of the repository's Region: a
-//! client reaches it the way it reaches every other AWS endpoint this emulator serves,
-//! by pointing that host here, and the request is then claimed by PATH
-//! ([`crate::service`], which claims a git request for exactly that route key) and
-//! served by [`crate::service::git_http`]. This module is the OTHER address of the same
-//! transport: one of this machine's own, held open so a client that dials this process
-//! directly reaches it too.
+//! This address is what a repository's metadata ANNOUNCES ([`super::clone_urls`]): a
+//! clone URL is handed to a git client, so it names the address this emulator answers
+//! the transport on, with the repository named by the PATH, and the request is claimed
+//! by that path ([`crate::service`]) and served by [`crate::service::git_http`]. A
+//! client that was handed one of AWS's own hosts and pointed it here reaches the same
+//! transport, because that host's label is claimed for the same route.
 //!
 //! The address is a listener the core hands the handler the connection's first byte
 //! on ([`::emulator_server::Listeners::tcp_plaintext`], the same socket, bind
@@ -193,6 +191,19 @@ pub async fn ensure_git_endpoint<Eng: Send + Sync + 'static>(
     let origin = endpoint.origin();
     store.git_endpoint = Some(endpoint);
     Some(origin)
+}
+
+/// The `<scheme>://<host>:<port>` this machine serves the git transport at, as a store
+/// that may hold the listener reports it, or `None` before anything opened one.
+///
+/// The reading the metadata projection announces a repository's clone URLs on
+/// ([`crate::state::clone_urls::ServingEndpoint::serving_git_at`]), so every face that
+/// reports a `RepositoryMetadata` reads the open address the same way.
+#[must_use]
+pub fn served_origin(
+    store: &crate::state::ComAmazonawsCodecommitCodecommit20150413State,
+) -> Option<String> {
+    store.git_endpoint.as_ref().map(GitEndpoint::origin)
 }
 
 /// Serves the announced git address: it hands every request it accepts to the router

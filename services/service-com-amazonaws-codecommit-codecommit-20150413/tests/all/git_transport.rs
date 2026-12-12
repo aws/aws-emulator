@@ -5,9 +5,9 @@
 //!
 //! The rules under test:
 //!
-//! 1. `RepositoryMetadata.cloneUrlHttp` is the clone URL CodeCommit PUBLISHES for a
-//!    repository — the git host of its Region, with the repository under
-//!    `/v1/repos/`, under the scheme the member documents — and that URL, not a
+//! 1. `RepositoryMetadata.cloneUrlHttp` is the clone URL this emulator SERVES for a
+//!    repository — the address it answers the git transport on, with the repository
+//!    under `/v1/repos/`, under the scheme the member documents — and that URL, not a
 //!    rewritten one, is the path the git transport answers on (`info/refs`,
 //!    `git-upload-pack`, `git-receive-pack`), for a client that reaches this emulator
 //!    on the host it was handed. The address THIS MACHINE holds open for the same
@@ -175,8 +175,8 @@ pub(crate) async fn rpc(
     .await
 }
 
-/// Assert that the clone URL `created` announced for `repository` is the one CodeCommit
-/// publishes for it — the git host of the repository's Region, with the repository under
+/// Assert that the clone URL `created` announced for `repository` is the one this
+/// emulator serves it at — an address of this emulator's own, with the repository under
 /// `/v1/repos/`, under the scheme the member documents — and that `GetRepository`
 /// reports the same value.
 async fn assert_announced_git_url(
@@ -185,16 +185,7 @@ async fn assert_announced_git_url(
     repository: &str,
     clone_url: &str,
 ) {
-    assert_eq!(
-        clone_url,
-        crate::repository_lifecycle::published_clone_url(
-            "https",
-            crate::repository_lifecycle::REGION,
-            repository
-        ),
-        "case {label:?}: cloneUrlHttp is the published URL for cloning this repository over \
-         HTTPS, got {clone_url:?}"
-    );
+    crate::repository_lifecycle::announced_authority(label, "https", clone_url, repository);
     let read = ok(
         router,
         "GetRepository",
@@ -204,7 +195,7 @@ async fn assert_announced_git_url(
     assert_eq!(
         string_at(&read, "/repositoryMetadata/cloneUrlHttp"),
         clone_url,
-        "case {label:?}: every read announces the one published clone URL"
+        "case {label:?}: every read announces the one clone URL"
     );
 }
 
@@ -2337,29 +2328,51 @@ async fn the_transport_is_claimed_by_path_whatever_host_the_client_was_given() {
 }
 
 #[tokio::test]
-async fn the_announced_clone_urls_name_the_repositorys_own_region_whatever_read_arrives() {
+async fn the_announced_clone_urls_name_the_endpoint_the_read_reached() {
     let (router, engine) = emulator_with_engine();
-    // This store was never written through `CreateRepository`, so this process opened
-    // no git address of its own (see `crate::state::git_endpoint`) — which changes
-    // nothing: both members are the form CodeCommit publishes for the repository's OWN
-    // Region and name, so neither the endpoint a read arrived at nor the Region its
-    // credential scope names moves them.
+    // This store was never written through `CreateRepository`, so this process holds no
+    // git address of its own open (see `crate::state::git_endpoint`): the announcement
+    // is then the endpoint the READ reached this emulator at, which is where the caller
+    // handed the URL is already talking, with the repository under the same
+    // `/v1/repos/<name>` path the transport serves it at.
     //
     // Rows: an AWS endpoint of ANOTHER Region (with its credential scope), a loopback
     // address with a port, an IPv6 literal with a port, a container endpoint, and a
-    // request with no Host at all (only an in-process caller sends none).
+    // request with no Host at all (only an in-process caller sends none, and it reached
+    // no address, so the published git host of its credential scope's Region is left).
     let repository = "endpoints";
     let region = crate::repository_lifecycle::REGION;
-    let cases: Vec<(&str, Option<&str>, &str)> = vec![
+    let cases: Vec<(&str, Option<&str>, &str, String)> = vec![
         (
             "another Region's endpoint",
             Some("codecommit.eu-west-1.amazonaws.com"),
             "eu-west-1",
+            "codecommit.eu-west-1.amazonaws.com".to_string(),
         ),
-        ("a loopback endpoint with a port", Some("127.0.0.1:9297"), region),
-        ("an IPv6 endpoint with a port", Some("[::1]:9297"), region),
-        ("a container endpoint", Some("emulator.internal:8080"), region),
-        ("no endpoint at all", None, region),
+        (
+            "a loopback endpoint with a port",
+            Some("127.0.0.1:9297"),
+            region,
+            "127.0.0.1:9297".to_string(),
+        ),
+        (
+            "an IPv6 endpoint with a port",
+            Some("[::1]:9297"),
+            region,
+            "[::1]:9297".to_string(),
+        ),
+        (
+            "a container endpoint",
+            Some("emulator.internal:8080"),
+            region,
+            "emulator.internal:8080".to_string(),
+        ),
+        (
+            "no endpoint at all",
+            None,
+            region,
+            format!("git-codecommit.{region}.amazonaws.com"),
+        ),
     ];
 
     // One repository, created once in `region`: the URLs are not stored, so every read
@@ -2381,7 +2394,7 @@ async fn the_announced_clone_urls_name_the_repositorys_own_region_whatever_read_
             ),
         );
 
-    for (label, host, signed_region) in cases {
+    for (label, host, signed_region, expected_authority) in cases {
         let mut request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -2422,9 +2435,13 @@ async fn the_announced_clone_urls_name_the_repositorys_own_region_whatever_read_
             let announced = string_at(&payload, pointer);
             assert_eq!(
                 announced,
-                crate::repository_lifecycle::published_clone_url(scheme, region, repository),
-                "case {label:?}: {pointer} names the published git host of the repository's \
-                 own Region, got {announced:?}"
+                crate::repository_lifecycle::announced_clone_url(
+                    scheme,
+                    &expected_authority,
+                    repository
+                ),
+                "case {label:?}: {pointer} names the endpoint the read reached, got \
+                 {announced:?}"
             );
         }
     }
@@ -3208,29 +3225,17 @@ async fn a_pushed_tag_is_no_branch_name_for_any_operation_that_needs_one() {
 
 // -------------------------------------- the clone URL the transport answers on
 
-/// The announced clone URL, asserted to be the one CodeCommit publishes for
+/// The announced clone URL, asserted to be the form this emulator announces for
 /// `repository`, read for its `(host, path)`.
 fn assert_announced_clone_url(label: &str, announced: &str, repository: &str) -> (String, String) {
-    assert_eq!(
-        announced,
-        crate::repository_lifecycle::published_clone_url(
-            "https",
-            crate::repository_lifecycle::REGION,
-            repository
-        ),
-        "case {label:?}: cloneUrlHttp is the published URL for cloning this repository over \
-         HTTPS, got {announced:?}"
-    );
-    let (host, path) = announced
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split_once('/'))
-        .unwrap_or_else(|| panic!("case {label:?}: {announced:?} names no host and path"));
-    (host.to_string(), format!("/{path}"))
+    let authority =
+        crate::repository_lifecycle::announced_authority(label, "https", announced, repository);
+    (authority, format!("/v1/repos/{repository}"))
 }
 
 #[tokio::test]
 async fn every_announced_clone_url_is_the_path_the_transport_answers_on() {
-    let router = emulator();
+    let (router, engine) = emulator_with_engine();
     // The rows span what the announced value varies with: the repository name's length
     // and the characters `RepositoryName` admits — `[\w\.-]{1,100}`, read from the
     // model's own constraint (smithy_query shape=RepositoryName) — including both of
@@ -3255,14 +3260,20 @@ async fn every_announced_clone_url_is_the_path_the_transport_answers_on() {
         .await;
         let announced = string_at(&created, "/repositoryMetadata/cloneUrlHttp");
         let (host, _path) = assert_announced_clone_url(label, &announced, name);
+        assert_eq!(
+            announced,
+            crate::repository_lifecycle::served_clone_url(&engine, "https", name),
+            "case {label:?}: cloneUrlHttp is the address this emulator serves the transport \
+             at, got {announced:?}"
+        );
 
-        // The value is rendered from the repository's Region and name, so every face
-        // that reports a RepositoryMetadata reports the same URL.
+        // The value is rendered from the serving endpoint and the repository's name, so
+        // every face that reports a RepositoryMetadata reports the same URL.
         let read = ok(&router, "GetRepository", &json!({ "repositoryName": name })).await;
         assert_eq!(
             string_at(&read, "/repositoryMetadata/cloneUrlHttp"),
             announced,
-            "case {label:?}: GetRepository announces the one published clone URL"
+            "case {label:?}: GetRepository announces the one clone URL"
         );
         let batch = ok(
             &router,
@@ -3279,11 +3290,7 @@ async fn every_announced_clone_url_is_the_path_the_transport_answers_on() {
         // The SSH clone URL is the ssh form of the SAME address: one repository has ONE
         // git address, and the two members differ only in the scheme each of them
         // documents.
-        let announced_ssh = crate::repository_lifecycle::published_clone_url(
-            "ssh",
-            crate::repository_lifecycle::REGION,
-            name,
-        );
+        let announced_ssh = crate::repository_lifecycle::served_clone_url(&engine, "ssh", name);
         for (face, payload, pointer) in [
             ("CreateRepository", &created, "/repositoryMetadata/cloneUrlSsh"),
             ("GetRepository", &read, "/repositoryMetadata/cloneUrlSsh"),

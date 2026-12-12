@@ -150,13 +150,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The clone URLs this reports are CodeCommit's own published form, rendered from
-        // the repository's Region and name (see `crate::state::clone_urls`), so they are
-        // rendered on every read rather than stored. A READ: the git address this
-        // machine holds open is the one the create that made the repository opened, so
-        // nothing is opened here.
+        // The clone URLs this reports name the address this emulator serves the git
+        // transport at (see `crate::state::clone_urls`), so they are rendered on every
+        // read rather than stored. A READ: the git address this machine holds open is
+        // the one the create that made the repository opened, so nothing is opened here.
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             // An unreachable store is an internal mounting fault, not a modelled
             // CodeCommit failure; every handler in this crate refuses it this way.
@@ -174,8 +173,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        let endpoint = crate::state::clone_urls::ServingEndpoint::from_request(ctx)
+            .serving_git_at(crate::state::git_endpoint::served_origin(&store).as_deref());
         Ok(GetRepositoryOutput {
-            repository_metadata: Some(repository.metadata()),
+            repository_metadata: Some(repository.metadata(&endpoint)),
         })
     }
 }

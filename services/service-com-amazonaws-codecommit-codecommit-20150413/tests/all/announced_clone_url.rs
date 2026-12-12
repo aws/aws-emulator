@@ -3,18 +3,17 @@
 //! WHAT `RepositoryMetadata.cloneUrlHttp` announces, and what a git client handed
 //! that value can do with it.
 //!
-//! The rule under test: a clone URL this service publishes is the form CodeCommit
-//! publishes it in — the scheme the member documents ("The URL to use for cloning the
-//! repository over HTTPS", `smithy_query(query="shape",shape="RepositoryMetadata")`),
-//! the git host of the repository's Region, and the repository under `/v1/repos/` —
-//! rendered from the repository's Region and name and from nothing else. That form is
-//! what carries the repository's Region to a client, which is what the credential
-//! tooling documented for this transport reads out of the URL to sign for, and it is
-//! the same value off this machine as on it.
+//! The rule under test: a clone URL this service publishes is an address this EMULATOR
+//! serves — the scheme the member documents ("The URL to use for cloning the repository
+//! over HTTPS", `smithy_query(query="shape",shape="RepositoryMetadata")`), the endpoint
+//! this emulator answers the git transport on, and the repository under `/v1/repos/` —
+//! rendered from that endpoint and the repository's current name and from nothing else.
+//! A clone URL exists to be handed to a git client, so it has to lead back to the
+//! emulator the client just read it from.
 //!
 //! So this suite asserts the announcement in two directions:
 //!
-//! 1. every face that reports a `RepositoryMetadata` announces that one form, over a
+//! 1. every face that reports a `RepositoryMetadata` announces that one address, over a
 //!    table of repository names spanning the model's own `RepositoryName` bounds, before
 //!    and after a rename;
 //! 2. the announced URL is SERVED: a git request addressed by the announced host at the
@@ -34,8 +33,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::git_transport::{dialled, DialledRequest};
 use crate::repository_lifecycle::{
-    emulator, emulator_with_engine, ok, published_clone_url, served_git_authority, string_at,
-    REGION,
+    announced_authority, emulator_with_engine, ok, served_clone_url, served_git_authority,
+    string_at,
 };
 
 /// The two git services a client asks the announced address for: a fetch or clone,
@@ -46,24 +45,16 @@ const GIT_SERVICES: [&str; 2] = ["git-upload-pack", "git-receive-pack"];
 /// ask its credential helper for credentials and send the request again.
 const BASIC_CHALLENGE: &str = "Basic realm=\"\"";
 
-/// The announced clone URL of `repository`, asserted to be the published form, read for
-/// its `(host, path)`.
+/// The announced clone URL of `repository`, asserted to be the form this emulator
+/// serves, read for its `(host, path)`.
 fn announced_parts(label: &str, announced: &str, repository: &str) -> (String, String) {
-    assert_eq!(
-        announced,
-        published_clone_url("https", REGION, repository),
-        "case {label:?}: expected the published URL for cloning over HTTPS, got {announced:?}"
-    );
-    let (host, path) = announced
-        .strip_prefix("https://")
-        .and_then(|rest| rest.split_once('/'))
-        .unwrap_or_else(|| panic!("case {label:?}: {announced:?} names no host and path"));
-    (host.to_string(), format!("/{path}"))
+    let authority = announced_authority(label, "https", announced, repository);
+    (authority, format!("/v1/repos/{repository}"))
 }
 
 #[tokio::test]
-async fn every_face_announces_the_published_clone_url_of_the_repository() {
-    let router = emulator();
+async fn every_face_announces_the_served_clone_url_of_the_repository() {
+    let (router, engine) = emulator_with_engine();
 
     // The rows span what the announced value varies with: the repository name's length
     // and the characters `RepositoryName` admits — `[\w\.-]{1,100}`, read from the
@@ -88,6 +79,11 @@ async fn every_face_announces_the_published_clone_url_of_the_repository() {
         .await;
         let announced = string_at(&created, "/repositoryMetadata/cloneUrlHttp");
         announced_parts(label, &announced, name);
+        assert_eq!(
+            announced,
+            served_clone_url(&engine, "https", name),
+            "case {label:?}: expected the clone URL this emulator serves, got {announced:?}"
+        );
 
         // Every face that reports a RepositoryMetadata reports the one announcement:
         // the value is rendered on every read, not stored per face.

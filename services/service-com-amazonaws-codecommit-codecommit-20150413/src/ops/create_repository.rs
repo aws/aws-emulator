@@ -309,8 +309,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is opened once for the whole store and changes no repository
         // (`crate::state::git_endpoint`); the store guard is taken after it, because
         // a guard held across an await would make this future non-`Send`.
-        crate::state::git_endpoint::ensure_git_endpoint(&*self.engine, &state, ctx.callback())
-            .await;
+        let git_origin =
+            crate::state::git_endpoint::ensure_git_endpoint(&*self.engine, &state, ctx.callback())
+                .await;
         let mut store = state.lock();
 
         if store.repositories.contains_key(&input.repository_name) {
@@ -374,12 +375,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &region,
             std::time::SystemTime::now(),
         );
-        // The clone URLs are CodeCommit's own published form for this repository's
-        // Region and name, which is the one projection every face reports
-        // (`crate::state::clone_urls`); the git transport behind them is served by this
-        // emulator on the `/v1/repos/<name>` path, under that host's label as under
-        // every endpoint this process answers (`crate::service`).
-        let metadata = repository.metadata();
+        // The clone URLs name the address this emulator serves the git transport at —
+        // the one this call just opened when it was the first to need it, and otherwise
+        // the endpoint this request reached (`crate::state::clone_urls`) — with the
+        // repository under the `/v1/repos/<name>` path that transport serves it at
+        // (`crate::service::git_http`). It is the one projection every face reports.
+        let endpoint = crate::state::clone_urls::ServingEndpoint::from_request(ctx)
+            .serving_git_at(git_origin.as_deref());
+        let metadata = repository.metadata(&endpoint);
         store
             .repositories
             .insert(input.repository_name.clone(), repository);

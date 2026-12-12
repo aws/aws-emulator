@@ -176,12 +176,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The clone URLs this reports are CodeCommit's own published form, rendered from
-        // each repository's Region and name (see `crate::state::clone_urls`), so they are
-        // rendered on every read rather than stored — and are the SAME projection
-        // `GetRepository` reports for a repository.
+        // The clone URLs this reports name the address this emulator serves the git
+        // transport at (see `crate::state::clone_urls`), so they are rendered on every
+        // read rather than stored — and are the SAME projection `GetRepository` reports
+        // for a repository.
 
         // Each name's length and pattern are modeled on `RepositoryNameList`'s member,
         // so the boundary validator already refused anything outside them. The limit on
@@ -249,9 +249,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then_with(|| left.name.cmp(&right.name))
                 .reverse()
         });
+        let endpoint = crate::state::clone_urls::ServingEndpoint::from_request(ctx)
+            .serving_git_at(crate::state::git_endpoint::served_origin(&store).as_deref());
         let repositories: Vec<RepositoryMetadata> = found
             .into_iter()
-            .map(crate::state::Repository::metadata)
+            .map(|repository| repository.metadata(&endpoint))
             .collect();
 
         Ok(BatchGetRepositoriesOutput {
