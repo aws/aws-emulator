@@ -3631,8 +3631,8 @@ where
 /// take the event is [`crate::state::NO_RESOURCE`], one that refused the
 /// identity the call was made as is [`crate::state::NO_PERMISSIONS`], and a
 /// failure of any other kind is [`crate::state::UNKNOWN_CONDITION`] — the
-/// condition for a refusal the classification does not place, where the
-/// target's own answer in the message is all there is to go on.
+/// condition for a refusal the code alone does not place, which an ANSWER's own
+/// status narrows further ([`answered_condition`]).
 ///
 /// So a consumer of a dead-letter queue keys its alarms off the same few
 /// conditions whichever service the target lives in, which is exactly what it
@@ -3686,7 +3686,7 @@ fn answered_refusal_of(
     request_id: &str,
 ) -> (String, String) {
     (
-        delivery_condition(code).to_string(),
+        answered_condition(code, status).to_string(),
         ::service_common::relayed_refusal::caught_exception_message(
             "",
             "",
@@ -3699,6 +3699,28 @@ fn answered_refusal_of(
             },
         ),
     )
+}
+
+/// The CONDITION EventBridge reports for a delivery the target's service ANSWERED:
+/// [`delivery_condition`] refined by the one fact an answer carries that a bare
+/// error code does not — the STATUS it was answered with.
+///
+/// An answer the classification places by its code keeps that class. One it does
+/// not place is read off the status: a CLIENT status is the target refusing the
+/// CALL, which another attempt would not change, so it is the class EventBridge
+/// does not retry ([`crate::state::INVALID_PARAMETER`] — "the call was made and
+/// the target rejected what it was handed"), while every other unsuccessful answer
+/// is a failure of the ATTEMPT and stays [`crate::state::UNKNOWN_CONDITION`]. It is
+/// the same reading the answer of an api destination's endpoint gets, where "a 4xx
+/// response is not retried" and is dead-lettered under the first of those
+/// conditions while every other non-2xx answer is retried and dead-lettered under
+/// the second ([`api_destination::endpoint_refused`]).
+fn answered_condition(code: &str, status: u16) -> &'static str {
+    let placed = delivery_condition(code);
+    if placed == crate::state::UNKNOWN_CONDITION && api_destination::endpoint_refused(status) {
+        return crate::state::INVALID_PARAMETER;
+    }
+    placed
 }
 
 /// Every error code a target's service answers for a RESOURCE THAT IS NOT THERE,

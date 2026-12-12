@@ -398,3 +398,114 @@ fn a_kinesis_targets_record_is_keyed_on_what_its_path_selects() {
         );
     }
 }
+
+/// The CONDITION a dead letter carries for a delivery the target's service ANSWERED, over a
+/// TABLE of answers rather than one: the rows differ along what the answer is ABOUT and along
+/// the status it was answered with.
+///
+/// The rule: a target that was not there to take the event is the ABSENT class, one that
+/// refused the identity the call was made as is the PERMISSION class, and an answer neither
+/// of those codes places is read off the status — a client status is the target refusing what
+/// the delivery handed it (the INVALID class), and every other unsuccessful answer is a
+/// failure of the attempt (the UNKNOWN class).
+///
+/// The codes are each target service's own, from its model
+/// (`smithy_query(query="operation", operation="SendCommand,StartAutomationExecution,
+/// CreateOpsItem")` of Systems Manager names the three Systems Manager ones below, with
+/// `errorKind` and `httpError` on each), so the rows reach a service the two code lists
+/// predate as well as the ones they were written for.
+#[test]
+fn an_answered_refusal_is_classified_by_what_the_answer_is_about() {
+    // (case, the code the service answered under, the status it answered with, the class)
+    let rows: [(&str, &str, u16, &str); 10] = [
+        ("a queue that is not there", "QueueDoesNotExist", 400, crate::state::NO_RESOURCE),
+        (
+            "a state machine that is not there",
+            "StateMachineDoesNotExist",
+            400,
+            crate::state::NO_RESOURCE,
+        ),
+        ("a function that refused the identity", "AccessDeniedException", 403, crate::state::NO_PERMISSIONS),
+        ("a topic that refused the identity", "AuthorizationError", 403, crate::state::NO_PERMISSIONS),
+        (
+            "a runbook that refused the parameters it was handed",
+            "InvalidAutomationExecutionParametersException",
+            400,
+            crate::state::INVALID_PARAMETER,
+        ),
+        (
+            "an OpsItem create that refused a member it was handed",
+            "OpsItemInvalidParameterException",
+            400,
+            crate::state::INVALID_PARAMETER,
+        ),
+        (
+            "a command whose document the account does not hold",
+            "InvalidDocument",
+            400,
+            crate::state::INVALID_PARAMETER,
+        ),
+        (
+            "a limit the account reached, which is still a client answer",
+            "AutomationExecutionLimitExceededException",
+            400,
+            crate::state::INVALID_PARAMETER,
+        ),
+        (
+            "a fault of the target's service",
+            "InternalServerError",
+            500,
+            crate::state::UNKNOWN_CONDITION,
+        ),
+        (
+            "an answer with no status at all, which places nothing",
+            "SomethingElseException",
+            0,
+            crate::state::UNKNOWN_CONDITION,
+        ),
+    ];
+    for (case, code, status, expected) in rows {
+        let held = super::answered_condition(code, status);
+        assert_eq!(
+            held, expected,
+            "case {case:?}: expected the condition {expected:?}, got {held:?}"
+        );
+    }
+}
+
+/// The RESOURCE an OpsCenter ingress target's `ssm:CreateOpsItem` is decided over, in both
+/// forms such a target's ARN takes and for an ARN that addresses no ingress at all.
+///
+/// The rule: the resource is the ITEM the create opens — the resource type Systems Manager
+/// publishes for that action (`arn:<partition>:ssm:<region>:<account>:opsitem/<OpsItemId>`,
+/// the form `CreateOpsItemResponse$OpsItemArn` is modelled with) — in the partition, Region
+/// and account the target addressed, with no id in it, the create not having minted one yet.
+#[test]
+fn an_opsitem_targets_create_is_decided_over_the_item_it_opens() {
+    let account = ::engine::emulator_account_id();
+    // (case, the target's ARN, the resource the grant is decided over)
+    let rows: [(&str, String, String); 3] = [
+        (
+            "an ingress naming no severity",
+            format!("arn:aws:ssm:eu-west-2:{account}:opsitem"),
+            format!("arn:aws:ssm:eu-west-2:{account}:opsitem/"),
+        ),
+        (
+            "an ingress naming the severity its items carry",
+            format!("arn:aws-cn:ssm:cn-north-1:{account}:opsitem:3"),
+            format!("arn:aws-cn:ssm:cn-north-1:{account}:opsitem/"),
+        ),
+        (
+            "an ARN addressing no ingress, which is decided exactly as written",
+            format!("arn:aws:ssm:eu-west-2:{account}:opsitem/oi-0123456789ab"),
+            format!("arn:aws:ssm:eu-west-2:{account}:opsitem/oi-0123456789ab"),
+        ),
+    ];
+    for (case, arn, expected) in rows {
+        let held = super::ops_item_target::opened_item_resource(&arn);
+        assert_eq!(
+            held, expected,
+            "case {case:?}: expected the grant to be decided over {expected:?}, got {held:?}"
+        );
+    }
+}

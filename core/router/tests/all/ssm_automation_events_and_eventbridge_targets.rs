@@ -21,12 +21,15 @@
 //!    makes, so a target that states one runs the document with it, a target that states none
 //!    runs the document with its own defaults, and a target that states something that is NOT
 //!    a parameter document is an invocation that FAILS and is dead-lettered — as is one whose
-//!    parameters the document itself refuses.**
-//! 4. **a target addressing the OpsCenter ingress (`…:ssm:…:opsitem:<severity>`) opens one
-//!    OpsItem per matched event from what the target receives — the members Systems Manager
-//!    models that call with, matched by NAME whichever spelling of a name the input states —
-//!    so the `/aws/dedup` string that input states is what decides how many items a run of
-//!    firings leaves behind.**
+//!    parameters the document itself refuses, whose letter carries that service's own answer
+//!    in AWS's service-error form and the class of a target that would not take what it was
+//!    handed.**
+//! 4. **a target addressing the OpsCenter ingress (`…:ssm:…:opsitem`, with or without the
+//!    `:<severity>` the items it opens carry) opens one OpsItem per matched event from what
+//!    the target receives — the members Systems Manager models that call with, matched by NAME
+//!    whichever spelling of a name the input states — so the `/aws/dedup` string that input
+//!    states is what decides how many items a run of firings leaves behind, and the role's
+//!    grant is decided over the ITEM the create opens rather than over the ingress.**
 //!
 //! Sources: the documented Automation EventBridge events, which the Systems Manager Smithy
 //! model does not describe (`smithy_query(query="operation",
@@ -95,7 +98,7 @@ const FAILED: &str = "Failed";
 /// input a target may not be handed. Spelled here rather than imported, so a wrong value in
 /// the service would fail this suite.
 const INVALID_JSON: &str = "INVALID_JSON";
-const UNKNOWN_CONDITION: &str = "UNKNOWN";
+const INVALID_PARAMETER: &str = "INVALID_PARAMETER";
 const INVALID_INPUT_SENTENCE: &str = "Invalid input for target.";
 
 /// How long a poll loop looks for a condition before failing the case, and how long one looks
@@ -975,7 +978,7 @@ async fn an_automation_target_starts_the_runbook_and_dead_letters_what_it_cannot
     // one letter each, carrying EventBridge's own condition for what failed: the input that is
     // no parameter document at all is the INVALID_JSON class, with AWS's own sentence for an
     // input a target may not be handed, while the document's own refusal of the parameters it
-    // was given is the class EventBridge puts an answer it does not place in.
+    // was given is the class of a target that would not take what the delivery handed it.
     let letters = {
         let deadline = Instant::now() + DEADLINE;
         let mut held: Vec<Value> = Vec::new();
@@ -1013,9 +1016,9 @@ async fn an_automation_target_starts_the_runbook_and_dead_letters_what_it_cannot
     codes.sort();
     assert_eq!(
         codes,
-        vec![INVALID_JSON.to_string(), UNKNOWN_CONDITION.to_string()],
+        vec![INVALID_JSON.to_string(), INVALID_PARAMETER.to_string()],
         "case {case:?}: expected the input that is no parameter document under \
-         {INVALID_JSON:?} and the document's own refusal under {UNKNOWN_CONDITION:?}, got \
+         {INVALID_JSON:?} and the document's own refusal under {INVALID_PARAMETER:?}, got \
          {letters:?}"
     );
     let not_json = letters
@@ -1027,6 +1030,180 @@ async fn an_automation_target_starts_the_runbook_and_dead_letters_what_it_cannot
         Some(INVALID_INPUT_SENTENCE),
         "case {case:?}: expected AWS's own sentence for an input a target may not be handed, \
          got {not_json}"
+    );
+    // The letter for the refusal Systems Manager ANSWERED carries that answer in AWS's
+    // service-error form: the sentence that service worded, then the clause naming the call it
+    // came from. Nothing of the SDK's own account of its error chain is in it.
+    let refused = letters
+        .iter()
+        .find(|letter| attribute(letter, "ERROR_CODE").as_deref() == Some(INVALID_PARAMETER))
+        .unwrap_or_else(|| panic!("case {case:?}: expected an {INVALID_PARAMETER} letter"));
+    let message = attribute(refused, "ERROR_MESSAGE").unwrap_or_default();
+    let (sentence, clause) = message
+        .rsplit_once(" (")
+        .unwrap_or_else(|| panic!("case {case:?}: expected a service-error clause, got {message:?}"));
+    assert!(
+        !sentence.is_empty() && !sentence.contains('('),
+        "case {case:?}: expected the service's own sentence ahead of the clause, got {message:?}"
+    );
+    let fields: Vec<&str> = clause
+        .strip_suffix(')')
+        .unwrap_or_else(|| panic!("case {case:?}: expected a closed clause, got {message:?}"))
+        .split("; ")
+        .collect();
+    // (the field's name, what it must hold)
+    let named = |name: &str| {
+        fields
+            .iter()
+            .find_map(|field| field.strip_prefix(&format!("{name}: ")))
+            .unwrap_or_else(|| panic!("case {case:?}: expected a {name} field, got {message:?}"))
+    };
+    assert_eq!(
+        named("Status Code"),
+        "400",
+        "case {case:?}: expected the status the refused call was answered with, got {message:?}"
+    );
+    assert_eq!(
+        named("Error Code"),
+        "InvalidAutomationExecutionParametersException",
+        "case {case:?}: expected the error code Systems Manager answered under, got {message:?}"
+    );
+    assert_eq!(
+        named("Proxy"),
+        "null",
+        "case {case:?}: expected no proxy in front of the call, got {message:?}"
+    );
+    for (field, held) in [
+        ("Service", named("Service")),
+        ("Request ID", named("Request ID")),
+    ] {
+        assert!(
+            !held.is_empty(),
+            "case {case:?}: expected the refused call's {field}, got {message:?}"
+        );
+    }
+    for noise in ["ServiceError(", "SdkBody", "ErrorMetadata", "service error:"] {
+        assert!(
+            !message.contains(noise),
+            "case {case:?}: the letter must carry the service's answer, not an SDK rendering \
+             of it ({noise:?}), got {message:?}"
+        );
+    }
+}
+
+/// RULE 4 again, over the OTHER form such a target's ARN takes — the resource type ALONE,
+/// naming no severity — with the role's grant scoped to the items the create opens rather
+/// than written over everything: the ingress is addressed either way, so the item the input
+/// states is opened either way.
+#[tokio::test]
+async fn an_opsitem_target_naming_no_severity_opens_the_item_its_input_states() {
+    let case = "an OpsCenter ingress target naming no severity";
+    let router = build_router();
+    let ops_item_arn = ssm_arn("opsitem");
+    let role = given_role(
+        &router,
+        case,
+        "events-opens-scoped-opsitems",
+        CREATE_OPS_ITEM_ACTION,
+        &ssm_arn("opsitem/*"),
+    )
+    .await;
+    let (dead_url, dead_arn) = given_queue(&router, case, "opsitem-dead-letters").await;
+    let template = json!({
+        "title": "Ticket <ticket>",
+        "description": "Opened by the rule for ticket <ticket>.",
+        "category": "Availability",
+        "severity": "3",
+        "source": "scoped-ticket-watch",
+        "operationalData": {
+            "/aws/dedup": {
+                "type": "SearchableString",
+                "value": "{\"dedupString\":\"<ticket>\"}",
+            },
+        },
+    });
+    given_rule(
+        &router,
+        case,
+        "scoped-ticket-opsitems",
+        &json!({ "source": [SOURCE], "detail-type": [DETAIL_TYPE] }),
+        json!([{
+            "Id": "opsitem",
+            "Arn": &ops_item_arn,
+            "RoleArn": &role,
+            "DeadLetterConfig": { "Arn": &dead_arn },
+            "RetryPolicy": { "MaximumRetryAttempts": 0 },
+            "InputTransformer": {
+                "InputPathsMap": { "ticket": "$.detail.ticket" },
+                "InputTemplate": template.to_string(),
+            },
+        }]),
+    )
+    .await;
+    publish(&router, case, "t-7").await;
+
+    let described = json!({
+        "OpsItemFilters": [{
+            "Key": "Source",
+            "Values": ["scoped-ticket-watch"],
+            "Operator": "Equal",
+        }],
+    });
+    let deadline = Instant::now() + DEADLINE;
+    let items = loop {
+        let answer = ssm(&router, case, "DescribeOpsItems", &described).await;
+        let held = answer["OpsItemSummaries"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if !held.is_empty() {
+            break held;
+        }
+        let refused: Vec<String> = drain(&router, case, &dead_url)
+            .await
+            .iter()
+            .map(|letter| {
+                format!(
+                    "{:?}/{:?}",
+                    attribute(letter, "ERROR_CODE"),
+                    attribute(letter, "ERROR_MESSAGE")
+                        .map(|held| held.chars().take(120).collect::<String>())
+                )
+            })
+            .collect();
+        assert!(
+            refused.is_empty(),
+            "case {case:?}: expected the ingress target to open its item, dead-lettered \
+             {refused:?}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected one OpsItem within {DEADLINE:?}, got {answer}"
+        );
+        tokio::task::yield_now().await;
+    };
+    assert_eq!(
+        items.len(),
+        1,
+        "case {case:?}: expected exactly one OpsItem for the one firing, got {items:?}"
+    );
+    let item = &items[0];
+    assert_eq!(
+        item["Title"], json!("Ticket t-7"),
+        "case {case:?}: expected the title the target's input stated, got {item}"
+    );
+    assert_eq!(
+        item["Severity"], json!("3"),
+        "case {case:?}: expected the severity the target's input stated, got {item}"
+    );
+    assert_eq!(
+        item["Category"], json!("Availability"),
+        "case {case:?}: expected the category the target's input stated, got {item}"
+    );
+    let letters = drain(&router, case, &dead_url).await;
+    assert!(
+        letters.is_empty(),
+        "case {case:?}: a delivery that was made parks nothing, got {letters:?}"
     );
 }
 

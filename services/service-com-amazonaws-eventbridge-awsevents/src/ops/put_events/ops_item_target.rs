@@ -79,6 +79,35 @@ fn ops_item_severity(arn: &str) -> Option<&str> {
         .filter(|severity| !severity.is_empty())
 }
 
+/// The RESOURCE a delivery to the OpsCenter ingress target of `handover` performs its
+/// `ssm:CreateOpsItem` on: the OpsItem that create OPENS, in the account and Region the
+/// target's ARN addresses the ingress of.
+///
+/// Systems Manager publishes that action's resource as the ITEM
+/// (`arn:<partition>:ssm:<region>:<account>:opsitem/<OpsItemId>`, IAM Service Authorization
+/// Reference, the same form `CreateOpsItemResponse$OpsItemArn` is modelled with) — never the
+/// ingress a target names, which is no resource of the account at all, so a grant written the
+/// way that action is granted would cover nothing. The id is MINTED by the create, so there is
+/// no item to name yet: the decision is taken over the account's OpsItem resource with no id
+/// in it, which a grant written over the items a rule may open covers and a grant naming one
+/// item that already exists does not.
+///
+/// Composed off the target's OWN ARN, so the partition, Region and account the decision is
+/// taken in are the ones the target addressed. A target addressing no ingress at all is handed
+/// to the decision exactly as it was written: nothing is composed for an ARN this delivery
+/// cannot read.
+pub(super) fn opened_item_resource(arn: &str) -> String {
+    let composed = ::service_common::arn::parse(arn)
+        .filter(|_| names_an_ops_item(arn))
+        // The resource field is the ARN's own tail, so the fields ahead of it are taken from
+        // the target rather than spelled again here.
+        .map(|parsed| &arn[..arn.len() - parsed.resource.len()]);
+    match composed {
+        Some(head) => format!("{head}{OPS_ITEM_RESOURCE_TYPE}/"),
+        None => arn.to_string(),
+    }
+}
+
 /// Open one OpsItem for this handover's matched event, and answer what came of it.
 ///
 /// The create is made AS a session of the target's role ([`target_role_session`]) where one

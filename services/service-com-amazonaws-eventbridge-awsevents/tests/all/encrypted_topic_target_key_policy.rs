@@ -38,7 +38,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, SERVICE_PRINCIPAL, UNKNOWN_CONDITION,
+    rule_arn, DEFAULT_EVENT_BUS_NAME, INVALID_PARAMETER, NO_PERMISSIONS, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -544,8 +544,9 @@ async fn a_key_policy_written_after_a_refusal_lets_the_next_delivery_through() {
 /// that answer in full: KMS's own sentence for the key it could not find, inside
 /// the metadata block of the refused data-key call and then inside Amazon SNS's.
 ///
-/// The condition beside it is the one EventBridge reports for an answer its
-/// classification does not place — that answer itself is what there is to go on.
+/// The condition beside it is the one EventBridge reports for an answer that refused
+/// the CALL with a client status — another attempt would be refused the same way, so
+/// the delivery is not retried — and that answer itself is what there is to go on.
 #[tokio::test]
 async fn an_encrypted_topic_target_whose_key_names_no_key_fails_the_delivery() {
     let case = "a key ARN this account holds no key for";
@@ -587,9 +588,8 @@ async fn an_encrypted_topic_target_whose_key_names_no_key_fails_the_delivery() {
     let attributes = &dead_lettered[0]["MessageAttributes"];
     assert_eq!(
         attributes["ERROR_CODE"]["StringValue"],
-        json!(UNKNOWN_CONDITION),
-        "case {case:?}: expected the condition for an answer the classification does not \
-         place, got {:?}",
+        json!(INVALID_PARAMETER),
+        "case {case:?}: expected the condition for an answer that refused the call, got {:?}",
         dead_lettered[0]
     );
     let reported = attributes["ERROR_MESSAGE"]["StringValue"]

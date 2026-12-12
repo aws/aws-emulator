@@ -23,8 +23,9 @@
 //! `PutTargets`) — and the function's own service REFUSING the invocation. The `ERROR_CODE`
 //! is EventBridge's own classification of the failure in both classes, never the target
 //! service's error code: the permission condition where no document admits the invocation,
-//! and `UNKNOWN` where the function's service answered a refusal that classification does
-//! not place — whose own code and sentence the `ERROR_MESSAGE` beside it carries in full.
+//! and the condition for a target that would not take what it was handed where the function's
+//! own service answered a CLIENT refusal of the invocation — whose own code and sentence the
+//! `ERROR_MESSAGE` beside it carries in full.
 //!
 //! What is NOT dead-lettered here is as much of the rule: EventBridge invokes a function
 //! target asynchronously ("Event – Invoke the function asynchronously",
@@ -82,11 +83,11 @@ const ZIP_FILE: &str = "UEsDBAoAAAAAAAAAAAA=";
 /// wrong value in the service would fail this suite.
 const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
 
-/// The condition it names for a refusal its classification does not place: the target's
-/// service answered something that is neither a refusal of the identity nor a resource that
-/// is not there, so the condition says only that, and the answer itself is what the
-/// `ERROR_MESSAGE` beside it carries. Spelled here for the same reason.
-const UNKNOWN: &str = "UNKNOWN";
+/// The condition it names for a refusal the target's own service ANSWERED with a client
+/// status: the call was made and the target would not take what it was handed, which is a
+/// failure of the event rather than of the identity or of the resource — and the answer itself
+/// is what the `ERROR_MESSAGE` beside it carries. Spelled here for the same reason.
+const INVALID_PARAMETER_CONDITION: &str = "INVALID_PARAMETER";
 
 /// The error AWS Lambda answers an invocation that carries nothing for a member the
 /// function's own configuration requires, and the sentence beside it: what such a delivery's
@@ -320,12 +321,13 @@ enum Failure {
 impl Failure {
     /// The `ERROR_CODE` the dead letter reports, which is EventBridge's OWN classification
     /// of why the delivery failed and never the target service's error code: the permission
-    /// condition for an invocation no document admits, and the unplaced one for a refusal
-    /// the function's own service answered.
+    /// condition for an invocation no document admits, and the condition for a target that
+    /// would not take what it was handed for a client refusal the function's own service
+    /// answered.
     fn code(self) -> &'static str {
         match self {
             Self::NoPolicyAdmitsIt => NO_PERMISSIONS,
-            Self::TheFunctionRefusedIt => UNKNOWN,
+            Self::TheFunctionRefusedIt => INVALID_PARAMETER_CONDITION,
         }
     }
 

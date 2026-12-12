@@ -186,7 +186,10 @@ impl TargetKind {
     /// the resource that service publishes for each of their actions: a command document
     /// without the version a target may pin, and an automation definition WITH the version
     /// this start runs ([`ssm_target::command_document_resource`],
-    /// [`ssm_target::automation_definition_resource`]).
+    /// [`ssm_target::automation_definition_resource`]). An OpsCenter ingress target's
+    /// `ssm:CreateOpsItem` is performed on the ITEM that create opens, which is no more the
+    /// ingress the target names than a task run is the cluster it runs on
+    /// ([`ops_item_target::opened_item_resource`]).
     pub(super) fn action_resource<'a>(
         self,
         handover: &Handover<'a>,
@@ -199,6 +202,9 @@ impl TargetKind {
             Self::AutomationDefinition => {
                 ::std::borrow::Cow::Owned(ssm_target::automation_definition_resource(handover))
             }
+            Self::OpsItem => ::std::borrow::Cow::Owned(
+                ops_item_target::opened_item_resource(handover.target.arn.as_str()),
+            ),
             _ => ::std::borrow::Cow::Borrowed(handover.target.arn.as_str()),
         }
     }

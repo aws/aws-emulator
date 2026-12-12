@@ -79,7 +79,7 @@ const SEND_MESSAGE_ACTION: &str = "sqs:SendMessage";
 /// than imported, so a wrong value in the service would fail this suite.
 const FAILED_TO_ASSUME_ROLE: &str = "FAILED_TO_ASSUME_ROLE";
 const NO_PERMISSIONS: &str = "NO_PERMISSIONS";
-const UNKNOWN_CONDITION: &str = "UNKNOWN";
+const INVALID_PARAMETER: &str = "INVALID_PARAMETER";
 
 /// The terminal status a command whose criteria selected no managed node reaches: "Success: the
 /// command successfully ran on all invocations. This is a terminal state"
@@ -787,19 +787,21 @@ async fn a_run_command_delivery_that_cannot_be_made_is_dead_lettered() {
         RefusalRow {
             // "If Key is InstanceIds, Values is a list of Amazon EC2 instance IDs"
             // (`RunCommandTarget$Values`): an id this Region holds no node for is an identity
-            // the send refuses, not criteria that select nothing.
+            // the send refuses, not criteria that select nothing. Systems Manager answers it
+            // with a CLIENT status, so it is the class of a target that would not take what
+            // the delivery handed it.
             case: "criteria naming a node this Region does not hold",
             document: Some("Fleet-Note-Named-Node"),
             criteria: json!([{ "Key": "InstanceIds", "Values": ["i-0123456789abcdef0"] }]),
             role: None,
-            condition: Some(UNKNOWN_CONDITION),
+            condition: Some(INVALID_PARAMETER),
         },
         RefusalRow {
             case: "a target naming a document this account does not hold",
             document: None,
             criteria: tag_criteria,
             role: None,
-            condition: Some(UNKNOWN_CONDITION),
+            condition: Some(INVALID_PARAMETER),
         },
     ];
 

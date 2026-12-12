@@ -16,8 +16,10 @@
 //! class of every answer given under a target service's NOT-FOUND code — a target the
 //! delivery could not address at all, and a queue whose own document withheld the send,
 //! which Amazon SQS answers under that same not-found code because it does not disclose
-//! a queue it will not let the caller write to; a failure of any other kind is
-//! `UNKNOWN`. The
+//! a queue it will not let the caller write to; an answer neither of those codes places
+//! is read off the STATUS it was answered with — a client status is the target refusing
+//! the call, which another attempt would not change, so it is `INVALID_PARAMETER`, and
+//! every other unsuccessful answer is a failure of the attempt and stays `UNKNOWN`. The
 //! target service's own answer is what the `ERROR_MESSAGE` beside it carries, in
 //! full, so nothing of the refusal is lost by classifying it.
 //!
@@ -41,8 +43,8 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_eventbridge_awsevents::state::{
-    rule_arn, InvocationOutcome, DEFAULT_EVENT_BUS_NAME, NO_PERMISSIONS, NO_RESOURCE,
-    SERVICE_PRINCIPAL, UNKNOWN_CONDITION,
+    rule_arn, InvocationOutcome, DEFAULT_EVENT_BUS_NAME, INVALID_PARAMETER, NO_PERMISSIONS,
+    NO_RESOURCE, SERVICE_PRINCIPAL,
 };
 
 use crate::target_dispatch::{
@@ -301,7 +303,7 @@ async fn the_dead_letter_condition_classifies_why_the_delivery_failed() {
         Row {
             case: "a FIFO queue whose send has no deduplication id and derives none",
             target: Target::FifoQueueWithoutContentDeduplication,
-            condition: Some(UNKNOWN_CONDITION),
+            condition: Some(INVALID_PARAMETER),
         },
     ];
 
