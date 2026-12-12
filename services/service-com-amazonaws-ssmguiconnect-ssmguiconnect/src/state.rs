@@ -71,6 +71,11 @@ pub mod authorization;
 /// that module's docs.
 pub mod just_in_time_node_access;
 
+/// This crate's own test of [`constraint_message`]'s `@pattern` sentence, driven through
+/// both of the layers that raise such a violation. See that module's docs.
+#[cfg(test)]
+mod pattern_refusal_wording;
+
 /// The Region a request addresses this service's resources in: the one its SigV4
 /// credential scope names when that text could be the name of a Region, and
 /// [`authorization::DEFAULT_REGION`] for a request that carries no scope or one whose
@@ -656,8 +661,14 @@ pub const JUST_IN_TIME_NODE_ACCESS_DISABLED: &str = "Just-in-time node access is
 /// The modeled `@pattern` of `S3Bucket$BucketName`, copied verbatim from
 /// `smithy_query(query="shape", shape="S3Bucket")` on this service's model.
 ///
-/// Reported in the refusal message so a caller sees the requirement it failed, the
-/// way the framework's own `@pattern` violation does.
+/// Held for the two things a model pattern the boundary could not compile is still
+/// needed for: it is the requirement [`bucket_name_matches_model_pattern`] evaluates as
+/// its parts, and it is the payload of the `ViolationKind::Pattern` record
+/// [`refuse_preferences`] builds, so a violation this service raises carries the same
+/// requirement the boundary walk's own record would have carried.
+///
+/// How a `@pattern` refusal is WORDED is stated in exactly one place,
+/// [`constraint_message`], and this value is not a part of that sentence.
 pub const BUCKET_NAME_PATTERN: &str = r"(?=^.{3,63}$)(?!^(\d+\.)+\d+$)(^(([a-z0-9]|[a-z0-9][a-z0-9\-]*[a-z0-9])\.)*([a-z0-9]|[a-z0-9][a-z0-9\-]*[a-z0-9])$)";
 
 /// The negative lookahead of [`BUCKET_NAME_PATTERN`], `(?!^(\d+\.)+\d+$)`: a name made
