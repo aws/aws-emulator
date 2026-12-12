@@ -309,6 +309,10 @@ impl ContainerServers {
                     port: starting.port,
                     document_root,
                     lists_directories: starting.lists_directories,
+                    // What a container's server logs for each request it answers goes on the
+                    // container's own streams rather than into a file of this tree, so nothing
+                    // here keeps those lines ([`GuestServer::request_log`]).
+                    request_log: None,
                 },
                 documents,
                 // It is PUBLISHED where the pod's run is recorded, which is where the outcome

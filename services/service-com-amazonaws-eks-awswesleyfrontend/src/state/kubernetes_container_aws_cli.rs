@@ -453,6 +453,7 @@ impl EnvironmentPrograms for PodContainerAwsCli {
             standard_input: None,
             working_directory: "",
             environment: &environment,
+            error_stream_file: None,
         };
         self.run_invocation(&invocation, files)
             .map(|streams| ProgramOutcome {

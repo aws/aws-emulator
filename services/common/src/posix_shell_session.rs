@@ -352,6 +352,12 @@ pub struct ShellSession {
     /// this is set goes to the stream BELOW that capture rather than into it. `None` while no
     /// such command is running.
     diagnostics_below_capture: Option<usize>,
+    /// The FILE of the tree the lines the program of the simple command being run writes on
+    /// standard ERROR land in, as the tree keys one — what that program is handed when it may
+    /// go on writing after the command is over
+    /// ([`ProgramInvocation::error_stream_file`]). `None` while the command being run
+    /// redirected that stream nowhere, and while no command is running.
+    continuing_stream_file: Option<String>,
     /// For each command substitution being performed, innermost last, what the session's
     /// variable store has to be put back to when it ends: the value it held for each name the
     /// substituted commands touched, before they did. A substitution is a SUBSHELL, and this
@@ -670,6 +676,7 @@ impl ShellSession {
             captures: Vec::new(),
             errors_into_capture: None,
             diagnostics_below_capture: None,
+            continuing_stream_file: None,
             substitution_undo: Vec::new(),
             last_substitution_status: None,
             substitutions_left: config.bounds.substitutions,
@@ -2236,6 +2243,14 @@ impl ShellSession {
             }
             redirections.error = Some((path, true));
         }
+        // WHERE the lines a program that goes on writing after this command is over land: the
+        // file this command sent the program's standard ERROR to — its own redirection, or the
+        // one standard output was redirected to where the command duplicated the two — read
+        // HERE, while both redirections are still in hand, and handed to the program that
+        // performs the invocation ([`ProgramInvocation::error_stream_file`]). A command nested
+        // inside this one carries its own, and this one's is in place again after it.
+        let stream_file = error_stream_path(&redirections).map(|path| self.at(&path));
+        let outer_stream_file = ::std::mem::replace(&mut self.continuing_stream_file, stream_file);
         let redirected = redirections.out.take();
         if redirected.is_some() {
             self.captures.push(Capture {
@@ -2315,6 +2330,7 @@ impl ShellSession {
             }
         }
         self.diagnostics_below_capture = outer_diagnostics;
+        self.continuing_stream_file = outer_stream_file;
         if ::std::mem::replace(&mut self.redirect_failed, outer_refused) {
             // A write the tree would not take did not happen, so the command did not do what
             // it was asked: reported as one that could not be run rather than as one that
@@ -2637,6 +2653,11 @@ impl ShellSession {
         // The directory the session is IN, which a program resolves its own relative paths
         // against: a copy, because the session itself is handed over as the program's tree.
         let working_directory = self.working_directory.clone();
+        // ... and the file the lines it writes on standard ERROR land in, as the tree keys one,
+        // for a program that goes on writing them after this command is over
+        // ([`ProgramInvocation::error_stream_file`]): read off the command being performed,
+        // where both of its redirections were still in hand ([`Self::run_simple_command`]).
+        let error_stream_file = self.continuing_stream_file.clone();
         let answered = {
             let invocation = ProgramInvocation {
                 name,
@@ -2644,6 +2665,7 @@ impl ShellSession {
                 standard_input: input.as_deref(),
                 working_directory: &working_directory,
                 environment: &environment,
+                error_stream_file: error_stream_file.as_deref(),
             };
             let mut files = SessionFiles { session: self };
             programs.run_invocation(&invocation, &mut files)

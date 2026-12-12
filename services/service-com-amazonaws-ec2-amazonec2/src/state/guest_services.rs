@@ -178,6 +178,16 @@ pub struct GuestServer {
     /// (`SimpleHTTPRequestHandler` lists the directory when it finds no `index.html`), and a
     /// web server package of this guest does not — both ship with that setting as it is here.
     pub lists_directories: bool,
+    /// The file of this machine's own storage it writes ONE LINE PER REQUEST it answers into,
+    /// and `None` for a server whose lines land nowhere the machine keeps.
+    ///
+    /// A server logs the requests it answers for as long as it runs, so where those lines go is
+    /// decided when it STARTS and read whenever it answers ([`request_logged`]): the
+    /// interpreter's module writes them on the stream of the program that started it — so this
+    /// is the file the command that started it redirected that stream to, and `None` where it
+    /// redirected it nowhere. A server the INIT SYSTEM started has the streams its unit file
+    /// names, which this emulator holds no reading of, so it carries none either.
+    pub request_log: Option<String>,
 }
 
 /// What one guest's init system holds: which packages are installed, which units are enabled
@@ -291,7 +301,16 @@ impl GuestRuntime {
         };
         for unit in &self.enabled {
             if let Some(package) = package_named(unit) {
-                started.listen(unit, package.port, package.document_root, false);
+                started.listen(
+                    unit,
+                    package.port,
+                    package.document_root,
+                    false,
+                    // A server the INIT SYSTEM started writes its lines where its unit file
+                    // sends them, which this emulator holds nothing of
+                    // ([`GuestServer::request_log`]).
+                    None,
+                );
                 continue;
             }
             // An enabled unit that listens on nothing is RUNNING again after the boot, the
@@ -321,6 +340,7 @@ impl GuestRuntime {
         port: i32,
         document_root: &str,
         lists_directories: bool,
+        request_log: Option<&str>,
     ) -> bool {
         if let Some(held) = self.listening.get(&port) {
             return held.program == program;
@@ -335,6 +355,7 @@ impl GuestRuntime {
                 port,
                 document_root: document_root.to_string(),
                 lists_directories,
+                request_log: request_log.map(str::to_string),
             },
         );
         true
@@ -577,8 +598,15 @@ impl GuestServices {
                         format!("Failed to {verb} {unit}{UNIT_SUFFIX}: Unit {unit}{UNIT_SUFFIX} not found."),
                     );
                 };
-                self.held()
-                    .listen(package.name, package.port, package.document_root, false);
+                self.held().listen(
+                    package.name,
+                    package.port,
+                    package.document_root,
+                    false,
+                    // The streams of a unit the init system started are the unit file's, which
+                    // this emulator holds nothing of ([`GuestServer::request_log`]).
+                    None,
+                );
                 Some(ProgramOutcome {
                     status: SUCCESS,
                     output: Vec::new(),
@@ -608,7 +636,13 @@ impl GuestServices {
                 if verb == "enable" {
                     held.enabled.insert(package.name.to_string());
                     if now {
-                        held.listen(package.name, package.port, package.document_root, false);
+                        held.listen(
+                            package.name,
+                            package.port,
+                            package.document_root,
+                            false,
+                            None,
+                        );
                     }
                 } else {
                     held.enabled.remove(package.name);
@@ -922,8 +956,17 @@ impl GuestServices {
             // A server this guest has not installed is a program it does not have.
             return None;
         }
-        self.held()
-            .listen(package.name, package.port, package.document_root, false);
+        self.held().listen(
+            package.name,
+            package.port,
+            package.document_root,
+            false,
+            // Both of these servers put themselves in the BACKGROUND, so the stream of the
+            // command that started one is not the stream its own log goes to: where that is
+            // is its configuration's, which this emulator holds nothing of
+            // ([`GuestServer::request_log`]).
+            None,
+        );
         Some(ProgramOutcome {
             status: SUCCESS,
             output: Vec::new(),
@@ -938,12 +981,28 @@ impl GuestServices {
     ///
     /// `None` for every other invocation of the interpreter: this guest performs the module
     /// below and nothing else of it.
-    fn serve_module(&self, arguments: &[String], working_directory: &str) -> Option<ProgramOutcome> {
+    ///
+    /// `request_log` is the file the command that started it redirected the module's standard
+    /// ERROR to ([`::service_common::posix_shell_session::ProgramInvocation::error_stream_file`]),
+    /// which is where the line it writes for every request it answers lands — the module logs
+    /// each one on that stream, so a program that sent the stream to a file of the machine has
+    /// that file as the server's request log ([`GuestServer::request_log`]).
+    fn serve_module(
+        &self,
+        arguments: &[String],
+        working_directory: &str,
+        request_log: Option<&str>,
+    ) -> Option<ProgramOutcome> {
         let served = module_invocation(arguments, working_directory)?;
         // The module LISTS a directory that holds no index document, which is what
         // `SimpleHTTPRequestHandler` answers such a request with.
-        self.held()
-            .listen(HTTP_SERVER_MODULE, served.port, &served.document_root, true);
+        self.held().listen(
+            HTTP_SERVER_MODULE,
+            served.port,
+            &served.document_root,
+            true,
+            request_log,
+        );
         Some(ProgramOutcome {
             status: SUCCESS,
             output: Vec::new(),
@@ -1339,6 +1398,10 @@ impl UnitFilePrograms {
                     .as_deref()
                     .unwrap_or(working_directory),
                 environment,
+                // A unit's own streams go where its unit file says, which this reading of a
+                // unit file does not hold: nothing of the command that started the init system
+                // is this unit's stream.
+                error_stream_file: None,
             },
             files,
         );
@@ -1411,7 +1474,7 @@ impl EnvironmentPrograms for GuestEnvironment {
         }
         // What this form of the seam reports is the program's standard OUTPUT alone, which is
         // what a caller asking it reads; the form the session asks carries both streams.
-        self.service_program(name, arguments, SESSION_WORKING_DIRECTORY, None, files)
+        self.service_program(name, arguments, SESSION_WORKING_DIRECTORY, None, None, files)
             .map(|streams| ProgramOutcome {
                 status: streams.status,
                 output: streams.output,
@@ -1436,6 +1499,7 @@ impl EnvironmentPrograms for GuestEnvironment {
             arguments,
             SESSION_WORKING_DIRECTORY,
             standard_input,
+            None,
             files,
         )
         .map(|streams| ProgramOutcome {
@@ -1460,6 +1524,7 @@ impl EnvironmentPrograms for GuestEnvironment {
             invocation.arguments,
             invocation.working_directory,
             invocation.standard_input,
+            invocation.error_stream_file,
             files,
         )
     }
@@ -1471,14 +1536,18 @@ impl GuestEnvironment {
     ///
     /// `working_directory` is the directory the session is in, which is what a program whose
     /// own default is the directory it was started in serves out of
-    /// ([`GuestServices::serve_module`]), and `standard_input` is what the stage before this
-    /// command wrote — which is what a program that SENDS what it reads sends.
+    /// ([`GuestServices::serve_module`]), `standard_input` is what the stage before this
+    /// command wrote — which is what a program that SENDS what it reads sends — and
+    /// `error_stream_file` is the file the command sent that program's standard ERROR to, which
+    /// is where a server it starts writes the line for every request it answers
+    /// ([`GuestServer::request_log`]).
     fn service_program(
         &self,
         name: &str,
         arguments: &[String],
         working_directory: &str,
         standard_input: Option<&str>,
+        error_stream_file: Option<&str>,
         files: &mut dyn ProgramFiles,
     ) -> Option<ProgramStreams> {
         // A path of this machine's OWN storage holding an agent's installer is a program of
@@ -1578,7 +1647,7 @@ impl GuestEnvironment {
         if ::service_common::static_web_servers::INTERPRETERS.contains(&name) {
             return self
                 .services
-                .serve_module(arguments, working_directory)
+                .serve_module(arguments, working_directory, error_stream_file)
                 .map(written);
         }
         if let Some(package) = package_named(name) {
@@ -1825,6 +1894,62 @@ pub fn served_from(
     }
 }
 
+/// What one request a server of this guest ANSWERED comes to in that server's own request log:
+/// the file of the machine the line goes into, and the line itself.
+///
+/// `None` for a server whose request log this emulator holds nowhere
+/// ([`GuestServer::request_log`]) and for one whose own format this workspace does not read
+/// ([`::service_common::static_web_servers::request_log_line`]) — a server logs a line for every
+/// request it answers, so what is not kept is where those lines went, never whether it answered.
+///
+/// The ONE reading of that for this guest, so a request answered over the loopback interface and
+/// one carried to this machine across the account's network are logged alike: both are requests
+/// the same server answered.
+#[must_use]
+pub fn request_logged(
+    server: &GuestServer,
+    client: &str,
+    method: &str,
+    path: &str,
+    answered: &GuestHttpResponse,
+    at: ::std::time::SystemTime,
+) -> Option<(String, String)> {
+    let file = server.request_log.clone()?;
+    let line = ::service_common::static_web_servers::request_log_line(
+        &server.program,
+        &::service_common::static_web_servers::AnsweredRequest {
+            client,
+            method,
+            path,
+            status: answered.status,
+            at,
+        },
+    )?;
+    Some((file, line))
+}
+
+/// ADD `line` to the file `path` of a tree a program of the guest reaches, as a log is added to:
+/// the line, ended by the terminator that closes it, after everything the file already holds.
+///
+/// `false` is a write the tree would not take — a path it does not accept, or a write past one
+/// of its bounds — which leaves the log exactly as it was.
+pub fn logged_line(files: &mut dyn ProgramFiles, path: &str, line: &str) -> bool {
+    let mut held = match files.read(path) {
+        Some(held) => held,
+        None => {
+            // The server OPENS its log the first time it answers, making the directory its own
+            // configuration names for it.
+            if let Some((directory, _)) = path.rsplit_once('/') {
+                files.make_directories(directory);
+            }
+            String::new()
+        }
+    };
+    held.push_str(line);
+    held.push('\n');
+    files.write(path, &held)
+}
+
 /// The files an instance HOLDS, as the seam a server reads them through: the map that
 /// instance's storage is kept in ([`InstanceRecord::guest_files`]), which is what a caller
 /// OUTSIDE the machine serves a request out of ([`served_by`]).
@@ -2039,6 +2164,7 @@ mod tests {
             port: 80,
             document_root: "/var/www/html".to_string(),
             lists_directories: false,
+            request_log: None,
         };
         let files: BTreeMap<String, String> = [
             ("/var/www/html/index.html", "<h1>root</h1>"),
@@ -2178,6 +2304,7 @@ mod tests {
             port: 8000,
             document_root: "/srv/site".to_string(),
             lists_directories: true,
+            request_log: None,
         };
         let answered = served_by(&listing_server, &files, "GET", "/");
         assert_eq!(
@@ -2219,7 +2346,7 @@ mod tests {
         runtime.installed.insert("httpd".to_string());
         runtime.installed.insert("nginx".to_string());
         runtime.enabled.insert("httpd".to_string());
-        runtime.listen("nginx", 80, "/usr/share/nginx/html", false);
+        runtime.listen("nginx", 80, "/usr/share/nginx/html", false, None);
         let restarted = runtime.restarted();
         assert_eq!(
             restarted.installed, runtime.installed,

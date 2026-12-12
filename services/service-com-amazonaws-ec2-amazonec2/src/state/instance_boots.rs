@@ -175,6 +175,10 @@ impl ComAmazonawsEc2Amazonec2State {
         // accounted to the interfaces their packets crossed, which is what a flow log of either
         // of their resources reports ([`super::flow_log_capture`]).
         self.record_guest_connection_flows(&network.taken_attempts(), at);
+        // ... and the requests the servers of the machines its program REACHED answered for it
+        // are written into those machines' own request logs
+        // ([`crate::state::guest_services::request_logged`]).
+        self.apply_guest_request_logs(&network.taken_request_logs());
         // ... and a machine this boot's own program asked to POWER OFF or RESTART goes where
         // its instance's own `InstanceInitiatedShutdownBehavior` takes it
         // ([`super::guest_power`]): the request is on the init record the boot just left, so it

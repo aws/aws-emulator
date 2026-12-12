@@ -689,6 +689,66 @@ pub fn startup_output(
     Vec::new()
 }
 
+/// How the interpreter's own HTTP server module spells the instant of a request it logged —
+/// `08/Dec/2026 13:49:16` — which is what its own `log_date_time_string` writes.
+const MODULE_LOG_INSTANT: &str = "%d/%b/%Y %H:%M:%S";
+
+/// What a field of one of those lines carries when the request says nothing for it: the
+/// identity and the user nobody authenticated, and the size the module's own line states for
+/// every request it logs.
+const NOTHING_LOGGED: &str = "-";
+
+/// ONE request a server ANSWERED, as the line that server logs about it reads it.
+#[derive(Debug, Clone)]
+pub struct AnsweredRequest<'a> {
+    /// The address the request came FROM, which is the first field of such a line: another
+    /// machine's address for a request that crossed the network, and the loopback address for
+    /// one a program of the serving machine made to itself.
+    pub client: &'a str,
+    /// The method and the path it asked for, which the line carries as the request line the
+    /// server received.
+    pub method: &'a str,
+    pub path: &'a str,
+    /// The status the server answered with.
+    pub status: u16,
+    /// The instant it answered, which is the instant the line reports.
+    pub at: ::std::time::SystemTime,
+}
+
+/// The line the server `program` writes about the request `answered` — `None` for a server
+/// whose request log this reading does not hold, which logs nothing here rather than a line it
+/// never wrote.
+///
+/// Each server's OWN format, the way [`startup_output`] is each server's own startup output.
+/// The interpreter's HTTP server module writes `<address> - - [<instant>] "<request line>"
+/// <status> -` for every request it answers, which is what its handler's `log_request`
+/// produces — the size field is the `-` that handler states for every one of them — and it
+/// writes them on its own standard ERROR.
+///
+/// WHERE the line goes is the caller's: the module writes on the stream of the program that
+/// started it, which is the file the command that started it redirected that stream to.
+#[must_use]
+pub fn request_log_line(program: &str, answered: &AnsweredRequest<'_>) -> Option<String> {
+    if program != HTTP_SERVER_MODULE {
+        return None;
+    }
+    let protocol = super::cgi_scripts::SERVER_PROTOCOL;
+    let AnsweredRequest {
+        client,
+        method,
+        path,
+        status,
+        at,
+    } = answered;
+    let instant = ::chrono::DateTime::<::chrono::Utc>::from(*at)
+        .format(MODULE_LOG_INSTANT)
+        .to_string();
+    Some(format!(
+        "{client} {NOTHING_LOGGED} {NOTHING_LOGGED} [{instant}] \"{method} {path} {protocol}\" \
+         {status} {NOTHING_LOGGED}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -269,6 +269,7 @@ impl EnvironmentPrograms for GuestObjectCli {
             standard_input: None,
             working_directory: "",
             environment: &::std::collections::BTreeMap::new(),
+            error_stream_file: None,
         };
         self.run_invocation(&invocation, files)
             .map(|streams| ProgramOutcome {

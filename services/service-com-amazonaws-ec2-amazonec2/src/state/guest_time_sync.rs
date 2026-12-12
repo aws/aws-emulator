@@ -707,6 +707,7 @@ mod tests {
                 standard_input: None,
                 working_directory: "/",
                 environment: &::std::collections::BTreeMap::new(),
+                error_stream_file: None,
             };
             let answered = programs
                 .run_invocation(&invocation, &mut files)

@@ -91,6 +91,14 @@ const VPC_ENDPOINT_ID_PREFIX: &str = "vpce-";
 /// store's own capture ([`super::flow_log_capture`]) and nothing more.
 const MAX_RECORDED_ATTEMPTS: usize = 256;
 
+/// How many requests ANOTHER machine's servers logged for one program are kept for the store to
+/// write into those machines' own logs.
+///
+/// The same bound, for the same reason: a program fetching without end has the first
+/// [`MAX_RECORDED_REQUEST_LOGS`] of what it asked for logged on the machines that answered, and
+/// nothing more.
+const MAX_RECORDED_REQUEST_LOGS: usize = MAX_RECORDED_ATTEMPTS;
+
 /// What one attempt to open a connection from inside a guest came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuestConnection {
@@ -120,6 +128,9 @@ impl GuestConnection {
 /// One machine of the account as a connection from another one reaches it.
 #[derive(Debug, Clone)]
 struct ReachableHost {
+    /// The instance whose machine it is, which is whose own storage a line its server logged
+    /// goes into ([`GuestRequestLogged`]).
+    instance_id: String,
     /// The interface a packet arriving at it crosses — the `interface-id` a flow log record of
     /// that arrival names ([`super::flow_log_capture`]), and `None` for a machine this store
     /// holds no attached interface of.
@@ -194,6 +205,23 @@ pub struct GuestNetworkView {
     /// Shared by every clone of this view, so the attempts of a program reaching the network
     /// through any of them are the one machine's.
     attempts: Arc<Mutex<Vec<GuestConnectionAttempt>>>,
+    /// The requests ANOTHER machine's server ANSWERED for a program of this one, as that
+    /// server's own request log carries them — kept here for the same reason the attempts above
+    /// are, and written into the storage of the machine that answered once the program is over
+    /// ([`ComAmazonawsEc2Amazonec2State::apply_guest_request_logs`]).
+    request_logs: Arc<Mutex<Vec<GuestRequestLogged>>>,
+}
+
+/// ONE request a server of ANOTHER machine answered, as that machine's own request log carries
+/// it ([`super::guest_services::request_logged`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuestRequestLogged {
+    /// The instance whose server answered it, whose own storage holds the log.
+    pub instance_id: String,
+    /// The file of that machine the line goes into.
+    pub file: String,
+    /// The line itself, as that server's own log format spells it.
+    pub line: String,
 }
 
 /// ONE connection a program inside a guest opened, as the network between the two machines
@@ -506,7 +534,15 @@ impl GuestNetworkView {
         match self.reaches(reached, host, port) {
             GuestConnection::Opened => match reached.servers.get(&i32::from(port)) {
                 Some(server) => {
-                    GuestFetch::Served(served_by(server, &reached.files, method, path))
+                    let answered = served_by(server, &reached.files, method, path);
+                    // The machine that answered LOGGED the request, the way its server logs
+                    // every request it answers ([`super::guest_services::request_logged`]) —
+                    // recorded here and written into that machine's own storage once the
+                    // program that made it is over, for the same reason the flow is
+                    // ([`Self::record_attempt`]): this view is read while the store's guard is
+                    // held and the program runs with it given up.
+                    self.record_request_logged(reached, server, &answered, method, path);
+                    GuestFetch::Served(answered)
                 }
                 // Unreachable in practice: a connection is OPENED only where that port is one
                 // this machine is listening on, and it is listening WITH the server at that
@@ -535,6 +571,62 @@ impl GuestNetworkView {
     pub fn is_own_machine(&self, host: &str) -> bool {
         let host = host.trim();
         !self.source_address.is_empty() && host == self.source_address
+    }
+
+    /// The address the machine this view belongs to SENDS from, which is the address a server
+    /// that answered it saw the request come from.
+    #[must_use]
+    pub fn own_address(&self) -> &str {
+        &self.source_address
+    }
+
+    /// Record the line the machine `reached` LOGGED for a request of this one its server
+    /// answered, for the store to write into that machine's own storage
+    /// ([`Self::taken_request_logs`]).
+    ///
+    /// Nothing is recorded for a server whose request log this emulator holds nowhere
+    /// ([`super::guest_services::request_logged`]). The ledger is BOUNDED
+    /// ([`MAX_RECORDED_REQUEST_LOGS`]), so a program fetching without end is held to what one
+    /// run of it may leave on the machines that answered it.
+    fn record_request_logged(
+        &self,
+        reached: &ReachableHost,
+        server: &GuestServer,
+        answered: &GuestHttpResponse,
+        method: &str,
+        path: &str,
+    ) {
+        let Some((file, line)) = super::guest_services::request_logged(
+            server,
+            &self.source_address,
+            method,
+            path,
+            answered,
+            ::std::time::SystemTime::now(),
+        ) else {
+            return;
+        };
+        let Ok(mut logged) = self.request_logs.lock() else {
+            return;
+        };
+        if logged.len() >= MAX_RECORDED_REQUEST_LOGS {
+            return;
+        }
+        logged.push(GuestRequestLogged {
+            instance_id: reached.instance_id.clone(),
+            file,
+            line,
+        });
+    }
+
+    /// The lines the machines this one reached LOGGED for its requests, taken out of the view —
+    /// what the store writes into those machines' own storage once the program is over.
+    #[must_use]
+    pub fn taken_request_logs(&self) -> Vec<GuestRequestLogged> {
+        self.request_logs
+            .lock()
+            .map(|mut logged| ::std::mem::take(&mut *logged))
+            .unwrap_or_default()
     }
 }
 
@@ -638,6 +730,7 @@ impl ComAmazonawsEc2Amazonec2State {
                         .route_delivering_to_address(&subnet, &vpc, &source.private_ip)
                         .is_some();
                 ReachableHost {
+                    instance_id: instance.instance_id.clone(),
                     network_interface_id: self
                         .primary_network_interface_of_instance(&instance.instance_id)
                         .and_then(|interface| interface.network_interface_id.clone()),
@@ -675,6 +768,7 @@ impl ComAmazonawsEc2Amazonec2State {
             // emulator is served at ([`Self::emulator_endpoint`]).
             api_endpoint: self.emulator_endpoint.clone(),
             attempts: Arc::default(),
+            request_logs: Arc::default(),
         }
     }
 

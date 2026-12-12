@@ -562,6 +562,7 @@ impl EnvironmentPrograms for GuestInterpreter {
             standard_input: None,
             working_directory: "",
             environment: &BTreeMap::new(),
+            error_stream_file: None,
         };
         self.run_invocation(&invocation, files)
             .map(|streams| ProgramOutcome {

@@ -99,6 +99,10 @@ const READ_METHOD: &str = "GET";
 /// program reaches its own machine by them without any DNS being asked.
 const LOOPBACK_NAMES: &[&str] = &["localhost", "localhost.localdomain", "ip6-localhost"];
 
+/// The address a server of this machine sees a request made over that interface come FROM,
+/// which is what its request log carries for one ([`super::guest_services::request_logged`]).
+const OWN_LOOPBACK_ADDRESS: &str = "127.0.0.1";
+
 /// The destination that names the client's own standard output rather than a file of the
 /// machine, which is how a script pipes what it fetched into the command after it.
 const STANDARD_OUTPUT: &str = "-";
@@ -178,6 +182,26 @@ pub fn fetched(
         return Some(could_not_connect(&invocation, &target));
     };
     let answered = served_from(server, files, asked, &target.path);
+    // ... and the server LOGGED it, the way it logs every request it answers
+    // ([`super::guest_services::request_logged`]): a request a program of this machine made to
+    // its own machine is a request that server answered, so its own request log carries a line
+    // for it beside the ones carried to it across the account's network. The address the server
+    // saw it come FROM is the loopback interface for a request made over that interface, and
+    // this machine's own address for one made to the address its interface answers at.
+    if let Some((file, line)) = super::guest_services::request_logged(
+        server,
+        if target.own_machine {
+            OWN_LOOPBACK_ADDRESS
+        } else {
+            network.own_address()
+        },
+        asked,
+        &target.path,
+        &answered,
+        ::std::time::SystemTime::now(),
+    ) {
+        super::guest_services::logged_line(files, &file, &line);
+    }
     Some(answer_of(&invocation, &target, &answered, files))
 }
 

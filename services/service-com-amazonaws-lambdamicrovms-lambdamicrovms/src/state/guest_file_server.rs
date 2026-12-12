@@ -59,6 +59,10 @@ pub fn answer(
         // The module LISTS a directory that holds no index document, which is what
         // `SimpleHTTPRequestHandler` answers such a request with.
         lists_directories: true,
+        // The module logs each request it answers on its own stream, and this guest's program
+        // is run with no stream of a shell behind it, so nothing of the machine keeps those
+        // lines ([`GuestServer::request_log`]).
+        request_log: None,
     };
     // `request.url` is the path the client appended to the published endpoint, which is the
     // GUEST's own path in full.

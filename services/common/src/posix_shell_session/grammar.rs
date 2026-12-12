@@ -230,6 +230,17 @@ pub struct ProgramInvocation<'a> {
     pub working_directory: &'a str,
     /// The variables the session holds, which are the environment this invocation runs with.
     pub environment: &'a BTreeMap<String, String>,
+    /// The FILE of the session's tree the lines this command writes on standard ERROR land in,
+    /// as that tree keys it — the file a redirection of that stream named, or the one standard
+    /// output was redirected to where the command duplicated the two (`2>&1`) — and `None` for a
+    /// command that redirected the stream nowhere.
+    ///
+    /// What it is for is a program that RUNS ON ([`EnvironmentPrograms::runs_on`]): such a
+    /// program keeps writing after the command that started it is over — a server writes a line
+    /// for every request it answers — so a caller that holds that program has to know the file
+    /// those later lines go into. Everything a program that RETURNS writes it writes inside the
+    /// call, and the session itself puts that where this names.
+    pub error_stream_file: Option<&'a str>,
 }
 
 /// What one program answered on BOTH of its streams
@@ -993,6 +1004,29 @@ pub(super) fn redirects_nothing(redirections: &Redirections) -> bool {
         && redirections.input_text.is_none()
         && !redirections.error_to_out
         && !redirections.out_to_error
+}
+
+/// The FILE one command's standard ERROR is written to, as it wrote its redirections — `None`
+/// for a command that redirected that stream nowhere, which leaves the lines on the stream the
+/// session keeps.
+///
+/// It is the stream's OWN redirection where the command carries one; otherwise the file standard
+/// output was redirected to, where the command duplicated the two AFTER opening that file
+/// (`>>PATH 2>&1`, which is what sends a server's log into it). A duplication written BEFORE that
+/// redirection points at the stream standard output pointed at then
+/// ([`Redirections::error_to_out_file`]) rather than at the file, so it names no file here.
+///
+/// Read in one place, so what a program that goes on writing is told
+/// ([`ProgramInvocation::error_stream_file`]) and where this session's own write of that stream
+/// goes ([`ShellSession::write_stderr`]) cannot disagree.
+pub(super) fn error_stream_path(redirections: &Redirections) -> Option<String> {
+    if let Some((path, _)) = &redirections.error {
+        return Some(path.clone());
+    }
+    if redirections.error_to_out && redirections.error_to_out_file {
+        return redirections.out.as_ref().map(|(path, _)| path.clone());
+    }
+    None
 }
 
 /// The options of [`TRANSIENT_UNIT_WRAPPER`] whose VALUE is the next word, so both words are

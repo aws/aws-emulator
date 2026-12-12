@@ -1447,6 +1447,7 @@ mod tests {
             standard_input: None,
             working_directory: "/",
             environment: &environment,
+            error_stream_file: None,
         };
         disk_programs(disks).run_invocation(&invocation, tree)
     }

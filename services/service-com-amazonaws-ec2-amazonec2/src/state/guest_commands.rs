@@ -225,6 +225,10 @@ pub struct PerformedGuestRun {
     /// The connections it OPENED over the account's own network, for the interfaces they
     /// crossed ([`super::flow_log_capture`]).
     attempts: Vec<super::guest_network_paths::GuestConnectionAttempt>,
+    /// The lines the machines it REACHED logged for the requests their servers answered it,
+    /// for the storage of each of those machines
+    /// ([`ComAmazonawsEc2Amazonec2State::apply_guest_request_logs`]).
+    request_logs: Vec<super::guest_network_paths::GuestRequestLogged>,
 }
 
 impl PreparedGuestRun {
@@ -257,6 +261,7 @@ impl PreparedGuestRun {
             services: services.taken(),
             disks: services_disks.taken(),
             attempts: network.taken_attempts(),
+            request_logs: network.taken_request_logs(),
         })
     }
 }
@@ -354,6 +359,7 @@ impl GuestShell {
             services: services.taken(),
             disks: services_disks.taken(),
             attempts: network.taken_attempts(),
+            request_logs: network.taken_request_logs(),
         }
     }
 }
@@ -673,6 +679,7 @@ impl ComAmazonawsEc2Amazonec2State {
             services,
             disks,
             attempts,
+            request_logs,
         } = performed;
         if let Some(instance) = self.instances.get_mut(&instance_id) {
             let mut runtime = services;
@@ -691,7 +698,36 @@ impl ComAmazonawsEc2Amazonec2State {
         // the interfaces its packets crossed, which is what a flow log of either of their
         // resources reports ([`super::flow_log_capture`]).
         self.record_guest_connection_flows(&attempts, ::std::time::SystemTime::now());
+        // ... and the requests the servers of the machines it REACHED answered for it are
+        // written into those machines' own request logs, which is where a server puts the line
+        // it logs for a request it answered ([`super::guest_services::request_logged`]).
+        self.apply_guest_request_logs(&request_logs);
         run
+    }
+
+    /// Write the lines the machines a program reached LOGGED for its requests into the storage
+    /// of each of those machines ([`super::guest_network_paths::GuestRequestLogged`]).
+    ///
+    /// A server logs a request as it answers it, and the machine it logs on is the machine that
+    /// answered — not the one that asked — so the write goes to that machine's own tree, under
+    /// the same bounds and the same path resolution every other write of its storage goes
+    /// through ([`Self::in_instance_guest_volume`]). An instance this store no longer holds, and
+    /// one whose guest is no longer up, takes none of them.
+    pub fn apply_guest_request_logs(
+        &mut self,
+        logged: &[super::guest_network_paths::GuestRequestLogged],
+    ) {
+        for entry in logged {
+            self.in_instance_guest_volume(&entry.instance_id, |volume| {
+                // The log is ADDED to: a line is written after everything the file holds, and
+                // the server OPENS the log — making the directory its own configuration names
+                // for it — the first time it answers.
+                let mut whole = volume.read(&entry.file).unwrap_or_default();
+                whole.push_str(&entry.line);
+                whole.push('\n');
+                volume.put_file(&entry.file, &whole)
+            });
+        }
     }
 
     /// What the guest of the instance `instance_id` names holds at `path`, or `None` when it

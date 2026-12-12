@@ -2475,6 +2475,10 @@ impl ContainerShell {
                     port: starting.port,
                     document_root,
                     lists_directories: starting.lists_directories,
+                    // What this server logs for each request it answers goes on the container's
+                    // own streams rather than into a file of its filesystem, so nothing here
+                    // keeps those lines (`GuestServer::request_log`).
+                    request_log: None,
                 },
                 files,
                 // The container this server runs the SCRIPTS of its CGI directory in: its own
