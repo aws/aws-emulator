@@ -12,9 +12,32 @@
 
 use super::*;
 
-/// A `SystemTime` as the wire timestamp type the response shapes carry.
+/// Nanoseconds in one millisecond, the resolution [`date_time`] reports an instant at.
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;
+
+/// A `SystemTime` this service RECORDED as the wire timestamp type the response shapes
+/// carry, at the resolution a record of this service holds.
+///
+/// The instant is truncated towards the epoch to whole MILLISECONDS: Amazon Bedrock writes a
+/// control-plane record's instants at millisecond resolution, so a `@timestampFormat(
+/// "date-time")` member reporting one renders at most three fractional-second digits —
+/// never the finer resolution of whatever clock the instant was read from, which a strict
+/// RFC 3339 reader either refuses or silently shortens. Every member that reports a stored
+/// instant — on a create, an update, a read and a listing alike — projects it through here,
+/// so one resource's instants are the same text wherever they are read.
+///
+/// `at` is an instant this service read off the host clock while serving a call, so it lies
+/// after the epoch and well inside the seconds a wire timestamp states: the epoch and the
+/// saturating second below are unreachable floors, taken rather than panicking on a clock
+/// set behind 1970.
 pub fn date_time(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
+    let since_epoch = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default();
+    ::aws_smithy_types::DateTime::from_secs_and_nanos(
+        i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
+        since_epoch.subsec_millis() * NANOS_PER_MILLISECOND,
+    )
 }
 
 /// Whether the `lastUpdatedAt` concurrency token a request carried names the write the

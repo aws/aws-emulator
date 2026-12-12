@@ -106,6 +106,11 @@ const STOPPED: &str = "Stopped";
 const STOP_SPAN: std::time::Duration =
     service_com_amazonaws_bedrock_amazonbedrockcontrolplaneservice::state::ADVANCED_PROMPT_OPTIMIZATION_JOB_STOPPED_AFTER;
 
+/// The resolution a reported instant carries, in seconds: an instant this service records
+/// is reported at whole milliseconds, so a stamp taken INSIDE a call can read up to one
+/// millisecond before the clock reading that opened it.
+const REPORTED_RESOLUTION_SECONDS: f64 = 0.001;
+
 /// How long a case polls a job for before it concludes the move the clock owes is stuck: an
 /// absolute bound, generous next to the span this service arms, so a loaded machine has room
 /// rather than another order of magnitude.
@@ -393,7 +398,7 @@ async fn a_created_job_round_trips_through_a_read() {
         );
         let created_at = read.instant("creationTime");
         assert!(
-            created_at >= before && created_at <= after,
+            created_at >= before - REPORTED_RESOLUTION_SECONDS && created_at <= after,
             "case {case}: creationTime must fall in the span of the create call \
              [{before}, {after}], got {created_at}"
         );
@@ -695,7 +700,7 @@ async fn a_stop_moves_a_job_in_progress_to_stopping() {
         );
         let modified = read.instant("lastModifiedTime");
         assert!(
-            modified >= before && modified <= after,
+            modified >= before - REPORTED_RESOLUTION_SECONDS && modified <= after,
             "case {case}: lastModifiedTime must fall in the span of the stop call \
              [{before}, {after}], got {modified}"
         );

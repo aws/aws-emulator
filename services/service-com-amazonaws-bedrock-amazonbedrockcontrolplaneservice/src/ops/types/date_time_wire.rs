@@ -48,10 +48,15 @@
 //! fractional second TRIMMED of trailing zeros, with no fraction at all when the instant
 //! falls on a whole second — and at MICROSECOND width, so every digit a finer instant
 //! carries past the sixth is dropped. Amazon Bedrock reports an instant at the precision the
-//! record HOLDS, down to the nanosecond, so the fraction of the text this service writes is
-//! taken from the value itself ([`date_time_text`]) rather than from that rendering: an
-//! instant held at nanosecond precision reports all nine digits, and one on a whole second
-//! still reports none.
+//! VALUE holds, so the fraction of the text this service writes is taken from the value
+//! itself ([`date_time_text`]) rather than from that rendering: an instant on a whole second
+//! reports no fraction, and one holding digits past the microsecond reports them.
+//!
+//! WHAT A VALUE HOLDS is decided where the instant is projected out of state, not here: an
+//! instant this service RECORDED is projected at millisecond resolution
+//! (`crate::state::date_time`), the resolution an Amazon Bedrock control-plane record is
+//! written at, while a PUBLISHED row of a catalogue carries the instant its own published
+//! text states.
 //!
 //! The two instants of a PROMPT ROUTER record are reported at a fixed millisecond width
 //! instead, so a whole second still carries `.000` there. The `date_time_fixed_millis`
