@@ -37,6 +37,34 @@ Replay verdict: mismatch, divergence_key service=oidc|RegisterClient|status=200-
 Source: services/service-com-amazonaws-ssooidc-awsssooidcservice/src/state/client_credentials.rs:207-220 (`draw_secret` formats encode_base64url(material) then encode_base64url(protected_header)) and :114-121 (`client_secret_protected_header` decodes the tail).
 The random bytes, the epoch second in the kid and the HMAC output differ every run and are NOT the requirement; the ordering of the header segment relative to the material is.
 
+## Resolution: DECLINED — the premise above is inverted, and the member is a per-run value
+
+Read this before acting on the "Fix" paragraph above: implementing it would be a REGRESSION.
+
+1. The ORDER this report asks for is the opposite of the one AWS publishes. The only
+   AWS-published instance of a `RegisterClient`-issued pair is this service's own
+   `CreateToken` example (`smithy_query(query="operation",operation="CreateToken")`,
+   `smithy.api#examples`), whose `clientSecret` is
+   `VERYLONGSECRETeyJraWQiOiJrZXktMTU2NDAyODA5OSIsImFsZyI6IkhTMzg0In0` — the material
+   placeholder FIRST and the base64url of `{"kid":…,"alg":"HS384"}` LAST, which is exactly
+   what `ClientSecretKey::draw_secret` mints and what `client_secret_protected_header`
+   reads. `ClientSecret` itself is a bare `@sensitive` string with no `@length` and no
+   `@pattern`, so that example is the whole of what AWS states about the value's shape.
+2. Flipping the two segments does not change the replay verdict: the step still diverges at
+   `$.clientSecret` with the identical detail, so the divergence is not about the order of
+   the segments at all. The recorded expectation is the fixture's redaction placeholder for
+   one run's generated secret (`{{client_secret_basic}}`), which no value this emulator
+   mints can equal.
+3. `$.clientSecret` is therefore a per-run, server-generated credential: minted per
+   registration, carrying the modelled type and the published form, unique, stored on the
+   registration and still authenticating it on later calls. It is not fitted to a recording.
+
+What landed instead is a test that pins the published form against the model FILE, so a
+later reader does not have to take either account on trust:
+`services/service-com-amazonaws-ssooidc-awsssooidcservice/tests/all/registration_secret_recorded_header.rs`
+parses the shipped `smithy-model/*.json`, locates the header segment by decoding alone, and
+requires every minted secret to carry its own header in the same place and member order.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout and replay the wire corpus (replay_wire_corpus).
 2. Fixture sso-oidc-register-public-client-basic, step task#1: POST /client/register to the oidc service with a public client registration (clientName set, clientType "public").
