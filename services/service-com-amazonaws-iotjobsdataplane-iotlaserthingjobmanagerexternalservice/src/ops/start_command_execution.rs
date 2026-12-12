@@ -307,6 +307,23 @@ fn command_deprecated_message(command_name: &str) -> String {
 const STATIC_PAYLOAD_PARAMETERS_MESSAGE: &str =
     "The parameters option is unsupported for commands with static payloads.";
 
+/// A `double` as the JSON protocols spell it. JSON has a numeric literal for every
+/// FINITE double and none at all for the three non-finite ones, which the JSON
+/// protocols carry as the strings `"NaN"`, `"Infinity"` and `"-Infinity"` — the very
+/// spelling the request reader accepted this value in, since the member declares no
+/// range that would keep one out. Rendering a non-finite double as a number instead
+/// writes JSON `null`, a DIFFERENT value: the parameter the caller sent would be gone
+/// from the document the device fetches, and two requests carrying two different
+/// values would read alike.
+fn double_json(value: f64) -> serde_json::Value {
+    match serde_json::Number::from_f64(value) {
+        Some(number) => serde_json::Value::Number(number),
+        None if value.is_nan() => serde_json::Value::from("NaN"),
+        None if value.is_sign_positive() => serde_json::Value::from("Infinity"),
+        None => serde_json::Value::from("-Infinity"),
+    }
+}
+
 /// One command parameter as JSON, keyed by the member the model names on the wire
 /// (`S`, `B`, `I`, `L`, `D`, `BIN`, `UL`). A blob is base64, the restJson1 form.
 fn parameter_value_json(value: &CommandParameterValue) -> serde_json::Value {
@@ -324,7 +341,7 @@ fn parameter_value_json(value: &CommandParameterValue) -> serde_json::Value {
         object.insert("L".to_string(), serde_json::Value::from(l));
     }
     if let Some(d) = value.d {
-        object.insert("D".to_string(), serde_json::Value::from(d));
+        object.insert("D".to_string(), double_json(d));
     }
     if let Some(bin) = value.bin.as_ref() {
         object.insert(
