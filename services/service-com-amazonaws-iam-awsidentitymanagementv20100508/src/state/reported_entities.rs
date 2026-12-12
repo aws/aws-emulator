@@ -11,7 +11,10 @@
 //! * a member whose target is a policy document carries the ENCODED form
 //!   ([`super::policy_document_reports::reported_policy_document`]);
 //! * a member that reports a SET the entity holds — the tags attached to it, the last use
-//!   recorded against a role — is REPORTED, empty when the entity holds nothing in it.
+//!   recorded against a role — is REPORTED, empty when the entity holds nothing in it;
+//! * a member that reports a SETTING the service gives a documented default reports the
+//!   value that APPLIES to the entity, which is that default for one no call has set
+//!   ([`super::reported_max_signin_session_duration`]).
 //!
 //! The second is why a full read of an untagged policy still answers with a `Tags` member:
 //! the member is the report of the entity's tag set, and the empty set has a report. Leaving
@@ -60,10 +63,11 @@ pub fn reported_role_last_used(held: Option<RoleLastUsed>) -> Option<RoleLastUse
     Some(held.unwrap_or_default())
 }
 
-/// One role as a response reports it: its trust policy encoded
+/// One role as a READ of it answers: its trust policy encoded
 /// ([`reported_policy_document`]), its tags and its last-use detail reported
-/// ([`reported_tags`], [`reported_role_last_used`]), and every other member as the account
-/// holds it.
+/// ([`reported_tags`], [`reported_role_last_used`]), the sign-in session duration that
+/// applies to it reported ([`super::reported_max_signin_session_duration`]), and every other
+/// member as the account holds it.
 ///
 /// `Role$AssumeRolePolicyDocument` targets `policyDocumentType`, so it is encoded wherever a
 /// `Role` is written out — a role read on its own, a page of roles, and the roles embedded in
@@ -74,6 +78,9 @@ pub fn reported_role(role: Role) -> Role {
     Role {
         tags: reported_tags(contained.tags),
         role_last_used: reported_role_last_used(contained.role_last_used),
+        max_signin_session_duration: super::reported_max_signin_session_duration(
+            contained.max_signin_session_duration,
+        ),
         ..contained
     }
 }
@@ -93,8 +100,14 @@ pub fn reported_role(role: Role) -> Role {
 /// the moment it asks the store rather than the request back.
 #[must_use]
 pub fn created_role_report(role: Role, submitted_document: &str) -> Role {
+    // A create answers with the sign-in session duration the REQUEST set, which is none for a
+    // create that named none: the default a read reports is what APPLIES to such a role
+    // ([`super::reported_max_signin_session_duration`]), not a value the request asked for, so
+    // the create does not restate it as one.
+    let set_by_the_request = role.max_signin_session_duration;
     Role {
         assume_role_policy_document: Some(reported_policy_document(submitted_document)),
+        max_signin_session_duration: set_by_the_request,
         ..reported_role(role)
     }
 }

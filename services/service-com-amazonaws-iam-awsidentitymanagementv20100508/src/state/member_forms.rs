@@ -5,12 +5,12 @@
 //!
 //! IAM answers one fixed sentence for a form, where the model-level constraint walk states
 //! one clause per broken constraint and echoes the value. Two readings of that:
-//! [`super::MEMBER_FORMAT_REFUSALS`] names the members whose WHOLE form (length and alphabet
-//! together) is one sentence, and [`pattern_refusal`] here answers for a value outside the
-//! published PATTERN of the shape a member targets, naming that member, while the member's
-//! LENGTH stays the walk's own clause — each of these sentences states a form and no length.
-//! Both are read by [`crate::service`], where a refusal raised before any handler ran is
-//! worded.
+//! [`super::MEMBER_FORMAT_REFUSALS`] names the members whose refusal is one sentence, with
+//! the constraint classes that sentence answers for, and [`pattern_refusal`] here answers for
+//! a value outside the published PATTERN of the shape a member targets, naming that member,
+//! while the member's LENGTH stays the walk's own clause — each of these sentences states a
+//! form and no length. Both are read by [`crate::service`], where a refusal raised before any
+//! handler ran is worded.
 
 #[allow(unused_imports)]
 use super::*;

@@ -204,13 +204,14 @@ const VALUE_REFUSAL_CODE: &str = "ValidationError";
 /// AWS's own sentence for `violation`, or `None` when the violation belongs to the
 /// model-level constraint walk and keeps that walk's clause.
 ///
-/// The two readings of a form IAM takes ITSELF, in one place so every caller below partitions
-/// the violations the same way: the members whose WHOLE form is one sentence
-/// ([`crate::state::member_format_refusal`]), and a value outside the PATTERN its member's
-/// shape publishes ([`crate::state::pattern_refusal`]), which is keyed by the pattern the
-/// violation carries, so it answers for every member targeting a shape that publishes it. A
-/// violation of the member's LENGTH is not one of them: those sentences state no length, so
-/// that bound stays the walk's own clause.
+/// The two readings of a value IAM takes ITSELF, in one place so every caller below
+/// partitions the violations the same way: the members whose refusal is one sentence
+/// ([`crate::state::member_format_refusal`]), each answering for the constraint classes the
+/// recordings show it answering for ([`crate::state::SelfTakenConstraints`]), and a value
+/// outside the PATTERN its member's shape publishes ([`crate::state::pattern_refusal`]),
+/// which is keyed by the pattern the violation carries, so it answers for every member
+/// targeting a shape that publishes it. A violation of a member's LENGTH is not one of that
+/// second class: those sentences state no length, so that bound stays the walk's own clause.
 ///
 /// An ABSENT member is never one of them either, whatever its name: each of these sentences
 /// states the form a VALUE has to take, and a member the request did not carry submitted no
@@ -220,8 +221,14 @@ fn self_taken_sentence(violation: &Violation) -> Option<String> {
     if matches!(violation.kind, ViolationKind::MissingRequiredMember) {
         return None;
     }
-    if let Some(sentence) = crate::state::member_format_refusal(&violation.path) {
-        return Some(sentence.to_string());
+    if let Some((sentence, taken)) = crate::state::member_format_refusal(&violation.path) {
+        let answers_for_this_class = match &violation.kind {
+            ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => taken.length,
+            _ => taken.form,
+        };
+        if answers_for_this_class {
+            return Some(sentence.to_string());
+        }
     }
     match &violation.kind {
         ViolationKind::Pattern(pattern) => {

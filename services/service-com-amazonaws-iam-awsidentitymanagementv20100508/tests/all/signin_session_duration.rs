@@ -8,12 +8,17 @@
 //! (`LoginProfile$MaxSigninSessionDuration`) — which the create of that record puts in force
 //! when it names one, the update replaces when it names one, and the update's
 //! `ResetMaxSigninSessionDuration` returns "to its unset state, so that the existing
-//! sign-in session behavior applies"; a record holding no value reports no member at all,
-//! clearing a setting that is already unset has no effect, and a request that both names a
-//! duration and asks for the reset "cannot" do both and is refused as an invalid input
-//! parameter, changing nothing. A duration outside `maxSigninSessionDurationType`'s
-//! published range is refused before the operation runs, and a service-linked role's
-//! duration cannot be set or reset at all.
+//! sign-in session behavior applies"; clearing a setting that is already unset has no effect,
+//! and a request that both names a duration and asks for the reset "cannot" do both and is
+//! refused as an invalid input parameter, changing nothing. A duration outside
+//! `maxSigninSessionDurationType`'s published range is refused before the operation runs, and
+//! a service-linked role's duration cannot be set or reset at all.
+//!
+//! What a read of a record holding NO setting of its own reports belongs to the record
+//! ([`Record::unset_report`]): a ROLE's read reports the duration that applies to it, which
+//! is the default of one hour (the table for that rule is
+//! `tests/all/role_signin_session_duration.rs`), while a login profile's reports the setting
+//! the profile holds and so carries no member at all.
 //!
 //! No single recorded request is the specification, so each suite here is a TABLE whose
 //! rows differ along what the rule generalises over: the record the setting lives on (role,
@@ -172,6 +177,22 @@ impl Record {
             Self::LoginProfile => format!("signin.user-{row}"),
         }
     }
+
+    /// What a read reports for a record holding NO setting of its own.
+    ///
+    /// A ROLE's read reports the duration that APPLIES to the role — "if this setting is not
+    /// set, the existing session duration behavior applies"
+    /// (`Role$MaxSigninSessionDuration`), which is the one-hour session a role has without a
+    /// setting of its own, and the floor of the member's published range. A LOGIN PROFILE's
+    /// read reports the setting the profile holds, so a profile holding none carries no
+    /// member: a duration invented for it would tell a caller the profile carries a setting
+    /// it does not.
+    fn unset_report(self) -> Option<&'static str> {
+        match self {
+            Self::Role => Some("3600"),
+            Self::LoginProfile => None,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -180,7 +201,8 @@ impl Record {
 
 /// RULE: the create of a record puts the sign-in session duration it names in force, exactly
 /// as sent, across the published range; a create naming none leaves the record holding none,
-/// which the read reports by carrying no member at all.
+/// which it answers with no member at all and the read reports by the record's own rule
+/// ([`Record::unset_report`]).
 #[tokio::test]
 async fn a_create_puts_the_signin_session_duration_it_names_in_force() {
     let router = router();
@@ -219,9 +241,10 @@ async fn a_create_puts_the_signin_session_duration_it_names_in_force() {
             "case {record:?}/absent: a create naming no duration must report none, got {body}"
         );
         assert_eq!(
-            record.read(&router, &name).await,
-            None,
-            "case {record:?}/absent: the read must report no duration either"
+            record.read(&router, &name).await.as_deref(),
+            record.unset_report(),
+            "case {record:?}/absent: the read must report what a record holding no setting of \
+             its own reports"
         );
     }
 }
@@ -314,10 +337,10 @@ async fn an_update_sets_the_duration_it_names_and_the_reset_clears_it() {
                      {status}: {body}"
                 );
                 assert_eq!(
-                    record.read(&router, &name).await,
-                    None,
+                    record.read(&router, &name).await.as_deref(),
+                    record.unset_report(),
                     "case {record:?}/{duration}/{attempt}: the reset must leave the record \
-                     holding no duration"
+                     holding no duration of its own"
                 );
             }
         }
@@ -478,10 +501,10 @@ async fn a_service_linked_roles_signin_session_duration_cannot_be_moved() {
                  got {body}"
             );
             assert_eq!(
-                Record::Role.read(&router, &role_name).await,
-                None,
+                Record::Role.read(&router, &role_name).await.as_deref(),
+                Record::Role.unset_report(),
                 "case {principal:?}/{ask}: a refused request must leave the role holding no \
-                 sign-in session duration"
+                 sign-in session duration of its own"
             );
         }
     }

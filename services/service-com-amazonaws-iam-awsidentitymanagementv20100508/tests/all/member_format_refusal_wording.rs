@@ -4,19 +4,24 @@
 //! over the awsQuery wire.
 //!
 //! The rule under test: a value whose form is wrong for the member it was supplied for —
-//! where AWS publishes one sentence for that member's whole format — is refused HTTP 400
+//! where AWS publishes one sentence for that member's format — is refused HTTP 400
 //! `ValidationError` whose message is exactly that sentence (`The specified value for
 //! <member> is invalid. It must <the published form>`), carrying nothing of the submitted
 //! value and stating neither the model's `N validation error(s) detected:` envelope nor
-//! any per-constraint clause. Two consequences the rows read back:
+//! any per-constraint clause. Three consequences the rows read back:
 //!
 //! 1. the sentence names the MEMBER, so it is the same sentence for every operation
-//!    carrying that member whatever shape the member targets there, and for every way the
-//!    value is outside the member's form — its length and its alphabet alike, because one
-//!    sentence states the whole of it;
-//! 2. these members are taken by IAM itself rather than by the model-level constraint
-//!    walk, so their constraints are never stated as a clause: a request that ALSO broke a
-//!    member that walk DOES take is answered by the walk, over that member's clauses alone
+//!    carrying that member whatever shape the member targets there;
+//! 2. a sentence answers for the constraint classes the recorded refusals of that member
+//!    show it answering for, and no others: `accountAlias`'s names both of its published
+//!    length bounds as well as its alphabet, so a value of any length carries it, while
+//!    `pathPrefix`'s states the alphabet and where the separator sits and says nothing about
+//!    length — so a prefix past the length its shape declares is answered by the model-level
+//!    walk's clause for that bound, which states the member and the requirement and nothing
+//!    of the value;
+//! 3. these members are taken by IAM itself rather than by the model-level constraint
+//!    walk, so their own constraints are never stated as a clause: a request that ALSO broke a
+//!    member that walk DOES take is answered by the walk, over its member's clauses alone
 //!    (`tests/all/range_refusal_wording.rs` is the table for those clauses).
 //!
 //! Each suite is a TABLE whose rows differ along what the rule generalises over: which
@@ -54,6 +59,10 @@ const INVALID_ACCOUNT_ALIAS: &str =
 /// these refusals under: a client branches on the code, so the sentence is not the only
 /// thing a row pins.
 const VALUE_REFUSAL_CODE: &str = "ValidationError";
+
+/// AWS's sentence for a pagination token that is not one the service issued — the whole
+/// message, naming neither the token nor the collection being paged.
+const INVALID_MARKER: &str = "Invalid Marker.";
 
 /// One row: the call to make, and the malformed value it carries, which the refusal must
 /// not echo.
@@ -212,6 +221,90 @@ async fn a_path_prefix_outside_its_published_form_is_refused_with_the_fixed_sent
     let router = router();
     for row in path_prefix_cases() {
         assert_refused(&router, row).await;
+    }
+}
+
+/// RULE: a sentence answers for the constraint classes it states. `pathPrefix`'s states no
+/// length, so a prefix past the length its shape declares is answered by the model-level
+/// walk's clause for that bound; `Marker`'s says only that the token is not one this service
+/// issued, which a token too long to be one is not, so that bound carries the sentence.
+#[tokio::test]
+async fn a_length_bound_is_stated_by_whichever_layer_answers_for_it() {
+    let router = router();
+
+    // `pathPrefixType` is length 1..512 (`smithy_query(query="shape",
+    // shape="pathPrefixType")`): a well-formed prefix one character past it breaks that bound
+    // alone, on each listing that takes the member, while one AT the bound is served.
+    let beyond = format!("/{}/", "p".repeat(511));
+    assert_eq!(
+        beyond.chars().count(),
+        513,
+        "the row must be one character past the bound"
+    );
+    let at_the_bound = format!("/{}/", "p".repeat(510));
+    assert_eq!(
+        at_the_bound.chars().count(),
+        512,
+        "the row must sit exactly at the bound"
+    );
+    for action in ["ListRoles", "ListUsers", "ListGroups", "ListInstanceProfiles"] {
+        let (status, body) = call(&router, action, &[("PathPrefix", at_the_bound.as_str())]).await;
+        assert_eq!(
+            status, 200,
+            "case {action:?}: a prefix at the published bound must be served, got {status}: \
+             {body}"
+        );
+
+        let (status, body) = call(&router, action, &[("PathPrefix", beyond.as_str())]).await;
+        assert_eq!(
+            status, 400,
+            "case {action:?}: expected HTTP 400, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            VALUE_REFUSAL_CODE,
+            "case {action:?}: expected the query protocol's refusal code, got {body}"
+        );
+        let message = element(&body, "Message");
+        assert_eq!(
+            message,
+            "1 validation error detected: Value at 'pathPrefix' failed to satisfy constraint: \
+             Member must have length less than or equal to 512",
+            "case {action:?}: expected the walk's clause for the declared bound, got {message:?}"
+        );
+        assert!(
+            !message.contains(&beyond),
+            "case {action:?}: the clause must not echo the prefix, got {message:?}"
+        );
+    }
+
+    // `markerType` is length 1..320: a token past it cannot be one this service issued, which
+    // is what its one sentence says — on every paginated read that takes the member.
+    let token = "m".repeat(321);
+    for (action, params) in [
+        ("ListRoles", vec![param("Marker", &token)]),
+        ("ListUsers", vec![param("Marker", &token)]),
+        (
+            "ListRoleTags",
+            vec![param("RoleName", "a-role"), param("Marker", &token)],
+        ),
+    ] {
+        let (status, body) = call(&router, action, &borrowed(&params)).await;
+        assert_eq!(
+            status, 400,
+            "case {action:?}: expected HTTP 400, got {status}: {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            VALUE_REFUSAL_CODE,
+            "case {action:?}: expected the query protocol's refusal code, got {body}"
+        );
+        let message = element(&body, "Message");
+        assert_eq!(
+            message, INVALID_MARKER,
+            "case {action:?}: expected the one sentence for a token this service did not issue, \
+             got {message:?}"
+        );
     }
 }
 

@@ -32,6 +32,7 @@ use std::sync::Arc;
 
 use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
 use service_common::management_events::{ManagementEventLog, RecordedSession, ServedApiCall};
+use service_common::xml_carriage_returns::XmlCarriageReturns;
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// This service's model-derived half, routing through the AUDITED operations — the shared
@@ -352,15 +353,23 @@ const fn mutates() -> CallKind {
 /// Serve one operation of this service audited, as a call of the stated kind: `reports`
 /// for an operation that only REPORTS state, `mutates` for one that CHANGES the account's
 /// resources — which is the event's `readOnly`, and what a lookup can filter on.
+///
+/// Every row is served behind ONE more wrapper ([`XmlCarriageReturns`]), which is a property
+/// of this service's WIRE rather than of any operation: a response member's text reaches the
+/// client as the handler wrote it, carriage returns included, which the XML writer under it
+/// leaves literal for an end-of-line fold to eat. The audited call stays INSIDE it
+/// ([`AuditedTable::serve_behind`]), so a record still reports the operation's own input and
+/// output.
 macro_rules! audited {
     (
         $table:expr, $engine:expr,
         $( $module:ident :: $operation:ident => $kind:ident ),* $(,)?
     ) => {{
         $(
-            $table.serve(
+            $table.serve_behind(
                 crate::ops::$module::$operation::new(::std::sync::Arc::clone($engine)),
                 $kind(),
+                |audited, _| XmlCarriageReturns::new(audited),
             );
         )*
     }};

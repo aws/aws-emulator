@@ -1263,6 +1263,10 @@ pub mod xray_trace;
 /// wire — the answer of a REST-XML or QUERY service it called, and the error document a
 /// refused call carries — as a tree of elements and as the JSON document that tree carries.
 pub mod xml_document;
+/// A CARRIAGE RETURN inside an XML response's element text, carried as the character
+/// reference that survives the parse — where the framework's XML writer leaves it literal
+/// and every conforming reader folds it away.
+pub mod xml_carriage_returns;
 /// The ONE bound on how deeply a caller-supplied YAML document nests, taken before that
 /// document is handed to a parser — so how deeply a caller's text may nest is decided in
 /// one place rather than per service.

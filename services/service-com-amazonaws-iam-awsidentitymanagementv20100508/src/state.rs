@@ -3862,7 +3862,9 @@ pub fn must_specify_user_name<E>() -> crate::scaffolded::Scaffolded<E> {
 }
 
 /// AWS's sentence for a `pathPrefix` whose form is wrong — the one message it answers for
-/// the whole published form of that member, naming no submitted value.
+/// the ALPHABET half of that member's published form, naming no submitted value. It states
+/// nothing about how long a prefix may be, which is why that bound is not one of the
+/// constraints it answers for ([`MEMBER_FORMAT_REFUSALS`]).
 pub const INVALID_PATH_PREFIX: &str = "The specified value for pathPrefix is invalid. It must \
                                        begin with the / character and contain only \
                                        alphanumeric characters and/or / characters.";
@@ -3875,50 +3877,95 @@ pub const INVALID_ACCOUNT_ALIAS: &str =
      characters and maximum length of 63 characters, contain only digits, lowercase letters, \
      and hyphens (-), but cannot begin or end with a hyphen.";
 
-/// The input members whose WHOLE format rule IAM states as ONE fixed sentence, each with
-/// that sentence: `(the member path a refusal names, AWS's sentence for it)`.
+/// Which of a member's declared constraints IAM takes ITSELF — answering that member's own
+/// fixed sentence for a value that breaks one of them — rather than leaving the model-level
+/// constraint walk to state a clause for it ([`MEMBER_FORMAT_REFUSALS`]).
+///
+/// Per CONSTRAINT CLASS rather than per operation, because that is what the recorded refusals
+/// of one member show: both halves for an `accountAlias`, the form alone for a `pathPrefix`
+/// whose sentence says nothing about length, the length alone for a `Marker`, whose sentence
+/// says only that the token is not one IAM issued.
+#[derive(Debug, Clone, Copy)]
+pub struct SelfTakenConstraints {
+    /// The member's `@pattern`, and any other statement about the FORM of its value.
+    pub form: bool,
+    /// The member's `@length`.
+    pub length: bool,
+}
+
+/// The input members whose refusal IAM states as ONE fixed sentence, each with that sentence
+/// and with which of the member's constraints that sentence answers for: `(the member path a
+/// refusal names, AWS's sentence for it, the constraints IAM takes itself)`.
 ///
 /// IAM takes these members itself rather than through the model-level constraint walk, and
-/// the recorded refusals are what show it: a `pathPrefix` outside its declared pattern and
-/// an `accountAlias` under its declared minimum length are both answered with a single
-/// sentence stating the member's whole form, where the model-level walk states one clause
-/// per broken constraint inside `N validation error(s) detected: …` and echoes the
-/// submitted value. Both of those constraints belong to the member's own shape, so what
-/// the two recordings show is one validator for the member rather than one per constraint:
-/// a value refused for a member named here is refused with that sentence whichever of the
-/// member's declared constraints it broke, and the member's constraints are never stated as
-/// a clause.
+/// the recorded refusals are what show it: a `pathPrefix` outside its declared pattern, an
+/// `accountAlias` under its declared minimum length and a `Marker` past its declared maximum
+/// length are each answered with a single sentence, where the model-level walk states one
+/// clause per broken constraint inside `N validation error(s) detected: …`.
+///
+/// WHICH constraints each sentence answers for is read off the recordings of that member, and
+/// the sentence itself says why: `accountAlias`'s names both of its published length bounds
+/// as well as its alphabet, so a value of any length carries it; `pathPrefix`'s states the
+/// alphabet and where the separator sits and says nothing about length, and a prefix past
+/// `pathPrefixType`'s 512 characters is answered by the walk's clause for that bound;
+/// `Marker`'s says the token is not one this service issued, which a token too long to be one
+/// is not — while a `Marker` outside `markerType`'s pattern is answered by the walk's clause,
+/// which is what this service answers one with (`tests/all/range_refusal_wording.rs`).
 ///
 /// SOURCE, for adding a member: AWS's own sentence for that member — the recorded refusal,
-/// or the format statement for it in the IAM API Reference — which reads `The specified
-/// value for <member> is invalid. It must <the published form>`. An entry is added only
-/// when such a statement is in hand; a member nobody has one for keeps the model-level
-/// clause, which is what the framework already states.
+/// or the format statement for it in the IAM API Reference — with the constraint classes the
+/// recordings show it answering for. An entry is added only when such a statement is in
+/// hand; a member nobody has one for keeps the model-level clause, which is what the
+/// framework already states.
 ///
 /// The member is named by the path a refusal names it by (lowerCamel, as
 /// `aws_smithy_schema_server::constraints::path::member` builds it), so ONE entry answers
 /// for every operation that carries that member — `pathPrefix` on each of this service's
-/// listings, `accountAlias` on the create and the delete alike — whatever shape the member
-/// targets there, because AWS's sentence names the member and not the shape. The recordings
-/// in hand are of `pathPrefix` on the listings targeting `pathPrefixType`, so its sentence
-/// is carried to the listings whose `pathPrefix` targets `policyPathType` and `pathType` on
-/// that reading alone: if a recording of one of those ever shows AWS wording it by the
-/// SHAPE's own form rather than by the member, this entry is what splits.
-pub const MEMBER_FORMAT_REFUSALS: &[(&str, &str)] = &[
-    ("pathPrefix", INVALID_PATH_PREFIX),
-    ("accountAlias", INVALID_ACCOUNT_ALIAS),
+/// listings, `marker` on every paginated read, `accountAlias` on the create and the delete
+/// alike — whatever shape the member targets there, because AWS's sentence names the member
+/// and not the shape. The recordings in hand are of `pathPrefix` on the listings targeting
+/// `pathPrefixType`, so its sentence is carried to the listings whose `pathPrefix` targets
+/// `policyPathType` and `pathType` on that reading alone: if a recording of one of those ever
+/// shows AWS wording it by the SHAPE's own form rather than by the member, this entry is what
+/// splits.
+pub const MEMBER_FORMAT_REFUSALS: &[(&str, &str, SelfTakenConstraints)] = &[
+    (
+        "pathPrefix",
+        INVALID_PATH_PREFIX,
+        SelfTakenConstraints {
+            form: true,
+            length: false,
+        },
+    ),
+    (
+        "accountAlias",
+        INVALID_ACCOUNT_ALIAS,
+        SelfTakenConstraints {
+            form: true,
+            length: true,
+        },
+    ),
+    (
+        "marker",
+        INVALID_MARKER,
+        SelfTakenConstraints {
+            form: false,
+            length: true,
+        },
+    ),
 ];
 
-/// AWS's sentence for the member `path` names, or `None` for a member whose form IAM states
-/// no sentence of its own for (see [`MEMBER_FORMAT_REFUSALS`]).
+/// AWS's sentence for the member `path` names and the constraints it answers for, or `None`
+/// for a member whose refusal IAM states no sentence of its own for (see
+/// [`MEMBER_FORMAT_REFUSALS`]).
 ///
 /// The LAST path segment decides, so a member reached inside a nested structure is the same
 /// member as one reached at the top of an operation's input.
-pub fn member_format_refusal(path: &str) -> Option<&'static str> {
+pub fn member_format_refusal(path: &str) -> Option<(&'static str, SelfTakenConstraints)> {
     let member = path.split('.').next_back()?;
     MEMBER_FORMAT_REFUSALS
         .iter()
-        .find_map(|(named, sentence)| (*named == member).then_some(*sentence))
+        .find_map(|(named, sentence, taken)| (*named == member).then_some((*sentence, *taken)))
 }
 
 /// The shortest account alias, from `accountAliasType`'s published length

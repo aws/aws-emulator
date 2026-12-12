@@ -16,6 +16,35 @@ use super::*;
 /// names it: the name the model gives it, which is the name the request spells on the wire.
 pub const MAX_SIGNIN_SESSION_DURATION_MEMBER: &str = "MaxSigninSessionDuration";
 
+/// The sign-in session duration, in seconds, that applies to a ROLE no call has set one on.
+///
+/// "If this setting is not set, the existing session duration behavior applies"
+/// (`Role$MaxSigninSessionDuration`): the behaviour a role has without a setting of its own
+/// is the one-hour session every role is given by default — "if you do not specify a value
+/// for this setting, the default value of one hour is applied"
+/// (`CreateRole$MaxSessionDuration`) — and one hour is also where
+/// `maxSigninSessionDurationType`'s range (3600..7776000) starts, so it is the shortest
+/// duration the member can even carry.
+pub const DEFAULT_MAX_SIGNIN_SESSION_DURATION_SECONDS: i32 = 3_600;
+
+/// The `MaxSigninSessionDuration` a READ of a role reports: the duration a call set on it,
+/// and [`DEFAULT_MAX_SIGNIN_SESSION_DURATION_SECONDS`] for a role no call has set one on.
+///
+/// The member reports the duration that APPLIES to the role, so a read of any role answers
+/// it. Leaving it out for a role carrying no setting of its own would make it a three-valued
+/// answer a caller cannot read — these seconds, none set, or not served — since a client
+/// reading how long a sign-in session of the role may last cannot tell a role with no
+/// setting from one whose setting was withheld; what applies to the first is the default,
+/// which is what it is told.
+///
+/// What the account HOLDS is still the setting itself ([`SettingUpdate`] writes it, and a
+/// reset clears it), so a role whose setting is cleared reads back at the default rather
+/// than keeping the last value a call gave it.
+#[must_use]
+pub fn reported_max_signin_session_duration(held: Option<i32>) -> Option<i32> {
+    Some(held.unwrap_or(DEFAULT_MAX_SIGNIN_SESSION_DURATION_SECONDS))
+}
+
 /// The member a request asks for the reset of that duration in, named the same way.
 pub const RESET_MAX_SIGNIN_SESSION_DURATION_MEMBER: &str = "ResetMaxSigninSessionDuration";
 
