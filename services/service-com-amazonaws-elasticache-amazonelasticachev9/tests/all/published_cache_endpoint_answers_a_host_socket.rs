@@ -13,14 +13,15 @@
 //! increments many connections send to one key are applied one at a time, so each reply is the
 //! counter's next value and none of them is lost or handed out twice.
 //!
-//! WHICH endpoints these are, and why the clients differ: a CACHE CLUSTER's and a replication
-//! group's endpoints carry the port the cache's engine was configured to accept connections on
-//! (`Port`, or the engine's own default — [`crate::published_cache_endpoint_carries_the_configured_port`]),
-//! which is no port of this process's own sockets, so the exact pair they publish is reached
-//! through the register of the planes this emulator serves, the way the code this emulator runs
-//! inside the cache's VPC opens a connection ([`crate::published_cache_endpoint_is_dialable`] dials
-//! each of them). The endpoints under test here are the ones whose port IS their socket's, which a
-//! client of this machine dials.
+//! WHICH endpoints these are, and why the clients differ: a REPLICATION GROUP's endpoints carry the
+//! port the group's engine was configured to accept connections on
+//! ([`crate::published_cache_endpoint_carries_the_configured_port`]), which is no port of this
+//! process's own sockets, so the exact pair they publish is reached through the register of the
+//! planes this emulator serves, the way the code this emulator runs inside the cache's VPC opens a
+//! connection ([`crate::published_cache_endpoint_is_dialable`] dials each of them). The endpoints
+//! under test here are the ones whose port IS their socket's, which a client of this machine dials
+//! — a serverless cache's two roles, and a cache cluster's own endpoints
+//! ([`crate::published_cache_endpoint_is_a_pair_a_client_dials`]).
 //!
 //! WHO is served at such an endpoint is the cache's security groups' to say, and the port those
 //! rules are read against is the port the cache ENGINE accepts connections on

@@ -29,7 +29,9 @@
 //! `text`, the two values that member takes), and whether a slow-log delivery was configured
 //! at all (none, and one configured for the other log type). A second test takes the DEPTH
 //! axis: what `slowlog-max-len` keeps, and that the depth bounds the log rather than the
-//! delivery.
+//! delivery. A third takes the CLIENT's own axis: a cache cluster's endpoint dialled over an
+//! ordinary socket of this machine, as every client outside this process dials one, across the
+//! arms a delivery is turned on, off and on again over.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -41,7 +43,7 @@ use service_com_amazonaws_elasticache_amazonelasticachev9::state::dialable_data_
 use smithy_server_runtime::MultiServiceRouter;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::query_wire::{block_of, element, form_encode};
+use super::query_wire::{block_of, element, form_encode, opt_element};
 
 /// Keep this at or above the stack the other whole-router suites build on: the same
 /// assembly runs here.
@@ -302,13 +304,14 @@ pub(crate) struct Session {
 impl Session {
     /// Open a plaintext session on `address:port`, exactly as the control plane published it.
     ///
-    /// A cache cluster's and a replication group's endpoints carry the port the cache's ENGINE
-    /// accepts connections on (`Port`, or the engine's own default), which is no port of this
-    /// process's own sockets, so the pair they publish is reached through the register of the
-    /// planes this emulator serves — the way the code this emulator runs inside the cache's VPC
-    /// opens a connection to one. The EXACT published authority has to be the one this cache's
-    /// own plane is held under, which is asserted before the dial: an endpoint carrying anything
-    /// else fails here, naming what it published.
+    /// A REPLICATION GROUP's endpoints carry the port the group's ENGINE accepts connections on
+    /// (`Port`, or the engine's own default), which is no port of this process's own sockets, so
+    /// the pair they publish is reached through the register of the planes this emulator serves —
+    /// the way the code this emulator runs inside the cache's VPC opens a connection to one. The
+    /// EXACT published authority has to be the one this cache's own plane is held under, which is
+    /// asserted before the dial: an endpoint carrying anything else fails here, naming what it
+    /// published. A cache CLUSTER's endpoint is the pair its own socket answers at, which this
+    /// register holds as well and [`Self::on_a_host_socket`] dials as an ordinary client does.
     pub(crate) async fn open(
         engine: &Arc<InMemoryEngine>,
         case: &str,
@@ -336,6 +339,39 @@ impl Session {
                  got {error}"
             )
         });
+        Self {
+            conn: Box::new(conn),
+        }
+    }
+
+    /// Open a plaintext session on `address:port` over an ORDINARY SOCKET of this machine, at the
+    /// loopback interface the control plane published the pair on.
+    ///
+    /// The client every caller outside this process has: a cache CLUSTER is served at one socket
+    /// serving its one node, so what it publishes is the pair that socket answers at, and a
+    /// connection opened to exactly that pair is accepted there. The core binds its listeners on
+    /// the operator-chosen interface — loopback by default — so the address handed out is one of
+    /// this machine's own, which is asserted before the dial rather than assumed.
+    pub(crate) async fn on_a_host_socket(case: &str, address: &str, port: u16) -> Self {
+        let published: std::net::IpAddr = address.parse().unwrap_or_else(|error| {
+            panic!(
+                "case {case:?}: the published endpoint {address}:{port} must be an address of \
+                 this machine, got {error}"
+            )
+        });
+        assert!(
+            published.is_loopback(),
+            "case {case:?}: the published endpoint {address}:{port} must name the interface the \
+             core binds its listeners on"
+        );
+        let conn = tokio::net::TcpStream::connect(("127.0.0.1", port)) // the loopback literal that address names
+            .await
+            .unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?}: the published endpoint {address}:{port} must accept a \
+                     connection from an ordinary client of this machine, got {error}"
+                )
+            });
         Self {
             conn: Box::new(conn),
         }
@@ -1115,6 +1151,212 @@ fn the_depth_parameter_bounds_what_the_slow_log_keeps_and_not_what_was_delivered
                         commands.contains(&expected),
                         "case {case:?}: the record for {key} must be in the group, got \
                          {commands:?}"
+                    );
+                }
+            });
+        })
+        .expect("the suite's thread starts")
+        .join()
+        .expect("the suite's thread finishes");
+}
+
+/// The cache the ordinary-client test drives: a standalone cluster recording every command and
+/// delivering its slow log, as JSON, into a group of its own.
+const HOST_SOCKET_ROW: Row = Row {
+    case: "a cache cluster an ordinary client of this machine dials",
+    id: "slowlog-host-socket",
+    kind: Kind::CacheCluster,
+    threshold: EVERY_COMMAND,
+    configured: Configured::SlowLog("json"),
+    recorded: true,
+};
+
+/// The `Port` that cluster's create names as the one its engine accepts connections on — the
+/// Valkey / Redis OSS client port, named explicitly so the pair the cluster publishes is read
+/// against a create that configured one.
+const HOST_SOCKET_PORT: &str = "6379";
+
+/// The three arms a client drives over its own socket, each with the read-only marker verb it
+/// issues on that arm and whether the arm's record reaches the destination group:
+/// `(the arm, the command, delivered)`.
+const HOST_SOCKET_ARMS: [(&str, &str, bool); 3] = [
+    ("the delivery the create asked for", "GETRANGE", true),
+    ("the delivery asked for no longer", "STRLEN", false),
+    ("the delivery asked for again", "TYPE", true),
+];
+
+/// The log-delivery form pairs a `ModifyCacheCluster` carries to turn the slow-log delivery of
+/// [`HOST_SOCKET_ROW`] on or off, applied at once.
+fn host_socket_delivery(enabled: bool) -> Vec<(String, String)> {
+    let prefix = "LogDeliveryConfigurations.LogDeliveryConfigurationRequest.1";
+    let mut pairs = params(&[
+        ("CacheClusterId", HOST_SOCKET_ROW.id),
+        ("ApplyImmediately", "true"),
+    ]);
+    pairs.push((format!("{prefix}.LogType"), "slow-log".to_string()));
+    pairs.push((format!("{prefix}.Enabled"), enabled.to_string()));
+    if enabled {
+        pairs.extend([
+            (
+                format!("{prefix}.DestinationType"),
+                "cloudwatch-logs".to_string(),
+            ),
+            (
+                format!("{prefix}.DestinationDetails.CloudWatchLogsDetails.LogGroup"),
+                HOST_SOCKET_ROW.log_group(),
+            ),
+            (format!("{prefix}.LogFormat"), "json".to_string()),
+        ]);
+    }
+    pairs
+}
+
+/// Poll `DescribeCacheClusters` until the cluster's slow-log configuration reports `settles_at`,
+/// which is `None` where what the clock owes the configuration is to take it out of the cache's
+/// list — the status a client polls out of after a change of its own.
+async fn awaited_delivery_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    settles_at: Option<&str>,
+) {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let described = elasticache(
+            router,
+            "DescribeCacheClusters",
+            &params(&[("CacheClusterId", HOST_SOCKET_ROW.id)]),
+        )
+        .await
+        .served(&format!("{case}: describe the cluster"));
+        let reported = block_of(&described, "LogDeliveryConfigurations")
+            .and_then(|block| opt_element(block, "Status"));
+        if reported.as_deref() == settles_at {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the slow-log configuration must reach {settles_at:?}, got \
+             {reported:?} in {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// RULE: the pair a cache CLUSTER publishes for its node is the pair the socket serving it answers
+/// at, so a client that cannot reach an in-process register — every client outside this process —
+/// opens a connection at exactly what the control plane handed it and is served the cache's own
+/// engine there; and the command it issues is recorded by that node and delivered into the
+/// CloudWatch Logs group its slow-log configuration names for as long as that configuration is
+/// active, and not while it has been asked for no longer.
+///
+/// The arms are what the rule generalises over: a delivery the create asked for, one a
+/// `ModifyCacheCluster` asks for no longer, and one asked for again — each driven with a
+/// read-only marker verb of its own over a connection of its own, so a record is matched by what
+/// it names rather than by its position, and each dial is an independent test of the published
+/// pair. The negative arm is judged after the LAST arm's record has arrived, so what it asserts is
+/// an absence the destination has already been given the chance to contradict rather than a wait.
+#[test]
+fn a_command_an_ordinary_client_issues_at_the_published_endpoint_is_delivered_while_active() {
+    std::thread::Builder::new()
+        .name("elasticache-slow-log-host-socket".to_string())
+        .stack_size(BOOT_STACK_SIZE)
+        .spawn(|| {
+            let engine: Arc<InMemoryEngine> = Arc::new(InMemoryEngine::new());
+            let mut router = build_router(Arc::clone(&engine));
+            router.set_request_authentication(false);
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("a current-thread runtime");
+            runtime.block_on(async {
+                let row = &HOST_SOCKET_ROW;
+                let case = row.case;
+                logs(
+                    &router,
+                    "CreateLogGroup",
+                    json!({ "logGroupName": row.log_group() }),
+                    &format!("{case}: create the log group"),
+                )
+                .await;
+                let group = parameter_group(&router, case, row.id, row.threshold, "1000").await;
+                let mut extra = params(&[
+                    ("CacheParameterGroupName", &group),
+                    ("Port", HOST_SOCKET_PORT),
+                    ("TransitEncryptionEnabled", "false"),
+                ]);
+                extra.extend(row.delivery_params());
+                let (address, port, cluster, node) =
+                    available_cluster(&router, case, row.id, &extra).await;
+                awaited_delivery_status(&router, case, Some("active")).await;
+
+                // The key every arm's marker verb reads, written over the client's own socket:
+                // the write is what the read-only verbs below have something to report on.
+                let key = format!("key-of-{}", row.id);
+                let mut writer = Session::on_a_host_socket(case, &address, port).await;
+                assert_eq!(
+                    writer.command(case, &["SET", &key, "a value"]).await,
+                    Resp::Status("OK".to_string()),
+                    "case {case:?}: the cache must take the write at {address}:{port}"
+                );
+
+                for (arm, verb, delivered) in HOST_SOCKET_ARMS {
+                    let arm_case = format!("{case}: {arm}");
+                    // Each arm but the first changes the configuration first, and waits for the
+                    // status the clock owes it: gone, for a delivery asked for no longer, and
+                    // `active` again for one asked for again.
+                    if verb != "GETRANGE" {
+                        let enabled = delivered;
+                        elasticache(&router, "ModifyCacheCluster", &host_socket_delivery(enabled))
+                            .await
+                            .served(&format!("{arm_case}: change the delivery"));
+                        awaited_delivery_status(&router, &arm_case, enabled.then_some("active"))
+                            .await;
+                    }
+                    // A connection of this arm's own, opened over an ordinary socket at exactly
+                    // the pair the control plane published.
+                    let mut session = Session::on_a_host_socket(&arm_case, &address, port).await;
+                    let sent: Vec<&str> = match verb {
+                        "GETRANGE" => vec!["GETRANGE", &key, "0", "-1"],
+                        _ => vec![verb, &key],
+                    };
+                    let answered = session.command(&arm_case, &sent).await;
+                    assert!(
+                        !matches!(answered, Resp::Error(_)),
+                        "case {arm_case:?}: {sent:?} must be served at {address}:{port}, got \
+                         {answered:?}"
+                    );
+                }
+
+                // The destination carries the record of the arms whose delivery was active, and
+                // none of the arm whose delivery had been asked for no longer.
+                let deadline = std::time::Instant::now() + POLL_DEADLINE;
+                let last = format!("TYPE {key}");
+                let commands = loop {
+                    let events = delivered_events(&router, case, &row.log_group()).await;
+                    let commands = delivered_commands(row, &cluster, &node, &events);
+                    if commands.contains(&last) {
+                        break commands;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "case {case:?}: the record of the last arm's command must reach {}, got \
+                         {commands:?}",
+                        row.log_group()
+                    );
+                    tokio::time::sleep(POLL_INTERVAL).await;
+                };
+                for (arm, verb, delivered) in HOST_SOCKET_ARMS {
+                    let expected = match verb {
+                        "GETRANGE" => format!("GETRANGE {key} 0 -1"),
+                        _ => format!("{verb} {key}"),
+                    };
+                    assert_eq!(
+                        commands.contains(&expected),
+                        delivered,
+                        "case {case:?} ({arm}): a record naming {expected:?} must be in {} \
+                         exactly while the delivery is active (expected {delivered}), got \
+                         {commands:?}",
+                        row.log_group()
                     );
                 }
             });

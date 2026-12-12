@@ -183,19 +183,23 @@ pub struct CacheClusterRecord {
     /// (`CreateCacheCluster$Port`, "the port number on which each of the cache
     /// nodes accepts connections").
     ///
-    /// The port every endpoint of this cluster PUBLISHES
-    /// ([`Self::publish_served_endpoint`]), because `Endpoint$Port` is "the port
-    /// number that the cache engine is listening on" and a client reading the
-    /// cluster back is handed the setting it configured — which is also the port
-    /// a VPC security group rule guarding this cluster names, so it is the port
-    /// the rules guarding it are read against ([`crate::state::node_admission`]).
-    /// Never the port the core assigned a socket of this machine.
+    /// The port a VPC security group rule guarding this cluster names, so it is
+    /// the port the rules guarding it are read against
+    /// ([`crate::state::node_admission`]); the port published beside the name
+    /// ElastiCache's own zone would carry for a cluster this emulator serves no
+    /// wire for; and the port every MEMBER of a replication group publishes, each
+    /// at an address of its own, because such a cache has to tell its nodes apart
+    /// by address ([`crate::state::open_cache_data_plane`]). A STANDALONE cluster
+    /// is served at one socket serving its one node, so it publishes the pair that
+    /// socket answers at ([`Self::served_endpoint`]) — the pair a client of this
+    /// machine, and a client inside the cache's VPC, both reach it at.
     pub engine_port: i32,
     /// The endpoint this emulator PUBLISHES for this cluster once it has opened a
-    /// socket for it — this cluster's own address on the interface the core bound
-    /// that socket on, at the port its engine accepts connections on
-    /// ([`crate::state::open_cache_data_plane`]), which the data plane
-    /// [`crate::state::cache_data_plane`] serves.
+    /// socket for it, which the data plane [`crate::state::cache_data_plane`]
+    /// serves: the pair that socket answers at for a standalone cluster, and this
+    /// node's own address at the port the group's engine accepts connections on for
+    /// a member of a replication group
+    /// ([`crate::state::open_cache_data_plane`] resolves which).
     ///
     /// Every endpoint of this cluster is that pair: a published endpoint has to be
     /// one a client can reach, and this is the one it reaches. `None` for
@@ -341,10 +345,9 @@ impl CacheClusterRecord {
     /// Publish `served` as the endpoint this cluster is reached at: its
     /// configuration endpoint, and the endpoint of every node it holds.
     ///
-    /// The pair carries this cluster's own address on the interface the core bound
-    /// its socket on and the port its ENGINE accepts connections on
-    /// ([`crate::state::open_cache_data_plane`] resolves it), so a client is handed
-    /// the port it configured at an address this cache answers at.
+    /// The pair is one a connection to this cluster is ACCEPTED at
+    /// ([`crate::state::open_cache_data_plane`] resolves it), so a client dialling
+    /// exactly what it was handed reaches this cache's own engine.
     ///
     /// Called once the socket is open ([`crate::state::serve_cache_cluster`]).
     /// A node added later takes the same pair, because

@@ -65,8 +65,10 @@ impl Resp {
 /// Open a plaintext RESP session on the address the control plane published, over an ordinary
 /// socket of THIS MACHINE.
 ///
-/// The client of a cache whose endpoint publishes the pair its own SOCKET answers at — a
-/// serverless cache's two roles, whose port no request configures
+/// The client of a cache whose endpoint publishes the pair its own SOCKET answers at — a cache
+/// cluster's own endpoints, which are that one socket's
+/// ([`crate::published_cache_endpoint_is_a_pair_a_client_dials`] dials them), and a serverless
+/// cache's two roles, whose port no request configures
 /// ([`crate::serverless_cache_endpoint_answers_a_host_socket`] dials both over this very
 /// client). The assertion is what pins the endpoint to this machine: the core binds its
 /// listeners on the operator-chosen interface, loopback by default, so such an endpoint is
@@ -75,10 +77,9 @@ impl Resp {
 /// (`service_common::data_plane_addressing::names_the_loopback_interface`, the tree's one
 /// reading of that question), which a client RESOLVES to it.
 ///
-/// A CACHE CLUSTER's and a replication group's endpoints publish the port their own `Port`
-/// configured for the cache engine, which is no port of this process's own sockets, so they are
-/// reached through [`open_in_vpc`] instead — the vantage point an ElastiCache cache endpoint is
-/// reachable from at all.
+/// A REPLICATION GROUP's endpoints publish the port the group's `Port` configured for the cache
+/// engine, which is no port of this process's own sockets, so they are reached through
+/// [`open_in_vpc`] instead — the vantage point such an endpoint is reachable from.
 pub(crate) async fn open(case: &str, address: &str, port: &str) -> Session {
     assert!(
         ::service_common::data_plane_addressing::names_the_loopback_interface(address),
