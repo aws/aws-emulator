@@ -163,10 +163,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // here and cannot be set is the short one.
         if input.resource_id_type == efs::RESOURCE_ID_TYPE_SHORT_ID {
             return Err(bad_request(format!(
-                "ResourceIdType {} is not supported; the only supported resource ID \
-                 preference is {}",
-                efs::RESOURCE_ID_TYPE_SHORT_ID,
-                efs::RESOURCE_ID_TYPE_LONG_ID
+                "Setting the resource ID type preference to {} is invalid after September \
+                 2021. All new IDs are now long.",
+                efs::RESOURCE_ID_TYPE_SHORT_ID
             )));
         }
 

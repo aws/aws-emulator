@@ -3,17 +3,18 @@
 //! End-to-end cover for the EFS account-preferences slice: `PutAccountPreferences` and
 //! `DescribeAccountPreferences`.
 //!
-//! The rule these assert, over a SET of inputs rather than on one call: the resource ID
-//! preference is a setting the account CARRIES for ONE Region once a set stored it — the
-//! read reports the stored value for the Region the request is signed for, reports nothing
-//! for a Region none was ever set in, and stores nothing itself — and the only value a set
-//! can store is the long one, because "starting in October, 2021, you will receive an error
-//! when setting the account preference to `SHORT_ID`".
+//! The rule these assert, over a SET of inputs rather than on one call: the account's
+//! resource ID preference is a setting that is always in force for ONE Region, so the read
+//! always reports `ResourceIdPreference` — the value a set stored for the Region the request
+//! is signed for, or the effective long preference for a Region no set ever named — and
+//! stores nothing itself; and the only value a set can store is the long one, because
+//! "starting in October, 2021, you will receive an error when setting the account preference
+//! to `SHORT_ID`".
 //!
 //! The tables vary what the rule generalises over: the Region a request is signed for, the
 //! `ResourceIdType` asked for (every value of the modelled enum, plus values outside its
-//! closure), whether a preference was already stored, and how many times the same set is
-//! repeated.
+//! closure), whether a preference was already stored, how the Region's set ended (stored,
+//! refused, never attempted), and how many times the same set is repeated.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_efs_magnolioapiservice_v20150201::state;
@@ -52,6 +53,20 @@ const RESOURCE_ID_TYPE_VALUES: &[&str] = &["LONG_ID", "SHORT_ID"];
 /// itself.
 const PREFERENCE_RESOURCES: &[&str] = &["FILE_SYSTEM", "MOUNT_TARGET"];
 
+/// The preference in force for an account that never set one. `PutAccountPreferences`:
+/// "Starting in October, 2021, you will receive an error if you try to set the account
+/// preference to use the short 8 character format resource ID" — all new IDs are long, so
+/// the long preference is what an unconfigured account reports. Written out here rather than
+/// read off the crate, so this suite pins the answer against AWS and not against itself.
+const EFFECTIVE_RESOURCE_ID_TYPE: &str = "LONG_ID";
+
+/// AWS's wording for the one `BadRequest` `PutAccountPreferences` raises itself: the short
+/// preference was withdrawn, and the sentence says since when. Fixed text for this error
+/// class, with no part substituted from the request or from state.
+const SHORT_ID_REFUSAL_MESSAGE: &str = "Setting the resource ID type preference to SHORT_ID \
+                                        is invalid after September 2021. All new IDs are now \
+                                        long.";
+
 /// The whole `ResourceIdPreference` one reply reports: both members, or `None` where the
 /// reply carries no preference at all.
 fn reported_preference(reply: &Reply) -> Option<(String, Vec<String>)> {
@@ -77,33 +92,23 @@ fn reported_preference(reply: &Reply) -> Option<(String, Vec<String>)> {
     ))
 }
 
-/// Assert one reply reports exactly the preference `expected`, naming the case and the
-/// value actually reported.
-fn assert_preference(case: &str, reply: &Reply, expected: Option<&str>) {
+/// Assert one reply reports exactly the preference `expected` over every applicable
+/// resource type, naming the case and the value actually reported.
+fn assert_preference(case: &str, reply: &Reply, expected: &str) {
     assert_eq!(
         reply.status, 200,
         "case {case:?}: expected HTTP 200, got {} {:?}",
         reply.status, reply.body
     );
-    let reported = reported_preference(reply);
-    match expected {
-        Some(resource_id_type) => {
-            let expected_resources: Vec<String> =
-                PREFERENCE_RESOURCES.iter().map(|r| r.to_string()).collect();
-            assert_eq!(
-                reported,
-                Some((resource_id_type.to_string(), expected_resources)),
-                "case {case:?}: expected the preference {resource_id_type} over \
-                 {PREFERENCE_RESOURCES:?}, got {:?}",
-                reply.body
-            );
-        }
-        None => assert!(
-            reported.is_none(),
-            "case {case:?}: no preference was ever set, so none is reported, got {:?}",
-            reply.body
-        ),
-    }
+    let expected_resources: Vec<String> =
+        PREFERENCE_RESOURCES.iter().map(|r| r.to_string()).collect();
+    assert_eq!(
+        reported_preference(reply),
+        Some((expected.to_string(), expected_resources)),
+        "case {case:?}: expected the preference {expected} over {PREFERENCE_RESOURCES:?}, \
+         got {:?}",
+        reply.body
+    );
     // "Present if there are more records than returned in the response": one Region's
     // preference is a single record, so no answer continues into a further page.
     assert!(
@@ -114,17 +119,46 @@ fn assert_preference(case: &str, reply: &Reply, expected: Option<&str>) {
 }
 
 #[tokio::test]
+async fn the_read_reports_the_effective_preference_for_an_account_that_never_set_one() {
+    // (case, the Region the request is signed for, the query string it carries). An account
+    // that never set a preference still HAS one in force, so the read reports it whatever
+    // Region it is signed for and whichever pagination member it names — and reporting it
+    // stores nothing, so a second read of the same account answers the same.
+    let cases: &[(&str, &str, &str)] = &[
+        ("the default Region, neither pagination member", "us-east-1", ""),
+        ("another Region, neither member", "eu-west-1", ""),
+        ("a third Region, MaxResults at its modelled minimum", "ap-northeast-1", "MaxResults=1"),
+        // `DescribeAccountPreferences$MaxResults`: "The default value is 100."
+        ("MaxResults at its documented default", "sa-east-1", "MaxResults=100"),
+        ("a NextToken no earlier page issued", "eu-central-1", "NextToken=whatever"),
+        ("both pagination members at once", "us-west-2", "MaxResults=1&NextToken=whatever"),
+    ];
+
+    for (case, region, query) in cases {
+        let efs = Emulator::in_region(region);
+        for read in 1..=2 {
+            assert_preference(
+                &format!("{case}: read {read}"),
+                &describe_account_preferences(&efs, query).await,
+                EFFECTIVE_RESOURCE_ID_TYPE,
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_account_preference_round_trips_in_the_region_it_was_set_in() {
     // The Region the request is signed for is what the handlers read, so the rule is
     // driven over several of them rather than over the one a recorded call used.
     for region in ["us-east-1", "eu-west-1", "ap-southeast-2"] {
         let efs = Emulator::in_region(region);
 
-        // Before any set, the account carries no preference for this Region at all.
+        // Before any set, the account reports the preference in force for it anyway: the
+        // effective long preference, over every applicable resource type.
         assert_preference(
             &format!("{region}: the read before any set"),
             &describe_account_preferences(&efs, "").await,
-            None,
+            EFFECTIVE_RESOURCE_ID_TYPE,
         );
 
         // A set reports the preference it stored; a repeat of the same set is the same
@@ -136,7 +170,7 @@ async fn the_account_preference_round_trips_in_the_region_it_was_set_in() {
                 json!({ "ResourceIdType": state::RESOURCE_ID_TYPE_LONG_ID }),
             )
             .await;
-            assert_preference(&case, &put, Some(state::RESOURCE_ID_TYPE_LONG_ID));
+            assert_preference(&case, &put, state::RESOURCE_ID_TYPE_LONG_ID);
 
             // An independent read observes exactly what the set reported: the preference
             // is stored, not synthesized per call. Read twice, because a read must not
@@ -145,7 +179,7 @@ async fn the_account_preference_round_trips_in_the_region_it_was_set_in() {
                 assert_preference(
                     &format!("{case}: read {read}"),
                     &describe_account_preferences(&efs, "").await,
-                    Some(state::RESOURCE_ID_TYPE_LONG_ID),
+                    state::RESOURCE_ID_TYPE_LONG_ID,
                 );
             }
         }
@@ -156,7 +190,7 @@ async fn the_account_preference_round_trips_in_the_region_it_was_set_in() {
             assert_preference(
                 &format!("{region}: the read with {query}"),
                 &describe_account_preferences(&efs, query).await,
-                Some(state::RESOURCE_ID_TYPE_LONG_ID),
+                state::RESOURCE_ID_TYPE_LONG_ID,
             );
         }
     }
@@ -184,7 +218,7 @@ async fn put_account_preferences_refuses_the_resource_id_type_it_cannot_set() {
             put_account_preferences(&efs, json!({ "ResourceIdType": resource_id_type })).await;
 
         match stored {
-            Some(expected) => assert_preference(case, &reply, Some(expected)),
+            Some(expected) => assert_preference(case, &reply, expected),
             None => {
                 assert_eq!(
                     reply.status, 400,
@@ -192,8 +226,8 @@ async fn put_account_preferences_refuses_the_resource_id_type_it_cannot_set() {
                     reply.status, reply.body
                 );
                 // The one value the model documents an error for is refused by the
-                // operation's own modelled class, naming the value asked for; a value
-                // outside the enum is refused at the boundary instead.
+                // operation's own modelled class, with AWS's wording for that class; a
+                // value outside the enum is refused at the boundary instead.
                 if resource_id_type == state::RESOURCE_ID_TYPE_SHORT_ID {
                     assert_eq!(
                         reply.error_type.as_deref(),
@@ -201,17 +235,19 @@ async fn put_account_preferences_refuses_the_resource_id_type_it_cannot_set() {
                         "case {case:?}: expected the modelled BadRequest, got {:?}",
                         reply.error_type
                     );
-                    assert!(
-                        reply.string("Message").contains(resource_id_type),
-                        "case {case:?}: the sentence names the preference asked for, got {:?}",
+                    assert_eq!(
+                        reply.string("Message"),
+                        SHORT_ID_REFUSAL_MESSAGE,
+                        "case {case:?}: expected the withdrawn-preference sentence, got {:?}",
                         reply.get("Message")
                     );
                 }
-                // Effect-free: a refused set stored nothing, so the read reports none.
+                // Effect-free: a refused set stored nothing, so the read still reports the
+                // preference in force for an account that never set one.
                 assert_preference(
                     &format!("{case}: the read after the refusal"),
                     &describe_account_preferences(&efs, "").await,
-                    None,
+                    EFFECTIVE_RESOURCE_ID_TYPE,
                 );
             }
         }
@@ -246,7 +282,7 @@ async fn the_account_preference_store_is_bounded_by_the_regions_it_holds() {
             json!({ "ResourceIdType": state::RESOURCE_ID_TYPE_LONG_ID }),
         )
         .await,
-        Some(state::RESOURCE_ID_TYPE_LONG_ID),
+        state::RESOURCE_ID_TYPE_LONG_ID,
     );
     for index in 1..held {
         let region = format!("us-filler-{index}");
@@ -258,7 +294,7 @@ async fn the_account_preference_store_is_bounded_by_the_regions_it_holds() {
                 json!({ "ResourceIdType": state::RESOURCE_ID_TYPE_LONG_ID }),
             )
             .await,
-            Some(state::RESOURCE_ID_TYPE_LONG_ID),
+            state::RESOURCE_ID_TYPE_LONG_ID,
         );
     }
 
@@ -288,7 +324,7 @@ async fn the_account_preference_store_is_bounded_by_the_regions_it_holds() {
     assert_preference(
         "the Region whose set was refused",
         &describe_account_preferences(&beyond, "").await,
-        None,
+        EFFECTIVE_RESOURCE_ID_TYPE,
     );
 
     // A Region the store already holds still takes a set: the bound caps how many Regions
@@ -300,7 +336,7 @@ async fn the_account_preference_store_is_bounded_by_the_regions_it_holds() {
             json!({ "ResourceIdType": state::RESOURCE_ID_TYPE_LONG_ID }),
         )
         .await,
-        Some(state::RESOURCE_ID_TYPE_LONG_ID),
+        state::RESOURCE_ID_TYPE_LONG_ID,
     );
 }
 
@@ -314,7 +350,7 @@ async fn the_account_preference_is_set_per_region() {
     assert_preference(
         "the home Region before any set",
         &describe_account_preferences(&home, "").await,
-        None,
+        EFFECTIVE_RESOURCE_ID_TYPE,
     );
 
     let put = put_account_preferences(
@@ -322,19 +358,20 @@ async fn the_account_preference_is_set_per_region() {
         json!({ "ResourceIdType": state::RESOURCE_ID_TYPE_LONG_ID }),
     )
     .await;
-    assert_preference("the set in the home Region", &put, Some(state::RESOURCE_ID_TYPE_LONG_ID));
+    assert_preference("the set in the home Region", &put, state::RESOURCE_ID_TYPE_LONG_ID);
 
-    // The set reached one Region: the other one still carries no preference, and reading
-    // it leaves the Region that has one untouched.
+    // The set reached one Region: the other one holds no set of its own, so it reports the
+    // preference in force for an unconfigured Region, and reading it leaves the Region that
+    // was set untouched.
     assert_preference(
         "the other Region after the home Region was set",
         &describe_account_preferences(&away, "").await,
-        None,
+        EFFECTIVE_RESOURCE_ID_TYPE,
     );
     assert_preference(
         "the home Region after the other one was read",
         &describe_account_preferences(&home, "").await,
-        Some(state::RESOURCE_ID_TYPE_LONG_ID),
+        state::RESOURCE_ID_TYPE_LONG_ID,
     );
 
     // Setting the other Region leaves the first one as it was: the two settings are held
@@ -347,13 +384,13 @@ async fn the_account_preference_is_set_per_region() {
     assert_preference(
         "the set in the other Region",
         &away_put,
-        Some(state::RESOURCE_ID_TYPE_LONG_ID),
+        state::RESOURCE_ID_TYPE_LONG_ID,
     );
     for (case, efs) in [("the home Region", &home), ("the other Region", &away)] {
         assert_preference(
             &format!("{case} once both are set"),
             &describe_account_preferences(efs, "").await,
-            Some(state::RESOURCE_ID_TYPE_LONG_ID),
+            state::RESOURCE_ID_TYPE_LONG_ID,
         );
     }
 }

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeAccountPreferences
-//! IMPLEMENTED: reports the resource ID preference the account holds for the Region this
-//! request is signed for, as `PutAccountPreferences` last set it — and nothing at all for a
-//! Region none was ever set in. A read only: it stores nothing.
+//! IMPLEMENTED: reports the resource ID preference in force for the account in the Region
+//! this request is signed for — as `PutAccountPreferences` last set it, or the effective
+//! preference where none was ever set. A read only: it stores nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -156,18 +156,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // no page for a token to continue.
         let _ = (input.max_results, input.next_token);
 
-        // A READ: the stored preference of this Region, or none where no set ever stored
-        // one. Nothing is written, so a later caller sees exactly what this one did.
-        let resource_id_type = state
-            .lock()
-            .resource_id_preferences
-            .get(&region)
-            .cloned();
+        // A READ: the stored preference of this Region. Nothing is written, so a later
+        // caller sees exactly what this one did.
+        let stored = state.lock().resource_id_preferences.get(&region).cloned();
+
+        // "Returns the account preferences settings for the Amazon Web Services account
+        // associated with the user making the request, in the current Amazon Web Services
+        // Region": the EFFECTIVE setting, which every account has — a Region no set ever
+        // named is governed by `efs::EFFECTIVE_RESOURCE_ID_TYPE`, so the member is reported
+        // either way rather than left out.
+        let resource_id_type =
+            stored.unwrap_or_else(|| efs::EFFECTIVE_RESOURCE_ID_TYPE.to_string());
 
         Ok(DescribeAccountPreferencesOutput {
-            resource_id_preference: resource_id_type
-                .as_deref()
-                .map(efs::resource_id_preference),
+            resource_id_preference: Some(efs::resource_id_preference(&resource_id_type)),
             // "Present if there are more records than returned in the response" — one
             // Region's preference is a single record, so there is never a further page.
             next_token: None,

@@ -186,6 +186,16 @@ pub const RESOURCE_ID_TYPE_LONG_ID: &str = "LONG_ID";
 /// See [`RESOURCE_ID_TYPE_LONG_ID`].
 pub const RESOURCE_ID_TYPE_SHORT_ID: &str = "SHORT_ID";
 
+/// The resource ID preference an account carries in a Region no set ever named.
+///
+/// `PutAccountPreferences`: "Starting in October, 2021, you will receive an error if you try
+/// to set the account preference to use the short 8 character format resource ID" — so the
+/// long preference is the only one an account can hold, and the one in force where nothing
+/// was ever set. `DescribeAccountPreferences` "[r]eturns the account preferences settings
+/// for the Amazon Web Services account": the effective preference, which is therefore
+/// always reportable.
+pub const EFFECTIVE_RESOURCE_ID_TYPE: &str = RESOURCE_ID_TYPE_LONG_ID;
+
 /// The `Resource` values one stored resource ID preference applies to, in the order the
 /// modelled enum declares them (`smithy_query(query="shape",shape="Resource")` ->
 /// FILE_SYSTEM | MOUNT_TARGET). `ResourceIdPreference$Resources`: "Identifies the Amazon
@@ -798,8 +808,9 @@ pub struct ComAmazonawsEfsMagnolioapiserviceV20150201State {
     /// `PutAccountPreferences`. "Use this operation to set the account preference in the
     /// current Amazon Web Services Region", so the preference is keyed by the Region the
     /// request that set it was signed for; a Region none was ever set in holds no entry at
-    /// all, which is the account preference `DescribeAccountPreferences` reports as absent
-    /// rather than one this service invented. Bounded by the Regions a caller signs for.
+    /// all, and the preference in force there is [`EFFECTIVE_RESOURCE_ID_TYPE`], which is
+    /// what `DescribeAccountPreferences` reports for it. Bounded by the Regions a caller
+    /// signs for.
     pub resource_id_preferences: BTreeMap<String, String>,
     /// `fs-…` id -> the FILES that file system holds, for the clients that have mounted it
     /// (see [`file_system_data`]). An entry is minted by the first mount and dropped with
