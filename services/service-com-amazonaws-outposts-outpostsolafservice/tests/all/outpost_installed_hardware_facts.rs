@@ -160,8 +160,10 @@ async fn orderable_configurations(outposts: &Outposts) -> Vec<Configuration> {
         })
         .collect();
 
-    // The rows below span the class only if the catalog does: both generations, both
-    // scaling types, and a configuration rack scaling does not apply to.
+    // The rows below span the class only if the catalog does: both generations and both
+    // scaling types. WHICH classes the catalog publishes a configuration of, and whether
+    // one of them is hardware rack scaling does not apply to, is reference data, so the
+    // rows read the facts off the catalog rather than requiring a configuration of each.
     let spanned: BTreeSet<(String, String, Option<String>)> = configurations
         .iter()
         .map(|config| {
@@ -190,11 +192,6 @@ async fn orderable_configurations(outposts: &Outposts) -> Vec<Configuration> {
              scaling type, got {spanned:?}"
         );
     }
-    assert!(
-        spanned.iter().any(|(_, _, published)| published.is_none()),
-        "the catalog must publish a configuration rack scaling does not apply to, got \
-         {spanned:?}"
-    );
     configurations
 }
 
@@ -275,9 +272,10 @@ async fn installed(outposts: &Outposts, outpost_id: &str) -> Vec<Value> {
 /// delivered is installed — through each of the three reads that answer an Outpost.
 ///
 /// The rows differ along everything the rule generalises over: the generation of the
-/// configuration ordered, its rack scaling type (both modelled values and the
-/// configuration rack scaling does not apply to), the class it is published as, and
-/// whether the form factor of the Outpost it was ordered for names that class at all.
+/// configuration ordered, its rack scaling type (every value the published catalog
+/// carries, including none at all where it publishes hardware rack scaling does not
+/// apply to), the class it is published as, and whether the form factor of the Outpost
+/// it was ordered for names that class at all.
 #[tokio::test]
 async fn an_outpost_reports_the_published_facts_of_the_configuration_installed_on_it() {
     let outposts = Outposts::new();

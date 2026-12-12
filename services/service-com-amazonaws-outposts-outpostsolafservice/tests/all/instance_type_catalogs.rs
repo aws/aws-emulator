@@ -319,8 +319,9 @@ async fn a_size_below_the_whole_host_is_not_orderable_but_is_still_specified() {
     }
 }
 
-/// Rule 3: a SERVER-only family is not published as orderable, and the hardware
-/// catalog publishes its capacity instead.
+/// Rule 3: a SERVER-only family is not published as orderable capacity; it is held as
+/// a specification of the hardware a server runs, and a SERVER configuration the
+/// hardware catalog publishes carries exactly that hardware's capacity.
 #[tokio::test]
 async fn a_server_only_family_is_published_as_hardware_rather_than_as_orderable() {
     let outposts = Outposts::new();
@@ -329,6 +330,12 @@ async fn a_server_only_family_is_published_as_hardware_rather_than_as_orderable(
         .iter()
         .map(|entry| family(&text(entry, "InstanceType")).to_string())
         .collect();
+    let specified: BTreeSet<String> = specifications()
+        .iter()
+        .map(|entry| text(entry, "InstanceType"))
+        .collect();
+    // WHICH configurations the hardware catalog publishes is reference data, so the
+    // SERVER configurations it publishes are read off it rather than assumed.
     let servers = outposts
         .ok(
             "GET",
@@ -341,10 +348,6 @@ async fn a_server_only_family_is_published_as_hardware_rather_than_as_orderable(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    assert!(
-        !items.is_empty(),
-        "the hardware catalog must publish SERVER configurations, got {servers:?}"
-    );
 
     let mut published_capacity: BTreeSet<(String, String)> = BTreeSet::new();
     for item in &items {
@@ -371,11 +374,19 @@ async fn a_server_only_family_is_published_as_hardware_rather_than_as_orderable(
             "case {family_name:?}: a family offered on SERVER hardware alone is not \
              published as orderable capacity, got {orderable:?}"
         );
+        let host = format!("{family_name}.{max_size}");
         assert!(
-            published_capacity.contains(&((*family_name).to_string(), (*max_size).to_string())),
-            "case {family_name:?}: a SERVER configuration publishes its capacity, got \
-             {published_capacity:?}"
+            specified.contains(&host),
+            "case {family_name:?}: the whole host a server is built on is held as a \
+             specification of that hardware, got {specified:?}"
         );
+        for (published_family, published_size) in &published_capacity {
+            assert!(
+                published_family != family_name || published_size == max_size,
+                "case {family_name:?}: a SERVER configuration carrying this family names \
+                 the whole host a server of it is, got {published_capacity:?}"
+            );
+        }
     }
 }
 

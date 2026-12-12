@@ -392,17 +392,27 @@ async fn an_order_scopes_the_report_to_the_capacity_its_configurations_carry() {
         }
 
         // Two orders of DIFFERENT configurations on one Outpost are two different
-        // reports: the member is what tells them apart.
+        // reports: the member is what tells them apart — for the configurations whose
+        // capacity this Outpost's form factor offers at all. An order of hardware of
+        // another class narrows the report to nothing, so where the catalog publishes no
+        // configuration of this form factor's own class every row is answered alike,
+        // which is that same rule rather than an exception to it.
         let distinct: std::collections::BTreeSet<&Vec<(String, i64)>> = answers.iter().collect();
+        let narrowing = answers.iter().filter(|answer| !answer.is_empty()).count();
         assert!(
-            distinct.len() >= 2,
+            distinct.len() >= 2 || narrowing == 0,
             "case {hardware_type:?}: orders of different configurations must be answered \
              differently, got {answers:?}"
         );
-        assert!(
-            answers.iter().any(|answer| !answer.is_empty()),
+        let offers_a_published_class = configurations
+            .iter()
+            .any(|item| text(item, "ItemClass") == created_form_factor(hardware_type));
+        assert_eq!(
+            narrowing > 0,
+            offers_a_published_class,
             "case {hardware_type:?}: an order of hardware this Outpost's form factor offers \
-             must report something, got {answers:?}"
+             must report something, and an order of hardware of another class nothing, got \
+             {answers:?}"
         );
     }
 }

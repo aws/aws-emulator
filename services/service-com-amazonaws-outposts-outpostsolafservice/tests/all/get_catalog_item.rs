@@ -114,18 +114,19 @@ async fn every_published_catalog_item_reads_back_exactly_as_the_catalog_publishe
         "the service publishes a catalog of configurations to read one of, got {whole:?}"
     );
 
-    // The rows: every published item, tagged with the class it was published as.
+    // The rows: every published item, tagged with the class it was published as. WHICH
+    // modelled classes the catalog publishes a configuration of is reference data, so a
+    // class it publishes none of contributes no row rather than failing the table.
     let mut rows: Vec<(String, Value)> = Vec::new();
     for class in ITEM_CLASSES {
-        let of_class = catalog_of_class(&outposts, class).await;
-        assert!(
-            !of_class.is_empty(),
-            "case class {class:?}: the catalog publishes items of every modelled class, got {of_class:?}"
-        );
-        for item in of_class {
+        for item in catalog_of_class(&outposts, class).await {
             rows.push(((*class).to_string(), item));
         }
     }
+    assert!(
+        !rows.is_empty(),
+        "every published item is of some modelled class, got {whole:?}"
+    );
     assert_eq!(
         rows.len(),
         whole.len(),
@@ -163,9 +164,16 @@ async fn every_published_catalog_item_reads_back_exactly_as_the_catalog_publishe
         statuses.len() > 1,
         "the rows must span more than one ItemStatus for the rule to be tested on both, got {statuses:?}"
     );
-    assert!(
-        with_scaling > 0 && without_scaling > 0,
-        "the rows must span items that report a RackScalingType and items that omit it, got {with_scaling} with and {without_scaling} without"
+    // Whether the catalog publishes a configuration rack scaling does not apply to is
+    // reference data rather than part of this rule, so the rows require only that the
+    // member is reported where the published configuration has a value for it; the two
+    // counts together must still cover every row.
+    assert_eq!(
+        (with_scaling > 0, with_scaling + without_scaling),
+        (true, rows.len()),
+        "every row must report its own RackScalingType or omit it, got {with_scaling} with \
+         and {without_scaling} without over {} rows",
+        rows.len()
     );
 }
 

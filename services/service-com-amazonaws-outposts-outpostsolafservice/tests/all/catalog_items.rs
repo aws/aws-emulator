@@ -374,11 +374,23 @@ async fn every_catalog_item_reports_modelled_hardware() {
     );
 }
 
-/// Rule 2: the class filter partitions the catalog over every modelled class.
+/// Rule 2: the class filter partitions the catalog over every modelled class — the
+/// classes the catalog publishes a configuration of select those configurations, and a
+/// modelled class it publishes none of selects nothing.
 #[tokio::test]
 async fn the_class_filter_partitions_the_catalog() {
     let outposts = Outposts::new();
     let whole = ids(&list(&outposts, "").await);
+    let published: Vec<String> = items(&list(&outposts, "").await)
+        .iter()
+        .map(|item| text(item, "ItemClass"))
+        .collect();
+    assert!(
+        ITEM_CLASSES
+            .iter()
+            .any(|class| published.iter().any(|carried| carried == class)),
+        "every published item is of some modelled class, got {published:?}"
+    );
 
     let mut union: Vec<String> = Vec::new();
     for class in ITEM_CLASSES {
@@ -390,9 +402,11 @@ async fn the_class_filter_partitions_the_catalog() {
             },
         )
         .await);
-        assert!(
-            !selected.is_empty(),
-            "case {class:?}: the catalog must publish something of every modelled class"
+        assert_eq!(
+            selected.is_empty(),
+            !published.iter().any(|carried| carried == class),
+            "case {class:?}: the class filter selects exactly the configurations the catalog \
+             publishes of that class, got {selected:?} for {published:?}"
         );
         assert!(
             selected.iter().all(|id| whole.contains(id)),

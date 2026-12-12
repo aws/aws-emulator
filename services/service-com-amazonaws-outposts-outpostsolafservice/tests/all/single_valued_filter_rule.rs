@@ -21,11 +21,12 @@
 //! filter, the other answers for its own.
 //!
 //! The one row a list only has where its filtered member's value space is open is the
-//! value NO record carries: a `CountryCode` is any `^[A-Z]{2}$` string, while the
-//! modelled `CatalogItemClass` value set (`RACK` | `SERVER`) is carried whole by the
-//! published catalog, and a value outside that set is refused at the boundary (400
-//! `ValidationException`, pinned in [`crate::catalog_items`]) rather than selecting
-//! nothing. Every other row is asserted against both.
+//! value NO record carries: a `CountryCode` is any `^[A-Z]{2}$` string, while a
+//! `CatalogItemClass` outside the modelled value set (`RACK` | `SERVER`) is refused at
+//! the boundary (400 `ValidationException`, pinned in [`crate::catalog_items`]) rather
+//! than selecting nothing — so for the catalog that row is a MODELLED class the
+//! published catalog carries no configuration of, which the rows read off the catalog
+//! itself rather than assume. Every other row is asserted against both.
 
 use serde_json::{json, Value};
 
@@ -244,15 +245,48 @@ async fn one_rule_selects_for_every_single_valued_filter() {
     let outposts = Outposts::new();
 
     // The catalog is reference data this service publishes: every published item has
-    // exactly one class, and the modelled value set is what the classes come from.
+    // exactly one class, drawn from the modelled value set. WHICH of those classes the
+    // catalog publishes a configuration of is reference data too, so the groups are the
+    // classes the catalog carries and a modelled class it carries none of is this
+    // list's "value no record carries" row.
+    let carried: Vec<String> = outposts
+        .ok(
+            "GET",
+            &format!("{}?MaxResults=1000", CATALOG_ITEMS.route),
+            None,
+        )
+        .await
+        .get(CATALOG_ITEMS.page_member)
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| text(item, "ItemClass"))
+        .collect();
     let catalog_groups: Vec<Group> = ITEM_CLASSES
         .iter()
+        .filter(|class| carried.iter().any(|published| published == *class))
         .map(|class| Group {
             value: class,
             expected: None,
         })
         .collect();
-    assert_selects_by_the_rule(&outposts, &CATALOG_ITEMS, &catalog_groups, &[], None).await;
+    assert!(
+        !catalog_groups.is_empty(),
+        "the catalog publishes configurations of some modelled class, got {carried:?}"
+    );
+    let unpublished_class = ITEM_CLASSES
+        .iter()
+        .find(|class| !carried.iter().any(|published| published == *class))
+        .copied();
+    assert_selects_by_the_rule(
+        &outposts,
+        &CATALOG_ITEMS,
+        &catalog_groups,
+        &[],
+        unpublished_class,
+    )
+    .await;
 
     // The sites, placed by this case: two in the first country (so a group holds more
     // than one record), one in each of the others, and one with no operating address

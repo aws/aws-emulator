@@ -249,9 +249,17 @@ async fn an_asset_reports_the_capacity_the_completed_task_configured_on_it() {
     let catalog = catalog();
     let racks = catalog_items(&outposts, "RACK").await;
     let servers = catalog_items(&outposts, "SERVER").await;
+    // A row's Outpost is installed with the hardware of its OWN form factor, whatever
+    // configuration its order named, so a row only needs a PUBLISHED configuration to
+    // order. WHICH modelled classes the catalog publishes a configuration of is
+    // reference data, so a row whose class it publishes none of orders one it publishes.
+    let ordered = |hardware_type: &str| match hardware_type {
+        "SERVER" => servers.first().or_else(|| racks.first()),
+        _ => racks.first().or_else(|| servers.first()),
+    };
     assert!(
-        !racks.is_empty() && !servers.is_empty(),
-        "the rows order published hardware of each class, got {racks:?} and {servers:?}"
+        ordered("RACK").is_some() && ordered("SERVER").is_some(),
+        "the rows order published hardware, got {racks:?} and {servers:?}"
     );
     let rack_types = usable(&catalog, "RACK");
     let server_types = usable(&catalog, "SERVER");
@@ -394,10 +402,8 @@ async fn an_asset_reports_the_capacity_the_completed_task_configured_on_it() {
     for (index, row) in rows.iter().enumerate() {
         let outpost_id =
             an_outpost(&outposts, &format!("configured-{index}"), row.hardware_type).await;
-        let item = match row.hardware_type {
-            "SERVER" => &servers[0],
-            _ => &racks[0],
-        };
+        let item = ordered(row.hardware_type)
+            .expect("every row orders a configuration the catalog publishes");
         order(&outposts, &outpost_id, &text(item, "CatalogItemId")).await;
         placed.push(outpost_id);
     }

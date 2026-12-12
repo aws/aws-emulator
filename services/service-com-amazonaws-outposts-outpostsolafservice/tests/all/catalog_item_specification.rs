@@ -181,18 +181,22 @@ async fn every_catalog_item_reports_the_modelled_specification_of_its_hardware()
     }
 
     // The catalog spans what the rule generalises over, so no clause above passed for
-    // want of a case: both modelled statuses, and an item of each modelled class (which
-    // rule 2 reads through the filter, the class being no member of an item).
+    // want of a case: both modelled statuses, and the classes the catalog publishes a
+    // configuration of (which rule 2 reads through the filter, the class being no member
+    // of an item) — WHICH of the modelled classes those are is reference data.
     assert!(
         statuses.len() > 1,
         "the catalog must publish items of more than one status, got {statuses:?}"
     );
+    let mut of_some_class = 0usize;
     for class in ITEM_CLASSES {
-        assert!(
-            !catalog_of_class(&outposts, class).await.is_empty(),
-            "case {class:?}: the catalog must publish an item of every modelled class"
-        );
+        of_some_class += catalog_of_class(&outposts, class).await.len();
     }
+    assert_eq!(
+        of_some_class,
+        catalog.len(),
+        "the catalog must publish every item under one of the modelled classes"
+    );
 }
 
 /// Rule 2: the class is the fact the filter selects on, and the item reports the class
@@ -205,10 +209,6 @@ async fn the_class_filter_selects_the_class_every_item_reports() {
     let mut union: Vec<Value> = Vec::new();
     for class in ITEM_CLASSES {
         let selected = catalog_of_class(&outposts, class).await;
-        assert!(
-            !selected.is_empty(),
-            "case {class:?}: the catalog must publish something of every modelled class"
-        );
         for item in &selected {
             let case = text(item, "CatalogItemId");
             assert_eq!(

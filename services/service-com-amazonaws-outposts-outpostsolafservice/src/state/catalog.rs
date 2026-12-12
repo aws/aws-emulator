@@ -12,8 +12,6 @@
 //! what can be ORDERED is one entry per rack family of the same specifications, so a
 //! single file is what keeps the three from drifting apart.
 
-use sha2::{Digest, Sha256};
-
 use crate::ops::types::{CatalogItem, DetailedInstanceTypeItem, EC2Capacity, FormFactorConfig};
 
 use super::filter_accepts;
@@ -561,28 +559,9 @@ pub const CURRENT_TYPE_AC: &str = "AC";
 /// in. See [`CURRENT_TYPE_AC`] for why the value set is this crate's own.
 pub const DIMENSIONS_OUTPOST_RACK: &str = "OUTPOST_RACK";
 
-/// The `Dimensions` of the 1U Outposts SERVER configuration.
-///
-/// AWS offers an Outposts server in a 1U and a 2U form factor, so a server
-/// configuration is published in the one its own hardware is built in rather than in
-/// the rack enclosure a rack configuration carries. See [`CURRENT_TYPE_AC`].
-pub const DIMENSIONS_OUTPOST_SERVER_1U: &str = "OUTPOST_SERVER_1U";
-
-/// The `Dimensions` of the 2U Outposts SERVER configuration. See
-/// [`DIMENSIONS_OUTPOST_SERVER_1U`].
-pub const DIMENSIONS_OUTPOST_SERVER_2U: &str = "OUTPOST_SERVER_2U";
-
 /// How many rack units an Outposts RACK configuration is: the 42U rack AWS installs
 /// at a site, which is the height its `RackUnitHeight` reports.
 const RACK_UNITS_RACK: i32 = 42;
-
-/// How many rack units the 1U Outposts SERVER configuration is. See
-/// [`DIMENSIONS_OUTPOST_SERVER_1U`].
-const RACK_UNITS_SERVER_1U: i32 = 1;
-
-/// How many rack units the 2U Outposts SERVER configuration is. See
-/// [`DIMENSIONS_OUTPOST_SERVER_2U`].
-const RACK_UNITS_SERVER_2U: i32 = 2;
 
 /// The `RackUnitHeight` of hardware `units` rack units high, in the form this API
 /// spells such a height (`HEIGHT_42U` for the 42U rack).
@@ -629,21 +608,18 @@ const SKU_BODY: usize = 7;
 /// `[A-Z0-9]`.
 const SKU_ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-/// The `SkuCode` a hardware configuration is published under, derived from `seed`:
-/// the configuration's own facts.
+/// Whether `code` is of the modelled `SkuCode` form: the literal [`SKU_PREFIX`]
+/// followed by exactly [`SKU_BODY`] characters of [`SKU_ALPHABET`].
 ///
-/// A SKU is not a resource a caller creates, so it is DERIVED rather than minted —
-/// the same configuration is published under the same code in every process, which
-/// is what lets a caller that read a SKU out of the catalog read that item back by
-/// it later. The rendering is exactly the modelled `SkuCode` pattern.
-fn sku_code(seed: &str) -> String {
-    let digest = Sha256::digest(seed.as_bytes());
-    let body: String = digest
-        .iter()
-        .take(SKU_BODY)
-        .map(|byte| char::from(SKU_ALPHABET[usize::from(*byte) % SKU_ALPHABET.len()]))
-        .collect();
-    format!("{SKU_PREFIX}{body}")
+/// The code a configuration is published under is reference data written out per row
+/// ([`CatalogConfiguration::sku_code`]) rather than rendered from something else, so
+/// this is what holds the table to the modelled pattern: a code the model could not
+/// carry trips in every debug build instead of being served as an item's identity
+/// (see [`catalog_item_catalog`]).
+fn is_sku_code(code: &str) -> bool {
+    code.strip_prefix(SKU_PREFIX).is_some_and(|body| {
+        body.len() == SKU_BODY && body.bytes().all(|byte| SKU_ALPHABET.contains(&byte))
+    })
 }
 
 /// How many instance families one published hardware configuration carries capacity
@@ -719,26 +695,25 @@ struct CatalogConfiguration {
     /// how much compute the configuration carries altogether is the sum of those
     /// hosts ([`configuration_capacity_vcpus`]).
     capacities: &'static [(&'static str, i32)],
-}
-
-impl CatalogConfiguration {
-    /// The seed [`sku_code`] derives this configuration's `CatalogItemId` from:
-    /// every fact that distinguishes it from another row, so two different
-    /// configurations are never published under one SKU.
-    fn sku_seed(&self) -> String {
-        format!(
-            "{}|{}|{}|{}|{}|{:?}|{:?}|{:?}|{}",
-            self.item_class,
-            self.generation,
-            self.item_status,
-            self.power_kva,
-            self.weight_lbs,
-            self.capacities,
-            self.supported_uplink_gbps,
-            self.supported_storage,
-            self.rack_scaling_type.unwrap_or_default(),
-        )
-    }
+    /// The `SkuCode` this configuration is PUBLISHED under, which is the
+    /// `CatalogItem$CatalogItemId` a read of the catalog reports for it and the label
+    /// `GetCatalogItem` reads it back by.
+    ///
+    /// A SKU is a PUBLISHED identifier of one hardware configuration rather than a
+    /// value computed from that configuration: the same hardware is published under
+    /// the same code on every call and in every account, a caller may hold one and
+    /// read the configuration back by it, quote it and order it — and re-measuring or
+    /// re-pricing the hardware leaves the code a caller already holds alone. So the
+    /// code is published HERE, beside the figures it identifies, exactly as WHICH
+    /// configurations are offered at all is ([`CATALOG_ITEMS`]); a code computed from
+    /// the row's own facts would be an identity nothing published, and one that moved
+    /// whenever a figure of the hardware did.
+    ///
+    /// Every code is of the modelled `SkuCode` form ([`is_sku_code`]) and no two
+    /// configurations are published under one code, which is what makes the catalog's
+    /// stable published order the ascending order of these codes
+    /// ([`catalog_item_catalog`]).
+    sku_code: &'static str,
 }
 
 /// The catalog of orderable hardware configurations this service publishes: one row
@@ -756,6 +731,11 @@ impl CatalogConfiguration {
 /// are what a SITE declares it can provide and support at a rack position rather
 /// than what a piece of hardware draws and weighs.
 ///
+/// The code each configuration is published under
+/// ([`CatalogConfiguration::sku_code`]) is part of that published data as well: it
+/// IDENTIFIES the hardware rather than describing it, so it is written out beside the
+/// figures it identifies rather than computed from them.
+///
 /// WHICH configurations are offered, and each one's published figures, are
 /// service-owned reference data: the model declares the catalog's contents nowhere
 /// and AWS prices a configuration per quote rather than publishing a
@@ -763,10 +743,13 @@ impl CatalogConfiguration {
 /// exactly as [`ORDERABLE_FAMILIES`]'s generation assignment is. The uplink speeds
 /// stay inside the modelled `UplinkGbps` set (`UPLINK_1G` | `UPLINK_10G` |
 /// `UPLINK_40G` | `UPLINK_100G`), read as the Gbps figures `SupportedUplinkGbps`
-/// reports, because that member's own value set IS modelled. A server is not a rack,
-/// so its power and weight are the hardware's own rather than a rack position's, so
-/// are its form factor and height ([`DIMENSIONS_OUTPOST_SERVER_1U`]), and rack
-/// scaling does not apply to it.
+/// reports, because that member's own value set IS modelled.
+///
+/// A configuration the service does not offer is in NO row: a read of the catalog is
+/// what a client picks hardware from, quotes and orders, so hardware the service will
+/// neither quote nor order is published nowhere — the rows are the offer, and the
+/// catalog this service publishes holds the rack configurations below and no server
+/// configuration, which is why no row names a server's own form factor or height.
 const CATALOG_ITEMS: &[CatalogConfiguration] = &[
     // Rack configurations built on first-generation hardware: the compute-,
     // general-purpose-, memory- and storage-optimized families those racks are
@@ -785,6 +768,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c5", 1)],
+        sku_code: "OR-FWTFFXJ",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -800,6 +784,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("c5", 4)],
+        sku_code: "OR-H4N2TQ8",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -815,6 +800,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("c5d", 2)],
+        sku_code: "OR-H7JR3MD",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -830,6 +816,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c5d", 6)],
+        sku_code: "OR-HB5YK2W",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -845,6 +832,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m5", 2)],
+        sku_code: "OR-HDQ8N4R",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -860,6 +848,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("m5", 5)],
+        sku_code: "OR-HJ3VT7M",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -875,6 +864,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m5d", 1)],
+        sku_code: "OR-HM6W9QK",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -890,6 +880,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m5d", 4)],
+        sku_code: "OR-HQ2ZD5T",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -905,6 +896,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("r5", 2)],
+        sku_code: "OR-HT7K4NB",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -920,6 +912,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 240 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("r5", 6)],
+        sku_code: "OR-HW9M2PJ",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -935,6 +928,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("r5d", 3)],
+        sku_code: "OR-J2D7RT6",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -950,6 +944,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 380 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("r5d", 8)],
+        sku_code: "OR-J5QK9WN",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -965,6 +960,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("i3en", 2)],
+        sku_code: "OR-J8T3MB4",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -980,6 +976,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("i3en", 4)],
+        sku_code: "OR-JB6PW7Q",
     },
     // Rack configurations whose hardware mixes two families: one piece of hardware
     // carrying its own quantity of each.
@@ -997,6 +994,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c5", 2), ("m5", 3)],
+        sku_code: "OR-JD9R2KT",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1012,6 +1010,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m5", 2), ("r5", 2)],
+        sku_code: "OR-JK4W6MN",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1027,6 +1026,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("c5d", 1), ("i3en", 2)],
+        sku_code: "OR-JN7B3QD",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1042,6 +1042,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m5d", 3), ("r5d", 1)],
+        sku_code: "OR-JQ2M8TW",
     },
     // Rack configurations built on second-generation hardware: the later Intel
     // generations those racks are offered with.
@@ -1059,6 +1060,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("c7i", 1)],
+        sku_code: "OR-K3R6DN9",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1074,6 +1076,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c7i", 3)],
+        sku_code: "OR-K6W2TQ5",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1089,6 +1092,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m7i", 2)],
+        sku_code: "OR-K9B7MJ3",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1104,6 +1108,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("m7i", 4)],
+        sku_code: "OR-KD4T2WR",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1119,6 +1124,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("r7i", 1)],
+        sku_code: "OR-KM8Q6BN",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1134,6 +1140,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 240 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("r7i", 5)],
+        sku_code: "OR-KQ3W9DT",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1149,6 +1156,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("c8i", 1)],
+        sku_code: "OR-L2M7RK4",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1164,6 +1172,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c8i", 2)],
+        sku_code: "OR-L5T3WQ8",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1179,6 +1188,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("m8i", 1)],
+        sku_code: "OR-L8D6BN2",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1194,6 +1204,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("m8i", 3)],
+        sku_code: "OR-LB2K9TM",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1209,6 +1220,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 26 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("r8i", 1)],
+        sku_code: "OR-LD7Q3WR",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1224,6 +1236,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("r8i", 2)],
+        sku_code: "OR-LM4B8NJ",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1235,10 +1248,11 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         power_kva: 13.3,
         weight_lbs: 1432,
         supported_uplink_gbps: &[10, 40, 100],
-        supported_storage: &[SUPPORTED_STORAGE_EBS, SUPPORTED_STORAGE_S3],
-        s3_capacity_bytes: 380 * PUBLISHED_TERABYTE,
+        supported_storage: &[SUPPORTED_STORAGE_EBS],
+        s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("m7i", 2), ("r7i", 5)],
+        sku_code: "OR-G4Q39QN",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1254,6 +1268,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_SINGLE_RACK),
         capacities: &[("c7i", 2), ("m7i", 2)],
+        sku_code: "OR-M3W6TD7",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1269,6 +1284,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 48 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c7i", 1), ("r7i", 3)],
+        sku_code: "OR-M7K2QB9",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1284,6 +1300,7 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 96 * PUBLISHED_TERABYTE,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("c8i", 2), ("m8i", 1)],
+        sku_code: "OR-MB4T8WN",
     },
     CatalogConfiguration {
         item_class: CATALOG_ITEM_CLASS_RACK,
@@ -1299,39 +1316,11 @@ const CATALOG_ITEMS: &[CatalogConfiguration] = &[
         s3_capacity_bytes: 0,
         rack_scaling_type: Some(RACK_SCALING_TYPE_MULTI_RACK),
         capacities: &[("m8i", 1), ("r8i", 2)],
+        sku_code: "OR-MD9N3KQ",
     },
-    // Server configurations: one host of the hardware the server itself is built on,
-    // in the form factor that hardware is built in.
-    CatalogConfiguration {
-        item_class: CATALOG_ITEM_CLASS_SERVER,
-        generation: OUTPOST_GENERATION_1,
-        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
-        current_type: CURRENT_TYPE_AC,
-        dimensions: DIMENSIONS_OUTPOST_SERVER_1U,
-        rack_units: RACK_UNITS_SERVER_1U,
-        power_kva: 0.5,
-        weight_lbs: 50,
-        supported_uplink_gbps: &[1, 10],
-        supported_storage: &[SUPPORTED_STORAGE_EBS],
-        s3_capacity_bytes: 0,
-        rack_scaling_type: None,
-        capacities: &[("c6gd", 1)],
-    },
-    CatalogConfiguration {
-        item_class: CATALOG_ITEM_CLASS_SERVER,
-        generation: OUTPOST_GENERATION_1,
-        item_status: CATALOG_ITEM_STATUS_AVAILABLE,
-        current_type: CURRENT_TYPE_AC,
-        dimensions: DIMENSIONS_OUTPOST_SERVER_2U,
-        rack_units: RACK_UNITS_SERVER_2U,
-        power_kva: 1.0,
-        weight_lbs: 70,
-        supported_uplink_gbps: &[1, 10],
-        supported_storage: &[SUPPORTED_STORAGE_EBS],
-        s3_capacity_bytes: 0,
-        rack_scaling_type: None,
-        capacities: &[("c6id", 1)],
-    },
+    // Server configurations: none. The catalog this service publishes offers no
+    // Outposts server configuration, so a read of it reports none (see the rows' own
+    // documentation above).
 ];
 
 /// One entry of the catalog of items: the modelled [`CatalogItem`] as a read of the
@@ -1545,11 +1534,13 @@ pub fn capacity_instance_type(capacity: &EC2Capacity) -> Option<String> {
 }
 
 /// The whole catalog of items this service publishes, expanded from
-/// [`CATALOG_ITEMS`] and ordered by `CatalogItemId`.
+/// [`CATALOG_ITEMS`] and ordered by the `CatalogItemId` each configuration is
+/// published under.
 ///
-/// The order is by the published SKU so it is stable across processes — a page token
-/// names a position in it, so the order a caller pages through must not depend on how
-/// the table above happens to be written.
+/// The order is by the PUBLISHED SKU ([`CatalogConfiguration::sku_code`]) so it is
+/// stable across processes and independent of how the table above happens to be
+/// written — a page token names a position in it, so paging through the catalog visits
+/// the configurations in that one published order.
 pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
     // The catalog may only ever name values the model declares, so the table is
     // checked against the GENERATED value sets rather than trusted to agree with
@@ -1558,7 +1549,8 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
     // unmodelled member.
     debug_assert!(
         CATALOG_ITEMS.iter().all(|config| {
-            crate::ops::types::CATALOG_ITEM_CLASS_VALUES.contains(&config.item_class)
+            is_sku_code(config.sku_code)
+                && crate::ops::types::CATALOG_ITEM_CLASS_VALUES.contains(&config.item_class)
                 && crate::ops::types::FORM_FACTOR_VALUES.contains(&config.item_class)
                 && crate::ops::types::OUTPOST_GENERATION_VALUES.contains(&config.generation)
                 && crate::ops::types::CATALOG_ITEM_STATUS_VALUES.contains(&config.item_status)
@@ -1570,8 +1562,8 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
                     crate::ops::types::RACK_SCALING_TYPE_VALUES.contains(&scaling)
                 })
         }),
-        "every catalog configuration names a modelled class, status, storage option and \
-         scaling type"
+        "every catalog configuration is published under a modelled SkuCode and names a \
+         modelled class, status, storage option and scaling type"
     );
     // A configuration carries S3 capacity exactly when it supports S3 storage: a
     // figure on hardware that supports none would be capacity nothing can provision,
@@ -1636,7 +1628,10 @@ pub fn catalog_item_catalog() -> Vec<CatalogItemRecord> {
             // own fact rather than a member back out of the projection.
             class: config.item_class,
             item: CatalogItem {
-                catalog_item_id: Some(sku_code(&config.sku_seed())),
+                // The code the catalog PUBLISHES this configuration under, as the
+                // configuration itself carries it: the identity a caller holds, reads
+                // back and orders by, so it is never computed from the row's figures.
+                catalog_item_id: Some(config.sku_code.to_string()),
                 item_status: Some(config.item_status.to_string()),
                 ec2_capacities: Some(ec2_capacities(&instance_types, config)),
                 power_kva: Some(config.power_kva),

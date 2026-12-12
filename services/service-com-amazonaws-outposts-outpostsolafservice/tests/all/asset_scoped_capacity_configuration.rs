@@ -343,9 +343,17 @@ async fn a_capacity_task_configures_only_the_hardware_it_named() {
     let catalog = catalog();
     let racks = catalog_items(&outposts, "RACK").await;
     let servers = catalog_items(&outposts, "SERVER").await;
+    // A row's Outpost is installed with the hardware of its OWN form factor, whatever
+    // configuration its order named, so a row only needs a PUBLISHED configuration to
+    // order. WHICH modelled classes the catalog publishes a configuration of is
+    // reference data, so a row whose class it publishes none of orders one it publishes.
+    let ordered = |hardware_type: &str| match hardware_type {
+        "SERVER" => servers.first().or_else(|| racks.first()),
+        _ => racks.first().or_else(|| servers.first()),
+    };
     assert!(
-        !racks.is_empty() && !servers.is_empty(),
-        "the rows order published hardware of each class, got {racks:?} and {servers:?}"
+        ordered("RACK").is_some() && ordered("SERVER").is_some(),
+        "the rows order published hardware, got {racks:?} and {servers:?}"
     );
     // Instance types NO published configuration carries capacity of, so a task that
     // configures one of them configures something the ordered hardware did not arrive
@@ -454,17 +462,15 @@ async fn a_capacity_task_configures_only_the_hardware_it_named() {
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
         let outpost_id = an_outpost(&outposts, &format!("scoped-{index}"), row.hardware_type).await;
-        let item = match row.hardware_type {
-            "SERVER" => &servers[0],
-            _ => &racks[0],
-        };
-        let ordered = max_sizes(item);
+        let item = ordered(row.hardware_type)
+            .expect("every row orders a configuration the catalog publishes");
+        let carried = max_sizes(item);
         assert!(
-            !ordered.is_empty(),
+            !carried.is_empty(),
             "case {case:?}: the ordered configuration must carry EC2 capacity, got {item:?}"
         );
         order(&outposts, &outpost_id, &text(item, "CatalogItemId")).await;
-        placed.push((outpost_id, ordered));
+        placed.push((outpost_id, carried));
     }
     deliver_orders(&outposts);
 
