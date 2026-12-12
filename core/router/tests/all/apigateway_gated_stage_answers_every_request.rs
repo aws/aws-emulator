@@ -114,7 +114,7 @@ const BACKEND_BODY: &str = "GATED-200";
 /// The sentences the two refusals carry, and the class an explicit deny names in
 /// `x-amzn-errortype`.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";

@@ -6,12 +6,14 @@
 //!
 //! THE RULE UNDER TEST: **a call an explicit `Deny` of the authorizer's policy matched is
 //! refused with the gateway's own sentence for that outcome — "User is not authorized to access
-//! this resource with an explicit deny" — whose every word is fixed text, so the clause
+//! this resource with an explicit deny in an identity-based policy" — whose every word is fixed
+//! text, so the clause
 //! reporting that a deny was stated is what tells this refusal from the one a policy that
-//! merely fails to allow the invoke earns.** The sentence names neither a principal, nor the action, nor a document: a
+//! merely fails to allow the invoke earns.** The sentence names neither a principal nor the
+//! action: a
 //! caller an authorizer identified is named by the `principalId` that authorizer returned, and
-//! the policy evaluated is its return value, so none of what IAM's own request-authorization
-//! sentence carries is available to this refusal.
+//! the policy evaluated is its return value — a document with no `Principal` of its own, which
+//! is why the deny it stated is reported as an identity-based one.
 //!
 //! The rows differ along what the rule generalises over: HOW the denying statement is written —
 //! the invoked method's own ARN, every resource, the api's own wildcard, a `Deny` beside an
@@ -67,9 +69,10 @@ const IDENTITY_HEADER: &str = "authorization";
 const ADMITTED_BODY: &str = r#"{"pong":true}"#;
 
 /// The sentence the gateway refuses a call an explicit `Deny` matched with. Every word of it is
-/// fixed text.
+/// fixed text, the clause included: the returned document is an identity-based one, so the
+/// explicit deny it stated is reported as a deny in a document of that class.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 
 /// The sentence a call NO statement of the returned policy allows is refused with — the
 /// outcome the clause above is what distinguishes from an explicit deny: the opening sentence

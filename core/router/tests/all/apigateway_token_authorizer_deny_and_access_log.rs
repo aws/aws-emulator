@@ -115,7 +115,7 @@ const BACKEND_MARKER: &str = "BACKEND-INVOKED";
 /// call the returned policy DENIES, and the fixed `Unauthorized` body of a call that presented
 /// nothing at the identity source.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 const UNAUTHORIZED_MESSAGE: &str = "Unauthorized";
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";

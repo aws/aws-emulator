@@ -115,7 +115,7 @@ const BACKEND_MARKER: &str = "BACKEND-INVOKED";
 /// class it names in `x-amzn-errortype`.
 const FORBIDDEN: u16 = 403;
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";
 const ACCESS_DENIED_EXCEPTION: &str = "AccessDeniedException";
 

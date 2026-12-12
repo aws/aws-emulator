@@ -280,10 +280,18 @@ pub(super) const NOT_AUTHORIZED_MESSAGE: &str = "User is not authorized to acces
 
 /// The clause [`NOT_AUTHORIZED_MESSAGE`] is closed by for the ONE outcome the gateway words
 /// beyond that bare sentence: a `Deny` statement of the returned document matched the method
-/// addressed. It states the FACT the evaluation reached — a deny was stated — and nothing about
-/// where it was stated, which is what tells this refusal from the one a document that merely
-/// fails to allow the invoke earns.
-const EXPLICIT_DENY_CLAUSE: &str = "with an explicit deny";
+/// addressed.
+///
+/// An authorizer "returns an IAM policy" with no `Principal` element, so the document is
+/// evaluated as an IDENTITY-BASED one ([`decided`]) and a deny matched in it is an explicit deny
+/// in a document of that class. The clause therefore names the class the deciding statement came
+/// from, exactly as every other explicit-deny refusal this tree words does
+/// ([`iam::IDENTITY_POLICY_EXPLICIT_DENY`], shared with
+/// [`super::execute_api_authorization`]) — the resource-based half of the same decision names
+/// its own class instead ([`super::super::resource_policy::RESOURCE_EXPLICIT_DENY`]). Only the
+/// FACT of the class is stated, never which document held it, which is what tells this refusal
+/// from the one a document that merely fails to allow the invoke earns.
+const EXPLICIT_DENY_CLAUSE: &str = iam::IDENTITY_POLICY_EXPLICIT_DENY;
 
 /// [`NOT_AUTHORIZED_MESSAGE`] closed by `clause`.
 fn refused_with(clause: &str) -> String {
@@ -715,6 +723,97 @@ mod tests {
                 (judged, expected) => panic!(
                     "case {case:?}: expected refused={expected:?}, got {judged:?}"
                 ),
+            }
+        }
+    }
+
+    /// RULE: a refusal an explicit `Deny` of the returned document earns closes with the clause
+    /// naming the CLASS of document that deny was stated in — the identity-based class, which is
+    /// what a policy carrying no `Principal` of its own belongs to — whatever shape the denying
+    /// statement takes; a document that merely fails to allow the invoke matched no deny and
+    /// carries the opening sentence alone.
+    ///
+    /// The whole sentence is spelled out here rather than taken from the constants the
+    /// implementation words it from, so the TEXT a client reads is pinned and not merely the
+    /// code's agreement with itself.
+    #[test]
+    fn an_explicit_deny_names_the_class_of_document_it_was_stated_in() {
+        /// The sentence a call an explicit `Deny` of the returned document matched is refused
+        /// with, written out in full.
+        const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an \
+                                     explicit deny in an identity-based policy";
+        /// The sentence a call no statement of the returned document allows is refused with.
+        const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource";
+        let arn = "arn:aws:execute-api:eu-west-1:000000000000:9ab7650000/prod/POST/orders";
+        let statement = |effect: &str, action: &str, resource: &str| {
+            format!(
+                "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"{effect}\",\
+                 \"Action\":\"{action}\",\"Resource\":\"{resource}\"}}]}}"
+            )
+        };
+        // Rows differ along HOW the deciding statement is written: which resource it names,
+        // which action, and whether an allow of the same method stands beside it.
+        let rows: &[(&str, String, &str)] = &[
+            (
+                "a deny of the method's own ARN",
+                statement("Deny", INVOKE_ACTION, arn),
+                EXPLICIT_DENY,
+            ),
+            (
+                "a deny of every resource",
+                statement("Deny", INVOKE_ACTION, "*"),
+                EXPLICIT_DENY,
+            ),
+            (
+                "a deny under the api's own wildcard",
+                statement(
+                    "Deny",
+                    INVOKE_ACTION,
+                    "arn:aws:execute-api:eu-west-1:000000000000:9ab7650000/prod/*/*",
+                ),
+                EXPLICIT_DENY,
+            ),
+            (
+                "a deny whose action is the service wildcard",
+                statement("Deny", "execute-api:*", arn),
+                EXPLICIT_DENY,
+            ),
+            (
+                "a deny beside an allow of the same method",
+                format!(
+                    "{{\"Version\":\"2012-10-17\",\"Statement\":[\
+                     {{\"Effect\":\"Allow\",\"Action\":\"{INVOKE_ACTION}\",\
+                     \"Resource\":\"{arn}\"}},\
+                     {{\"Effect\":\"Deny\",\"Action\":\"{INVOKE_ACTION}\",\"Resource\":\"*\"}}]}}"
+                ),
+                EXPLICIT_DENY,
+            ),
+            (
+                "an allow of another method only, which matched no deny",
+                statement(
+                    "Allow",
+                    INVOKE_ACTION,
+                    "arn:aws:execute-api:eu-west-1:000000000000:9ab7650000/prod/GET/orders",
+                ),
+                NO_MATCHING_ALLOW,
+            ),
+            (
+                "a deny aimed at another method only",
+                statement(
+                    "Deny",
+                    INVOKE_ACTION,
+                    "arn:aws:execute-api:eu-west-1:000000000000:9ab7650000/prod/GET/orders",
+                ),
+                NO_MATCHING_ALLOW,
+            ),
+        ];
+        for (case, policy, expected) in rows {
+            match decided(&held(policy), arn) {
+                Judged::Refused(sentence) => assert_eq!(
+                    sentence, *expected,
+                    "case {case:?}: expected {expected:?}, got {sentence:?}"
+                ),
+                judged => panic!("case {case:?}: expected a refusal, got {judged:?}"),
             }
         }
     }

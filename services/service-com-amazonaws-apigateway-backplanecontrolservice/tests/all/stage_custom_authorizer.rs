@@ -85,9 +85,10 @@ const UNAUTHORIZED: (u16, &str) = (401, concat!(r#"{"message":"Unauthorized"}"#,
 /// pins the whole class).
 const AUTHORIZER_FAILED: (u16, &str) = (500, concat!(r#"{"message":null}"#, "\n"));
 
-/// The sentence a call the returned policy explicitly DENIES is refused with.
+/// The sentence a call the returned policy explicitly DENIES is refused with: the authorizer's
+/// document is evaluated as an identity-based one, so the clause names that class.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 
 /// The sentence a call no statement of the returned policy allows is refused with: the
 /// gateway's own, with nothing after it.

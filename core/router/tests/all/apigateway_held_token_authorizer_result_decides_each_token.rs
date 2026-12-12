@@ -154,7 +154,7 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The sentence API Gateway answers a call the deciding policy explicitly DENIES with.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 
 /// The class a refused call names in `x-amzn-errortype`, and the header it names it in.
 const ERROR_TYPE_HEADER: &str = "x-amzn-errortype";

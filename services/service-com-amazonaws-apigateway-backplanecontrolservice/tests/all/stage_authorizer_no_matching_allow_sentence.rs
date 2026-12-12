@@ -6,7 +6,8 @@
 //! THE RULE UNDER TEST: **the refusal of a call an authorizer's returned policy does not admit
 //! states the gateway's own sentence for the outcome the evaluation of that policy reached —
 //! "User is not authorized to access this resource" alone where no statement allowed the invoke,
-//! and that same sentence closed by `with an explicit deny` where a `Deny` statement matched —
+//! and that same sentence closed by `with an explicit deny in an identity-based policy` where a
+//! `Deny` statement matched —
 //! so the closing clause is what tells the two apart.** An `Authorizer` of type `TOKEN` or
 //! `REQUEST` "returns an IAM policy" and the data plane asks it about `execute-api:Invoke` on
 //! the ARN of the method the request addressed, so a document that names other methods, other
@@ -74,9 +75,10 @@ const ADMITTED_BODY: &str = r#"{"report":"ready"}"#;
 const NO_MATCHING_ALLOW: &str = "User is not authorized to access this resource";
 
 /// The sentence a call an explicit `Deny` in the returned policy refuses is worded with: the
-/// same sentence, closed by the clause reporting that a deny was stated.
+/// same sentence, closed by the clause reporting that a deny was stated in a document of the
+/// identity-based class the returned policy belongs to.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 
 /// The status API Gateway refuses an authorized-but-not-admitted call at.
 const REFUSED_STATUS: u16 = 403;

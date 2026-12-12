@@ -7,12 +7,13 @@
 //! THE RULE UNDER TEST: **a request to a deployed method whose `authorizationType` is `CUSTOM`
 //! that the policy its authorizer returned does not admit is refused through the `ACCESS_DENIED`
 //! gateway response with the GATEWAY's own sentence for the class — `User is not authorized to
-//! access this resource`, closed by ` with an explicit deny` when a `Deny` statement of that
-//! policy matched the method addressed and by nothing when no statement of it allows the invoke
-//! — whatever the authorizer's `type` and however the statement is written. The sentence names
-//! no principal, no action and no document, because none of the three is available to it: the
-//! caller is whoever the authorizer's `principalId` says, and the policy evaluated is that
-//! function's return value.**
+//! access this resource`, closed by the explicit-deny clause naming the IDENTITY-BASED class of
+//! the document when a `Deny` statement of that policy matched the method addressed and by
+//! nothing when no statement of it allows the invoke — whatever the authorizer's `type` and
+//! however the statement is written. The sentence names no principal and no action, because
+//! neither is available to it: the caller is whoever the authorizer's `principalId` says, and the
+//! policy evaluated is that function's return value, which carries no `Principal` of its own and
+//! is therefore an identity-based document.**
 //!
 //! `Authorizer$authorizerUri` is "the authorizer's Uniform Resource Identifier (URI) … For
 //! `TOKEN` or `REQUEST` authorizers, this must be a well-formed Lambda function URI", and
@@ -83,8 +84,11 @@ const REFUSED_STATUS: u16 = 403;
 /// The member an authorization refusal states its sentence under.
 const MESSAGE_MEMBER: &str = "Message";
 
-/// The sentence a call an explicit `Deny` of the returned policy matched is refused with.
-const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit deny";
+/// The sentence a call an explicit `Deny` of the returned policy matched is refused with: the
+/// returned document carries no `Principal`, so it is evaluated as an identity-based one and the
+/// clause names that class.
+const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit deny \
+                            in an identity-based policy";
 
 /// The sentence a call no statement of the returned policy allows is refused with: the same
 /// sentence with nothing after it.
@@ -92,12 +96,12 @@ const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
 
 /// Fragments of the OTHER class's sentence — the request-authorization refusal of a method
 /// authorized by `AWS_IAM` or by the api's resource policy, which names the principal, the action
-/// and the document that decided it. None of them belongs to an authorizer's refusal, so every
-/// refused row asserts their absence.
+/// and the OTHER documents in force. None of them belongs to an authorizer's refusal, so every
+/// refused row asserts their absence. The identity-based class is not among them: the document an
+/// authorizer returns IS one, so its explicit deny names that class.
 const FOREIGN_FRAGMENTS: &[&str] = &[
     "is not authorized to perform",
     "on resource:",
-    "identity-based policy",
     "resource-based policy",
     "session policy",
     "permissions boundary",

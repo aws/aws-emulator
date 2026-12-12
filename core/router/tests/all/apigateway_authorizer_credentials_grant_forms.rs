@@ -88,7 +88,7 @@ const OK_BODY: &str = r#"{"message":"ok"}"#;
 /// The sentence a call the returned policy explicitly DENIES is refused with, and the status it
 /// is refused at.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 const DENIED_STATUS: u16 = 403;
 
 /// The status and the fixed body API Gateway answers when it cannot invoke the authorizer at

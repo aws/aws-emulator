@@ -105,9 +105,10 @@ const LOOK: Duration = Duration::from_millis(50);
 /// `pub(crate)` for the reason [`BACKEND_FUNCTION`] states.
 pub(crate) const BACKEND_MARKER: &str = "BACKEND-INVOKED";
 
-/// The sentence a call the returned policy explicitly DENIES is refused with.
+/// The sentence a call the returned policy explicitly DENIES is refused with: the clause names
+/// the identity-based class of the document the authorizer returned.
 pub(crate) const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an \
-                                       explicit deny";
+                                       explicit deny in an identity-based policy";
 
 /// The sentence a call no statement of the returned policy allows is refused with: the
 /// gateway's own, with nothing after it.

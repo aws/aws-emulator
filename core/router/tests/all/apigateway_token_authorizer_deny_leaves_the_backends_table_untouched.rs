@@ -122,7 +122,7 @@ const ANSWER_DEADLINE: Duration = Duration::from_secs(30);
 /// are fixed text, and the clause reporting that a deny was stated is what tells them apart —
 /// which is the half of the rule these two rows are here for.
 const EXPLICIT_DENY: &str = "User is not authorized to access this resource with an explicit \
-                             deny";
+                             deny in an identity-based policy";
 const NOT_AUTHORIZED: &str = "User is not authorized to access this resource";
 
 /// The class a refused call names in `x-amzn-errortype`, and the header it names it in.

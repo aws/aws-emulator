@@ -85,10 +85,12 @@ const UNSERVABLE_INTEGRATION: (u16, &str) = (500, r#"{"message": "Internal serve
 /// the refusal a `TOKEN` authorizer raises `Unauthorized` for.
 const UNAUTHORIZED: (u16, &str) = (401, concat!(r#"{"message":"Unauthorized"}"#, "\n"));
 
-/// The sentence a call the returned policy explicitly DENIES is refused with, and its status.
+/// The sentence a call the returned policy explicitly DENIES is refused with, and its status:
+/// the clause names the identity-based class of the document the deny was stated in.
 const EXPLICIT_DENY: (u16, &str) = (
     403,
-    "User is not authorized to access this resource with an explicit deny",
+    "User is not authorized to access this resource with an explicit deny in an \
+     identity-based policy",
 );
 
 /// The body the gated methods' `MOCK` integration answers an admitted call with: the
