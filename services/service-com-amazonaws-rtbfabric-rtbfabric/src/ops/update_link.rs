@@ -227,9 +227,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         if link.terminal() {
             // Nothing moves a link out of these statuses, so it has no
-            // configuration left to change.
-            return Err(UpdateLinkErrorModeled::ConflictException(ConflictException {
-                message: link.status_conflict_message(&input.gateway_id, "updated"),
+            // configuration left to change and no later state of the store gives
+            // it one: the call is refused as an invalid request (400) rather than
+            // as a conflict (409), which is what a caller retries.
+            return Err(UpdateLinkErrorModeled::ValidationException(ValidationException {
+                message: link.status_refusal_message(&input.gateway_id, "updated"),
             })
             .into());
         }

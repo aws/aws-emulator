@@ -5,8 +5,9 @@
 //! releases it.
 //!
 //! The rule under test is about state, not about one recorded request: the delete releases
-//! everything the store holds BECAUSE of that gateway — the gateway record, every link it
-//! was an end of, and the client-token records that minted it — and refuses an id it does
+//! everything the store holds BECAUSE of that gateway — the gateway record and the
+//! client-token records that minted it — refuses a gateway that still has at least one
+//! link until that link's own delete has removed it, and refuses an id it does
 //! not hold with the modelled not-found. The table spans what the rule generalises over:
 //! how much the gateway carried (no links, a link to a peer, several gateways of which one
 //! is deleted) and whether the id was ever stored.
@@ -209,6 +210,48 @@ async fn the_delete_releases_the_gateway_and_everything_held_because_of_it() {
                 "case {case:?}: expected CreateLink to answer 200, got {status} {link:?}"
             );
             link_id = text(&link, "linkId");
+
+            // A link is an end of the gateway and a resource of its own: while the
+            // gateway still has one, the delete is refused and nothing is released.
+            let (status, refused) = fabric
+                .send("DELETE", &format!("/requester-gateway/{deleted}"), None)
+                .await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected the delete of a linked gateway to be refused, got {status} {refused:?}"
+            );
+            assert_eq!(
+                text(&refused, "__type"),
+                "ValidationException",
+                "case {case:?}: expected the modelled error code, got {refused:?}"
+            );
+            assert!(
+                text(&refused, "message").contains("at least one link"),
+                "case {case:?}: expected the refusal to state that the gateway still has a link, got {refused:?}"
+            );
+            let (status, still_there) = fabric
+                .send("GET", &format!("/requester-gateway/{deleted}"), None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the refused delete to leave the gateway alone, got {status} {still_there:?}"
+            );
+            let (status, link_read) = fabric
+                .send("GET", &format!("/gateway/{peer}/link/{link_id}"), None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected the refused delete to leave the link alone, got {status} {link_read:?}"
+            );
+
+            // The link goes first, and then the gateway can be released.
+            let (status, released_link) = fabric
+                .send("DELETE", &format!("/gateway/{deleted}/link/{link_id}"), None)
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: expected DeleteLink to answer 200, got {status} {released_link:?}"
+            );
         }
 
         let (status, answered) = fabric
@@ -246,14 +289,14 @@ async fn the_delete_releases_the_gateway_and_everything_held_because_of_it() {
         );
 
         if row.linked {
-            // The link cannot outlive either of its two ends, so it is gone from the
+            // The link was deleted before its gateway, so it is gone from the
             // peer's side too — while the peer gateway itself survives.
             let (status, read) = fabric
                 .send("GET", &format!("/gateway/{peer}/link/{link_id}"), None)
                 .await;
             assert_eq!(
                 status, 404,
-                "case {case:?}: expected the link to be released with its end, got {status} {read:?}"
+                "case {case:?}: expected the deleted link to be gone, got {status} {read:?}"
             );
             let (status, read) = fabric
                 .send("GET", &format!("/responder-gateway/{peer}"), None)

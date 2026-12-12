@@ -7,11 +7,14 @@
 //! transition is owed on it. The decline is the answer of the end the request
 //! was put to — a link is opened from one end and answered by the other — so a
 //! call addressed to the end the link was opened FROM is refused with
-//! `ConflictException` (409) in every status. A link whose request is no longer
-//! outstanding cannot be declined -> `ConflictException` (409), except a repeat
-//! of this same call, which this `@idempotent` operation answers with the record
-//! it already left in `REJECTED`. An id that names no link on the addressed
-//! gateway -> `ResourceNotFoundException` (404).
+//! `ConflictException` (409) in every status. A link that has stopped where
+//! nothing moves it from, other than in the rejection this call records, can no
+//! longer be declined -> `ValidationException` (400). A link whose request is no
+//! longer outstanding for any other reason cannot be declined ->
+//! `ConflictException` (409), except a repeat of this same call, which this
+//! `@idempotent` operation answers with the record it already left in `REJECTED`.
+//! An id that names no link on the addressed gateway ->
+//! `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -216,10 +219,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // precondition a caller read before this call goes stale.
             link.accept_change();
         } else if link.status != crate::state::LINK_STATUS_REJECTED {
-            // Anything other than an outstanding request, or the rejection this
-            // operation already recorded, is a status this call cannot move.
+            if link.terminal() {
+                // The link has stopped where nothing moves it out of — and not in
+                // the rejection this operation records — so there is no request
+                // left to decline and no later state of the store brings one back:
+                // the call is refused as an invalid request (400) rather than as a
+                // conflict (409), which is what a caller retries.
+                return Err(RejectLinkErrorModeled::ValidationException(ValidationException {
+                    message: link.status_refusal_message(&gateway_id, "rejected"),
+                })
+                .into());
+            }
+            // A status this call cannot move while the link is still moving
+            // through one of its own: the request has been answered already, or
+            // the link is settling.
             return Err(RejectLinkErrorModeled::ConflictException(ConflictException {
-                message: link.status_conflict_message(&gateway_id, "rejected"),
+                message: link.status_refusal_message(&gateway_id, "rejected"),
             })
             .into());
         }

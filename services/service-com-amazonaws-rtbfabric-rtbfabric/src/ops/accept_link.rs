@@ -6,13 +6,16 @@
 //! to `ACCEPTED`, the clock owes it `ACTIVE`, and the settings this call carries
 //! are what every later reader of the link reports. The acceptance is the answer
 //! of the end the request was PUT TO, so a call addressed to the end the link
-//! was opened from is refused -> `ConflictException` (409). A link whose request
-//! is no longer outstanding cannot be accepted -> `ConflictException` (409),
-//! except a repeat of this `@idempotent` call on a link it has already accepted
-//! that restates the settings that acceptance recorded, which is answered with
-//! that record; one stating OTHER settings asks for a change this call does not
-//! make and is refused -> `ConflictException` (409). An id that names no link on
-//! the addressed gateway -> `ResourceNotFoundException` (404).
+//! was opened from is refused -> `ConflictException` (409). A link that has
+//! stopped where nothing moves it from cannot be accepted, and no later state of
+//! the store gives it a request to answer -> `ValidationException` (400). A link
+//! whose request is no longer outstanding for any other reason cannot be accepted
+//! -> `ConflictException` (409), except a repeat of this `@idempotent` call on a
+//! link it has already accepted that restates the settings that acceptance
+//! recorded, which is answered with that record; one stating OTHER settings asks
+//! for a change this call does not make and is refused ->
+//! `ConflictException` (409). An id that names no link on the addressed gateway ->
+//! `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -232,6 +235,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A change to the link has been accepted, so the concurrency
             // precondition a caller read before this call goes stale.
             link.accept_change();
+        } else if link.terminal() {
+            // The link has stopped where nothing moves it out of, so there is no
+            // request left to answer and no later state of the store brings one
+            // back: the call asks for something that cannot be served at all
+            // rather than for something that is busy, so it is refused as an
+            // invalid request (400) rather than as a conflict (409), which is
+            // what a caller retries.
+            return Err(AcceptLinkErrorModeled::ValidationException(ValidationException {
+                message: link.status_refusal_message(&gateway_id, "accepted"),
+            })
+            .into());
         } else if !link.request_accepted()
             || !link.holds_settings(
                 &input.log_settings,
@@ -239,19 +253,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 input.timeout_in_millis,
             )
         {
-            // A status this call cannot move: anything other than an outstanding
-            // request, or the acceptance this operation already recorded while
-            // the call restates the settings that acceptance recorded. A call on
-            // an already accepted link stating OTHER settings is not the repeat
-            // it would have to be to be answered with that record — it asks for
-            // an acceptance recording settings the record does not hold, which
-            // the link's status no longer admits — so it is refused rather than
+            // A status this call cannot move while the link is still moving
+            // through one: anything other than an outstanding request, or the
+            // acceptance this operation already recorded while the call restates
+            // the settings that acceptance recorded. A call on an already
+            // accepted link stating OTHER settings is not the repeat it would
+            // have to be to be answered with that record — it asks for an
+            // acceptance recording settings the record does not hold, which the
+            // link's status no longer admits — so it is refused rather than
             // answered 200 for settings the caller did not send. Changing the
             // settings of a link whose request is answered is what `UpdateLink`
             // does, which takes the link through the status a configuration
             // change leaves it in.
             return Err(AcceptLinkErrorModeled::ConflictException(ConflictException {
-                message: link.status_conflict_message(&gateway_id, "accepted"),
+                message: link.status_refusal_message(&gateway_id, "accepted"),
             })
             .into());
         }

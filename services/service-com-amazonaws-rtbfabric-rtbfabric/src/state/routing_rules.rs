@@ -121,7 +121,7 @@ impl LinkRoutingRule {
     /// The message this service's `ConflictException` carries when this rule's
     /// current status does not admit the transition a call asks for: the rule and
     /// the link it routes for, and the status that refuses it, all from the record
-    /// — worded exactly as [`super::Link::status_conflict_message`] words a link's.
+    /// — worded exactly as [`super::Link::status_refusal_message`] words a link's.
     pub fn status_conflict_message(&self, transition: &str) -> String {
         format!(
             "rule {} on link {} is {} and cannot be {}",

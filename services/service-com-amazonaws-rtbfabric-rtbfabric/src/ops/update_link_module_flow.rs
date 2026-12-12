@@ -264,10 +264,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into())
             }
             // Nothing moves a link out of these statuses, so it has no flow left
-            // to configure.
-            Err(crate::state::ModuleFlowRefused::Status(message)) => {
-                return Err(UpdateLinkModuleFlowErrorModeled::ConflictException(
-                    ConflictException { message },
+            // to configure and no later state of the store gives it one: an
+            // invalid request (400) rather than a conflict (409), which is what a
+            // caller retries.
+            Err(crate::state::ModuleFlowRefused::Terminal(message)) => {
+                return Err(UpdateLinkModuleFlowErrorModeled::ValidationException(
+                    ValidationException { message },
                 )
                 .into())
             }

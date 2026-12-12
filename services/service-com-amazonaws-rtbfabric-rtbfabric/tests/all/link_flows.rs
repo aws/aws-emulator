@@ -906,19 +906,21 @@ async fn a_link_that_cannot_take_a_configuration_refuses_the_call() {
     }
 
     // Each row is a status nothing moves a link out of: the peer declined the
-    // request, the link could not be established, or it is gone.
+    // request, the link could not be established, or it is gone. No later state
+    // of the store gives such a link a configuration to take, so the refusal is
+    // the invalid-request class rather than the one a caller retries.
     for case in ["REJECTED", "FAILED", "DELETED"] {
         fabric.force_link_status(case);
         let (status, code, body) = fabric
             .put_flows(&gateway_id, &link_id, &lock_token, &stated, None)
             .await;
         assert_eq!(
-            status, 409,
+            status, 400,
             "case {case:?}: expected a link in that status to refuse the call, got {status} {body:?}"
         );
         assert_eq!(
-            code, "ConflictException",
-            "case {case:?}: expected the modelled conflict code, got {code:?}"
+            code, "ValidationException",
+            "case {case:?}: expected the modelled validation code, got {code:?}"
         );
         assert!(
             text(&body, "message").contains(case)

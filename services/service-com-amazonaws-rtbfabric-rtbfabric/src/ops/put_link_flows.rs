@@ -283,8 +283,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into())
             }
-            Err(crate::state::FlowsRefused::Status(message))
-            | Err(crate::state::FlowsRefused::StaleLockToken(message)) => {
+            // Nothing moves a link out of a terminal status, so it has no flows
+            // left to configure and no later state of the store gives it any: an
+            // invalid request (400) rather than a conflict (409), which is what a
+            // caller retries.
+            Err(crate::state::FlowsRefused::Terminal(message)) => {
+                return Err(
+                    PutLinkFlowsErrorModeled::ValidationException(ValidationException { message })
+                        .into(),
+                )
+            }
+            // The precondition the caller presented is not the link's current one:
+            // the link has moved on, which a caller clears by reading it again.
+            Err(crate::state::FlowsRefused::StaleLockToken(message)) => {
                 return Err(
                     PutLinkFlowsErrorModeled::ConflictException(ConflictException { message })
                         .into(),

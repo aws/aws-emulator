@@ -34,9 +34,9 @@ pub struct FlowsAccepted {
 pub enum FlowsRefused {
     /// The addressed gateway holds no link of that id, of any kind.
     NotFound,
-    /// The link's current status admits no change: carries the words the refusal
-    /// states.
-    Status(String),
+    /// The link has stopped where nothing moves it from, so it has no flows left
+    /// to configure: carries the words the refusal states.
+    Terminal(String),
     /// The precondition presented is not the link's current one: carries the
     /// words the refusal states.
     StaleLockToken(String),
@@ -72,7 +72,7 @@ impl ComAmazonawsRtbfabricRtbfabricState {
             .ok_or(FlowsRefused::NotFound)?;
         addressed
             .refuse_if_terminal(gateway_id)
-            .map_err(FlowsRefused::Status)?;
+            .map_err(FlowsRefused::Terminal)?;
         // The precondition: the token the caller read has to be the one the link
         // stands at now. It is checked AFTER the retry of an accepted change is
         // answered — a retry reports the update it started rather than being

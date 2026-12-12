@@ -801,7 +801,7 @@ async fn a_rule_does_not_outlive_the_link_it_routes_for() {
 enum Release {
     /// `DeleteLink`, addressed from the end named here.
     Link { from_requester: bool },
-    /// `DeleteRequesterGateway`, which takes the link and so the rule with it.
+    /// `DeleteRequesterGateway`, which the link — and so the rule — goes before.
     RequesterGateway,
     /// `DeleteResponderGateway`, the other end of the same link.
     ResponderGateway,
@@ -876,6 +876,28 @@ async fn a_rules_client_token_is_released_with_the_rule() {
             Release::RequesterGateway => format!("/requester-gateway/{}", pair.requester_id),
             Release::ResponderGateway => format!("/responder-gateway/{}", pair.responder_id),
         };
+        if let Release::RequesterGateway | Release::ResponderGateway = row.release {
+            // A gateway that still has a link is refused: the link, and with it the
+            // rule that routes for it, goes first.
+            let refused = fabric.send("DELETE", &path, None).await;
+            assert_eq!(
+                refused.status, 400,
+                "case {case:?}: expected the delete of a linked gateway to be refused, got {} {:?}",
+                refused.status, refused.body
+            );
+            let released_link = fabric
+                .send(
+                    "DELETE",
+                    &format!("/gateway/{}/link/{}", pair.requester_id, pair.link_id),
+                    None,
+                )
+                .await;
+            assert_eq!(
+                released_link.status, 200,
+                "case {case:?}: expected DeleteLink to answer 200, got {} {:?}",
+                released_link.status, released_link.body
+            );
+        }
         let deleted = fabric.send("DELETE", &path, None).await;
         assert_eq!(
             deleted.status, 200,

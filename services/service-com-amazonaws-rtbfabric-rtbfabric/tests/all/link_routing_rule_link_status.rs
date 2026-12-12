@@ -7,7 +7,7 @@
 //! The rule under test is about state, not about one recorded request: a link that
 //! has reached a status nothing moves it out of has no configuration left to take,
 //! so a call that configures such a link — a rule that routes for it included — is
-//! refused with the modelled `ConflictException` (HTTP 409) and stores nothing,
+//! refused with the modelled `ValidationException` (HTTP 400) and stores nothing,
 //! while a link in every other status takes the rule and reports it back. The
 //! refusal is the one `UpdateLink` and `UpdateLinkModuleFlow` already word for the
 //! same question, naming the link and the gateway the call addressed and the status
@@ -335,13 +335,13 @@ async fn a_rule_is_refused_for_a_link_in_a_terminal_status_and_nothing_is_stored
                     .create_rule(addressed, &pair.link_id, "rule-token", asked)
                     .await;
                 assert_eq!(
-                    refused.status, 409,
-                    "case {case:?}: expected a link in a status nothing leaves to conflict with 409, got {} {:?}",
+                    refused.status, 400,
+                    "case {case:?}: expected a link in a status nothing leaves to be refused with 400, got {} {:?}",
                     refused.status, refused.body
                 );
                 assert_eq!(
-                    refused.code, "ConflictException",
-                    "case {case:?}: expected ConflictException, got {:?}",
+                    refused.code, "ValidationException",
+                    "case {case:?}: expected ValidationException, got {:?}",
                     refused.code
                 );
                 assert_eq!(
@@ -476,13 +476,13 @@ async fn a_rule_is_refused_for_a_link_the_peer_declined_over_the_wire() {
         )
         .await;
     assert_eq!(
-        refused.status, 409,
-        "case {case:?}: expected the declined link to conflict with 409, got {} {:?}",
+        refused.status, 400,
+        "case {case:?}: expected the declined link to be refused with 400, got {} {:?}",
         refused.status, refused.body
     );
     assert_eq!(
-        refused.code, "ConflictException",
-        "case {case:?}: expected ConflictException, got {:?}",
+        refused.code, "ValidationException",
+        "case {case:?}: expected ValidationException, got {:?}",
         refused.code
     );
     assert_eq!(
@@ -563,13 +563,13 @@ async fn a_retry_of_an_accepted_create_replays_its_rule_after_the_link_is_declin
         )
         .await;
     assert_eq!(
-        refused.status, 409,
-        "case {case:?}: expected a fresh create on the declined link to conflict with 409, got {} {:?}",
+        refused.status, 400,
+        "case {case:?}: expected a fresh create on the declined link to be refused with 400, got {} {:?}",
         refused.status, refused.body
     );
     assert_eq!(
-        refused.code, "ConflictException",
-        "case {case:?}: expected ConflictException, got {:?}",
+        refused.code, "ValidationException",
+        "case {case:?}: expected ValidationException, got {:?}",
         refused.code
     );
 }

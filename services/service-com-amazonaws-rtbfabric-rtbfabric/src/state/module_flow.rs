@@ -94,9 +94,9 @@ pub struct ModuleFlowAccepted {
 pub enum ModuleFlowRefused {
     /// The addressed gateway holds no link of that id, of any kind.
     NotFound,
-    /// The link's current status admits no change: carries the words the refusal
-    /// states.
-    Status(String),
+    /// The link has stopped where nothing moves it from, so it has no flow left
+    /// to configure: carries the words the refusal states.
+    Terminal(String),
     /// The flow states more modules than one link may hold: carries the words the
     /// refusal states, as this store's one application of that bound words them
     /// ([`flow_modules_within_quota`](super::flow_modules_within_quota)).
@@ -124,7 +124,7 @@ impl ComAmazonawsRtbfabricRtbfabricState {
             .ok_or(ModuleFlowRefused::NotFound)?;
         addressed
             .refuse_if_terminal(gateway_id)
-            .map_err(ModuleFlowRefused::Status)?;
+            .map_err(ModuleFlowRefused::Terminal)?;
         // This store's own bound on one link's flow, measured on the flow the call
         // states and BEFORE it is stored, so the store never holds more than this
         // many modules for a link. It is applied through the store's ONE statement

@@ -20,7 +20,7 @@
 use std::time::SystemTime;
 
 use super::{
-    link_status_conflict_message, link_status_is_up, link_status_terminal,
+    link_status_is_up, link_status_refusal_message, link_status_terminal,
     ComAmazonawsRtbfabricRtbfabricState, Flows, ModuleFlow, LINK_STATUS_PENDING_UPDATE,
     PROVISIONING_DELAY,
 };
@@ -42,10 +42,13 @@ pub(super) struct Addressed<'record> {
 
 impl Addressed<'_> {
     /// Refuse the change where the link has stopped where nothing moves it from:
-    /// it has nothing left to configure. Carries the words the refusal states.
+    /// it has nothing left to configure, and no later state of the store gives it
+    /// one, so the refusal is the invalid-request class rather than the one a
+    /// caller retries ([`link_status_terminal`]). Carries the words the refusal
+    /// states.
     pub fn refuse_if_terminal(&self, gateway_id: &str) -> Result<(), String> {
         if link_status_terminal(self.status) {
-            return Err(link_status_conflict_message(
+            return Err(link_status_refusal_message(
                 self.link_id,
                 gateway_id,
                 self.status,

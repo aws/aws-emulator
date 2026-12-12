@@ -202,9 +202,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // off the record here, while the link is still in hand; the refusal itself is
         // returned below, after the client token, so a retry of an accepted create
         // replays its own rule rather than being refused by it.
-        let link_terminal_conflict = link
+        let link_terminal_refusal = link
             .terminal()
-            .then(|| link.status_conflict_message(&input.gateway_id, "routed for"));
+            .then(|| link.status_refusal_message(&input.gateway_id, "routed for"));
 
         // Every member of the modelled `RuleCondition` is optional, so a structure
         // stating no condition at all passes the schema layer and has to be refused
@@ -252,11 +252,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Nothing is stored for a link that has finished: the rule would claim to
-        // route traffic for a link that can carry none.
-        if let Some(message) = link_terminal_conflict {
+        // route traffic for a link that can carry none, and no later state of the
+        // store puts that link back in service — so the call is refused as an
+        // invalid request (400) rather than as a conflict (409), which is what a
+        // caller retries.
+        if let Some(message) = link_terminal_refusal {
             return Err(
-                CreateLinkRoutingRuleErrorModeled::ConflictException(ConflictException { message })
-                    .into(),
+                CreateLinkRoutingRuleErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+                .into(),
             );
         }
 

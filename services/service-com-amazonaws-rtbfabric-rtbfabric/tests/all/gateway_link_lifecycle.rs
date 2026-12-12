@@ -2564,21 +2564,26 @@ async fn an_outbound_external_link_resolves_only_through_the_gateway_that_opened
         "case {case:?}: expected the stored link to read back, got {status} {read:?}"
     );
 
-    // A link cannot outlive the gateway it was opened from: once that gateway is
-    // released, nothing reports the link either.
-    let (status, deleted) = fabric
+    // A link is an end of the gateway and a resource of its own, so the gateway
+    // cannot be released while it still has one: the delete is refused and the
+    // link is still there to read.
+    let (status, refused) = fabric
         .send("DELETE", &format!("/requester-gateway/{gateway_id}"), None)
         .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: expected DeleteRequesterGateway to answer 200, got {status} {deleted:?}"
+        status, 400,
+        "case {case:?}: expected DeleteRequesterGateway to refuse a linked gateway, got {status} {refused:?}"
     );
-    let (status, gone) = fabric
+    assert!(
+        text(&refused, "message").contains("at least one link"),
+        "case {case:?}: expected the refusal to state that the gateway still has a link, got {refused:?}"
+    );
+    let (status, still_there) = fabric
         .read_outbound_external_link(&gateway_id, &link_id)
         .await;
     assert_eq!(
-        status, 404,
-        "case {case:?}: expected the link of a released gateway to be gone, got {status} {gone:?}"
+        status, 200,
+        "case {case:?}: expected the refused delete to leave the link alone, got {status} {still_there:?}"
     );
 }
 
@@ -3433,21 +3438,26 @@ async fn an_inbound_external_link_resolves_only_through_the_gateway_it_was_creat
         "case {case:?}: expected the stored link to read back, got {status} {read:?}"
     );
 
-    // A link cannot outlive the gateway it was created on: once that gateway is
-    // released, nothing reports the link either.
-    let (status, deleted) = fabric
+    // A link is an end of the gateway and a resource of its own, so the gateway
+    // cannot be released while it still has one: the delete is refused and the
+    // link is still there to read.
+    let (status, refused) = fabric
         .send("DELETE", &format!("/responder-gateway/{gateway_id}"), None)
         .await;
     assert_eq!(
-        status, 200,
-        "case {case:?}: expected DeleteResponderGateway to answer 200, got {status} {deleted:?}"
+        status, 400,
+        "case {case:?}: expected DeleteResponderGateway to refuse a linked gateway, got {status} {refused:?}"
     );
-    let (status, gone) = fabric
+    assert!(
+        text(&refused, "message").contains("at least one link"),
+        "case {case:?}: expected the refusal to state that the gateway still has a link, got {refused:?}"
+    );
+    let (status, still_there) = fabric
         .read_inbound_external_link(&gateway_id, &link_id)
         .await;
     assert_eq!(
-        status, 404,
-        "case {case:?}: expected the link of a released gateway to be gone, got {status} {gone:?}"
+        status, 200,
+        "case {case:?}: expected the refused delete to leave the link alone, got {status} {still_there:?}"
     );
 }
 

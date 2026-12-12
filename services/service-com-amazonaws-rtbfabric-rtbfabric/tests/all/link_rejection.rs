@@ -41,8 +41,8 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_rtbfabric_rtbfabric::ops::types::LINK_STATUS_VALUES;
 use service_com_amazonaws_rtbfabric_rtbfabric::state::{
-    ComAmazonawsRtbfabricRtbfabricState, LINK_STATUS_ACCEPTED, LINK_STATUS_ACTIVE,
-    LINK_STATUS_DELETED, LINK_STATUS_FAILED, LINK_STATUS_PENDING_REQUEST,
+    link_status_terminal, ComAmazonawsRtbfabricRtbfabricState, LINK_STATUS_ACCEPTED,
+    LINK_STATUS_ACTIVE, LINK_STATUS_DELETED, LINK_STATUS_FAILED, LINK_STATUS_PENDING_REQUEST,
     LINK_STATUS_PENDING_UPDATE, LINK_STATUS_REJECTED, LINK_STATUS_REQUESTED,
 };
 use service_com_amazonaws_rtbfabric_rtbfabric::EmulatedService;
@@ -420,7 +420,9 @@ async fn only_an_outstanding_or_an_already_declined_request_can_be_rejected() {
         fabric.force_link_status(status_value);
         let link = format!("/gateway/{}/link/{}", pair.responder_id, pair.link_id);
 
-        let (status, body) = fabric.send("POST", &format!("{link}/reject"), None).await;
+        let (status, code, body) = fabric
+            .send_with_code("POST", &format!("{link}/reject"), None)
+            .await;
 
         if [
             LINK_STATUS_PENDING_REQUEST,
@@ -440,9 +442,22 @@ async fn only_an_outstanding_or_an_already_declined_request_can_be_rejected() {
                 body["status"]
             );
         } else {
+            // A link that has stopped where nothing moves it from has no request
+            // left to decline, and no later state of the store gives it one, so
+            // it is refused as an invalid request; a status the link is still
+            // moving through is the class a caller retries.
+            let (expected_status, expected_code) = if link_status_terminal(status_value) {
+                (400, "ValidationException")
+            } else {
+                (409, "ConflictException")
+            };
             assert_eq!(
-                status, 409,
-                "case {case:?}: expected this status to conflict with 409, got {status} {body:?}"
+                status, expected_status,
+                "case {case:?}: expected this status to be refused with {expected_status}, got {status} {body:?}"
+            );
+            assert_eq!(
+                code, expected_code,
+                "case {case:?}: expected {expected_code}, got {code:?}"
             );
             // The refused call left the link exactly as it was.
             let (_, read_back) = fabric.send("GET", &link, None).await;
@@ -733,13 +748,22 @@ async fn only_an_outstanding_or_an_already_accepted_request_can_be_accepted() {
                 body["status"]
             );
         } else {
+            // A link that has stopped where nothing moves it from has no request
+            // left to answer, and no later state of the store gives it one, so it
+            // is refused as an invalid request; a status the link is still moving
+            // through is the class a caller retries.
+            let (expected_status, expected_code) = if link_status_terminal(status_value) {
+                (400, "ValidationException")
+            } else {
+                (409, "ConflictException")
+            };
             assert_eq!(
-                status, 409,
-                "case {case:?}: expected this status to conflict with 409, got {status} {body:?}"
+                status, expected_status,
+                "case {case:?}: expected this status to be refused with {expected_status}, got {status} {body:?}"
             );
             assert_eq!(
-                code, "ConflictException",
-                "case {case:?}: expected ConflictException, got {code:?}"
+                code, expected_code,
+                "case {case:?}: expected {expected_code}, got {code:?}"
             );
             // The refusal names the link and the gateway the call addressed,
             // and the status that refuses it.
@@ -1154,12 +1178,12 @@ async fn only_a_link_in_a_status_it_can_leave_can_be_configured() {
         .contains(status_value)
         {
             assert_eq!(
-                status, 409,
-                "case {case:?}: expected a status nothing leaves to conflict with 409, got {status} {body:?}"
+                status, 400,
+                "case {case:?}: expected a status nothing leaves to be refused with 400, got {status} {body:?}"
             );
             assert_eq!(
-                code, "ConflictException",
-                "case {case:?}: expected ConflictException, got {code:?}"
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?}"
             );
             // The refusal names the link and the gateway the call addressed,
             // and the status that refuses it.
@@ -1437,12 +1461,12 @@ async fn a_link_in_a_terminal_status_is_refused_even_by_a_request_that_states_no
 
             let (status, code, refused) = fabric.send_with_code("PATCH", &link, body).await;
             assert_eq!(
-                status, 409,
-                "case {case:?}: expected a status nothing leaves to conflict with 409, got {status} {refused:?}"
+                status, 400,
+                "case {case:?}: expected a status nothing leaves to be refused with 400, got {status} {refused:?}"
             );
             assert_eq!(
-                code, "ConflictException",
-                "case {case:?}: expected ConflictException, got {code:?}"
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?}"
             );
             assert_eq!(
                 text(&refused, "message"),

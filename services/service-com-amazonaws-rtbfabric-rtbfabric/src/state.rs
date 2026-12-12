@@ -136,8 +136,9 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 /// is the emulator's OWN bound on the store rather than a claim about any
 /// account's limit. It sits far above any workflow an emulator serves, and it is
 /// what stops the state growing without end: each gateway delete releases that
-/// gateway's record, its links, its routing rules, its certificate associations
-/// and its client tokens
+/// gateway's record, its certificate associations, the changes it accepted and
+/// its client tokens, and it is served only once that gateway's links — which
+/// their own deletes release, together with the routing rules on them — are gone
 /// ([`ComAmazonawsRtbfabricRtbfabricState::release_requester_gateway`] and
 /// [`ComAmazonawsRtbfabricRtbfabricState::release_responder_gateway`]).
 pub const GATEWAY_QUOTA: usize = 1_000;
@@ -231,17 +232,27 @@ pub fn link_status_is_up(status: &str) -> bool {
 /// [`link_status_is_up`] states the other question, so a link with one end
 /// outside the fabric and a link between two gateways refuse a change for the
 /// same reasons ([`Link::terminal`]).
+///
+/// Nothing moves a link out of one of these statuses, so a call asking such a
+/// link to move asks for something no later state of the store can serve: this
+/// service refuses it with `ValidationException` (HTTP 400). Its
+/// `ConflictException` (HTTP 409) is the answer a caller RETRIES — the resource
+/// is being modified right now, or has not finished settling — which a terminal
+/// status never becomes.
 pub fn link_status_terminal(status: &str) -> bool {
     status == LINK_STATUS_REJECTED || status == LINK_STATUS_FAILED || status == LINK_STATUS_DELETED
 }
 
-/// What a `ConflictException` says when a link's current status does not admit
-/// the transition a call asks for: the link and the gateway the call addressed,
+/// What a refusal says when a link's current status does not admit the
+/// transition a call asks for: the link and the gateway the call addressed,
 /// from the request, and the status that refuses it, from the record.
 ///
 /// Stated once for every kind of link this store holds, so a refusal says the
-/// same thing whichever kind of link was addressed ([`Link::status_conflict_message`]).
-pub fn link_status_conflict_message(
+/// same thing whichever kind of link was addressed
+/// ([`Link::status_refusal_message`]) and whichever class carries it: the words
+/// describe the link, and what decides the class is whether the status is
+/// terminal ([`link_status_terminal`]) or a status the link still moves out of.
+pub fn link_status_refusal_message(
     link_id: &str,
     gateway_id: &str,
     status: &str,
@@ -249,6 +260,36 @@ pub fn link_status_conflict_message(
 ) -> String {
     format!("link {link_id} on gateway {gateway_id} is {status} and cannot be {transition}")
 }
+
+/// What a gateway delete is refused with while that gateway still has a link.
+///
+/// Fixed text stating that the gateway still has at least one link and that its
+/// links go first; the variable parts are the gateway the call addressed, from
+/// the request, and the links it still has, from state. The ids are stated in the
+/// order [`ComAmazonawsRtbfabricRtbfabricState::link_ids_of`] reports them, so one
+/// state of the store has one wording, and only [`LINKED_IDS_NAMED`] of them are
+/// named — a gateway may hold links up to [`LINK_QUOTA`], and a message a person
+/// reads does not grow with the store.
+pub fn gateway_still_linked_message(gateway_id: &str, link_ids: &[String]) -> String {
+    let named: Vec<&str> = link_ids
+        .iter()
+        .take(LINKED_IDS_NAMED)
+        .map(String::as_str)
+        .collect();
+    let unnamed = link_ids.len().saturating_sub(named.len());
+    let mut listed = named.join(", ");
+    if unnamed > 0 {
+        listed.push_str(&format!(" and {unnamed} more"));
+    }
+    format!(
+        "Gateway {gateway_id} cannot be deleted because it still has at least one link \
+         ({listed}). Delete the gateway's links before deleting the gateway"
+    )
+}
+
+/// How many of a gateway's links [`gateway_still_linked_message`] names before it
+/// states the rest as a count.
+const LINKED_IDS_NAMED: usize = 5;
 
 /// Whether two values of a shape this service's model generates are the same
 /// value.
@@ -606,12 +647,12 @@ impl Link {
         link_status_terminal(&self.status)
     }
 
-    /// The message this service's `ConflictException` carries when the link's
-    /// current status does not admit the transition a call asks for: the link
-    /// and the gateway the call addressed, from the request, and the status that
-    /// refuses it, from the record.
-    pub fn status_conflict_message(&self, gateway_id: &str, transition: &str) -> String {
-        link_status_conflict_message(&self.link_id, gateway_id, &self.status, transition)
+    /// The message a refusal carries when the link's current status does not
+    /// admit the transition a call asks for: the link and the gateway the call
+    /// addressed, from the request, and the status that refuses it, from the
+    /// record.
+    pub fn status_refusal_message(&self, gateway_id: &str, transition: &str) -> String {
+        link_status_refusal_message(&self.link_id, gateway_id, &self.status, transition)
     }
 
     /// The message this service's `ConflictException` carries when the end the
@@ -639,6 +680,22 @@ pub struct LinkCounts {
     /// Those whose request is still outstanding and waiting for THIS gateway to
     /// answer it, as [`Link::awaits_answer_from`] defines it.
     pub requested: i32,
+}
+
+/// Why a gateway was not released, as both gateway deletes are refused.
+///
+/// Stated once for the two kinds, so the two deletes refuse for the same reasons
+/// in the same words
+/// ([`release_requester_gateway`](ComAmazonawsRtbfabricRtbfabricState::release_requester_gateway)).
+#[derive(Debug, Clone)]
+pub enum GatewayNotReleased {
+    /// No gateway of that kind and id is stored: the not-found the caller is
+    /// answered with.
+    NotFound,
+    /// The gateway still has at least one link, so there is a resource to delete
+    /// before it. Carries the words the refusal states
+    /// ([`gateway_still_linked_message`]).
+    StillLinked(String),
 }
 
 /// Per-service state for com-amazonaws-rtbfabric-rtbfabric. A handler reaches it through [`service_state`].
@@ -1018,44 +1075,115 @@ impl ComAmazonawsRtbfabricRtbfabricState {
         counts
     }
 
+    /// The ids of every link the gateway `gateway_id` still has, as that gateway
+    /// reports them, sorted and each stated once.
+    ///
+    /// A link between two gateways counts for BOTH of its ends, and a link with
+    /// one end outside the fabric counts for the gateway it was created on, which
+    /// is exactly the set [`link_counts`](Self::link_counts) totals and
+    /// `ListLinks` enumerates: `totalLinksCount` is documented as "The total count
+    /// of links for the requester gateway", so one reading of "the gateway's
+    /// links" serves the readers and the delete alike.
+    pub fn link_ids_of(&self, gateway_id: &str) -> Vec<String> {
+        let mut ids: Vec<String> = self
+            .links
+            .values()
+            .filter(|link| link.has_end(gateway_id))
+            .map(|link| link.link_id.clone())
+            .chain(
+                self.outbound_external_links
+                    .values()
+                    .filter(|link| link.gateway_id == gateway_id)
+                    .map(|link| link.link_id.clone()),
+            )
+            .chain(
+                self.inbound_external_links
+                    .values()
+                    .filter(|link| link.gateway_id == gateway_id)
+                    .map(|link| link.link_id.clone()),
+            )
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// Refuse to release the gateway `gateway_id` while it still has a link.
+    ///
+    /// A link is a resource of its own, deleted by its own delete, and it is an
+    /// end of the gateway: so the gateway goes only once nothing is linked to it,
+    /// and a delete that arrives first is refused with the gateway and its links
+    /// left exactly as they stand.
+    fn refuse_release_while_linked(&self, gateway_id: &str) -> Result<(), GatewayNotReleased> {
+        let held = self.link_ids_of(gateway_id);
+        if held.is_empty() {
+            return Ok(());
+        }
+        Err(GatewayNotReleased::StillLinked(gateway_still_linked_message(
+            gateway_id, &held,
+        )))
+    }
+
     /// Release the requester gateway `gateway_id`: everything the store holds
     /// BECAUSE of that gateway goes with it, so no later read can report a
     /// resource whose gateway is gone.
     ///
-    /// `None` when no requester gateway of that id is stored, which is the
-    /// not-found the caller is answered with. Otherwise the record removed, and
-    /// with it everything [`release_dependents`](Self::release_dependents) holds to
+    /// [`GatewayNotReleased::NotFound`] when no requester gateway of that id is
+    /// stored, which is the not-found the caller is answered with, and
+    /// [`GatewayNotReleased::StillLinked`] while the gateway has a link
+    /// ([`refuse_release_while_linked`](Self::refuse_release_while_linked)) — in
+    /// neither case is anything released. Otherwise the record removed, and with
+    /// it everything [`release_dependents`](Self::release_dependents) holds to
     /// that gateway.
-    pub fn release_requester_gateway(&mut self, gateway_id: &str) -> Option<RequesterGateway> {
-        let released = self.requester_gateways.remove(gateway_id)?;
+    pub fn release_requester_gateway(
+        &mut self,
+        gateway_id: &str,
+    ) -> Result<RequesterGateway, GatewayNotReleased> {
+        if !self.requester_gateways.contains_key(gateway_id) {
+            return Err(GatewayNotReleased::NotFound);
+        }
+        self.refuse_release_while_linked(gateway_id)?;
+        let Some(released) = self.requester_gateways.remove(gateway_id) else {
+            return Err(GatewayNotReleased::NotFound);
+        };
         self.release_dependents(gateway_id);
-        Some(released)
+        Ok(released)
     }
 
     /// Release the responder gateway `gateway_id`, exactly as
     /// [`release_requester_gateway`](Self::release_requester_gateway) releases the
-    /// other kind: the two gateway stores are separate, and what hangs off a gateway
-    /// does not depend on which kind it is.
-    pub fn release_responder_gateway(&mut self, gateway_id: &str) -> Option<ResponderGateway> {
-        let released = self.responder_gateways.remove(gateway_id)?;
+    /// other kind: the two gateway stores are separate, and neither what hangs off a
+    /// gateway nor the links that have to go before it depends on which kind it is.
+    pub fn release_responder_gateway(
+        &mut self,
+        gateway_id: &str,
+    ) -> Result<ResponderGateway, GatewayNotReleased> {
+        if !self.responder_gateways.contains_key(gateway_id) {
+            return Err(GatewayNotReleased::NotFound);
+        }
+        self.refuse_release_while_linked(gateway_id)?;
+        let Some(released) = self.responder_gateways.remove(gateway_id) else {
+            return Err(GatewayNotReleased::NotFound);
+        };
         self.release_dependents(gateway_id);
-        Some(released)
+        Ok(released)
     }
 
     /// Release everything the store holds BECAUSE the gateway `gateway_id` was
     /// stored:
     ///
-    /// * every link the gateway was an end of — a link is one record joining two
-    ///   stored gateways and cannot outlive either of them — and every routing rule
-    ///   that routed for one of those links;
-    /// * every external link, of either direction, created on that gateway, which
-    ///   likewise has one end in the gateway that is gone;
     /// * every certificate association on that gateway, which is a fact about a
     ///   gateway that no longer exists;
-    /// * every client-token record that minted one of the resources released here —
-    ///   the gateway itself, its external links and the routing rules of
-    ///   its links — so the id a replayed token would answer with is never one the
-    ///   store no longer holds.
+    /// * every change that gateway accepted, and every client-token record that
+    ///   minted one of the resources released here, so the id a replayed token
+    ///   would answer with is never one the store no longer holds.
+    ///
+    /// A link is released by its own delete BEFORE the gateway it is an end of can
+    /// go ([`refuse_release_while_linked`](Self::refuse_release_while_linked)), so
+    /// the link retains below hold nothing by the time they run: they state the
+    /// invariant that no link — between two gateways, or with one end outside the
+    /// fabric — outlives a gateway it is an end of, and with a link go the routing
+    /// rules that routed for it.
     fn release_dependents(&mut self, gateway_id: &str) {
         let orphaned: HashSet<String> = self
             .links
@@ -1191,4 +1319,53 @@ pub fn service_state<Eng: Send + Sync + 'static>(
     (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
         .map(::engine::InMemoryEngine::state::<ComAmazonawsRtbfabricRtbfabricState>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{gateway_still_linked_message, LINKED_IDS_NAMED};
+
+    /// `count` link ids, as this service mints them.
+    fn link_ids(count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("link-{n:016}")).collect()
+    }
+
+    /// The refusal names the links the gateway still has, and stops naming them
+    /// at the bound: the store holds links up to `LINK_QUOTA`, so the message a
+    /// person reads does not grow with it. The rows span one link, the bound
+    /// itself, and one and several past it.
+    #[test]
+    fn the_refusal_names_the_links_up_to_the_bound_and_counts_the_rest() {
+        for count in [1, LINKED_IDS_NAMED - 1, LINKED_IDS_NAMED, LINKED_IDS_NAMED + 1, 50] {
+            let ids = link_ids(count);
+            let message = gateway_still_linked_message("rtb-gw-00000000000000aa", &ids);
+            assert!(
+                message.contains("at least one link"),
+                "case {count}: expected the fixed text, got {message:?}"
+            );
+            assert!(
+                message.contains("rtb-gw-00000000000000aa"),
+                "case {count}: expected the gateway the call addressed, got {message:?}"
+            );
+            let named = count.min(LINKED_IDS_NAMED);
+            for id in ids.iter().take(named) {
+                assert!(
+                    message.contains(id.as_str()),
+                    "case {count}: expected {id:?} to be named, got {message:?}"
+                );
+            }
+            for id in ids.iter().skip(named) {
+                assert!(
+                    !message.contains(id.as_str()),
+                    "case {count}: expected {id:?} to be left to the count, got {message:?}"
+                );
+            }
+            let unnamed = count - named;
+            assert_eq!(
+                message.contains(&format!("and {unnamed} more")),
+                unnamed > 0,
+                "case {count}: expected the links past the bound to be counted, got {message:?}"
+            );
+        }
+    }
 }

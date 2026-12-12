@@ -788,13 +788,16 @@ async fn only_a_link_in_a_status_nothing_moves_it_out_of_refuses_a_flow() {
         ]
         .contains(&case);
         if terminal {
+            // No later state of the store gives such a link a flow to configure,
+            // so the refusal is the invalid-request class rather than the one a
+            // caller retries.
             assert_eq!(
-                status, 409,
+                status, 400,
                 "case {case:?}: expected a terminal link to refuse the flow, got {status} {body:?}"
             );
             assert_eq!(
-                code, "ConflictException",
-                "case {case:?}: expected ConflictException, got {code:?}"
+                code, "ValidationException",
+                "case {case:?}: expected ValidationException, got {code:?}"
             );
             assert_eq!(
                 text(&body, "message"),

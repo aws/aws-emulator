@@ -2,10 +2,13 @@
 
 //! @op DeleteRequesterGateway
 //!
-//! Releases the requester gateway [`crate::state`] holds: the gateway record, the links it
-//! was an end of (a link is one record with two ends and cannot outlive either of them) and
-//! the client-token records that minted it, so `GetRequesterGateway` and
-//! `ListRequesterGateways` stop reporting it.
+//! Releases the requester gateway [`crate::state`] holds: the gateway record, the
+//! certificate associations and accepted changes held to it, and the client-token
+//! records that minted it, so `GetRequesterGateway` and `ListRequesterGateways`
+//! stop reporting it. A link is an end of the gateway and a resource of its own,
+//! so a gateway that still has at least one link is refused ->
+//! `ValidationException` (400) with the gateway and its links left untouched: its
+//! links go first.
 //!
 //! ## Shape of an operation
 //!
@@ -161,15 +164,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         store.settle_all(now);
 
-        let Some(released) = store.release_requester_gateway(&input.gateway_id) else {
-            return Err(DeleteRequesterGatewayErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    // Fixed text: this service's not-found names no id, so the
-                    // message is the same whichever gateway was asked for.
-                    message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
-                },
-            )
-            .into());
+        let released = match store.release_requester_gateway(&input.gateway_id) {
+            Ok(released) => released,
+            Err(crate::state::GatewayNotReleased::NotFound) => {
+                return Err(DeleteRequesterGatewayErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        // Fixed text: this service's not-found names no id, so the
+                        // message is the same whichever gateway was asked for.
+                        message: crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string(),
+                    },
+                )
+                .into())
+            }
+            // A link is an end of this gateway and a resource of its own, deleted
+            // by its own delete: so the gateway's links go first, and this call
+            // leaves the gateway and every link of it exactly as they stand.
+            Err(crate::state::GatewayNotReleased::StillLinked(message)) => {
+                return Err(DeleteRequesterGatewayErrorModeled::ValidationException(
+                    ValidationException { message },
+                )
+                .into())
+            }
         };
 
         Ok(DeleteRequesterGatewayOutput {
