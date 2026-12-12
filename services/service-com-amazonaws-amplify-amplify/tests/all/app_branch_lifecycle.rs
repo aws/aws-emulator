@@ -143,8 +143,29 @@ impl Emulator {
         (Self { router }, engine)
     }
 
+    /// The same emulator with the DNS service mounted BESIDE Amplify on the one shared
+    /// engine — what the assembled router does — handing back that engine too.
+    ///
+    /// For the suite that drives a custom domain's DNS
+    /// (`tests/all/domain_association_certificate_lifecycle.rs`): the hosted zone a domain
+    /// association publishes its records into, and the name servers that answer out of it,
+    /// are that service's, so it has to be there for the answer to be its own.
+    pub(crate) fn with_dns() -> (Self, Arc<engine::InMemoryEngine>) {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(
+            service_com_amazonaws_route53_awsdnsv20130401::EmulatedService::new(Arc::clone(
+                &engine,
+            )),
+        );
+        (Self { router }, engine)
+    }
+
     /// Dispatch a request the caller built itself, for a front door that is not
-    /// Amplify's — the object storage an S3-sourced deployment is seeded through.
+    /// Amplify's — the object storage an S3-sourced deployment is seeded through, and the
+    /// DNS front door a custom domain's hosted zone is created on.
     pub(crate) async fn dispatch(
         &self,
         request: http::Request<bytes::Bytes>,

@@ -135,6 +135,10 @@ pub mod public_endpoint_address;
 /// that would collide with a zone already in the set is refused with.
 pub mod delegation_set_zone_names;
 
+/// The record sets another emulated service publishes into a hosted zone of the account on
+/// the account's behalf, and the zone of the account that answers for such a name.
+pub mod service_record_publication;
+
 pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 

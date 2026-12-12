@@ -44,6 +44,11 @@ service-com-amazonaws-wafv2-awswaf-20190729 = { workspace = true }
 # domain at all, and the DNS challenge a certificate request hands the caller to prove it
 # controls the domain (`state::domain_certificate`).
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
+# The Route 53 store, for the hosted zone a custom domain's records are published into: the
+# zone, its record sets and the name servers that answer out of them are that service's, so a
+# domain association writes the records it reports there (`state::domain_dns_publication`),
+# which needs the owning service's state TYPE.
+service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 tracing = { workspace = true }
 # Amazon S3 client a manual deployment's source is read through: `StartDeployment` reads
 # the source bucket's policy and its objects over the in-process callback into this same
@@ -64,6 +69,11 @@ percent-encoding = "2"
 # The S3-sourced deployment suite mounts the S3 service beside Amplify on one engine,
 # because StartDeployment reads its source by calling S3 in process.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# Frames the DNS queries the custom-domain suite carries to the name servers a domain's
+# hosted zone is delegated to, and reads the replies back off the wire — the same maintained
+# message library the answering service uses, so the test writes no wire format of its own.
+# TEST-ONLY — nothing in `src/` reaches it.
+simple-dns = "0.13"
 
 [lints]
 workspace = true

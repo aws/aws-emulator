@@ -74,7 +74,12 @@ pub struct AmplifyDomain {
     /// only from the status at which the association is WAITING on it
     /// ([`awaits_the_callers_records`]): before that, nothing has been requested of the
     /// certificate service.
-    pub verification_record: Option<String>,
+    ///
+    /// Held by its three MEMBERS rather than as the one line the API reports, so the record
+    /// this association reports ([`DomainDnsRecord::reported`]) and the record it publishes
+    /// into the account's DNS ([`super::domain_dns_publication`]) are one record read two
+    /// ways.
+    pub verification_record: Option<DomainDnsRecord>,
     /// The host one branch's site is served at, by the `branchName` a subdomain setting
     /// names it with: the target of the DNS record the caller publishes for that
     /// subdomain.
@@ -93,7 +98,7 @@ impl AmplifyDomain {
     pub fn created(
         association: DomainAssociation,
         certificate_outcome: DomainCertificateOutcome,
-        verification_record: Option<String>,
+        verification_record: Option<DomainDnsRecord>,
         hosting_targets: BTreeMap<String, String>,
     ) -> Self {
         Self {
@@ -149,9 +154,13 @@ impl AmplifyDomain {
         if !awaits_the_callers_records(status) {
             return;
         }
-        self.association.certificate_verification_dns_record = self.verification_record.clone();
+        let reported = self
+            .verification_record
+            .as_ref()
+            .map(DomainDnsRecord::reported);
+        self.association.certificate_verification_dns_record = reported.clone();
         if let Some(certificate) = self.association.certificate.as_mut() {
-            certificate.certificate_verification_dns_record = self.verification_record.clone();
+            certificate.certificate_verification_dns_record = reported;
         }
         let targets = &self.hosting_targets;
         for sub_domain in &mut self.association.sub_domains {
@@ -326,17 +335,67 @@ pub fn pending_sub_domain_dns_record(prefix: &str) -> String {
 /// record in the same spelling.
 #[must_use]
 pub fn sub_domain_dns_record(prefix: &str, target: &str) -> String {
-    let name = if prefix.is_empty() {
-        APEX_SUBDOMAIN_PREFIX
-    } else {
-        prefix
-    };
-    format!("{name} CNAME {target}")
+    sub_domain_record(prefix, target).reported()
+}
+
+/// The record one subdomain of an association is served under, by its three DNS members —
+/// the structured form of [`sub_domain_dns_record`], which is what renders it.
+#[must_use]
+pub fn sub_domain_record(prefix: &str, target: &str) -> DomainDnsRecord {
+    DomainDnsRecord {
+        name: if prefix.is_empty() {
+            APEX_SUBDOMAIN_PREFIX.to_string()
+        } else {
+            prefix.to_string()
+        },
+        r#type: DOMAIN_RECORD_TYPE_CNAME.to_string(),
+        value: target.to_string(),
+    }
 }
 
 /// The name a DNS record reports for the subdomain whose prefix is empty — the apex,
 /// which is the associated domain itself.
 pub const APEX_SUBDOMAIN_PREFIX: &str = "*";
+
+/// The type every DNS record an association hands the caller is published as: a `CNAME`,
+/// which is what both of them are — the certificate service's challenge
+/// ([`certificate_verification_record`]) and the alias a subdomain's site is served under
+/// ([`sub_domain_dns_record`]).
+pub const DOMAIN_RECORD_TYPE_CNAME: &str = "CNAME";
+
+/// ONE DNS record a domain association hands the caller, by its three DNS members: the owner
+/// name the record stands at, its type, and the data it carries.
+///
+/// Both records this service hands a caller are one of these — the certificate verification
+/// record and the record a subdomain is served under — and each is REPORTED as one line of
+/// three fields ([`DomainDnsRecord::reported`]) and PUBLISHED as a record set of the same
+/// three members ([`super::domain_dns_publication`]), so what the API advertises and what the
+/// account's DNS answers cannot disagree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainDnsRecord {
+    /// The owner name the record stands at. Fully qualified for the certificate verification
+    /// record, whose owner is a name under the associated domain; for a subdomain's record it
+    /// is the LABEL the subdomain is served under, which the publication qualifies with the
+    /// associated domain ([`super::domain_dns_publication::published_domain_records`]).
+    pub name: String,
+    /// The record type, which is [`DOMAIN_RECORD_TYPE_CNAME`] for both of them.
+    pub r#type: String,
+    /// The data the record carries: the target the owner name stands for.
+    pub value: String,
+}
+
+impl DomainDnsRecord {
+    /// The record as the API REPORTS it: the three fields of a DNS record, in the order a
+    /// zone file writes them — `<owner> <type> <target>`.
+    ///
+    /// One rendering, shared by `DomainAssociation$certificateVerificationDNSRecord` and
+    /// every `SubDomain$dnsRecord`, so the two members are spelled alike and the placeholder
+    /// a create reports ([`pending_sub_domain_dns_record`]) is the same three-field line.
+    #[must_use]
+    pub fn reported(&self) -> String {
+        format!("{} {} {}", self.name, self.r#type, self.value)
+    }
+}
 
 /// The target a subdomain's DNS record carries until the record itself exists: the
 /// marker that tells a caller to poll rather than publish.
@@ -397,10 +456,15 @@ pub fn uncertifiable_domain_name<Eng: ::std::marker::Send + ::std::marker::Sync 
 /// certificate service's: it is minted there, out of the association the certificate was
 /// requested for (`owner_id`, the association's own ARN, so repeated reads of one
 /// association report one record and two associations differ) and the name it proves
-/// control of. Rendered from the record's own three members, so the owner, the type and the
-/// target are the ones that service published.
+/// control of. Carried as the record's own three members, so the owner, the type and the
+/// target are the ones that service published — and the record the association REPORTS
+/// ([`DomainDnsRecord::reported`]) and the record it PUBLISHES into the account's DNS are the
+/// same three values.
 #[must_use]
-pub fn certificate_verification_record(owner_id: &str, domain_name: &str) -> Option<String> {
+pub fn certificate_verification_record(
+    owner_id: &str,
+    domain_name: &str,
+) -> Option<DomainDnsRecord> {
     let minted = certificate_service::domain_validation_record(
         owner_id,
         domain_name,
@@ -408,5 +472,9 @@ pub fn certificate_verification_record(owner_id: &str, domain_name: &str) -> Opt
         None,
     );
     let record = minted.resource_record?;
-    Some(format!("{} {} {}", record.name, record.r#type, record.value))
+    Some(DomainDnsRecord {
+        name: record.name,
+        r#type: record.r#type,
+        value: record.value,
+    })
 }

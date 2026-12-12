@@ -31,6 +31,15 @@
 //!    `dnsRecord` per subdomain naming the host that subdomain's branch is served at,
 //!    while a domain no certificate could be issued for fails with the certificate
 //!    service's additional-verification reason and no record at all.
+//! 5. Those records are PUBLISHED where they are reported: a domain lying under a public
+//!    hosted zone of the account has every record the association reports written into that
+//!    zone, so each name server the zone is delegated to answers the reported owner
+//!    AUTHORITATIVELY — rcode 0, the question echoed, exactly one CNAME to the reported
+//!    target — while a domain the account holds no zone for is published nowhere, and
+//!    deleting the association takes its records out of the zone again. Driven over both
+//!    services' real wires (Amplify's restJson1 and Route 53's restXml `/2013-04-01/…`) on
+//!    one shared engine, with each query carried through the register a client inside this
+//!    emulator reaches a zone's name servers by (`service_common::authoritative_dns`).
 //!
 //! The harness (`Emulator`, `Reply`) is the one `app_branch_lifecycle` already drives;
 //! only the cases are new.
@@ -39,13 +48,17 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+use simple_dns::rdata::RData;
+use simple_dns::{Name, Packet, PacketFlag, Question, QCLASS, QTYPE, RCODE, TYPE};
 
+use service_common::authoritative_dns::{AuthoritativeDnsPlane, Querier, DNS_PORT};
 use service_com_amazonaws_acm_certificatemanager::state::{
     PROVIDER_OPERATED_DOMAINS, RESERVED_SECOND_LEVEL_NAMES, RESERVED_TOP_LEVEL_LABELS,
 };
 use service_com_amazonaws_amplify_amplify::state::{
     DomainCertificateOutcome, CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_STATUS_STEP_MILLIS,
 };
+use service_com_amazonaws_route53_awsdnsv20130401::state::canonical_dns_name;
 
 use crate::app_branch_lifecycle::{
     bool_member, list_member, string_member, Emulator, Reply, POLL_INTERVAL, POLL_PASSES,
@@ -955,6 +968,512 @@ async fn an_association_hands_the_caller_the_records_its_certificate_waits_on() 
             verification,
             "case {case:?}: each association is verified through its own challenge, got \
              {other_record:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 5: the records an association reports are PUBLISHED in the account's own zone.
+// ---------------------------------------------------------------------------------------
+
+/// The host a Route 53 request addresses, which is also the routing signal the router
+/// resolves that service from.
+const DNS_ENDPOINT: &str = "route53.amazonaws.com";
+
+/// How many name servers a public hosted zone is delegated to ("Route 53 assigns four name
+/// servers to your hosted zone", the registrar's own documentation of the delegation).
+const DELEGATED_NAME_SERVERS: usize = 4;
+
+/// The id of every query rule 5 frames: one exchange is built and read back before the next
+/// is framed, so it matches no other.
+const QUERY_ID: u16 = 0x5c13;
+
+/// One row of rule 5: the zone the account holds, the domain associated under (or outside)
+/// it, and whether that zone is the authority for the domain.
+struct PublicationRow {
+    /// What the row varies, named in every assertion it makes.
+    case: &'static str,
+    /// The apex of the PUBLIC hosted zone the account creates.
+    apex: &'static str,
+    /// The `domainName` the association is created for.
+    domain_name: &'static str,
+    /// The subdomain prefixes the association asks for.
+    prefixes: &'static [&'static str],
+    /// Whether the account's zone covers `domain_name`, which is what decides whether the
+    /// records the association reports are published at all.
+    covered: bool,
+}
+
+/// Rule 5's table: where the associated domain sits against the zone's apex (the apex
+/// itself, one label under it, two labels under it), how many subdomains the association
+/// asks for and in which forms (none, one label, several labels, the apex prefix the
+/// wildcard owner stands for), the registrable suffix the zone sits under (one the
+/// registries delegate and one they reserve — a public zone of the account is the authority
+/// for the name either way), and a domain the account holds no zone for at all.
+const PUBLICATION_ROWS: &[PublicationRow] = &[
+    PublicationRow {
+        case: "the domain is the zone apex",
+        apex: "amplify-dns-proof.net",
+        domain_name: "amplify-dns-proof.net",
+        prefixes: &["www"],
+        covered: true,
+    },
+    PublicationRow {
+        case: "a label under the apex of a zone on a reserved suffix",
+        apex: "baseline-zone.example.net",
+        domain_name: "site.baseline-zone.example.net",
+        prefixes: &["www", ""],
+        covered: true,
+    },
+    PublicationRow {
+        case: "two labels under the apex, no subdomains at all",
+        apex: "deep-zone.my-team.io",
+        domain_name: "a.b.deep-zone.my-team.io",
+        prefixes: &[],
+        covered: true,
+    },
+    PublicationRow {
+        case: "several subdomains of one branch",
+        apex: "many-zone.amplify-dns-proof.org",
+        domain_name: "many-zone.amplify-dns-proof.org",
+        prefixes: &["www", "docs-v2", "9lives"],
+        covered: true,
+    },
+    PublicationRow {
+        case: "a domain the account holds no zone for",
+        apex: "elsewhere.amplify-dns-proof.net",
+        domain_name: "unhosted.amplify-dns-proof.com",
+        prefixes: &["www"],
+        covered: false,
+    },
+];
+
+impl PublicationRow {
+    /// The `CreateDomainAssociation` request this row sends.
+    fn request(&self) -> Value {
+        let settings: Vec<Value> = self
+            .prefixes
+            .iter()
+            .map(|prefix| json!({ "prefix": prefix, "branchName": BRANCH }))
+            .collect();
+        json!({
+            "domainName": self.domain_name,
+            "subDomainSettings": settings,
+            "certificateSettings": { "type": AMPLIFY_MANAGED },
+        })
+    }
+}
+
+/// Send one Route 53 request through the shared router and return `(status, body)`.
+async fn dns_call(emulator: &Emulator, method: &str, uri: &str, body: &str) -> (u16, String) {
+    let request = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(http::header::HOST, DNS_ENDPOINT)
+        .header(http::header::CONTENT_TYPE, "application/xml")
+        .body(bytes::Bytes::from(body.to_owned()))
+        .expect("a well-formed request");
+    let response = emulator.dispatch(request).await;
+    let status = response.status().as_u16();
+    let body = String::from_utf8_lossy(&response.into_body()).to_string();
+    (status, body)
+}
+
+/// Every value of `<{element}>` in a Route 53 reply, in document order.
+fn xml_values(body: &str, element: &str) -> Vec<String> {
+    let open = format!("<{element}>");
+    let close = format!("</{element}>");
+    let mut values = Vec::new();
+    let mut rest = body;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(end) = after.find(&close) else { break };
+        values.push(after[..end].to_string());
+        rest = &after[end..];
+    }
+    values
+}
+
+/// Create a PUBLIC hosted zone for `apex` and return the bare (`Z…`) id it was minted with,
+/// the way a client that owns the domain does.
+async fn create_public_zone(emulator: &Emulator, case: &str, apex: &str) -> String {
+    let body = format!(
+        "<CreateHostedZoneRequest xmlns=\"https://route53.amazonaws.com/doc/2013-04-01/\">\
+         <Name>{apex}</Name><CallerReference>{case}</CallerReference>\
+         </CreateHostedZoneRequest>"
+    );
+    let (status, reply) = dns_call(emulator, "POST", "/2013-04-01/hostedzone", &body).await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: creating the hosted zone {apex} must answer 201, got {status} {reply}"
+    );
+    let id = xml_values(&reply, "Id")
+        .into_iter()
+        .find(|id| id.starts_with("/hostedzone/"))
+        .unwrap_or_else(|| panic!("case {case:?}: the reply must carry a zone id, got {reply}"));
+    id.trim_start_matches("/hostedzone/").to_string()
+}
+
+/// The hosts the zone publishes in its delegation set, read back through `GetHostedZone` the
+/// way a client that was handed the zone id does.
+async fn delegation_set_of(emulator: &Emulator, case: &str, zone_id: &str) -> Vec<String> {
+    let (status, reply) =
+        dns_call(emulator, "GET", &format!("/2013-04-01/hostedzone/{zone_id}"), "").await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: reading the hosted zone {zone_id} must answer 200, got {status} {reply}"
+    );
+    let hosts = xml_values(&reply, "NameServer");
+    assert_eq!(
+        hosts.len(),
+        DELEGATED_NAME_SERVERS,
+        "case {case:?}: expected {DELEGATED_NAME_SERVERS} published name servers, got {hosts:?}"
+    );
+    hosts
+}
+
+/// The record-set names the zone holds, as `ListResourceRecordSets` reports them.
+async fn record_set_names(emulator: &Emulator, case: &str, zone_id: &str) -> Vec<String> {
+    let (status, reply) = dns_call(
+        emulator,
+        "GET",
+        &format!("/2013-04-01/hostedzone/{zone_id}/rrset"),
+        "",
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: listing the record sets of {zone_id} must answer 200, got {status} \
+         {reply}"
+    );
+    xml_values(&reply, "Name")
+}
+
+/// One question, as a client frames it on the wire: recursion NOT desired, which is what a
+/// client asking an authoritative server sends.
+fn query(name: &str, kind: QTYPE) -> Vec<u8> {
+    let mut packet = Packet::new_query(QUERY_ID);
+    packet.questions.push(Question::new(
+        Name::new(name).expect("a well-formed name"),
+        kind,
+        QCLASS::CLASS(simple_dns::CLASS::IN),
+        false,
+    ));
+    packet.build_bytes_vec().expect("the query encodes")
+}
+
+/// What one exchange with a name server came to.
+#[derive(Debug)]
+struct Answered {
+    code: RCODE,
+    authoritative: bool,
+    /// The question the reply echoes, as `(name, qtype, qclass)`.
+    questions: Vec<(String, QTYPE, QCLASS)>,
+    /// The owner name of each answer record.
+    owners: Vec<String>,
+    /// The name inside each answer record whose data carries one.
+    targets: Vec<String>,
+}
+
+/// Ask the name server published under `host` about `name` of `kind`, exactly as a client
+/// following the zone's delegation does: resolve the published host, then exchange one DNS
+/// message with the server at the address it resolves to.
+fn asked(
+    plane: &AuthoritativeDnsPlane,
+    case: &str,
+    host: &str,
+    name: &str,
+    kind: QTYPE,
+) -> Answered {
+    let addresses = plane.name_server_addresses(host);
+    assert!(
+        !addresses.is_empty(),
+        "case {case:?}: the published name server {host:?} must resolve to an address, got \
+         {addresses:?}"
+    );
+    let address = addresses[0];
+    assert!(
+        plane.answers_at(address, DNS_PORT),
+        "case {case:?}: {host:?} must answer DNS at {address} on port {DNS_PORT}"
+    );
+    let reply = plane
+        .reply(address, DNS_PORT, &query(name, kind), &Querier::nowhere())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: the server at {address} must answer the query for {name:?}")
+        });
+    let parsed = Packet::parse(&reply)
+        .unwrap_or_else(|error| panic!("case {case:?}: the reply must parse: {error}"));
+    assert_eq!(
+        parsed.id(),
+        QUERY_ID,
+        "case {case:?}: the reply must carry the query's own id, got {parsed:?}"
+    );
+    Answered {
+        code: parsed.rcode(),
+        authoritative: parsed.has_flags(PacketFlag::AUTHORITATIVE_ANSWER),
+        questions: parsed
+            .questions
+            .iter()
+            .map(|question| {
+                (
+                    dns_name(&question.qname.to_string()),
+                    question.qtype,
+                    question.qclass,
+                )
+            })
+            .collect(),
+        owners: parsed
+            .answers
+            .iter()
+            .map(|record| dns_name(&record.name.to_string()))
+            .collect(),
+        targets: parsed
+            .answers
+            .iter()
+            .filter_map(|record| match &record.rdata {
+                RData::CNAME(alias) => Some(dns_name(&alias.0.to_string())),
+                _other => None,
+            })
+            .collect(),
+    }
+}
+
+/// The name a client ASKS to read one published record: the owner itself, and — for the
+/// WILDCARD owner the apex subdomain's record reports — a name that owner covers, because a
+/// wildcard record set is not asked for by its own name but answers for the names beneath
+/// it.
+fn asked_name(owner: &str) -> String {
+    match owner.strip_prefix("*.") {
+        Some(covered) => format!("covered-by-the-wildcard.{covered}"),
+        None => owner.to_string(),
+    }
+}
+
+/// Whether `owner` is a WILDCARD owner, which is what the apex subdomain's record reports.
+fn is_wildcard(owner: &str) -> bool {
+    owner.starts_with("*.")
+}
+
+/// Whether the zone's record-set names (as `ListResourceRecordSets` reports them) include one
+/// standing at `owner`.
+///
+/// Compared through the DNS service's own canonical form, because that is the form it stores
+/// and reports a name in — the `*` of a wildcard label among them, which it spells as an
+/// octal escape — so the comparison does not depend on the spelling either side wrote.
+fn holds_record_at(held: &[String], owner: &str) -> bool {
+    let owner = canonical_dns_name(owner);
+    held.iter().any(|name| canonical_dns_name(name) == owner)
+}
+
+/// Assert that `host` answers the record standing at `owner` with exactly the one CNAME to
+/// `target` the association reported, authoritatively and with the question echoed.
+fn assert_answers_the_record(
+    plane: &AuthoritativeDnsPlane,
+    case: &str,
+    host: &str,
+    owner: &str,
+    target: &str,
+) {
+    let name = asked_name(owner);
+    let asked_about = format!("{case}: {name} asked of {host}");
+    let answered = asked(plane, &asked_about, host, &name, QTYPE::TYPE(TYPE::CNAME));
+    assert_eq!(
+        answered.code,
+        RCODE::NoError,
+        "case {asked_about:?}: expected NOERROR for the reported record, got {answered:?}"
+    );
+    assert!(
+        answered.authoritative,
+        "case {asked_about:?}: the zone's own name server answers with authority, got \
+         {answered:?}"
+    );
+    assert_eq!(
+        answered.questions,
+        vec![(
+            dns_name(&name),
+            QTYPE::TYPE(TYPE::CNAME),
+            QCLASS::CLASS(simple_dns::CLASS::IN)
+        )],
+        "case {asked_about:?}: the question is echoed as it was asked, got {answered:?}"
+    );
+    assert_eq!(
+        answered.owners,
+        vec![dns_name(&name)],
+        "case {asked_about:?}: expected exactly one answer, under the name asked about, got \
+         {answered:?}"
+    );
+    assert_eq!(
+        answered.targets,
+        vec![dns_name(target)],
+        "case {asked_about:?}: expected the reported target {target:?}, got {answered:?}"
+    );
+}
+
+/// The name a reported record's owner stands at in DNS: the owner as reported for a name
+/// already under the associated domain, and the LABEL a subdomain reports qualified with that
+/// domain.
+fn owner_in_dns(owner: &str, domain_name: &str) -> String {
+    let owner = dns_name(owner);
+    let domain = dns_name(domain_name);
+    if owner == domain || owner.ends_with(&format!(".{domain}")) {
+        return owner;
+    }
+    format!("{owner}.{domain}")
+}
+
+/// Every DNS record the association reports, as `(owner in DNS, target)`: the certificate
+/// verification record, then one per subdomain.
+fn reported_records(case: &str, record: &Value, domain_name: &str) -> Vec<(String, String)> {
+    let mut reported = Vec::new();
+    if let Some(published) = optional_member(record, "certificateVerificationDNSRecord").as_str() {
+        let (owner, kind, target) = record_fields(case, published);
+        assert_eq!(
+            kind, "CNAME",
+            "case {case:?}: a certificate challenge is published as a CNAME, got {published:?}"
+        );
+        reported.push((owner_in_dns(&owner, domain_name), target));
+    }
+    for sub_domain in list_member(record, "subDomains") {
+        let published = string_member(sub_domain, "dnsRecord");
+        let (owner, kind, target) = record_fields(case, &published);
+        assert_eq!(
+            kind, "CNAME",
+            "case {case:?}: a subdomain is served under a CNAME, got {published:?}"
+        );
+        reported.push((owner_in_dns(&owner, domain_name), target));
+    }
+    reported
+}
+
+/// Rule 5: a domain association whose domain lies under a public hosted zone of the account
+/// PUBLISHES every DNS record it reports into that zone, so each of the zone's own name
+/// servers answers the reported owner authoritatively with the single CNAME to the reported
+/// target; a domain the account holds no zone for is published nowhere, and deleting the
+/// association takes its records out of the zone again.
+#[tokio::test]
+async fn the_records_an_association_reports_are_served_by_the_zones_name_servers() {
+    for row in PUBLICATION_ROWS {
+        let case = row.case;
+        // A fresh store per row, so one row's zone or association cannot explain another's.
+        let (emulator, engine) = Emulator::with_dns();
+        let zone = create_public_zone(&emulator, case, row.apex).await;
+        let plane = AuthoritativeDnsPlane::of(&*engine).expect("the engine vends the register");
+
+        let app_id = emulator.app_id_of_new_app("publication").await;
+        let branch = emulator
+            .create_branch(&app_id, &json!({ "branchName": BRANCH }))
+            .await;
+        assert_eq!(
+            branch.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateBranch, got {branch:?}"
+        );
+        let created = create_domain(&emulator, &app_id, &row.request()).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: expected HTTP 200 from CreateDomainAssociation, got {created:?}"
+        );
+
+        // The association is driven to the status it rests at, which is where it reports the
+        // records the caller was told to look for — the poll a client runs.
+        let record = settled_association(
+            &emulator,
+            &app_id,
+            case,
+            row.domain_name,
+            DomainCertificateOutcome::Managed.settled_status(),
+        )
+        .await;
+        let reported = reported_records(case, &record, row.domain_name);
+        assert_eq!(
+            reported.len(),
+            1 + row.prefixes.len(),
+            "case {case:?}: expected the verification record and one per subdomain, got \
+             {reported:?} from {record:?}"
+        );
+
+        let hosts = delegation_set_of(&emulator, case, &zone).await;
+        let held = record_set_names(&emulator, case, &zone).await;
+
+        if !row.covered {
+            // The account publishes no authority for this domain, so there is nothing for
+            // Amplify to write into: the API still reports the records, and the zone the
+            // account does hold carries none of them.
+            for (owner, _target) in &reported {
+                assert!(
+                    !holds_record_at(&held, owner),
+                    "case {case:?}: a domain outside the zone publishes nothing in it, but \
+                     {owner:?} is among {held:?}"
+                );
+            }
+            let (owner, _target) = &reported[0];
+            let answered = asked(&plane, case, &hosts[0], owner, QTYPE::TYPE(TYPE::CNAME));
+            assert!(
+                answered.owners.is_empty(),
+                "case {case:?}: a name outside every zone of the account is answered by no \
+                 record, got {answered:?}"
+            );
+            continue;
+        }
+
+        for (owner, target) in &reported {
+            assert!(
+                holds_record_at(&held, owner),
+                "case {case:?}: the zone must hold a record set at {owner:?}, got {held:?}"
+            );
+            // EVERY name server the zone is delegated to answers it, which is what a client
+            // following the delegation reaches.
+            for host in &hosts {
+                assert_answers_the_record(&plane, case, host, owner, target);
+            }
+        }
+
+        // Nothing here is canned: a name of the zone the association never reported does not
+        // exist — asked only where no WILDCARD record stands, since a wildcard answers for
+        // the names beneath it by design.
+        if !reported.iter().any(|(owner, _target)| is_wildcard(owner)) {
+            let unreported = format!("not-reported.{}", row.domain_name);
+            let absent = asked(
+                &plane,
+                case,
+                &hosts[0],
+                &unreported,
+                QTYPE::TYPE(TYPE::CNAME),
+            );
+            assert_eq!(
+                absent.code,
+                RCODE::NameError,
+                "case {case:?}: a name the association published nothing at does not exist, \
+                 got {absent:?}"
+            );
+        }
+
+        // The records belong to the association, so deleting it takes them out of the zone
+        // and the same question comes back as the absence it now is.
+        let deleted = delete_domain(&emulator, &app_id, row.domain_name).await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case:?}: expected HTTP 200 from DeleteDomainAssociation, got {deleted:?}"
+        );
+        let held_after = record_set_names(&emulator, case, &zone).await;
+        for (owner, _target) in &reported {
+            assert!(
+                !holds_record_at(&held_after, owner),
+                "case {case:?}: the deleted association's record {owner:?} is gone, got \
+                 {held_after:?}"
+            );
+        }
+        let (owner, _target) = &reported[0];
+        let after = asked(
+            &plane,
+            case,
+            &hosts[0],
+            &asked_name(owner),
+            QTYPE::TYPE(TYPE::CNAME),
+        );
+        assert_eq!(
+            after.code,
+            RCODE::NameError,
+            "case {case:?}: the withdrawn record is gone from the answer, got {after:?}"
         );
     }
 }

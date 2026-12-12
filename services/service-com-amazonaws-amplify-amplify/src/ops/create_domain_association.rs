@@ -372,6 +372,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         );
 
+        // The records this association hands the caller, PUBLISHED into the account's own
+        // DNS: a domain under a public hosted zone of this account is one Amplify itself
+        // writes the records for, so the names the association reports are answered by that
+        // zone's name servers rather than waiting on a client to copy them over
+        // (`crate::state::domain_dns_publication`). A domain under no such zone is published
+        // nowhere, and the caller publishes the records at its own provider.
+        //
+        // Taken from the record that was just stored, so exactly what this association
+        // reports is what is published; the DNS store is taken by the publication, so this
+        // service's own store is released first (see that module's lock order).
+        let published = app
+            .domains
+            .get(&association.domain_name)
+            .map(crate::state::published_domain_records)
+            .unwrap_or_default();
+        drop(store);
+        crate::state::publish_domain_records(&*self.engine, &published);
+
         Ok(CreateDomainAssociationOutput {
             // The record this call WROTE: its subdomain settings are the caller's own
             // configuration, echoed with the members that configuration carries (see

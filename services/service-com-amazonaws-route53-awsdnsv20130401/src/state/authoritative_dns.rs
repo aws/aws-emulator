@@ -56,7 +56,7 @@ use ::simple_dns::{Packet, PacketFlag, Question, ResourceRecord, QTYPE, TYPE};
 use crate::ops::test_dns_answer::{answered_records, wire_origin, AnsweredValue, QueryOrigin};
 
 use super::{
-    canonical_dns_name, dns_sort_key, dnssec_answers, name_is_in_zone, signing_key,
+    canonical_dns_name, dns_sort_key, dnssec_answers, signing_key,
     ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes, StoredZone,
 };
 
@@ -594,15 +594,15 @@ fn types_at(zone: &StoredZone, owner: &str) -> Vec<String> {
 /// it is answered only inside the VPCs it is associated with ("This call only supports querying
 /// public hosted zones", `TestDNSAnswer`), by the resolver of such a VPC
 /// ([`::service_common::vpc_private_dns`]), and never by a public delegation.
+///
+/// ONE reading, shared with the publication another service makes into the zone that answers
+/// for a name ([`super::service_record_publication::authoritative_public_zone`]), so the zone
+/// a record is published in is the zone these name servers answer it out of.
 fn authoritative_zone<'a>(
     store: &'a ComAmazonawsRoute53Awsdnsv20130401State,
     name: &str,
 ) -> Option<&'a StoredZone> {
-    store
-        .zones
-        .values()
-        .filter(|zone| !zone.private_zone && name_is_in_zone(name, &zone.name))
-        .max_by_key(|zone| zone.name.len())
+    super::service_record_publication::authoritative_public_zone(store, name)
 }
 
 /// The ANSWER RECORDS one record set's values are carried in, under the name they were asked

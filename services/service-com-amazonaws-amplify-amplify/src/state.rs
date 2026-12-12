@@ -37,6 +37,9 @@ pub mod custom_headers;
 /// through, the verification record the caller publishes, and the records its
 /// subdomains are served under.
 pub mod domain_certificate;
+/// The DNS records a custom-domain association publishes into the public hosted zone of the
+/// account that answers for the associated domain, so the records it reports resolve.
+pub mod domain_dns_publication;
 /// The address an app's hosting is announced at, and the host one branch's site answers
 /// on.
 pub mod hosting_address;
@@ -57,13 +60,17 @@ pub use custom_headers::{
 };
 pub use domain_certificate::{
     awaits_the_callers_records, certificate_verification_record, domain_status_reason,
-    next_status_in, pending_sub_domain_dns_record, sub_domain_dns_record,
-    uncertifiable_domain_name, AmplifyDomain, DomainCertificateOutcome, APEX_SUBDOMAIN_PREFIX,
-    CERTIFICATE_TYPE_AMPLIFY_MANAGED, CERTIFICATE_TYPE_CUSTOM,
-    CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_STATUS_AWAITING_APP_CNAME,
-    DOMAIN_STATUS_CREATING, DOMAIN_STATUS_FAILED, DOMAIN_STATUS_IMPORTING_CUSTOM_CERTIFICATE,
-    DOMAIN_STATUS_PENDING_VERIFICATION, DOMAIN_STATUS_REQUESTING_CERTIFICATE,
-    DOMAIN_STATUS_STEP_MILLIS, PENDING_DNS_TARGET,
+    next_status_in, pending_sub_domain_dns_record, sub_domain_dns_record, sub_domain_record,
+    uncertifiable_domain_name, AmplifyDomain, DomainCertificateOutcome, DomainDnsRecord,
+    APEX_SUBDOMAIN_PREFIX, CERTIFICATE_TYPE_AMPLIFY_MANAGED, CERTIFICATE_TYPE_CUSTOM,
+    CERTIFICATE_VERIFICATION_FAILED_REASON, DOMAIN_RECORD_TYPE_CNAME,
+    DOMAIN_STATUS_AWAITING_APP_CNAME, DOMAIN_STATUS_CREATING, DOMAIN_STATUS_FAILED,
+    DOMAIN_STATUS_IMPORTING_CUSTOM_CERTIFICATE, DOMAIN_STATUS_PENDING_VERIFICATION,
+    DOMAIN_STATUS_REQUESTING_CERTIFICATE, DOMAIN_STATUS_STEP_MILLIS, PENDING_DNS_TARGET,
+};
+pub use domain_dns_publication::{
+    publish_domain_records, published_domain_records, withdraw_domain_records,
+    DOMAIN_RECORD_TTL_SECONDS,
 };
 pub use job_steps::{
     job_output_path, parse_job_output_path, JobOutputTarget, JobOutputTokens, JobOutputs,

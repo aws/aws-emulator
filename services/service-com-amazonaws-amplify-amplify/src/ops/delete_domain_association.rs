@@ -185,6 +185,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // so the record this answers is not one the clock left behind.
         removed.settle();
 
+        // The association is gone, so the records it published into the account's DNS go
+        // with it: Amplify wrote them for this association
+        // (`crate::state::domain_dns_publication`), and a zone would otherwise keep
+        // answering for a domain this app no longer serves. Withdrawn with this service's
+        // own store released, because the publication takes the DNS store (see that
+        // module's lock order).
+        let published = crate::state::published_domain_records(&removed);
+        drop(store);
+        crate::state::withdraw_domain_records(&*self.engine, &published);
+
         // `DeleteDomainAssociationResult$domainAssociation` is @required: the record
         // as it existed at delete time, which is the copy just taken out of state.
         Ok(DeleteDomainAssociationOutput {
