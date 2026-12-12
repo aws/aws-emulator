@@ -2109,6 +2109,59 @@ mod tests {
         store
     }
 
+    /// The positions the `AT_DEPLOYMENT_TICK` invocations of ONE ask about the walk's
+    /// deployment report, in the order they were dispatched in.
+    ///
+    /// Exactly what a driven deployment dispatches at that instant ([`drive_deployment`]):
+    /// the points the deployment then owes ([`next_owed_point`]), as many of them as one
+    /// drive works through ([`MAX_DRIVE_ROUNDS`]), with a tick's event built for the
+    /// invocation itself ([`current_tick_event`]) — the dispatch path's own functions,
+    /// called against a clock the caller owns rather than against the host's.
+    fn ticks_asked_at(store: &mut ServiceStore, case: &str, now: SystemTime) -> Vec<f64> {
+        let mut positions: Vec<f64> = Vec::new();
+        for _ in 0..MAX_DRIVE_ROUNDS {
+            let owed = next_owed_point(
+                store,
+                WALK_APPLICATION,
+                WALK_ENVIRONMENT,
+                1,
+                "us-west-2",
+                now,
+            );
+            let Some(owed) = owed else { break };
+            // A dispatch carries the event of a LIFECYCLE point it took with it and
+            // builds a TICK's event for the invocation itself, which is how a tick is
+            // told apart here exactly as the dispatch tells it apart.
+            if owed.event.is_some() {
+                continue;
+            }
+            let event = current_tick_event(
+                store,
+                WALK_APPLICATION,
+                WALK_ENVIRONMENT,
+                1,
+                &owed.triggered_by,
+                now,
+            );
+            // The clock has finished with the deployment, which is not ticked.
+            let Some(event) = event else { continue };
+            positions.push(
+                event
+                    .members
+                    .get("PercentageComplete")
+                    .and_then(Value::as_f64)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: a tick states the rollout position it is \
+                             asking about, got {:?}",
+                            event.members
+                        )
+                    }),
+            );
+        }
+        positions
+    }
+
     /// The `AT_DEPLOYMENT_TICK` invocations of ONE rollout report every share of targets
     /// that rollout stands at, in order and never one it has already moved past: the share
     /// it starts from — the share it stands at until its first growth step falls due —
@@ -2195,43 +2248,7 @@ mod tests {
             let mut walked: Vec<f64> = Vec::new();
             let mut now = started_at;
             while now <= horizon {
-                for _ in 0..MAX_DRIVE_ROUNDS {
-                    let owed = next_owed_point(
-                        &mut store,
-                        WALK_APPLICATION,
-                        WALK_ENVIRONMENT,
-                        1,
-                        "us-west-2",
-                        now,
-                    );
-                    let Some(owed) = owed else { break };
-                    // A dispatch carries the event of a LIFECYCLE point it took with it and
-                    // builds a TICK's event for the invocation itself, which is how a tick is
-                    // told apart here exactly as the dispatch tells it apart.
-                    if owed.event.is_some() {
-                        continue;
-                    }
-                    let event = current_tick_event(
-                        &mut store,
-                        WALK_APPLICATION,
-                        WALK_ENVIRONMENT,
-                        1,
-                        &owed.triggered_by,
-                        now,
-                    );
-                    // The clock has finished with the deployment, which is not ticked.
-                    let Some(event) = event else { continue };
-                    let position = event
-                        .members
-                        .get("PercentageComplete")
-                        .and_then(Value::as_f64)
-                        .unwrap_or_else(|| {
-                            panic!(
-                                "case {case:?}: a tick states the rollout position it is \
-                                 asking about, got {:?}",
-                                event.members
-                            )
-                        });
+                for position in ticks_asked_at(&mut store, case, now) {
                     // A share reported by several ticks in a row is the rollout standing
                     // still; one reported again AFTER a later share would stand in this walk
                     // as its own entry, which is a stale position.
@@ -2254,6 +2271,154 @@ mod tests {
                 .and_then(|environment| environment.deployments.get(&1))
                 .map(|deployment| deployment.state.clone())
                 .unwrap_or_default();
+            assert_eq!(
+                state,
+                super::super::DEPLOYMENT_COMPLETE,
+                "case {case:?}: expected the rollout to have completed by the end of its \
+                 schedule, got {state:?}"
+            );
+        }
+    }
+
+    /// One row of
+    /// [`a_tick_reports_the_share_the_rollout_stands_at_however_far_apart_the_asks_fall`]:
+    /// the case, the gaps between the instants the deployment is asked at — walked in a
+    /// cycle from the instant it started — and the shares the ticks of that rollout then
+    /// report, in order.
+    struct TickAskRow {
+        case: &'static str,
+        gaps: Vec<Duration>,
+        expected: Vec<f64>,
+    }
+
+    /// Where the walk's deployment stands and what state it is in, as the store holds it.
+    fn walked_deployment(store: &ServiceStore) -> (f64, String) {
+        store
+            .application(WALK_APPLICATION)
+            .and_then(|application| application.environments.get(WALK_ENVIRONMENT))
+            .and_then(|environment| environment.deployments.get(&1))
+            .map(|deployment| {
+                (
+                    f64::from(deployment.percentage_complete),
+                    deployment.state.clone(),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    /// Every tick reports the share the rollout stands at WHEN IT IS DISPATCHED, whatever
+    /// the gaps between the instants the deployment is asked about: the shares it reports
+    /// walk one way through the growth grid and never back to one the rollout has moved
+    /// past, and asks spread further apart than a growth interval report FEWER of those
+    /// shares rather than stale ones.
+    ///
+    /// Which shares the ticks of a rollout report is therefore decided by when it was asked
+    /// about, which on a running emulator is how often the host got to its clock inside an
+    /// interval: a share no tick reported is a share nothing asked about inside the interval
+    /// it stood at, and not a tick reporting a position the rollout had already left. So
+    /// that count is pinned here, where the asks are a clock this test owns, and asked of no
+    /// suite driving a rollout through the front door of a running emulator.
+    ///
+    /// The rows differ along how far apart the asks fall: closer together than the ticks are
+    /// paced, exactly as often as they are paced, several times per growth interval, further
+    /// apart than a whole growth interval, and a cycle that asks twice in a row and then
+    /// stands silent for longer than one — a host that stalls and then catches up.
+    #[test]
+    fn a_tick_reports_the_share_the_rollout_stands_at_however_far_apart_the_asks_fall() {
+        let started_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        // The rows' strategy: a linear rollout growing by a quarter of its targets per
+        // interval over a one-minute window, so it passes through four shares before
+        // reaching every target and each of them stands for one interval of that window.
+        let minutes = 1;
+        let interval = super::super::rollout_window(minutes) / 4;
+        let rows: [TickAskRow; 5] = [
+            TickAskRow {
+                case: "asked more often than the ticks are paced",
+                gaps: vec![TICK_INTERVAL / 5],
+                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
+            },
+            TickAskRow {
+                case: "asked exactly as often as the ticks are paced",
+                gaps: vec![TICK_INTERVAL],
+                expected: vec![0.0, 25.0, 50.0, 75.0, 100.0],
+            },
+            TickAskRow {
+                case: "asked several times per growth interval",
+                gaps: vec![interval / 2],
+                expected: vec![25.0, 50.0, 75.0, 100.0],
+            },
+            TickAskRow {
+                case: "asked further apart than a whole growth interval",
+                gaps: vec![interval + interval / 3],
+                expected: vec![50.0, 75.0],
+            },
+            TickAskRow {
+                case: "asked twice in a row, then not for longer than a growth interval",
+                gaps: vec![
+                    TICK_INTERVAL / 5,
+                    interval + interval / 3,
+                    TICK_INTERVAL / 5,
+                    interval / 2,
+                ],
+                expected: vec![50.0, 75.0, 100.0],
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let strategy = super::super::DeploymentStrategy {
+                id: "strat1".to_string(),
+                name: "strat".to_string(),
+                description: None,
+                deployment_duration_in_minutes: minutes,
+                growth_type: super::super::GROWTH_LINEAR.to_string(),
+                growth_factor: 25.0,
+                final_bake_time_in_minutes: 0,
+                replicate_to: super::super::REPLICATE_TO_NONE.to_string(),
+                tags: HashMap::new(),
+            };
+            let mut store = store_with_a_deployment(&strategy, started_at);
+            // The whole schedule and one tick interval past it, so the last ask of every row
+            // falls exactly there however far apart its asks are.
+            let horizon = started_at + super::super::rollout_window(minutes) + TICK_INTERVAL;
+            let mut walked: Vec<f64> = Vec::new();
+            let mut gaps = row.gaps.iter().copied().cycle();
+            let mut now = started_at;
+            loop {
+                let asked = ticks_asked_at(&mut store, case, now);
+                let (standing, _) = walked_deployment(&store);
+                for position in asked {
+                    // The position the tick stated is where the rollout stands at the
+                    // instant it was dispatched, which is where the record stands once
+                    // the ask that dispatched it is over.
+                    assert_eq!(
+                        position, standing,
+                        "case {case:?}: a tick reports the share the rollout stands at when \
+                         it is dispatched, got {position} where the rollout stood at \
+                         {standing}"
+                    );
+                    // A share reported by several ticks in a row is the rollout standing
+                    // still; one reported again AFTER a later share would stand in this walk
+                    // as its own entry, which is a stale position.
+                    if walked.last() != Some(&position) {
+                        walked.push(position);
+                    }
+                }
+                if now >= horizon {
+                    break;
+                }
+                now = gaps
+                    .next()
+                    .map_or(horizon, |gap| (now + gap).min(horizon));
+            }
+            assert_eq!(
+                walked, row.expected,
+                "case {case:?}: expected the ticks of the rollout to report the shares {:?}, \
+                 got {walked:?}",
+                row.expected
+            );
+            // And the walk really covered the whole rollout: the deployment the ticks were
+            // asking about is the one the schedule has finished with by the horizon.
+            let (_, state) = walked_deployment(&store);
             assert_eq!(
                 state,
                 super::super::DEPLOYMENT_COMPLETE,
