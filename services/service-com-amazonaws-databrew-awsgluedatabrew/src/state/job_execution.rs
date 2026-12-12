@@ -13,7 +13,8 @@
 //! admitted, runs, and ends `FAILED` carrying the diagnosis of the step that could not be
 //! applied. This module decides WHICH state a run reaches, by doing the work and answering
 //! the [`super::RunOutcome`] that was reached; the run records it when the work finishes
-//! ([`super::JobRunRecord::finish`]). A run whose dataset
+//! ([`super::JobRunRecord::finish`]) and reports it once its completion falls due. A run
+//! whose dataset
 //! could not be read, whose recipe could not be applied, or whose output could not be
 //! written reports `FAILED` with the reason as its modelled `ErrorMessage`: there is no
 //! success to report for work that produced no object.

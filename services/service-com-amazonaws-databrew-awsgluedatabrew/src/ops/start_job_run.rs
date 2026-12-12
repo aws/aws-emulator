@@ -226,8 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // A run whose job allows it less time than a run takes is cut off by its `Timeout`
         // before it can finish, so its work is NOT performed and nothing is written: the
-        // run reports the terminal `TIMEOUT` ([`crate::state::JobRunRecord::finish`]), and
-        // there is no artifact to report for work that did not complete.
+        // run reports the terminal `TIMEOUT` ([`crate::state::JobRunRecord::finish`]) once
+        // that state falls due, and there is no artifact to report for work that did not
+        // complete.
         let result = if crate::state::run_cut_off_by_timeout(job.timeout) {
             crate::state::job_execution::RunResult::timed_out()
         } else {
@@ -287,8 +288,9 @@ fn admitted_run(
         run_id,
         job_name: job.name.clone(),
         dataset_name: job.dataset_name.clone(),
-        // A DataBrew run is admitted in a non-terminal state and reports the terminal one
-        // its work reaches ([`crate::state::JobRunRecord::finish`]).
+        // A DataBrew run is admitted in a non-terminal state and reaches the terminal one
+        // its work settles once the clock makes its completion due
+        // ([`crate::state::JobRunRecord::advance_to`]).
         state: "STARTING".to_string(),
         attempt: 0,
         execution_time: 0,

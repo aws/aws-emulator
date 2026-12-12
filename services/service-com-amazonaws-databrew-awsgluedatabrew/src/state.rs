@@ -643,7 +643,7 @@ pub const MAX_RUNS_PER_JOB: usize = 100;
 /// the reason [`MAX_RUNS_PER_JOB`] gives.
 pub const MAX_JOB_RUNS: usize = 10_000;
 
-/// How long into a run's work it is reported `RUNNING` rather than `STARTING`.
+/// How long into a run it is reported `RUNNING` rather than `STARTING`.
 ///
 /// A run is non-terminal for the span the clock owes it before it finishes
 /// ([`RUN_COMPLETE_DUE_AFTER`]), and this span is what splits that window into the two
@@ -684,9 +684,9 @@ const RUN_STOPPED_DUE_AFTER: Duration = Duration::from_millis(600);
 /// ([`JobRunRecord::advance_to`]). The duration is CHOSEN for this emulator (AWS publishes
 /// none for a run) and longer than one minute, the shortest non-zero timeout a client can
 /// ask for, so such a job's run reaches `TIMEOUT` rather than its work's outcome. It is
-/// not how long anything SLEEPS: a run's terminal state is reported as soon as its work
-/// reaches one, and this is also the bound after which a run whose work never reported an
-/// outcome at all is given up on ([`JobRunRecord::advance_to`]).
+/// not how long anything SLEEPS: a run's completion falls due a span after the start
+/// ([`RUN_COMPLETE_DUE_AFTER`]), and this is also the bound after which a run whose work
+/// never reported an outcome at all is given up on ([`JobRunRecord::advance_to`]).
 const RUN_ATTEMPT_DURATION: Duration = Duration::from_secs(2 * 60);
 
 /// The `Timeout` value that imposes no timeout on a run: the modelled wire default of
@@ -1932,7 +1932,7 @@ impl JobRunRecord {
     /// consumed exactly the period it was given — which is the duration the job documents,
     /// so it is reported as the job stated it rather than as the span this emulator took.
     ///
-    /// Nothing is recorded for a run that is no longer the work's to settle: a run a
+    /// Nothing is recorded for a run that is no longer this transition's to settle: a run a
     /// caller asked to stop keeps the stop's outcome ([`JobRunRecord::request_stop`]), and
     /// a run already in a terminal state keeps the one it reached.
     pub fn finish(&mut self, outcome: RunOutcome, finished: SystemTime) {

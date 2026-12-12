@@ -33,10 +33,11 @@ use crate::databrew_harness::Emulator;
 /// The bucket every dataset object and output prefix below lives in.
 const BUCKET: &str = "brew-data";
 
-/// Comfortably past the span a run's terminal transition falls due after, so a poll that
-/// has waited this long has seen it. Nothing sleeps on the request path, so the wait
-/// belongs in the test.
-const TERMINAL_POLL_BUDGET: Duration = Duration::from_millis(3_000);
+/// How long a poll keeps reading a run before giving up on it reaching a terminal state:
+/// a deadline far larger than any of the run's own transition spans, so a loaded or slow
+/// host does not decide the case. Nothing sleeps on the request path, so the wait belongs
+/// in the test.
+const TERMINAL_POLL_BUDGET: Duration = Duration::from_secs(60);
 
 /// How long each poll waits before reading the run again.
 const POLL_INTERVAL: Duration = Duration::from_millis(100);

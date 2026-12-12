@@ -279,8 +279,8 @@ impl Emulator {
     /// The run is recorded through the same `record_run` `StartJobRun` records one
     /// through, so the retention window and every read resolve it exactly as they resolve
     /// a started run. For a case that needs MORE runs of one job than can be STARTED (a
-    /// job runs at most one run at a time) or a run that is still IN FLIGHT — one whose
-    /// work nothing has finished ([`Emulator::given_run_in_flight`]).
+    /// job runs at most one run at a time) or a run that stays IN FLIGHT — one whose work
+    /// nothing has performed ([`Emulator::given_run_in_flight`]).
     pub fn given_run(&self, job: &str, started_on: std::time::SystemTime) -> String {
         let state = self
             .engine
@@ -323,9 +323,9 @@ impl Emulator {
     /// performed it, and its `StartedOn` is far enough ahead that the clock does not give
     /// up on it either.
     ///
-    /// For a case about what holds while a job has a run in flight — a start refused, a
-    /// stop that has something to stop. A run STARTED over the wire is performed by the
-    /// start itself, so it is already finished by the time the start answers.
+    /// For a case that needs a run held in flight for as long as the case takes — a start
+    /// refused, a stop that has something to stop — rather than for the span a run STARTED
+    /// over the wire is in flight for.
     pub fn given_run_in_flight(&self, job: &str) -> String {
         self.given_run(
             job,
@@ -411,12 +411,17 @@ pub fn label(name: &str) -> String {
 /// `RUNNING` and `STOPPING`, are states a run is still moving through).
 pub const TERMINAL_RUN_STATES: [&str; 4] = ["SUCCEEDED", "FAILED", "TIMEOUT", "STOPPED"];
 
+/// The `JobRunState` values a run of a started job is reported in while it is still IN
+/// FLIGHT, before anything has asked for it to be stopped (model:
+/// `smithy_query(query="shape", shape="JobRunState")`).
+pub const IN_FLIGHT_RUN_STATES: [&str; 2] = ["STARTING", "RUNNING"];
+
 /// `DescribeJobRun` at `run_uri` until the run reports a terminal state, or until a
 /// deadline far larger than any transition's own span passes.
 ///
-/// The CONDITION is what is waited for — a started run is performed by the start itself,
-/// while a run a caller stopped reaches `STOPPED` on the clock — so nothing here asserts
-/// on elapsed time and no case depends on how fast the host runs.
+/// The CONDITION is what is waited for — a run is in flight until the terminal state its
+/// work reached falls due, and a run a caller stopped reaches `STOPPED` on the clock — so
+/// nothing here asserts on elapsed time and no case depends on how fast the host runs.
 pub async fn poll_until_terminal(emulator: &Emulator, run_uri: &str) -> Reply {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
