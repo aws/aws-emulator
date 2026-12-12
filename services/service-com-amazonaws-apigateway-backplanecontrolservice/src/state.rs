@@ -1920,7 +1920,7 @@ pub fn edge_distribution_domain_name(id: &str) -> String {
 /// `ApiGatewayDomainName`), over the `zone` this emulator may announce a name of its own in.
 /// The host label is minted and stored the way [`edge_distribution_domain_name`]'s is.
 pub fn regional_endpoint_domain_name(id: &str, region: &str, zone: &str) -> String {
-    ::service_common::regional_custom_domain_host::regional_endpoint_host(id, region, zone)
+    ::service_common::regional_custom_domain_host::minted_regional_endpoint_host(id, region, zone)
 }
 
 /// How many characters follow the leading `Z` of a hosted zone id, matching the

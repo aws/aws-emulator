@@ -406,16 +406,16 @@ async fn a_created_domain_name_is_reported_back_by_get_domain_name() {
 }
 
 #[tokio::test]
-async fn each_domain_name_publishes_an_address_of_its_own_a_client_can_dial() {
+async fn each_domain_name_publishes_a_served_host_and_an_address_of_its_own_a_client_can_dial() {
     let (emulator, engine) = emulator_with_engine();
     // `apiGatewayDomainName` is "the domain name associated with the regional endpoint for
-    // this custom domain name" — the value a caller points its own DNS record AT — so what is
-    // published is the DNS host name of that endpoint, in the zone this emulator announces its
-    // own names in, and never a name under API Gateway's own zone, which resolves nowhere on
-    // this machine. The ADDRESS that name stands for is the socket this emulator serves the
-    // domain name at (`crate::service::domain_name_socket`): two domain names of one account
-    // publish distinct names and are served at DIFFERENT addresses, so a request reaches the
-    // one it was addressed to.
+    // this custom domain name" — the value a caller points its own DNS record AT and then
+    // DIALS — so what is published is a host THIS emulator answers the domain name on: the host
+    // the request reached it at, and never a name under API Gateway's own zone or one of this
+    // emulator's own invention, neither of which resolves anywhere on this machine. Every
+    // domain name of the account is answered there, its own `Host` selecting which — so two
+    // records publish the ONE host — while each is ALSO served at a socket of its own
+    // (`crate::service::domain_name_socket`), at DIFFERENT addresses.
     let mut hosts = Vec::new();
     let mut authorities = Vec::new();
     for domain in ["host-a.example.com", "host-b.example.com"] {
@@ -438,9 +438,10 @@ async fn each_domain_name_publishes_an_address_of_its_own_a_client_can_dial() {
         hosts.push(host);
         authorities.push(authority);
     }
-    assert_ne!(
+    assert_eq!(
         hosts[0], hosts[1],
-        "expected two domain names to publish distinct hosts, got {hosts:?}"
+        "expected two domain names to be published on the one host this emulator answers them \
+         on, got {hosts:?}"
     );
     assert_ne!(
         authorities[0], authorities[1],

@@ -264,25 +264,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             store.mint_domain_name_id()
         };
-        // The address this record is SERVED at has to be one a client can reach: the socket
-        // this domain name is reached on is opened with the store's guard released, and the
-        // record is written once it has landed. What `ApiGatewayDomainName` publishes is a DNS
-        // HOST NAME a caller points its own DNS record at, composed below, and that socket is
-        // the address the name stands for.
+        // Besides the endpoint it PUBLISHES, this record gets a socket of its own: it is
+        // opened with the store's guard released, and the record is written once it has landed.
+        // That socket is one more address this domain name is served at — a client handed its
+        // `host:port` reaches the record there — and what `ApiGatewayDomainName` publishes is a
+        // DNS host name instead, composed below, because the member carries no port.
         let opened = crate::service::domain_name_socket::open_for_domain_name(
             &*self.engine,
             ctx.callback().clone(),
             &input.domain_name,
         )
         .await;
-        // The zone this emulator may announce a name of its own in, read off the address THIS
-        // request reached it at (`::service_common::regional_custom_domain_host`, the one
-        // composer of the host both API Gateway surfaces publish for a custom domain name).
-        let api_gateway_domain_name = crate::state::api_gateway_domain_host(
-            &domain_id,
-            &region,
-            &::service_common::regional_custom_domain_host::announced_zone(ctx),
-        );
+        // The host this emulator ANSWERS this domain name on, read off the address THIS request
+        // reached it at (`::service_common::regional_custom_domain_host`, the one composer of
+        // the host both API Gateway surfaces publish for a custom domain name).
+        let api_gateway_domain_name = crate::state::api_gateway_domain_host(ctx);
         let socket = match opened {
             Ok(opened) => Some(opened.listener),
             Err(reason) => {
@@ -325,20 +321,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(socket) = socket {
             // The socket's life is this record's from here on: the handle is held on the store
-            // under the record's own key, and the delete drops it. The name the record
-            // publishes is announced beside it, so a Route 53 record a caller points at that
-            // name resolves to this socket's own interface for exactly as long.
+            // under the record's own key, and the delete drops it.
             store
                 .domain_name_transport
                 .remember(&input.domain_name, socket);
-            store.domain_name_transport.announces(
-                &input.domain_name,
-                &api_gateway_domain_name,
-                ::service_common::published_data_planes::PublishedPlanes::of(&*self.engine)
-                    .as_ref(),
-                crate::state::EXECUTE_API_LABEL,
-            );
         }
+        // The host the record PUBLISHES is recorded as one this emulator ANSWERS at, which is
+        // where Route 53 reads whether an alias or a `CNAME` a caller pointed at the value names
+        // a plane of this emulator — and so what address it resolves that record to
+        // (`::service_common::published_data_planes`). The hold is kept beside the record, so the
+        // delete releases it and nothing accumulates; the records of one account publish the one
+        // host this emulator answers them all on and share that hold, so it is withdrawn when the
+        // last of them is deleted. It is recorded whether or not a socket was opened above: that
+        // socket is an extra address of this record, while the host published is this emulator's
+        // own front door, which answers for the record either way.
+        store.domain_name_transport.announces(
+            &input.domain_name,
+            &api_gateway_domain_name,
+            ::service_common::published_data_planes::PublishedPlanes::of(&*self.engine).as_ref(),
+            crate::state::EXECUTE_API_LABEL,
+        );
         let record = crate::state::DomainName {
             domain_name_arn: crate::state::domain_name_arn(&input.domain_name, &region),
             api_gateway_domain_name,
