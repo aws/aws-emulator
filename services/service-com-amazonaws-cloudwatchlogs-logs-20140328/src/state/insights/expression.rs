@@ -64,12 +64,18 @@ impl Value {
         }
     }
 
-    /// The number this value is, if it is one: a number, or text that is written as one.
+    /// The number this value is, if it is one: a number, text that is written as one, or a
+    /// TRUTH VALUE, which is the one or the zero it renders as ([`Self::rendered`]).
+    ///
+    /// A predicate of the query language answers a number, so what it answers is computed with
+    /// wherever a number is: `sum(ispresent(field))` totals the ones and zeros of the group the
+    /// way a row carries them, and an arithmetic operator over a predicate reads the same value.
     pub fn number(&self) -> Option<f64> {
         match self {
             Self::Number(number) => Some(*number),
             Self::Text(text) => number_of(text),
-            Self::Bool(_) | Self::Null => None,
+            Self::Bool(flag) => Some(f64::from(u8::from(*flag))),
+            Self::Null => None,
         }
     }
 

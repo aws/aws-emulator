@@ -164,6 +164,21 @@ const FILTER_INDEX: &str = "filterindex";
 /// The command that gets specific fields, or defines a new ephemeral field.
 const FIELDS: &str = "fields";
 
+/// The command that computes an aggregation over a group of the records, which is the one
+/// command of a pipeline that folds a group — so it is the one command an aggregate function
+/// may be called in. Lowercased, the way a command is matched.
+const STATS: &str = "stats";
+
+/// `text` with every blank taken out of it, which is how a compile diagnostic of this service
+/// names the offending command: the command word and what it acts on, run together
+/// ([`functions::aggregate_call_failure`], and the same sentence for a SQL statement filtering
+/// its groups on an aggregate, [`crate::state::insights::sql`]).
+fn squeezed(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
+}
+
 /// The command that clusters the records by the shape of a field's text.
 const PATTERN: &str = "pattern";
 
@@ -409,6 +424,22 @@ fn compile_stage(
             if let Some(failure) =
                 functions::function_call_failure(&lowercased, arguments, arguments_offset, clause)
             {
+                return Err(failure);
+            }
+        }
+        // An AGGREGATION function, and the non-aggregation `stats` functions beside it, compute
+        // over the GROUP a `stats` command folds, and no other command of a pipeline has a
+        // group in hand: a call to one anywhere else is an expression the compiler cannot
+        // build, so the query does not compile. The offending command is named the way this
+        // service names it for the other surface that can write one — the command word and what
+        // it acts on, with the blanks taken out — and the span is that command's.
+        if lowercased != SOURCE && lowercased != STATS {
+            if let Some(failure) = functions::aggregate_call_failure(
+                &lowercased,
+                arguments,
+                &squeezed(trimmed),
+                clause,
+            ) {
                 return Err(failure);
             }
         }

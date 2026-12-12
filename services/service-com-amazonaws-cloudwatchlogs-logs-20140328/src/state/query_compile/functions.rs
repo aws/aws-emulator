@@ -8,8 +8,9 @@
 //! than a query that runs and produces nothing. The fault is SEMANTIC: `stats bogusfn(ms) as
 //! z` parses as a `stats` command over one call, and only the function's name is wrong. A call
 //! to a function the language DOES define, handing it a number of arguments that function does
-//! not take, is wrong in the same way ([`FUNCTION_ARGUMENT_COUNTS`]) — and so is a call
-//! standing where a command's grammar admits none ([`index_filter_call`]).
+//! not take, is wrong in the same way ([`FUNCTION_ARITIES`]) — and so is a call standing where
+//! a command's grammar admits none: inside a `filterIndex` operand ([`index_filter_call`]), or
+//! over a GROUP in a command that folds none ([`aggregate_call_failure`]).
 //!
 //! [`NAMED_FUNCTIONS`] is the closed catalogue, read off the operations-and-functions list of
 //! the CloudWatch Logs Insights query syntax `StartQuery` refers to ("For more information,
@@ -122,7 +123,7 @@ fn is_named_function(name: &str) -> bool {
 /// Two faults are found here, both SEMANTIC — the text parses as the call it is written as,
 /// and what is wrong is what the language defines for that name: a call to a name the language
 /// defines no function for, and a call to one of its functions with a number of arguments that
-/// function does not take ([`FUNCTION_ARGUMENT_COUNTS`]).
+/// function does not take ([`FUNCTION_ARITIES`]).
 ///
 /// `command` says which command's arguments these are, because that decides what text inside
 /// them is a LITERAL rather than something to read as a call: the pattern a `parse` or
@@ -162,69 +163,37 @@ pub(super) fn function_call_failure(
                 end_char_offset,
             });
         }
-        // A function computes over the arguments it is DEFINED to take, so a call handing it
-        // another number of them computes nothing. What is wrong is not the name but the CALL,
-        // so the text at fault is the whole command that writes it — the command word through
-        // the last character of what it acts on — which is the clause this service points such
-        // a failure at ([`super::already_defined_failure`] states one the same way).
-        if let Some(expected) = expected_argument_count(&call.name) {
+        // A function computes over the arguments it is DEFINED to take, so a call handing it a
+        // number of them its signature does not admit — fewer than it requires, or more than it
+        // is written over — computes nothing ([`FUNCTION_ARITIES`]). What is wrong is not the
+        // name but the CALL, so the text at fault is the whole command that writes it — the
+        // command word through the last character of what it acts on — which is the clause this
+        // service points such a failure at ([`super::already_defined_failure`] states one the
+        // same way), and WHICH SENTENCE it states follows from how the compiler reads the call
+        // ([`argument_count_failure`]).
+        if let Some(arity) = function_arity(&call.name) {
             let given = argument_count(&characters, &call);
-            if given != expected {
-                let (start_char_offset, end_char_offset) = clause;
-                // WHICH WAY the call is wrong is what the refusal states: too few arguments
-                // for the function, or too many of them.
-                let label = if given < expected {
-                    TOO_FEW_ARGUMENTS_LABEL
-                } else {
-                    TOO_MANY_ARGUMENTS_LABEL
-                };
-                return Some(QueryCompileFailure {
-                    message: format!("The function {} takes {expected} argument(s).", call.name),
-                    refusal: Some(format!(
-                        "{label} ([{start_char_offset},{}])",
-                        end_char_offset.saturating_sub(1)
-                    )),
-                    start_char_offset,
-                    end_char_offset,
-                });
-            }
-        }
-        // A function whose signature REQUIRES an argument the call never wrote cannot be
-        // computed: the call is a call of the language, and what is wrong is that one of the
-        // arguments it is defined over is missing. The rule is stated on its own — the sentence
-        // names no function, because the clause it points at is what is wrong — and the text at
-        // fault is the whole command that writes the call, the same clause a call given a count
-        // its function does not take is pointed at above.
-        if let Some(required) = required_argument_count(&call.name) {
-            if argument_count(&characters, &call) < required {
-                let (start_char_offset, end_char_offset) = clause;
-                return Some(QueryCompileFailure {
-                    message: format!("The function {} takes {required} argument(s).", call.name),
-                    refusal: Some(format!(
-                        "{TOO_FEW_ARGUMENTS_LABEL} ([{start_char_offset},{}])",
-                        end_char_offset.saturating_sub(1)
-                    )),
-                    start_char_offset,
-                    end_char_offset,
-                });
+            if let Some(detail) = arity.unmet_by(&call.name, given) {
+                return Some(argument_count_failure(
+                    &call.name,
+                    given < arity.least,
+                    detail,
+                    clause,
+                ));
             }
         }
         // A date truncation's PERIOD is the span of time it truncates to, written as a number
         // and a unit (`1m`, `1h`): text that is no span of time is no period, so the call is
-        // short of an argument it is defined over, which is the same fault — and the same
-        // sentence — as leaving that argument out.
+        // short of an argument it is defined over, which is the same fault — and carries the
+        // same refusal — as handing it a count its signature does not admit.
         if let Some(period) = truncation_period(&characters, &call) {
             if crate::state::insights::expression::duration_ms(&period).is_none() {
-                let (start_char_offset, end_char_offset) = clause;
-                return Some(QueryCompileFailure {
-                    message: format!("The function {} takes a period, such as 1m.", call.name),
-                    refusal: Some(format!(
-                        "{TOO_FEW_ARGUMENTS_LABEL} ([{start_char_offset},{}])",
-                        end_char_offset.saturating_sub(1)
-                    )),
-                    start_char_offset,
-                    end_char_offset,
-                });
+                return Some(argument_count_failure(
+                    &call.name,
+                    true,
+                    format!("The function {} takes a period, such as 1m.", call.name),
+                    clause,
+                ));
             }
         }
     }
@@ -358,33 +327,9 @@ fn arguments_text(characters: &[char], call: &Call) -> String {
     characters[from..until].iter().collect()
 }
 
-/// The EXACT number of arguments the function `name` takes — `None` for a function whose count
-/// is judged by the arguments its signature REQUIRES instead
-/// ([`FUNCTION_REQUIRED_ARGUMENTS`]), which is what a signature with an optional argument has.
-///
-/// Where a count is judged is one rule: at COMPILE time, here, for every function either
-/// catalogue holds, and a call short of an argument states the same sentence whichever
-/// catalogue judged it ([`TOO_FEW_ARGUMENTS_LABEL`]). What the two differ in is the other
-/// direction: an exact count also refuses a call given MORE arguments than the function takes
-/// ([`TOO_MANY_ARGUMENTS_LABEL`]), which a signature whose last argument is optional cannot.
-///
-/// Source: the operations-and-functions list of the CloudWatch Logs Insights query syntax
-/// `StartQuery` refers to, which writes `jsonParse(logField)` — one field, whose JSON text the
-/// call parses into an addressable structure.
-const FUNCTION_ARGUMENT_COUNTS: [(&str, usize); 1] = [(JSON_PARSE, 1)];
-
 /// The function that parses a field's JSON text into an addressable structure, lowercased the
 /// way a call's name is matched.
 pub const JSON_PARSE: &str = "jsonparse";
-
-/// The entry [`FUNCTION_ARGUMENT_COUNTS`] holds for `name`, matched however the call cased it.
-fn expected_argument_count(name: &str) -> Option<usize> {
-    let lowercased = name.to_lowercase();
-    FUNCTION_ARGUMENT_COUNTS
-        .iter()
-        .find(|(function, _)| *function == lowercased)
-        .map(|(_, count)| *count)
-}
 
 /// One PAST the last character of the function call whose opening bracket stands at `open` in
 /// `characters` — the bracket that closes it, counting the brackets nested inside the
@@ -412,17 +357,135 @@ fn call_end(characters: &[char], open: usize) -> usize {
 /// The fixed text such a refusal opens with, the name the call used following it.
 const UNKNOWN_FUNCTION_PREFIX: &str = "Unrecognized function name: ";
 
+/// A call handed a number of arguments its function is not written over, as the failure the
+/// query is refused with: `detail` is the compiler's own account of what is wrong, which the
+/// modelled `QueryCompileError` carries beside the place, `too_few` says which way the count is
+/// wrong, and `clause` is the span of the command that writes the call.
+///
+/// WHICH SENTENCE the refusal states follows from how the compiler reads the call:
+///
+/// * a function the compiler resolves BY NAME is called as a call, and the count is judged
+///   after that call is read — so the refusal names which way the count is wrong and the span
+///   of the offending command, the way this service's positional diagnostics state one
+///   ([`TOO_FEW_ARGUMENTS_LABEL`], [`super::already_defined_failure`]);
+/// * a function the query grammar admits only in a FORM OF ITS OWN
+///   ([`GRAMMAR_FORM_FUNCTIONS`]) is not read as a call at all when its operands are not the
+///   ones that form writes, so there is no call for the compiler to report a count for: the
+///   refusal is the fixed text a compile failure the service states no diagnosis for carries
+///   ([`super::QUERY_NOT_COMPILED_MESSAGE`]), naming nothing of the query and no place.
+///
+/// Either way the place is in the modelled detail beside the sentence, which is where this
+/// structure reports one.
+fn argument_count_failure(
+    name: &str,
+    too_few: bool,
+    detail: String,
+    clause: (usize, usize),
+) -> QueryCompileFailure {
+    let (start_char_offset, end_char_offset) = clause;
+    let refusal = if is_grammar_form(name) {
+        super::QUERY_NOT_COMPILED_MESSAGE.to_string()
+    } else {
+        let label = if too_few {
+            TOO_FEW_ARGUMENTS_LABEL
+        } else {
+            TOO_MANY_ARGUMENTS_LABEL
+        };
+        format!(
+            "{label} ([{start_char_offset},{}])",
+            end_char_offset.saturating_sub(1)
+        )
+    };
+    QueryCompileFailure {
+        message: detail,
+        refusal: Some(refusal),
+        start_char_offset,
+        end_char_offset,
+    }
+}
+
 /// The fixed text a call given FEWER arguments than its function takes is refused with, the
 /// span of the offending command following it. It states which way the call is wrong and
 /// nothing else: neither the name the call used nor how many arguments either side counted.
-///
-/// It is the sentence for every call short of an argument, whether the function takes an exact
-/// number of them ([`FUNCTION_ARGUMENT_COUNTS`]) or requires the ones its signature writes
-/// before any optional one ([`FUNCTION_REQUIRED_ARGUMENTS`]).
 const TOO_FEW_ARGUMENTS_LABEL: &str = "Too Few Arguments";
 
 /// The same for a call given MORE of them than its function takes.
 const TOO_MANY_ARGUMENTS_LABEL: &str = "Too Many Arguments";
+
+/// The functions the query grammar admits only in a FORM of its own, rather than as one more
+/// call it resolves by name, lowercased the way a call's name is matched:
+///
+/// * the ARITHMETIC functions, which stand where an arithmetic expression stands — the group
+///   the query-syntax documentation lists under arithmetic operations;
+/// * the non-aggregation `stats` functions, which stand only among the items of a `stats`
+///   command, over the group that command folds ([`aggregate_call_failure`]).
+///
+/// A call to one of these with operands that form does not write is no expression the compiler
+/// can read, so it is refused as a query that does not compile rather than with a count
+/// ([`argument_count_failure`]).
+const GRAMMAR_FORM_FUNCTIONS: [&str; 11] = [
+    // Arithmetic.
+    "abs",
+    "ceil",
+    "floor",
+    "greatest",
+    "least",
+    "log",
+    "sqrt",
+    // The non-aggregation `stats` functions.
+    "earliest",
+    "latest",
+    "sortsfirst",
+    "sortslast",
+];
+
+/// Whether `name` names one of [`GRAMMAR_FORM_FUNCTIONS`], matched however the call cased it.
+fn is_grammar_form(name: &str) -> bool {
+    let lowercased = name.to_lowercase();
+    GRAMMAR_FORM_FUNCTIONS.contains(&lowercased.as_str())
+}
+
+/// The first call in `arguments` to a function that computes over a GROUP, as the failure the
+/// query is refused with — `None` for a stage calling none.
+///
+/// An aggregation function, and the non-aggregation `stats` functions beside it, compute over
+/// the group a `stats` command folds: there is no group in hand anywhere else in a pipeline, so
+/// a call to one in any other command is an expression the compiler cannot build. Such a query
+/// PARSES — the text is the call it is written as — so the refusal states the rule the query
+/// broke, the offending command and where that command stands, which is how this service states
+/// the same rule for the other surface that can write one (a SQL statement filtering its groups
+/// on an aggregate function expression, [`crate::state::insights::sql`]).
+///
+/// `squeezed` is the offending command as that sentence names it — the command word and what it
+/// acts on, with the blanks between them taken out — and `clause` is the command's span.
+pub(super) fn aggregate_call_failure(
+    command: &str,
+    arguments: &str,
+    squeezed: &str,
+    clause: (usize, usize),
+) -> Option<QueryCompileFailure> {
+    let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    if !calls(&characters)
+        .iter()
+        .any(|call| AggregateFunction::parse(&call.name.to_lowercase()).is_some())
+    {
+        return None;
+    }
+    let (start_char_offset, end_char_offset) = clause;
+    let rule = format!(
+        "{}{squeezed}",
+        crate::state::insights::sql::NO_AGGREGATE_IN_FILTER_PREFIX
+    );
+    Some(QueryCompileFailure {
+        refusal: Some(format!(
+            "{rule} ([{start_char_offset},{}])",
+            end_char_offset.saturating_sub(1)
+        )),
+        message: rule,
+        start_char_offset,
+        end_char_offset,
+    })
+}
 
 /// The PERIOD a date-truncation call was given — its SECOND argument, as the query wrote it —
 /// or `None` for a call to any other function and for one that was given no second argument at
@@ -448,74 +511,123 @@ fn truncation_period(characters: &[char], call: &Call) -> Option<String> {
 /// matched.
 const TRUNCATION_FUNCTIONS: [&str; 2] = ["datefloor", "dateceil"];
 
-/// How many arguments the function `name` REQUIRES — the ones its signature writes before any
-/// optional one — or `None` for a function whose signature requires none.
+/// How many arguments one function of the language is written over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Arity {
+    /// The FEWEST its signature requires — the arguments written before any optional one.
+    least: usize,
+    /// The MOST it admits, or `None` for a signature written over any number of operands.
+    most: Option<usize>,
+}
+
+impl Arity {
+    /// The compiler's account of how a call given `given` arguments fails this signature, or
+    /// `None` for a count the signature admits.
+    ///
+    /// It names the function and the count its signature is written over, which is what the
+    /// modelled compile-error detail carries; the refusal's own sentence states none of it
+    /// ([`undiagnosed_call_failure`]).
+    fn unmet_by(&self, name: &str, given: usize) -> Option<String> {
+        let exactly = |count: usize| format!("The function {name} takes {count} argument(s).");
+        if given < self.least {
+            return Some(if self.most == Some(self.least) {
+                exactly(self.least)
+            } else {
+                format!(
+                    "The function {name} takes at least {} argument(s).",
+                    self.least
+                )
+            });
+        }
+        let most = self.most?;
+        if given <= most {
+            return None;
+        }
+        Some(if most == self.least {
+            exactly(most)
+        } else {
+            format!("The function {name} takes at most {most} argument(s).")
+        })
+    }
+}
+
+/// The number of arguments each function of the language is written over: the fewest its
+/// signature requires and the most it admits ([`Arity`]), lowercased the way a call's name is
+/// matched.
 ///
 /// Source for each entry: the operations-and-functions list of the CloudWatch Logs Insights
-/// query syntax `StartQuery` refers to, which writes every function's signature:
-/// `datefloor(a, p)` and `dateceil(a, p)` take the timestamp AND the period,
-/// `earliest(fieldName)` and the three selections beside it take the one field they select a
-/// value of, `replace(string1, string2, string3)` takes all three, `substr(string1, number1[,
-/// number2])` takes the string and the start index and may take a length, and a trim may take
-/// the characters to remove beside the string.
+/// query syntax `StartQuery` refers to, which writes every function's signature —
+/// `ispresent(fieldName)`, `unmask(fieldName)`, `jsonParse(logField)`, `earliest(fieldName)`
+/// and the three selections beside it, `replace(string1, string2, string3)`,
+/// `datefloor(a, p)` and `dateceil(a, p)`, `fromMillis(fieldName)` and `toMillis(fieldName)`,
+/// `isIpInSubnet(fieldName, string)` and the two version-specific spellings beside it. A
+/// signature whose last argument is OPTIONAL admits either count — `substr(string1, number1[,
+/// number2])` takes the string and the start index and may take a length, a trim may take the
+/// characters to remove beside the string, and `strcontains(string1, string2)` admits a third
+/// operand beside the two it needs (recorded: a call of three compiles and a call of four is
+/// refused) — and one written over a LIST of operands (`coalesce`, `concat`, `greatest`,
+/// `least`) admits any number from the one it needs upwards.
 ///
 /// An AGGREGATION function is not here: `count()` counts the records of the group and takes
 /// none, and the argument of one may be the `*` that stands for the record itself.
-const FUNCTION_REQUIRED_ARGUMENTS: [(&str, usize); 38] = [
+const FUNCTION_ARITIES: [(&str, usize, Option<usize>); 39] = [
     // General.
-    ("ispresent", 1),
-    ("coalesce", 1),
-    ("unmask", 1),
+    ("ispresent", 1, Some(1)),
+    ("coalesce", 1, None),
+    ("unmask", 1, Some(1)),
+    (JSON_PARSE, 1, Some(1)),
     // Non-aggregation `stats` functions.
-    ("earliest", 1),
-    ("latest", 1),
-    ("sortsfirst", 1),
-    ("sortslast", 1),
+    ("earliest", 1, Some(1)),
+    ("latest", 1, Some(1)),
+    ("sortsfirst", 1, Some(1)),
+    ("sortslast", 1, Some(1)),
     // Strings.
-    ("isempty", 1),
-    ("isblank", 1),
-    ("strlen", 1),
-    ("strcontains", 2),
-    ("lower", 1),
-    ("tolower", 1),
-    ("upper", 1),
-    ("toupper", 1),
-    ("concat", 1),
-    ("replace", 3),
-    ("substr", 2),
-    ("trim", 1),
-    ("ltrim", 1),
-    ("rtrim", 1),
+    ("isempty", 1, Some(1)),
+    ("isblank", 1, Some(1)),
+    ("strlen", 1, Some(1)),
+    ("strcontains", 2, Some(3)),
+    ("lower", 1, Some(1)),
+    ("tolower", 1, Some(1)),
+    ("upper", 1, Some(1)),
+    ("toupper", 1, Some(1)),
+    ("concat", 1, None),
+    ("replace", 3, Some(3)),
+    ("substr", 2, Some(3)),
+    ("trim", 1, Some(2)),
+    ("ltrim", 1, Some(2)),
+    ("rtrim", 1, Some(2)),
     // Arithmetic.
-    ("abs", 1),
-    ("ceil", 1),
-    ("floor", 1),
-    ("sqrt", 1),
-    ("log", 1),
-    ("greatest", 1),
-    ("least", 1),
+    ("abs", 1, Some(1)),
+    ("ceil", 1, Some(1)),
+    ("floor", 1, Some(1)),
+    ("sqrt", 1, Some(1)),
+    ("log", 1, Some(1)),
+    ("greatest", 1, None),
+    ("least", 1, None),
     // Datetime.
-    ("datefloor", 2),
-    ("dateceil", 2),
-    ("frommillis", 1),
-    ("tomillis", 1),
+    ("datefloor", 2, Some(2)),
+    ("dateceil", 2, Some(2)),
+    ("frommillis", 1, Some(1)),
+    ("tomillis", 1, Some(1)),
     // IP addresses.
-    ("isvalidip", 1),
-    ("isvalidipv4", 1),
-    ("isvalidipv6", 1),
-    ("isipinsubnet", 2),
-    ("isipv4insubnet", 2),
-    ("isipv6insubnet", 2),
+    ("isvalidip", 1, Some(1)),
+    ("isvalidipv4", 1, Some(1)),
+    ("isvalidipv6", 1, Some(1)),
+    ("isipinsubnet", 2, Some(2)),
+    ("isipv4insubnet", 2, Some(2)),
+    ("isipv6insubnet", 2, Some(2)),
 ];
 
-/// The entry [`FUNCTION_REQUIRED_ARGUMENTS`] holds for `name`, matched however the call cased
-/// it.
-fn required_argument_count(name: &str) -> Option<usize> {
+/// The entry [`FUNCTION_ARITIES`] holds for `name`, matched however the call cased it.
+fn function_arity(name: &str) -> Option<Arity> {
     let lowercased = name.to_lowercase();
-    FUNCTION_REQUIRED_ARGUMENTS
+    FUNCTION_ARITIES
         .iter()
-        .find(|(function, _)| *function == lowercased)
-        .map(|(_, count)| *count)
+        .find(|(function, _, _)| *function == lowercased)
+        .map(|(_, least, most)| Arity {
+            least: *least,
+            most: *most,
+        })
 }
 
 /// `arguments` with every LITERAL in it blanked out, so a scan over the result reads only
@@ -584,8 +696,8 @@ fn is_name_character(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        argument_count, calls, function_call_failure, is_named_function, masked_literals,
-        NAMED_FUNCTIONS,
+        aggregate_call_failure, argument_count, calls, function_call_failure, is_named_function,
+        masked_literals, NAMED_FUNCTIONS,
     };
     use crate::state::insights::expression::{GROUPING_FUNCTIONS, SCALAR_FUNCTIONS};
 
@@ -713,6 +825,123 @@ mod tests {
             assert_eq!(
                 counted, expected,
                 "case {case:?}: expected {expected} argument(s), got {counted}"
+            );
+        }
+    }
+
+    /// RULE: a call outside the argument count its signature is written over is a failure, and
+    /// WHICH sentence that failure states follows from how the compiler reads the call — the
+    /// count and the command's span for a function it resolves by name, and the fixed
+    /// undiagnosed sentence for one the grammar writes as a form of its own.
+    ///
+    /// The rows span both directions of the count, a signature with a fixed number of operands,
+    /// one whose last operand is optional, one written over a list, and both classes of
+    /// function.
+    #[test]
+    fn a_calls_argument_count_is_judged_against_its_signature() {
+        // (case, command, arguments, the sentence the failure states — `None` for a count the
+        // signature admits)
+        let cases: [(&str, &str, &str, Option<&str>); 14] = [
+            ("a one-operand call given its operand", "fields", " isempty(v)", None),
+            (
+                "the same call given two",
+                "fields",
+                " isempty(v, w)",
+                Some("Too Many Arguments ([0,14])"),
+            ),
+            (
+                "the same call given none",
+                "fields",
+                " isempty()",
+                Some("Too Few Arguments ([0,10])"),
+            ),
+            ("a two-operand call given both", "fields", " strcontains(v, 'a')", None),
+            (
+                // Its signature admits a third operand beside the two it needs.
+                "the same call given three",
+                "fields",
+                " strcontains(v, 'a', 1)",
+                None,
+            ),
+            (
+                "the same call given four",
+                "fields",
+                " strcontains(v, 'a', 1, 2)",
+                Some("Too Many Arguments ([0,26])"),
+            ),
+            (
+                "the same call given one",
+                "fields",
+                " strcontains(v)",
+                Some("Too Few Arguments ([0,15])"),
+            ),
+            ("an optional last operand left out", "fields", " substr(v, 0)", None),
+            ("the same operand written", "fields", " substr(v, 0, 2)", None),
+            (
+                "one argument past it",
+                "fields",
+                " substr(v, 0, 2, 3)",
+                Some("Too Many Arguments ([0,19])"),
+            ),
+            ("a list of operands", "fields", " coalesce(a, b, c, d)", None),
+            (
+                // An ARITHMETIC function: the grammar writes it as an arithmetic expression, so
+                // a call whose operands that form does not admit is no expression at all.
+                "an arithmetic call given no operand",
+                "fields",
+                " abs()",
+                Some("Query cannot be compiled"),
+            ),
+            (
+                "an arithmetic call given two operands",
+                "fields",
+                " abs(a, b)",
+                Some("Query cannot be compiled"),
+            ),
+            (
+                "a stats selection given no field",
+                "stats",
+                " earliest() as e",
+                Some("Query cannot be compiled"),
+            ),
+        ];
+        for (case, command, arguments, expected) in cases {
+            // The clause the refusal points at is the whole command; these rows state the
+            // arguments alone, so the clause spans the text in hand.
+            let clause = (0, arguments.chars().count() + 1);
+            let found = function_call_failure(command, arguments, 0, clause);
+            let said = found.as_ref().and_then(|failure| failure.refusal.clone());
+            assert_eq!(
+                said.as_deref(),
+                expected,
+                "case {case:?}: expected {expected:?}, got {found:?}"
+            );
+        }
+    }
+
+    /// RULE: a function that computes over a GROUP may be called only in a `stats` command, the
+    /// one command of a pipeline that folds one.
+    ///
+    /// The rows span which function is called — an aggregation, a selection by event time, a
+    /// selection by sort order — and a scalar call, which is no aggregate and stands anywhere.
+    #[test]
+    fn an_aggregate_call_is_a_failure_of_the_command_that_writes_it() {
+        // (case, arguments, whether the command may not write such a call)
+        let cases: [(&str, &str, bool); 6] = [
+            ("a total", " sum(amt) as t", true),
+            ("a count of the records", " count(*) as n", true),
+            ("a selection by event time", " latest(amt) as newest", true),
+            ("a selection by sort order", " sortsFirst(v) as first", true),
+            ("a distinct count under another spelling", " dc(v) as n", true),
+            ("a scalar call, which aggregates nothing", " lower(v) as l", false),
+        ];
+        for (case, arguments, expected) in cases {
+            let clause = (0, arguments.chars().count() + 1);
+            let found = aggregate_call_failure("fields", arguments, "fieldssum", clause);
+            assert_eq!(
+                found.is_some(),
+                expected,
+                "case {case:?}: expected a failure {expected}, got {found:?}"
             );
         }
     }

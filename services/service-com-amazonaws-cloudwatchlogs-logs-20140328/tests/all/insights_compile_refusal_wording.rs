@@ -21,7 +21,9 @@
 //!   `Query cannot be compiled` and nothing else;
 //! * a call handed a number of arguments its function does not take is refused with WHICH WAY it
 //!   is wrong (too few of them, or too many) and the span of the offending command in the
-//!   compiled query.
+//!   compiled query — unless the function is one the grammar admits only in a form of its own
+//!   (an arithmetic function, or a selection a `stats` command computes), where the call is no
+//!   expression at all and the refusal is that same fixed `Query cannot be compiled`.
 //!
 //! Every case drives the service the way a client does — `POST /` with
 //! `X-Amz-Target: Logs_20140328.<Operation>` through the router that mounts it — so an answer a
@@ -69,7 +71,9 @@ const RECORDED_BASELINE_MESSAGE: &str = "Compile Error - Anomaly compilation Fai
 /// Spelled out here for the same reason.
 const RECORDED_UNDIAGNOSED_MESSAGE: &str = "Query cannot be compiled";
 
-/// The two labels a call handed the wrong number of arguments is refused with.
+
+/// The two labels a call handed the wrong number of arguments is refused with, when the
+/// function is one the compiler resolves by name.
 const TOO_FEW: &str = "Too Few Arguments";
 const TOO_MANY: &str = "Too Many Arguments";
 
@@ -514,23 +518,30 @@ async fn an_undiagnosed_compile_fault_is_refused_with_the_fixed_text_alone() {
 }
 
 /// RULE: a call handed a number of arguments its function does not take is refused with WHICH
-/// WAY the count is wrong, and the span of the offending command in the compiled query.
+/// WAY the count is wrong and the span of the offending command in the compiled query — for a
+/// function the compiler resolves BY NAME; a function the grammar admits only in a form of its
+/// own (the arithmetic functions, and the selections a `stats` command computes) is no
+/// expression at all when it is written that way, so its query is refused with the fixed text of
+/// a compile failure the service states no diagnosis for. Either way the modelled detail carries
+/// the offending command's place.
 #[tokio::test]
 async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_direction_and_the_span() {
     let logs = Logs::new();
     groups(&logs, &[GROUP, LONGER_GROUP]).await;
     let window = window();
 
-    // (case, the log group, the submitted query, the label the refusal states, the command the
-    // span covers). `jsonParse(logField)` takes ONE argument — the operations-and-functions list
-    // of the query syntax `StartQuery` refers to — so a call of none is too few and a call of
-    // two or more is too many.
-    let cases: Vec<(&str, &str, &str, &str, &str)> = vec![
+    // (case, the log group, the submitted query, the label the refusal states — `None` where the
+    // sentence is the undiagnosed one — and the command the span covers).
+    // `jsonParse(logField)` takes ONE argument and `abs(a)` one operand — the
+    // operations-and-functions list of the query syntax `StartQuery` refers to — so a call of
+    // none is too few and a call of two or more is too many.
+    type ArityCase<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, &'a str);
+    let cases: Vec<ArityCase> = vec![
         (
             "a call given no argument at all",
             GROUP,
             "fields jsonParse() as m",
-            TOO_FEW,
+            Some(TOO_FEW),
             "fields jsonParse() as m",
         ),
         (
@@ -539,36 +550,67 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
             "the same call over a much longer log group name",
             LONGER_GROUP,
             "fields jsonParse() as m",
-            TOO_FEW,
+            Some(TOO_FEW),
             "fields jsonParse() as m",
         ),
         (
             "a call given no argument further along the pipeline",
             GROUP,
             "fields i | fields jsonParse() as m",
-            TOO_FEW,
+            Some(TOO_FEW),
             "fields jsonParse() as m",
         ),
         (
             "a call given two arguments",
             GROUP,
             "fields jsonParse(raw, i) as m",
-            TOO_MANY,
+            Some(TOO_MANY),
             "fields jsonParse(raw, i) as m",
         ),
         (
             "a call given three arguments",
             LONGER_GROUP,
             "fields jsonParse(raw, i, j) as m",
-            TOO_MANY,
+            Some(TOO_MANY),
             "fields jsonParse(raw, i, j) as m",
         ),
         (
             "a call given two arguments inside an aggregation's grouping",
             GROUP,
             "fields @message | stats count(*) as n by jsonParse(@message, items)",
-            TOO_MANY,
+            Some(TOO_MANY),
             "stats count(*) as n by jsonParse(@message, items)",
+        ),
+        (
+            // An ARITHMETIC function: the grammar writes it as an arithmetic expression, so a
+            // call of no operand is no expression and the sentence states no count.
+            "an arithmetic call given no operand",
+            GROUP,
+            "fields abs() as v",
+            None,
+            "fields abs() as v",
+        ),
+        (
+            "the same arithmetic call given two operands",
+            LONGER_GROUP,
+            "fields abs(neg, pos) as v",
+            None,
+            "fields abs(neg, pos) as v",
+        ),
+        (
+            // A selection a `stats` command computes over its group, on the same terms.
+            "a selection given no field",
+            GROUP,
+            "stats earliest() as e by k",
+            None,
+            "stats earliest() as e by k",
+        ),
+        (
+            "another selection given no field",
+            GROUP,
+            "stats sortsFirst() as first_v",
+            None,
+            "stats sortsFirst() as first_v",
         ),
     ];
 
@@ -579,11 +621,13 @@ async fn a_call_given_the_wrong_number_of_arguments_is_refused_with_the_directio
         let (offset, _, _) = placed(group, window, query_string, byte);
         let last = offset + clause.chars().count() - 1;
         let (said, location) = refused(&logs, case, group, window, query_string).await;
+        let expected = match label {
+            Some(label) => format!("{label} ([{offset},{last}])"),
+            None => RECORDED_UNDIAGNOSED_MESSAGE.to_string(),
+        };
         assert_eq!(
-            said,
-            format!("{label} ([{offset},{last}])"),
-            "case {case:?}: expected the direction and the span of the command in the compiled \
-             query, got {said:?}"
+            said, expected,
+            "case {case:?}: expected {expected:?}, got {said:?}"
         );
         assert_eq!(
             location,

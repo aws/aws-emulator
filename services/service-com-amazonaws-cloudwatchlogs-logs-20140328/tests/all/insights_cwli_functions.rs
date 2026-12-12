@@ -51,6 +51,16 @@ const RESULTS: &str = "GetQueryResults";
 const REFUSAL_STATUS: u16 = 400;
 const MALFORMED: &str = "MalformedQueryException";
 
+/// The whole sentence a compile failure CloudWatch Logs states no diagnosis of its own for is
+/// refused with. Spelled out here rather than read from the crate, so the wording itself is what
+/// the rows pin.
+const UNDIAGNOSED_COMPILE_FAILURE: &str = "Query cannot be compiled";
+
+/// The two labels a call handed a count its function is not written over is refused with, when
+/// that function is one the compiler resolves by name. Spelled out for the same reason.
+const TOO_FEW_ARGUMENTS: &str = "Too Few Arguments";
+const TOO_MANY_ARGUMENTS: &str = "Too Many Arguments";
+
 /// How long a case waits, in all, for a started query to reach a terminal status: a deadline
 /// generous enough for a loaded host, reached by POLLING the query rather than by sleeping for
 /// a span the test guessed.
@@ -860,16 +870,18 @@ async fn a_string_function_whose_result_would_be_too_long_computes_nothing() {
     }
 }
 
-/// RULE, the other way round: a call handed fewer arguments than its signature requires
-/// compiles no query, so `StartQuery` refuses it with `MalformedQueryException` stating that
-/// rule and the span of the clause at fault.
+/// RULE, the other way round: a call handed a number of arguments its signature is not written
+/// over compiles no query, so `StartQuery` refuses it with `MalformedQueryException` — stating
+/// WHICH WAY the count is wrong and the span of the offending command for a function the
+/// compiler resolves by name, and the fixed sentence of an undiagnosed compile failure for one
+/// the grammar admits only in a form of its own.
 ///
 /// The rows span the functions the rule holds for — a datetime truncation, a string function,
-/// an arithmetic one and an IP-address one — and the two ways a truncation can be short of its
-/// period: leaving it out, and writing text that is no span of time. The selection aggregates
-/// are judged by the second table: they are refused the same way, but which SENTENCE the
-/// service states for a selection named with no field at all is not settled here, so the cases
-/// assert the refusal and not a wording.
+/// an arithmetic one and an IP-address one — the two ways a truncation can be short of its
+/// period (leaving it out, and writing text that is no span of time), and both DIRECTIONS the
+/// count can be wrong in: a second table hands each kind of signature one argument too many —
+/// one written over a single operand, one written over two, and the forms whose last argument
+/// is optional.
 #[tokio::test]
 async fn a_call_short_of_a_required_argument_compiles_no_query() {
     let logs = Logs::new();
@@ -894,7 +906,6 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         ("a replace with no replacement", "fields replace(v, 'o') as r"),
         ("a strcontains with nothing to look for", "fields strcontains(v) as c"),
         ("a strlen with no string", "fields strlen() as n"),
-        ("a greatest with no operand", "fields greatest() as g"),
         ("a subnet test with no subnet", "fields isIpInSubnet(v) as i"),
         ("a toMillis with no timestamp", "fields toMillis() as t"),
     ];
@@ -905,7 +916,7 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         // clause the request's parameters stand for.
         let offset = compiled_offset(&[GROUP], window.0, window.1, query_string);
         let expected = format!(
-            "Too Few Arguments ([{offset},{}])",
+            "{TOO_FEW_ARGUMENTS} ([{offset},{}])",
             offset + query_string.chars().count() - 1
         );
         assert_eq!(
@@ -914,15 +925,54 @@ async fn a_call_short_of_a_required_argument_compiles_no_query() {
         );
     }
 
-    // The selection aggregates, each named with no field to select a value of: the refusal is
-    // the rule under test here, and the sentence it states is deliberately not asserted.
+    // A call given MORE arguments than its signature admits is the same fault the other way
+    // round: the rows span a function written over one operand, one written over two, and the
+    // forms whose last argument is optional, each handed one argument too many.
     for (case, query_string) in [
+        ("a presence test given two fields", "fields ispresent(v, ms) as p"),
+        ("an unmask given two fields", "fields unmask(v, ms) as u"),
+        ("an isEmpty given two fields", "fields isempty(v, ms) as e"),
+        ("a fromMillis given two arguments", "fields fromMillis(ms, 1) as t"),
+        (
+            "a strcontains given four arguments",
+            "fields strcontains(v, 'on', 'e', 1) as c",
+        ),
+        (
+            "a substring given a fourth argument",
+            "fields substr(v, 0, 1, 2) as s",
+        ),
+        ("a trim given a third argument", "fields trim(v, 'o', 'n') as t"),
+    ] {
+        let said = refused(&logs, case, GROUP, window, query_string).await;
+        let offset = compiled_offset(&[GROUP], window.0, window.1, query_string);
+        let expected = format!(
+            "{TOO_MANY_ARGUMENTS} ([{offset},{}])",
+            offset + query_string.chars().count() - 1
+        );
+        assert_eq!(
+            said, expected,
+            "case {case:?}: expected {expected:?}, got {said:?}"
+        );
+    }
+
+    // The functions the grammar writes as a form of their own — an arithmetic operation, and
+    // the selections a `stats` command computes over its group — are no expression at all when
+    // they are written with operands that form does not admit, so their queries read the fixed
+    // sentence of a compile failure the service states no diagnosis for.
+    for (case, query_string) in [
+        ("a greatest with no operand", "fields greatest() as g"),
+        ("an absolute value with no operand", "fields abs() as a"),
+        ("an absolute value given two", "fields abs(ms, 2) as a"),
         ("an earliest with no field", "stats earliest() as first by v"),
         ("a latest with no field", "stats latest() as last by v"),
         ("a sortsFirst with no field", "stats sortsFirst() as first"),
         ("a sortsLast with no field", "stats sortsLast() as last"),
     ] {
-        refused(&logs, case, GROUP, window, query_string).await;
+        let said = refused(&logs, case, GROUP, window, query_string).await;
+        assert_eq!(
+            said, UNDIAGNOSED_COMPILE_FAILURE,
+            "case {case:?}: expected {UNDIAGNOSED_COMPILE_FAILURE:?}, got {said:?}"
+        );
     }
 
     // A call whose own argument is a call of SEVERAL arguments is not short of anything: the
