@@ -271,11 +271,9 @@ async fn available_cluster(
             text(&settled, "Port")
         )
     });
-    // Both endpoint members are the ADDRESS this emulator answers the cluster's plane at, beside
-    // its one `Port`; the READ path is answered on a socket of its own, which no member of the
-    // cluster names — the core binds every listener of a resource on ONE interface and the model
-    // gives the pair one `Port` — so the port that socket answers on is read where the listener
-    // itself lives.
+    // Both endpoint members are the ADDRESS this emulator answers the cluster's plane at: the
+    // write path beside the cluster's one `Port`, and the READ path — a socket of its own, which
+    // that `Port` does not name — carrying the port its own listener answers on.
     let reader_member = text(&settled, "ReaderEndpoint");
     crate::db_clusters::assert_served_address_pair(
         row.case,
@@ -283,10 +281,14 @@ async fn available_cluster(
         &reader_member,
     );
     let reader_port = reader_listener_port(engine, row);
-    (
-        (text(&settled, "Endpoint"), writer_port),
-        (reader_member, reader_port),
-    )
+    let reader = crate::db_clusters::dialable_endpoint(&reader_member, writer_port);
+    assert_eq!(
+        reader.1, reader_port,
+        "case {:?}: expected <ReaderEndpoint> to carry the read-only listener's port \
+         ({reader_port}), got {reader_member:?}",
+        row.case
+    );
+    ((text(&settled, "Endpoint"), writer_port), reader)
 }
 
 /// The port the cluster's READ-ONLY listener answers on, read from this service's own

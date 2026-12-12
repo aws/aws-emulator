@@ -313,6 +313,24 @@ fn is_own_data_plane_address(value: &str) -> bool {
     (literal || !value.contains('.')) && (literal || !value.contains(':'))
 }
 
+/// [`is_own_data_plane_address`] for an endpoint member in front of a SECOND socket of the same
+/// plane, whose own port no `Port` member of the envelope carries — a DB cluster's read path: the
+/// address this emulator answers it at, with that socket's port behind it.
+fn is_own_data_plane_authority(value: &str) -> bool {
+    let (host, port) = match value.starts_with('[') {
+        true => match value.rsplit_once("]:") {
+            Some((inside, port)) => (format!("{inside}]"), Some(port)),
+            None => (value.to_string(), None),
+        },
+        false => match value.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port)),
+            None => (value.to_string(), None),
+        },
+    };
+    is_own_data_plane_address(&host)
+        && port.is_none_or(|port| port.parse::<u16>().is_ok_and(|port| port > 0))
+}
+
 /// Whether `value` is an Amazon RDS immutable resource id: `prefix-` and 26 UPPERCASE
 /// characters, the form `DbClusterResourceId` and `DbiResourceId` publish.
 fn is_rds_resource_id(value: &str, prefix: &str) -> bool {
@@ -1119,14 +1137,14 @@ fn output_cases() -> Vec<OutputCase> {
                     },
                 ),
                 (
-                    // The cluster's READ path is a socket of its own over the same volume; the
-                    // model carries ONE `Port` for the pair, so the read path's own port is no
-                    // member of the envelope and this member is the same address as the write
-                    // path's.
+                    // The cluster's READ path is a SECOND socket of its own over the same
+                    // volume; the model carries ONE `Port` for the pair, and it names the write
+                    // path's socket, so this member is that same address with the read path's
+                    // own port behind it.
                     "ClusterReaderEndpoint",
                     Expected::Form {
-                        described: "the address the cluster's own data plane is answered at",
-                        check: |value| is_own_data_plane_address(value),
+                        described: "the authority the cluster's read path is answered at",
+                        check: |value| is_own_data_plane_authority(value),
                     },
                 ),
                 (

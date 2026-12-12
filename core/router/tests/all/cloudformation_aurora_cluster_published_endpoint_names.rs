@@ -372,36 +372,56 @@ async fn cluster_identifier(router: &MultiServiceRouter, case: &str, stack: &str
 }
 
 /// RULE: each endpoint member of a DB cluster whose plane this emulator answers is the ADDRESS
-/// that plane is answered at — a spelling of the interface the core bound its listeners on —
-/// carrying no port of its own, the cluster's one `Port` member naming the socket a client
-/// composes the address with. So the pair leads back to this process, and neither member is a
-/// name in a zone AWS serves or a name announced beneath one, neither of which a client of this
-/// emulator can be told to dial.
+/// that plane is answered at — a spelling of the interface the core bound its listeners on — so
+/// the value leads back to this process and is neither a name in a zone AWS serves nor a name
+/// announced beneath one, neither of which a client of this emulator can be told to dial. The
+/// write path's member is the host alone, the cluster's one `Port` naming its socket; the READ
+/// path is answered on a SECOND socket that `Port` does not name, so its member carries that
+/// socket's own port beside the same host.
 async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str) {
     for (member, value) in [("Endpoint", writer), ("ReaderEndpoint", reader)] {
-        // Neither member carries a port at all: the cluster reports ONE, as an Integer of its
-        // own.
+        // The host half of the value, and the port it carries of its own where it carries one —
+        // which the read path's member does, its socket not being the one `Port` names. An IPv6
+        // literal keeps the brackets its own colons live in.
+        let (host, own_port) = match value.starts_with('[') {
+            true => match value.rsplit_once("]:") {
+                Some((inside, port)) => (format!("{inside}]"), port.parse::<u16>().ok()),
+                None => (value.to_string(), None),
+            },
+            false => match value.rsplit_once(':') {
+                Some((host, port)) => (host.to_string(), port.parse::<u16>().ok()),
+                None => (value.to_string(), None),
+            },
+        };
+        let host = host.as_str();
         assert!(
-            !value.contains(':'),
+            member == "ReaderEndpoint" || own_port.is_none(),
             "case {case:?}: <{member}> carries no port of its own, got {value:?}"
         );
+        if member == "ReaderEndpoint" {
+            assert!(
+                own_port.is_none_or(|own| own != port),
+                "case {case:?}: <{member}> must never name the writer's socket, got {value:?}"
+            );
+        }
         // And in no zone AWS serves: such a name would send the client out of the emulated
         // environment.
         for aws_zone in [".amazonaws.com", ".amazonaws.com.cn", ".api.aws", ".on.aws"] {
             assert!(
-                !value.ends_with(aws_zone),
+                !host.ends_with(aws_zone),
                 "case {case:?}: <{member}> must name no endpoint of AWS's own ({aws_zone}), got \
                  {value:?}"
             );
         }
         // The value a client is handed is one it RESOLVES and then dials: it leads to the
         // interface the core bound this emulator's listeners on.
-        let resolved: Vec<std::net::SocketAddr> = tokio::net::lookup_host((value, port))
-            .await
-            .unwrap_or_else(|error| {
-                panic!("case {case:?}: <{member}> {value:?} must resolve, got {error}")
-            })
-            .collect();
+        let resolved: Vec<std::net::SocketAddr> =
+            tokio::net::lookup_host((host, own_port.unwrap_or(port)))
+                .await
+                .unwrap_or_else(|error| {
+                    panic!("case {case:?}: <{member}> {value:?} must resolve, got {error}")
+                })
+                .collect();
         assert!(
             !resolved.is_empty() && resolved.iter().all(|address| address.ip().is_loopback()),
             "case {case:?}: <{member}> must resolve to the interface this emulator answers the \
@@ -410,24 +430,29 @@ async fn assert_published_pair(case: &str, port: u16, writer: &str, reader: &str
         // And it is that ADDRESS rather than a name announced beneath a zone: an address literal
         // (bracketed where it is an IPv6 one), or the single label this emulator's own front door
         // is reached at. A name with a zone beneath it is one no client can be told to dial.
-        let literal = value
+        let literal = host
             .trim_start_matches('[')
             .trim_end_matches(']')
             .parse::<std::net::IpAddr>()
             .is_ok();
         assert!(
-            literal || !value.contains('.'),
+            literal || !host.contains('.'),
             "case {case:?}: <{member}> must be an address this emulator is reached at, not a name \
              announced beneath one, got {value:?}"
         );
     }
-    // One plane, one address: the core binds every listener of a resource on ONE interface, so
-    // both members of a cluster carry the same address and the socket a read path is answered on
-    // is named by neither — the cluster has one `Port`.
-    assert_eq!(
-        writer, reader,
-        "case {case:?}: both members publish the address the cluster's plane is answered at, got \
+    // One interface, two sockets: the core binds every listener of a resource on ONE interface,
+    // so the reader's host is the writer's address — and the two members differ, because a client
+    // that cannot tell the read path from the write path cannot split its reads at all.
+    assert!(
+        reader == writer || reader.starts_with(&format!("{writer}:")),
+        "case {case:?}: the reader's host is the address the cluster's plane is answered at, got \
          {writer:?} and {reader:?}"
+    );
+    assert_ne!(
+        writer, reader,
+        "case {case:?}: the read path must be told apart from the write path, got {writer:?} for \
+         both"
     );
 }
 

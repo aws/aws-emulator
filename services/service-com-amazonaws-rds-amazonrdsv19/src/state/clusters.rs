@@ -83,10 +83,9 @@ pub struct DbClusterRecord {
     /// A SOCKET of its own, which is what makes the read path a path rather than a second
     /// spelling of the write path: the two differ in what a session arriving on them may do, so
     /// a session that reached the writer's socket would have its writes taken rather than
-    /// refused. Its HOST is what `ReaderEndpoint` publishes ([`Self::reader_endpoint`]); the
-    /// cluster carries ONE `Port` for both of its endpoints, so the port this socket was bound
-    /// on is no member of the envelope and is recorded beside the listener instead
-    /// ([`data_plane::open_engine_endpoint`]).
+    /// refused. This ADDRESS is what `ReaderEndpoint` publishes ([`Self::reader_endpoint`]) —
+    /// carrying this socket's own port, because the cluster's one `Port` names the WRITE path's
+    /// socket and no client can reach the read path at it.
     ///
     /// `None` for a cluster whose plane is answered at ONE address for both paths — a document
     /// wire, a plane served as an AWS API — and for one this emulator serves no plane for.
@@ -694,11 +693,22 @@ impl DbClusterRecord {
     /// ([`Self::write_plane_address`]) — a document wire and a plane served as an AWS API answer
     /// both paths at one address.
     ///
+    /// The read path's own PORT travels in this value where it is not the cluster's published one
+    /// ([`Self::published_port`]): the two paths are two SOCKETS, the model carries ONE `Port` for
+    /// both endpoints, and that port names the write path's socket — so a client that composed the
+    /// reader's host with it would open its session on the writer and have its writes taken rather
+    /// than refused. An authority is what the read path is reached at, so it is what this member
+    /// publishes, exactly as a CUSTOM endpoint this emulator opened a listener of its own for
+    /// publishes that listener's authority ([`DbClusterEndpointRecord::to_wire`]).
+    ///
     /// `None` for a cluster this emulator answers no plane for, as [`Self::write_plane_address`]
     /// is.
     fn read_plane_address(&self) -> Option<String> {
         if let Some(served) = &self.served_reader_endpoint {
-            return Some(served.host.clone());
+            if served.port == self.published_port() {
+                return Some(served.host.clone());
+            }
+            return served.authority().or_else(|| Some(served.host.clone()));
         }
         self.write_plane_address()
     }
@@ -865,9 +875,10 @@ impl DbClusterRecord {
     /// cluster with no Aurora Replica at all is still reported one, there being no reader
     /// instance to read a name off.
     ///
-    /// A HOST and nothing else, as [`Self::endpoint`] is: the cluster has ONE `Port` member for
-    /// both of its endpoints ([`Self::published_port`]), so a port glued into this member would
-    /// appear twice in every address a client composes from the pair.
+    /// A HOST and nothing else for such a cluster, as [`Self::endpoint`] is: the cluster has ONE
+    /// `Port` member for both of its endpoints ([`Self::published_port`]), which is the port AWS
+    /// answers both of its names on, so a port glued into a minted name would appear twice in
+    /// every address a client composes from the pair.
     ///
     /// For a cluster whose plane this emulator ANSWERS, the ADDRESS the READ path is answered at
     /// ([`Self::read_plane_address`]): a cluster whose own engine wire it serves has a second
@@ -875,10 +886,12 @@ impl DbClusterRecord {
     /// ([`data_plane::open_engine_endpoint`], [`Self::served_reader_endpoint`]), and that
     /// listener's address is what this member publishes — a name minted here reaches no resolver
     /// on the machine a client runs on, so it would be no reader endpoint at all. The core binds
-    /// every listener of a resource on ONE interface (`vendor/server/src/listeners.rs`) and the
-    /// model carries one `Port` for both endpoints, so the port that tells the read socket from
-    /// the write socket is not a member of this envelope; what a client dials the read path on in
-    /// process is recorded beside the listener itself
+    /// every listener of a resource on ONE interface and assigns each its own port
+    /// (`vendor/server/src/listeners.rs`) while the model carries one `Port` for both endpoints,
+    /// so the read path's own port travels in THIS member: the published `Port` names the write
+    /// path's socket, and a reader address a client could not open a session on would be no
+    /// reader endpoint either. The same authority is recorded as an address the read-only plane
+    /// answers at for a client inside this process
     /// (`service_common::dialable_data_planes`, from [`data_plane::open_engine_endpoint`]).
     pub fn reader_endpoint(&self) -> String {
         if let Some(address) = self.read_plane_address() {

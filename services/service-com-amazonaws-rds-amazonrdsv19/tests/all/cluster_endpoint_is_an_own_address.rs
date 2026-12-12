@@ -29,7 +29,7 @@
 use std::net::SocketAddr;
 
 use crate::db_cluster_engine_endpoint::MULTI_AZ_SETTINGS;
-use crate::db_clusters::{assert_own_endpoint_host, the_cluster};
+use crate::db_clusters::{assert_own_endpoint_authority, the_cluster};
 use crate::db_instance_engine_endpoint::{
     wire_login, Wire, DATABASE, MASTER_PASSWORD, MASTER_USER,
 };
@@ -245,18 +245,22 @@ async fn every_published_cluster_endpoint_is_an_address_this_emulator_answers_on
         }
         for (which, member) in &published {
             // Each member is the address of the one interface the cluster's listeners are bound
-            // on, carrying no port of its own: the cluster's one `Port` names the socket a
-            // client composes the address with.
-            assert_own_endpoint_host(row.case, which, member);
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((member.as_str(), port))
-                .await
-                .unwrap_or_else(|error| {
-                    panic!(
-                        "case {:?}: the {which} endpoint {member:?} must resolve, got {error}",
-                        row.case
-                    )
-                })
-                .collect();
+            // on. The WRITE path's is the host alone — the cluster's one `Port` names its socket
+            // — and the READ path's carries the port of the second socket the core opened for it,
+            // which that `Port` does not name.
+            assert_own_endpoint_authority(row.case, which, member);
+            let (host, dialled_port) =
+                crate::db_clusters::dialable_endpoint(member.as_str(), port);
+            let resolved: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), dialled_port))
+                    .await
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "case {:?}: the {which} endpoint {member:?} must resolve, got {error}",
+                            row.case
+                        )
+                    })
+                    .collect();
             assert!(
                 resolved
                     .iter()

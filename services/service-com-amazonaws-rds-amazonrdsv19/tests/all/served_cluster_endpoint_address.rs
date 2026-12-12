@@ -204,8 +204,11 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
             .parse()
             .unwrap_or_else(|_| panic!("case {:?}: the listener is bound on an address", row.case));
         for (which, name) in [("writer", &endpoint), ("reader", &reader)] {
+            // The pair a client DIALS: the member's own authority where it carries one, which
+            // the read path's does — its socket is not the one the cluster's `Port` names.
+            let (host, dialled_port) = crate::db_clusters::dialable_endpoint(name, port);
             let resolved: Vec<std::net::SocketAddr> =
-                tokio::net::lookup_host((name.as_str(), port))
+                tokio::net::lookup_host((host.as_str(), dialled_port))
                     .await
                     .unwrap_or_else(|error| {
                         panic!(
@@ -216,12 +219,27 @@ async fn a_served_clusters_published_endpoint_is_the_address_its_engine_listener
                     })
                     .collect();
             assert!(
-                resolved.contains(&std::net::SocketAddr::new(bound, port)),
+                resolved.contains(&std::net::SocketAddr::new(bound, dialled_port)),
                 "case {:?}: expected the published {which} pair to resolve to the cluster's own \
-                 listener {bound}:{port}, got {resolved:?}",
+                 listener {bound}:{dialled_port}, got {resolved:?}",
                 row.case
             );
         }
+        // And the read path's own port is the port the core assigned the SECOND socket it opened
+        // for this cluster, so a client that dials the reader reaches the read-only listener
+        // rather than the writer's.
+        let reader_port = crate::db_clusters::cluster_reader_listener_port(
+            &engine,
+            row.case,
+            row.identifier,
+        );
+        assert_eq!(
+            crate::db_clusters::dialable_endpoint(&reader, port).1,
+            reader_port,
+            "case {:?}: expected <ReaderEndpoint> to name the read-only listener's port \
+             ({reader_port}), got {reader:?}",
+            row.case
+        );
 
         // `DescribeDBClusterEndpoints` reports the same writer address, for the cluster class
         // that report "only applies to".

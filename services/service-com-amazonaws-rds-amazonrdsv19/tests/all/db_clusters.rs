@@ -463,6 +463,35 @@ pub(crate) fn cluster_reader_listener_port(
 /// emulator answers NO plane for publishes the NAMES it mints instead
 /// ([`assert_endpoint_name_pair`]).
 pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
+    assert_own_endpoint_interface(case, which, host);
+    assert!(
+        !host.contains(':') || host.contains("::"),
+        "case {case:?}: an endpoint member carries no port of its own, got {host:?}"
+    );
+}
+
+/// RULE: an endpoint member in front of a SECOND socket of the same plane — a cluster's read
+/// path, whose own port the one modelled `Port` does not carry — is the AUTHORITY that socket is
+/// answered at: an address of the interface the core bound it on ([`assert_own_endpoint_host`])
+/// and the port the core assigned THAT socket, because the published `Port` names the write
+/// path's socket and a client composing it with this host would open its session on the writer.
+///
+/// `pub(crate)` so the suites that read such a member assert the one rule.
+pub(crate) fn assert_own_endpoint_authority(case: &str, which: &str, authority: &str) {
+    let host = service_common::data_plane_addressing::host_only(authority);
+    assert_own_endpoint_interface(case, which, host);
+    if let Some(port) = service_common::data_plane_addressing::addressed_port(Some(authority)) {
+        assert!(
+            u16::try_from(port).is_ok_and(|port| port > 0),
+            "case {case:?}: the {which} endpoint's own port must be one a socket is reached on, \
+             got {authority:?}"
+        );
+    }
+}
+
+/// The address half of both rules above: a spelling of the interface the core bound this
+/// cluster's listeners on, and never a name announced beneath it or in a zone AWS itself serves.
+fn assert_own_endpoint_interface(case: &str, which: &str, host: &str) {
     assert!(
         service_common::data_plane_addressing::names_the_loopback_interface(host),
         "case {case:?}: expected the {which} endpoint to name the interface this emulator \
@@ -490,10 +519,6 @@ pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
              ({aws_zone}), got a {which} endpoint of {host:?}"
         );
     }
-    assert!(
-        !host.contains(':') || host.contains("::"),
-        "case {case:?}: an endpoint member carries no port of its own, got {host:?}"
-    );
 }
 
 /// RULE: a cluster whose data plane this emulator ANSWERS publishes, in BOTH of its endpoint
@@ -504,9 +529,12 @@ pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
 /// listeners on is the only published value a session can be opened on
 /// ([`assert_own_endpoint_host`]).
 ///
-/// The two members are therefore the SAME address: the core binds every listener of one resource
-/// on ONE interface and the cluster carries ONE `Port`, so neither member carries a port of its
-/// own and the read socket the emulator opened beside the write socket is named by neither.
+/// Both members therefore name ONE interface — the core binds every listener of one resource on
+/// it — so the reader's HOST is the writer's address. Where the read path is a SECOND socket (a
+/// cluster's own engine wire, whose read-only listener the core gave a port of its own) the
+/// reader carries that port, because the cluster's one `Port` names the write path's socket
+/// ([`assert_own_endpoint_authority`]); where one socket answers both paths (a document wire, a
+/// plane served as an AWS API) the two members are the same address.
 ///
 /// `pub(crate)` so every suite that reads such a cluster's endpoints asserts the one rule rather
 /// than a copy of it. A cluster this emulator answers NO plane for publishes the names it mints
@@ -514,11 +542,12 @@ pub(crate) fn assert_own_endpoint_host(case: &str, which: &str, host: &str) {
 /// emulator's for such a name to lead a client to.
 pub(crate) fn assert_served_address_pair(case: &str, writer: &str, reader: &str) {
     assert_own_endpoint_host(case, "writer", writer);
-    assert_own_endpoint_host(case, "reader", reader);
+    assert_own_endpoint_authority(case, "reader", reader);
+    let reader_host = service_common::data_plane_addressing::host_only(reader);
     assert_eq!(
-        writer, reader,
-        "case {case:?}: a plane answered at one socket for both paths publishes one address, \
-         got {writer:?} and {reader:?}"
+        reader_host, writer,
+        "case {case:?}: both paths are answered on one interface, so the reader's host is the \
+         writer's address, got {writer:?} and {reader:?}"
     );
 }
 

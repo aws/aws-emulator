@@ -181,12 +181,13 @@ async fn assert_published_pair_is_the_clusters_own_address(
     );
 
     for (which, name) in [("writer", &writer), ("reader", &reader)] {
-        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), port))
+        let (host, dialled_port) = crate::db_clusters::dialable_endpoint(name, port);
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), dialled_port))
             .await
             .unwrap_or_else(|error| {
                 panic!(
-                    "case {case:?} ({step}): the {which} pair {name}:{port} must resolve, got \
-                     {error}"
+                    "case {case:?} ({step}): the {which} pair {host}:{dialled_port} must \
+                     resolve, got {error}"
                 )
             })
             .collect();
@@ -204,12 +205,13 @@ async fn assert_published_pair_is_the_clusters_own_address(
     let planes = service_common::dialable_data_planes::DialablePlanes::of(&**engine)
         .expect("the engine vends the records of the planes it has opened");
     for (which, name) in [("writer", &writer), ("reader", &reader)] {
-        let dialed = planes.dialable(name, port);
+        let (host, dialled_port) = crate::db_clusters::dialable_endpoint(name, port);
+        let dialed = planes.dialable(&host, dialled_port);
         assert_eq!(
             dialed.as_ref().map(|dialed| dialed.served_by.as_str()),
             Some("rds"),
-            "case {case:?} ({step}): the published {which} pair {name}:{port} must resolve to a \
-             plane this emulator serves, got {dialed:?}"
+            "case {case:?} ({step}): the published {which} pair {host}:{dialled_port} must \
+             resolve to a plane this emulator serves, got {dialed:?}"
         );
     }
     Pair { host: writer, port }

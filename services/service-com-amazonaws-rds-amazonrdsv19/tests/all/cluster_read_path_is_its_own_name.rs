@@ -13,11 +13,13 @@
 //!
 //! WHAT each member carries is decided by where the plane it fronts is ANSWERED. A cluster whose
 //! plane this emulator serves publishes the ADDRESS that plane is answered at in both members:
-//! an endpoint member is a value a client resolves and DIALS, the core gives a resource one
-//! address to be reached at and the model gives the pair one `Port`, so there is one address a
-//! client can be told to dial — and a second NAME for the read path would be a host this
-//! process does not answer on. A cluster this emulator serves NO plane for has no such address,
-//! and publishes the two names the CLUSTER mints from its own identifier instead,
+//! an endpoint member is a value a client resolves and DIALS, so a second NAME for the read path
+//! would be a host this process does not answer on. The core binds every listener of a resource
+//! on ONE interface and gives each its own port, so the two members share that one address and
+//! the READ path's member carries the port of the second socket it is answered on — the model's
+//! one `Port` names the write path's socket, so a client composing it with the reader's host
+//! would open its session on the writer. A cluster this emulator serves NO plane for has no such
+//! address, and publishes the two names the CLUSTER mints from its own identifier instead,
 //! `<DBClusterIdentifier>.cluster-<label>` and `<DBClusterIdentifier>.cluster-ro-<label>` over
 //! one shared suffix: the names AWS publishes for it, where the `cluster-`/`cluster-ro-` label
 //! is what tells the two paths apart.
@@ -280,15 +282,16 @@ fn published(row: &Row, which: &str, cluster: &str) -> (String, String, u16) {
         }
     }
     // The WRITER's socket is the one the cluster's `Port` names, so its member leaves the port
-    // to `Port`; the read path's own socket is not named by any member at all, so neither name
-    // carries a port.
+    // to `Port`; the read path's own socket is named by no `Port` member of the envelope, so the
+    // reader's member carries that port itself for a cluster served a second socket, and carries
+    // none where one socket answers both paths or no plane of this emulator's does.
     assert!(
         !writer.contains(&reported_port) && !writer.contains(':'),
         "case {case:?}: <Endpoint> leaves the port to <Port>, got {writer:?}"
     );
     assert!(
-        !reader.contains(':'),
-        "case {case:?}: <ReaderEndpoint> leaves the port to <Port> too, got {reader:?}"
+        !reader.contains(&format!(":{reported_port}")),
+        "case {case:?}: <ReaderEndpoint> never names the writer's socket, got {reader:?}"
     );
     // The zone is reported beside the names rather than glued onto either, and it is the one
     // Amazon Route 53 publishes for this Region and the control plane that owns the cluster's
