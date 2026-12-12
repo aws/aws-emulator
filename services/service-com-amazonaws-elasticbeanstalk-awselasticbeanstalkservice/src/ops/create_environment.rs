@@ -584,17 +584,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         };
         if let Some(cname_prefix) = stated_cname_prefix.as_deref() {
             // The refusal names the CNAME the environment holding the prefix
-            // PUBLISHES, which is the address this emulator answers that
-            // environment's traffic at (`State::plane_authority`), so the name
-            // the caller is refused for is the one it reads back off that
-            // environment.
-            let plane_authority = store.plane_authority().to_string();
-            if let Some(message) = crate::state::stated_cname_prefix_refusal(
-                &store,
-                &plane_authority,
-                &region,
-                cname_prefix,
-            ) {
+            // PUBLISHES, so the name the caller is refused for is the one it
+            // reads back off that environment.
+            if let Some(message) =
+                crate::state::stated_cname_prefix_refusal(&store, &region, cname_prefix)
+            {
                 return Err(CreateEnvironmentError::invalid_parameter_value(message));
             }
         }
@@ -743,8 +737,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
 
         let output = crate::state::environment_description!(
             CreateEnvironmentOutput,
-            &environment,
-            store.plane_authority()
+            &environment
         );
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded

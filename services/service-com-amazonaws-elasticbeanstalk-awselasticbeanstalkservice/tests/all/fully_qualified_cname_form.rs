@@ -6,15 +6,15 @@
 //! The rule under test: the member reports the ONE value this service publishes
 //! as the fully qualified CNAME of a prefix — "the fully qualified CNAME to
 //! reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`) — which is the address this
-//! emulator answers that prefix's traffic at, and so the very string the
+//! (`smithy_query(operation="CheckDNSAvailability")`) — which is the DNS NAME that
+//! prefix forms in Elastic Beanstalk's own zone, and so the very string the
 //! environment that takes the prefix then publishes as its own `CNAME`. A client
-//! reads the value, writes it into a configuration and DIALS it, so one prefix in
-//! one Region has one such value: it carries that prefix in that Region, it is an
-//! address of this emulator's own, it is within the member's modelled length
-//! (`DNSCname` @length 1..255), and it does not change between calls. That the
-//! environment taking the prefix publishes the same value is
-//! `published_cname_agreement.rs`.
+//! reads the value, writes it into a DNS record or a configuration and RESOLVES
+//! it, so one prefix in one Region has one such value: it carries that prefix as
+//! its first label and that Region behind it, it holds no port and no path, it is
+//! within the member's modelled length (`DNSCname` @length 1..255), and it does not
+//! change between calls. That the environment taking the prefix publishes the same
+//! value is `published_cname_agreement.rs`.
 //!
 //! `dns_availability.rs` holds the `Available` rule; this suite holds the value's
 //! own form across the inputs it generalises over. The member states the value a
@@ -24,7 +24,7 @@
 //!
 //! The HTTP harness is the shared one, so this suite adds no second copy of it.
 
-use crate::lifecycle::{assert_published_cname, Emulator, SOLUTION_STACK, TEST_REGION};
+use crate::lifecycle::{assert_reserved_cname, Emulator, SOLUTION_STACK, TEST_REGION};
 
 /// The modelled length bounds of the `DNSCname` shape the member targets, from
 /// `smithy_query(operation="CheckDNSAvailability")` -> output
@@ -40,14 +40,9 @@ struct FormCase<'a> {
     region: &'static str,
 }
 
-/// The authority half of a published value: everything before the plane path it
-/// carries, which is the `host:port` this emulator answers on.
-fn authority_of(value: &str, case: &str) -> String {
-    let at = value.find('/').unwrap_or_else(|| {
-        panic!("case {case:?}: expected an address carrying a plane path, got {value:?}")
-    });
-    value[..at].to_string()
-}
+/// The zone every reported name sits in, as Elastic Beanstalk publishes it —
+/// spelled out here so the expectation holds the service to the published form.
+const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 #[tokio::test]
 async fn fully_qualified_cname_is_the_address_published_for_the_prefix() {
@@ -124,7 +119,6 @@ async fn fully_qualified_cname_is_the_address_published_for_the_prefix() {
         },
     ];
 
-    let mut authorities: Vec<(&str, String)> = Vec::new();
     for case in &cases {
         let answer = emulator
             .call_in_region(
@@ -147,21 +141,14 @@ async fn fully_qualified_cname_is_the_address_published_for_the_prefix() {
             value.len()
         );
         // The ONE value this service publishes for this prefix in this Region:
-        // the address it answers that prefix's traffic at, which reads back as
-        // exactly that prefix and that Region.
-        assert_published_cname(case.name, &value, case.region, case.prefix);
-        authorities.push((case.name, authority_of(&value, case.name)));
-    }
-
-    // Every row's value is answered at the SAME address: the socket this
-    // emulator serves the environment plane on, which is neither per-request nor
-    // per-prefix.
-    let (first_name, first_authority) = &authorities[0];
-    for (name, authority) in &authorities[1..] {
-        assert_eq!(
-            authority, first_authority,
-            "case {name:?}: expected the same address as case {first_name:?} \
-             ({first_authority:?}), got {authority:?}"
+        // the bare name it forms in Elastic Beanstalk's own zone, which reads back
+        // as exactly that prefix and that Region.
+        assert_reserved_cname(case.name, &value, case.region, case.prefix);
+        // And it is a NAME in that one zone, whichever Region it names.
+        assert!(
+            value.ends_with(&format!(".{PUBLISHED_CNAME_ZONE}")),
+            "case {:?}: expected a name in {PUBLISHED_CNAME_ZONE}, got {value:?}",
+            case.name
         );
     }
 
@@ -195,14 +182,14 @@ async fn the_reported_name_does_not_change_between_calls() {
     let case = "stability";
     let prefix = "form-stable";
 
-    // The value a prefix reserves is a function of the prefix, the Region and the
-    // address this emulator answers that traffic at, so two reads answer the same
-    // string — in particular a launch in between does not move it.
+    // The value a prefix reserves is a function of the prefix and the Region, so
+    // two reads answer the same string — in particular a launch in between does
+    // not move it.
     let first = emulator
         .call("CheckDNSAvailability", &[("CNAMEPrefix", prefix)])
         .await;
     let first_value = first.expect("FullyQualifiedCNAME", case).to_string();
-    assert_published_cname(case, &first_value, TEST_REGION, prefix);
+    assert_reserved_cname(case, &first_value, TEST_REGION, prefix);
 
     let setup = emulator
         .call("CreateApplication", &[("ApplicationName", "cname-form")])
@@ -265,5 +252,5 @@ async fn the_reported_name_does_not_change_between_calls() {
     );
     // Held to the form on its own as well, so a regression that made BOTH reads
     // equally wrong fails here rather than passing the equality above.
-    assert_published_cname(case, &second_value, TEST_REGION, prefix);
+    assert_reserved_cname(case, &second_value, TEST_REGION, prefix);
 }

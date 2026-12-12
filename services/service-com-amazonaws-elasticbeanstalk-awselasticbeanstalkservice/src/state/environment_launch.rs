@@ -91,17 +91,17 @@ impl Environment {
             request_id,
         } = launch;
         let created = now();
-        // The NAME this environment CARRIES: the prefix it took, the Region, and
-        // the zone this service's names sit in ([`fully_qualified_cname`]) — the
-        // one name that prefix forms, which `CheckDNSAvailability` reports the
-        // prefix reserves.
+        // The NAME this environment CARRIES: the prefix it took, a label of its
+        // own, the Region, and the zone this service's names sit in
+        // ([`published_environment_cname`]) — the name whose first label is that
+        // prefix, which `CheckDNSAvailability` reports the prefix reserves a name
+        // for.
         //
         // RESOLVED BY THE LAUNCH, which is why the launching call itself answers
-        // with the address that name is served at: the name the prefix forms is
-        // the environment's from the moment the launch takes that prefix, and
-        // taking it is what makes the prefix unavailable to every later launch
-        // ([`environment_holding_cname_prefix`]).
-        let cname = fully_qualified_cname(region, &cname_prefix);
+        // with the name: the name is the environment's from the moment the launch
+        // takes that prefix, and taking it is what makes the prefix unavailable to
+        // every later launch ([`environment_holding_cname_prefix`]).
+        let cname = published_environment_cname(region, &cname_prefix, &environment_id);
         let mut environment = Self {
             arn: environment_arn(region, application_name, &environment_name),
             region: region.to_string(),

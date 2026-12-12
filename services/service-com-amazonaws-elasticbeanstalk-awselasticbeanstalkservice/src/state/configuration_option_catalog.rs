@@ -248,6 +248,20 @@ pub(super) const DEFAULT_ROLLING_UPDATE_TIMEOUT: &str = "PT30M";
 /// ("General options for all environments").
 pub(super) const NAMESPACE_AUTOSCALING_TRIGGER: &str = "aws:autoscaling:trigger";
 
+/// The namespace holding the options of the UPDATE POLICY an environment's Auto
+/// Scaling group is rolled through a configuration change under, as the same
+/// reference names it.
+///
+/// The policy is an attribute OF that group rather than a resource of its own,
+/// so every option in it configures the group (see
+/// [`RESOURCE_BOUND_OPTION_NAMESPACES`]).
+pub(super) const NAMESPACE_ROLLING_UPDATE: &str = "aws:autoscaling:updatepolicy:rollingupdate";
+
+/// The option of [`NAMESPACE_AUTOSCALING_ASG`] that says whether the group
+/// replaces an instance Amazon EC2 has marked for interruption before it is
+/// taken away — "Capacity Rebalancing", which the group either does or does not.
+pub(super) const OPTION_ENABLE_CAPACITY_REBALANCING: &str = "EnableCapacityRebalancing";
+
 /// The two thresholds that trigger watches, and the two scale increments the
 /// group is adjusted by when one of them is breached: "the amount by which to
 /// scale" out, and in. Named here because each of the four is set on a stack
@@ -430,6 +444,13 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     ),
     ConfigurationOption::new(
         NAMESPACE_AUTOSCALING_ASG,
+        OPTION_ENABLE_CAPACITY_REBALANCING,
+        CHANGE_SEVERITY_NO_INTERRUPTION,
+        BOOLEAN_FALSE,
+    )
+    .boolean(),
+    ConfigurationOption::new(
+        NAMESPACE_AUTOSCALING_ASG,
         OPTION_MAX_SIZE,
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "4",
@@ -577,14 +598,14 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
     // aws:autoscaling:updatepolicy:rollingupdate — how a configuration change
     // is rolled out across the group.
     ConfigurationOption::new(
-        "aws:autoscaling:updatepolicy:rollingupdate",
+        NAMESPACE_ROLLING_UPDATE,
         "RollingUpdateEnabled",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "false",
     )
     .boolean(),
     ConfigurationOption::new(
-        "aws:autoscaling:updatepolicy:rollingupdate",
+        NAMESPACE_ROLLING_UPDATE,
         "RollingUpdateType",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "Time",
@@ -969,25 +990,25 @@ pub const GENERAL_CONFIGURATION_OPTIONS: &[ConfigurationOption] = &[
         "",
     ),
     ConfigurationOption::new(
-        "aws:autoscaling:updatepolicy:rollingupdate",
+        NAMESPACE_ROLLING_UPDATE,
         "MaxBatchSize",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
     ConfigurationOption::new(
-        "aws:autoscaling:updatepolicy:rollingupdate",
+        NAMESPACE_ROLLING_UPDATE,
         "MinInstancesInService",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
     ConfigurationOption::new(
-        "aws:autoscaling:updatepolicy:rollingupdate",
+        NAMESPACE_ROLLING_UPDATE,
         "PauseTime",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         "",
     ),
     ConfigurationOption::new(
-        "aws:autoscaling:updatepolicy:rollingupdate",
+        NAMESPACE_ROLLING_UPDATE,
         "Timeout",
         CHANGE_SEVERITY_NO_INTERRUPTION,
         DEFAULT_ROLLING_UPDATE_TIMEOUT,
@@ -1899,6 +1920,9 @@ pub const STACK_RESOURCE_SCALE_DOWN_POLICY: &str = "AWSEBAutoScalingScaleDownPol
 /// resource, so those options carry none.
 const RESOURCE_BOUND_OPTION_NAMESPACES: &[(&str, &str)] = &[
     (NAMESPACE_AUTOSCALING_ASG, STACK_RESOURCE_AUTO_SCALING_GROUP),
+    // The update policy is an attribute of the group it rolls, not a resource of
+    // its own, so its options configure that same group.
+    (NAMESPACE_ROLLING_UPDATE, STACK_RESOURCE_AUTO_SCALING_GROUP),
     (NAMESPACE_ELB_HEALTH_CHECK, STACK_RESOURCE_LOAD_BALANCER),
     (NAMESPACE_ELB_LOAD_BALANCER, STACK_RESOURCE_LOAD_BALANCER),
 ];

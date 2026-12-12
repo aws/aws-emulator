@@ -288,35 +288,34 @@ async fn a_stack_is_complete_only_once_its_environment_is_ready() {
              {environments}"
         );
 
-        // And it really holds its address: the published value is an address THIS
-        // EMULATOR answers at — its own `host:port`, then the plane path naming the
-        // Region and the prefix the environment took — and that prefix is taken for
-        // as long as the environment carries it. The prefix is the one the stack
-        // declared, or the environment's own name for a stack that declared none.
+        // And it really holds its name: the published value is the DNS NAME the
+        // prefix the environment took forms in Elastic Beanstalk's own zone — that
+        // prefix as its FIRST label, under a label of the environment's own, then
+        // the Region and that zone — carrying no port and no path, and that prefix
+        // is taken for as long as the environment carries it. The prefix is the one
+        // the stack declared, or the environment's own name for a stack that
+        // declared none.
         let cname = element(&environments, "CNAME");
         let prefix = row.cname_prefix.unwrap_or(environment.as_str());
-        // The prefix as the plane path carries it: one path segment, lower-cased
-        // the way DNS compares a label (every prefix these rows declare is already
-        // a label, so nothing else of it is folded here).
-        let plane_path = eb::state::environment_plane_path(region, &prefix.to_ascii_lowercase());
-        let authority = cname.strip_suffix(&plane_path).unwrap_or_else(|| {
-            panic!(
-                "case {case:?}: the published CNAME is an address of this emulator followed by \
-                 the plane path {plane_path:?}, got {cname:?}"
-            )
-        });
-        let dialable = authority.rsplit_once(':').is_some_and(|(host, port)| {
-            port.parse::<u16>().is_ok_and(|port| port > 0)
-                && (host.eq_ignore_ascii_case("localhost")
-                    || host
-                        .trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .parse::<std::net::IpAddr>()
-                        .is_ok_and(|address| address.is_loopback()))
-        });
+        // The prefix as the published name carries it: one label, lower-cased the
+        // way DNS compares a label (every prefix these rows declare is already a
+        // label, so nothing else of it is folded here).
+        let label = prefix.to_ascii_lowercase();
         assert!(
-            dialable,
-            "case {case:?}: the published CNAME must be answered at a host of this machine, got \
+            !cname.contains(':') && !cname.contains('/'),
+            "case {case:?}: the published CNAME is a DNS name, so it carries no port and no \
+             path, got {cname:?}"
+        );
+        assert_eq!(
+            cname.split('.').next(),
+            Some(label.as_str()),
+            "case {case:?}: the published CNAME carries the prefix the stack's environment took \
+             as its first label, got {cname:?}"
+        );
+        assert_eq!(
+            eb::state::environment_address_parts(&cname),
+            Some((region, label.as_str())),
+            "case {case:?}: the published CNAME reads back as that prefix in this Region, got \
              {cname:?}"
         );
         let checked = elasticbeanstalk(

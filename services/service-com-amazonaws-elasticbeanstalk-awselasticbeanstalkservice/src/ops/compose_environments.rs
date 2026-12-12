@@ -467,11 +467,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<(CreateEnvironmentOutput, StartedComponent), ComposeEnvironmentsError> {
         let manifest = &component.manifest;
-        // Where this emulator ANSWERS the environment's traffic, read before the
-        // store is borrowed to launch into: the two addresses a description
-        // publishes are addresses on it
-        // ([`crate::state::ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::plane_authority`]).
-        let plane_authority = store.plane_authority().to_string();
         // "Each source bundle must include an environment manifest that
         // specifies the name of the environment and the name of the solution
         // stack to use": a solution stack name names a platform version out of
@@ -491,12 +486,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             crate::state::composed_environment_name(declared, component.group_name.as_deref())
         });
         if let Some(cname_prefix) = stated_cname_prefix.as_deref() {
-            if let Some(message) = crate::state::stated_cname_prefix_refusal(
-                store,
-                &plane_authority,
-                region,
-                cname_prefix,
-            ) {
+            if let Some(message) =
+                crate::state::stated_cname_prefix_refusal(store, region, cname_prefix)
+            {
                 return Err(ComposeEnvironmentsError::invalid_parameter_value(message));
             }
         }
@@ -593,11 +585,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             environment_links: manifest_links(manifest, component.group_name.as_deref()),
             request_id,
         });
-        let output = crate::state::environment_description!(
-            CreateEnvironmentOutput,
-            &environment,
-            &plane_authority
-        );
+        let output =
+            crate::state::environment_description!(CreateEnvironmentOutput, &environment);
         let environment_id = environment.environment_id.clone();
         // The launch has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.
@@ -633,21 +622,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
         region: &str,
         request_id: &str,
     ) -> Result<(CreateEnvironmentOutput, StartedComponent), ComposeEnvironmentsError> {
-        // Read off the store BEFORE the environment is borrowed out of it: the
-        // two addresses a description publishes are addresses on the plane this
-        // emulator answers the environment's traffic at, and that is the store's
-        // own.
-        let plane_authority = store.plane_authority().to_string();
         let environment = store.environments.get_mut(environment_id).ok_or_else(|| {
             ComposeEnvironmentsError::internal_failure("the environment was resolved but is gone")
         })?;
         if !environment.is_ready() {
             return Ok((
-                crate::state::environment_description!(
-                    CreateEnvironmentOutput,
-                    environment,
-                    &plane_authority
-                ),
+                crate::state::environment_description!(CreateEnvironmentOutput, environment),
                 StartedComponent {
                     streaming: None,
                     deployed: None,
@@ -701,11 +681,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ComposeEnvironmen
             crate::state::DeploymentOutcome::Lands,
         );
         environment.begin_update(request_id, draft, deployment);
-        let output = crate::state::environment_description!(
-            CreateEnvironmentOutput,
-            environment,
-            &plane_authority
-        );
+        let output =
+            crate::state::environment_description!(CreateEnvironmentOutput, environment);
         let subject = environment.event_subject();
         // The update has STARTED here; the event for its completion is recorded
         // when the clock makes that completion due.

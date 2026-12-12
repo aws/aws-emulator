@@ -168,10 +168,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // completed) is owed whether or not anyone called, so it is settled
         // before the store is read.
         store.materialize_due_transitions();
-        // Where this emulator answers every environment's traffic: each
-        // description below publishes addresses on that socket
-        // (`crate::state::published_addresses`).
-        let plane_authority = store.plane_authority().to_string();
 
         let include_deleted = input.include_deleted.unwrap_or(false);
         // "If specified when IncludeDeleted is set to true, then environments
@@ -269,11 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let environments = page
             .iter()
             .map(|environment| {
-                crate::state::environment_description!(
-                    EnvironmentDescription,
-                    environment,
-                    &plane_authority
-                )
+                crate::state::environment_description!(EnvironmentDescription, environment)
             })
             .collect();
 

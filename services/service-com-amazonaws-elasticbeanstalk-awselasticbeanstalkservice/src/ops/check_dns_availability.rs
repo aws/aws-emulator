@@ -133,13 +133,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let region = crate::state::request_region(ctx);
-        // WHERE this emulator answers an environment's traffic, resolved the way
-        // every launch resolves it ([`crate::state::published_addressing`]): the
-        // name this report states is the one the environment taking the prefix
-        // then publishes, so both are composed over the same address and the
-        // pre-flight answer cannot differ from the post-create fact. It reaches
-        // the core and so cannot happen while the store is held.
-        let plane = crate::state::published_addressing(&*self.engine, ctx).await;
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             CheckDNSAvailabilityError::internal_failure(
                 "the Elastic Beanstalk store is unavailable",
@@ -180,18 +173,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // name label can carry, reserves nothing, and the report carries no
             // name for it rather than one belonging to whoever holds it.
             //
-            // The value is the ONE this service publishes for a prefix
-            // ([`crate::state::published_cname_for_prefix`]): the same string
-            // the environment that takes the prefix then reports as its `CNAME`
-            // and the same string a launch asking for a prefix in use is
-            // refused for.
-            fully_qualified_cname: available.then(|| {
-                crate::state::published_cname_for_prefix(
-                    &plane.plane_authority,
-                    &region,
-                    &input.cname_prefix,
-                )
-            }),
+            // The value is the ONE NAME this service publishes for a prefix
+            // ([`crate::state::fully_qualified_cname`]): the same string the
+            // environment that takes the prefix then reports as its `CNAME` and
+            // the same string a launch asking for a prefix in use is refused
+            // for.
+            fully_qualified_cname: available
+                .then(|| crate::state::fully_qualified_cname(&region, &input.cname_prefix)),
         })
     }
 }

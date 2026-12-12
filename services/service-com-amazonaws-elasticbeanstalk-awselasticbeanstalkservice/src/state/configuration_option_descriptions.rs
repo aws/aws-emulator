@@ -49,6 +49,12 @@ pub(super) const OPTION_DESCRIPTIONS: &[OptionDescription] = &[
     ),
     (
         NAMESPACE_AUTOSCALING_ASG,
+        OPTION_ENABLE_CAPACITY_REBALANCING,
+        "Whether to enable Capacity Rebalancing, so the Auto Scaling group replaces an instance \
+         Amazon EC2 has marked at elevated risk of interruption before it is interrupted.",
+    ),
+    (
+        NAMESPACE_AUTOSCALING_ASG,
         OPTION_MAX_SIZE,
         "Maximum number of instances you want running. Must be a positive integer that is less \
          than 10000.",

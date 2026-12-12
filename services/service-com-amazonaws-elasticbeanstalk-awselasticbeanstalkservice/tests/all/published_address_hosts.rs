@@ -5,14 +5,17 @@
 //! RULE: every value this service publishes for a client to reach an environment —
 //! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment")
 //! and the `EndpointURL` beside it ("the URL to the LoadBalancer", "the IP address
-//! of the instance") — is an ADDRESS THIS EMULATOR ANSWERS AT: a host of this
-//! machine and the port the core assigned the environment plane's socket, then the
-//! plane path saying what the traffic is for — the NAME the environment holds for
-//! the CNAME, the environment ITSELF for the `EndpointURL`. Never a host in a zone
-//! nothing here resolves, which is what a client handed one reaches: nothing.
+//! of the instance") — is the NAME or the ADDRESS of the resource it names, as
+//! Amazon Web Services publishes it: the name the environment holds for the CNAME,
+//! in Elastic Beanstalk's own zone, and the host of the load balancer in front of
+//! the environment or the address of its instance for the `EndpointURL`. Never an
+//! address of this emulator's own with a port and a path on it, which no DNS name
+//! and no address literal can carry.
 //!
-//! So every published value is DIALLED here exactly as the API reported it, and has
-//! to be answered for the environment that published it.
+//! So every published value is RESOLVED to this emulator and stated exactly as the
+//! API reported it, and has to be answered for the environment that published it:
+//! WHERE the traffic is answered is the listener's question, not the published
+//! value's.
 //!
 //! `published_environment_name.rs` holds the published CNAME to its FORM — the
 //! prefix it names in its Region, over the prefix lengths and cases
@@ -58,8 +61,8 @@ const LAUNCH_DOCUMENT: &[u8] = b"<!doctype html><title>launched</title><p>the la
 const PUBLISHED_CNAME_ZONE: &str = "elasticbeanstalk.com";
 
 /// The DNS label the load-balancing service's own names carry, as AWS publishes a
-/// load balancer's host (`<load balancer>.<region>.elb.<domain>`) — a host of
-/// Amazon's own, which is what no published value may be.
+/// load balancer's host (`<load balancer>.<region>.elb.<domain>`) — which is what
+/// a load-balanced environment's `EndpointURL` sits under.
 const LOAD_BALANCER_SEGMENT: &str = "elb";
 
 /// The status line this emulator answers a client at an address it serves for an
@@ -117,27 +120,34 @@ fn rows() -> Vec<AddressRow> {
     ]
 }
 
-/// Hold one published value to this rule: an address THIS EMULATOR answers at, and
-/// nothing else.
+/// Hold one published value to this rule: the NAME or the ADDRESS of what it names,
+/// and nothing else.
 ///
-/// What is asserted is the value itself: the shared assertion spells out the own
-/// `host:port` and the plane path, and this adds what the rule forbids — a host in
-/// a zone this emulator does not answer on, whether Elastic Beanstalk's own or the
-/// load-balancing service's. Which environment each member addresses is
-/// `published_host_identities.rs`'s subject, not this one's.
+/// What is asserted is the value itself: the shared assertion spells out that it is
+/// a resolvable name or address of this service's, and this adds what the rule
+/// requires of each member — the CNAME sits in Elastic Beanstalk's own zone, and the
+/// `EndpointURL` is the load balancer's host under the load-balancing service's
+/// label or the address literal of an instance. Which environment each member
+/// addresses is `published_host_identities.rs`'s subject, not this one's.
 fn published_value(case: &str, member: &str, value: &str) {
     assert_published_address(case, member, value);
-    let host = value.split('/').next().unwrap_or_default();
-    assert!(
-        !host.contains(PUBLISHED_CNAME_ZONE),
-        "case {case:?}: the published {member} must not be answered at a host in Elastic \
-         Beanstalk's own zone, which resolves nowhere near this emulator, got {value:?}"
-    );
-    assert!(
-        !host.split('.').any(|label| label == LOAD_BALANCER_SEGMENT),
-        "case {case:?}: the published {member} must not be answered at a host of the \
-         load-balancing service's, got {value:?}"
-    );
+    let in_the_cname_zone = value.ends_with(&format!(".{PUBLISHED_CNAME_ZONE}"));
+    let of_the_load_balancing_service = value
+        .split('.')
+        .any(|label| label == LOAD_BALANCER_SEGMENT);
+    let an_address_literal = value.parse::<std::net::IpAddr>().is_ok();
+    match member {
+        "CNAME" => assert!(
+            in_the_cname_zone,
+            "case {case:?}: the published {member} is a name in Elastic Beanstalk's own zone, \
+             got {value:?}"
+        ),
+        _ => assert!(
+            of_the_load_balancing_service || an_address_literal,
+            "case {case:?}: the published {member} is the host of this environment's load \
+             balancer or the address of its instance, got {value:?}"
+        ),
+    }
 }
 
 /// The whole HTTP/1.1 answer a client gets for the published address `address`,
@@ -178,10 +188,11 @@ async fn given_bundle(emulator: &Emulator, case: &str, version_label: &str) {
     .await;
 }
 
-/// RULE: every value an environment publishes for a client to reach it is an
-/// address this emulator answers at — its own `host:port` and the plane path naming
-/// what the traffic is for, never a host in a zone nothing here resolves — and this
-/// emulator answers a client that dials it.
+/// RULE: every value an environment publishes for a client to reach it is the name
+/// or the address of what it names — the name the environment holds in Elastic
+/// Beanstalk's own zone, the host of its load balancer or the address of its
+/// instance, with no port and no path — and this emulator answers a client that
+/// resolves it here and states it.
 #[tokio::test]
 async fn every_published_value_is_an_address_this_emulator_answers_for() {
     let emulator = Emulator::with_object_storage();
@@ -244,10 +255,10 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
              holds"
         );
 
-        // The prefix the published address carries — the documented route back to
-        // it — is what the name `CheckDNSAvailability` reports is formed from. The
-        // environment HOLDS that prefix, so the report says the name is not
-        // available and reserves none for this caller.
+        // The prefix the published name carries — its first label, the documented
+        // route back to it — is what the name `CheckDNSAvailability` reports is
+        // formed from. The environment HOLDS that prefix, so the report says the
+        // name is not available and reserves none for this caller.
         let (_region, prefix) = eb::state::environment_address_parts(&cname).unwrap_or_else(|| {
             panic!("case {case:?}: expected the published name to name a prefix, got {cname:?}")
         });
@@ -267,14 +278,15 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             checked.body
         );
         let reported_name = format!(
-            "{}.{}.{PUBLISHED_CNAME_ZONE}",
+            "{}.{}.{}.{PUBLISHED_CNAME_ZONE}",
             service_common::data_plane_addressing::dns_label(&prefix),
+            eb::state::published_name_label(&environment_id),
             row.region
         );
-        assert_ne!(
+        assert_eq!(
             cname, reported_name,
-            "case {case:?}: the value a client dials is an address this emulator answers on, not \
-             the name that prefix forms in Elastic Beanstalk's zone"
+            "case {case:?}: the value a client resolves is the name that prefix forms in Elastic \
+             Beanstalk's zone, under this environment's own label"
         );
 
         // A later read publishes values the rule holds for too: the rule is about
@@ -295,10 +307,10 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             published_value(case, member, &read_back);
         }
 
-        // And the client the published value exists for: a request to that address
-        // exactly as it was published. The application behind it is deployed by the
-        // launch, which has finished above — waited for as a CONDITION, never as a
-        // fixed time.
+        // And the client the published value exists for: a request stating that
+        // value exactly as it was published. The application behind it is deployed
+        // by the launch, which has finished above — waited for as a CONDITION,
+        // never as a fixed time.
         let expected = row
             .version_label
             .map(|_| String::from_utf8_lossy(LAUNCH_DOCUMENT).to_string());
@@ -307,7 +319,7 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
             match expected.as_deref() {
                 Some(document) => assert!(
                     answered.starts_with("HTTP/1.1 200") && answered.contains(document),
-                    "case {case:?}: a client dialling the published {member} must be served the \
+                    "case {case:?}: a client resolving the published {member} must be served the \
                      deployed application, got {answered:?}"
                 ),
                 // Nothing is deployed behind this address, so what answers is
@@ -316,7 +328,7 @@ async fn every_published_value_is_an_address_this_emulator_answers_for() {
                 // serving no environment of this service would get.
                 None => assert!(
                     answered.starts_with(NO_APPLICATION_STATUS_LINE),
-                    "case {case:?}: a client dialling the published {member} must be answered by \
+                    "case {case:?}: a client resolving the published {member} must be answered by \
                      this emulator for an address it serves, got {answered:?}"
                 ),
             }

@@ -6,16 +6,17 @@
 //!
 //! RULE: `CheckDNSAvailability$FullyQualifiedCNAME` is "the fully qualified CNAME
 //! to reserve when CreateEnvironment is called with the provided prefix"
-//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the ONE value this
-//! service publishes for that prefix: the very string the environment that
-//! reserves it then reports as `EnvironmentDescription$CNAME` ("the URL to the
-//! CNAME for this environment"). One prefix in one Region is one reservation, so
-//! the two reads cannot disagree — about the value or about WHICH prefix they are
-//! about: a client that reads the report, creates the environment and reads its
-//! description back is handed the same string every time, the name that prefix
-//! forms is served for the environment holding it, and a client that reads the
-//! report after the environment has been TERMINATED and its prefix freed is told
-//! that same value again.
+//! (`smithy_query(operation="CheckDNSAvailability")`), so it is the ONE bare name
+//! this service publishes for that prefix — and the environment that reserves the
+//! prefix publishes that same name under a label of its OWN as
+//! `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment").
+//! One prefix in one Region is one reservation, so the two reads cannot disagree
+//! about WHICH prefix in WHICH Region they are about, nor about where that name's
+//! traffic goes: a client that reads the report, creates the environment and reads
+//! its description back is handed one prefix every time, the name that prefix forms
+//! is served for the environment holding it, and a client that reads the report
+//! after the environment has been TERMINATED and its prefix freed is told that same
+//! reserved value again.
 //!
 //! The table spans what the rule generalises over: a prefix a caller supplies and
 //! one the launch derives for itself, a prefix read back before the environment
@@ -152,9 +153,9 @@ fn name_of(case: &str, region: &str, prefix: &str) -> String {
 }
 
 /// RULE: the name `CheckDNSAvailability` reports for a prefix is the name the
-/// environment taking that prefix is served at, and that environment publishes the
-/// address this emulator answers that name at — before the environment exists, and
-/// again once it has been terminated and the prefix is free.
+/// environment taking that prefix is served at, and that environment publishes it
+/// under a label of its own — before the environment exists, and again once it has
+/// been terminated and the prefix is free.
 #[tokio::test]
 async fn one_prefix_names_one_cname_in_both_reads() {
     let emulator = Emulator::new();
@@ -200,11 +201,11 @@ async fn one_prefix_names_one_cname_in_both_reads() {
         // acted on: an environment still in its initial launch takes no action.
         wait_for_status_in(&emulator, row, eb::state::STATUS_READY).await;
 
-        // The launching call and every later read name the SAME address.
+        // The launching call and every later read name the SAME name.
         assert_eq!(
             published_cname(&emulator, row.case, row.region, row.environment).await,
             cname,
-            "case {:?}: every read of the environment reports the address it is reached at",
+            "case {:?}: every read of the environment reports the name it is reached at",
             row.case
         );
 
@@ -217,9 +218,19 @@ async fn one_prefix_names_one_cname_in_both_reads() {
         assert_published_cname(row.case, &cname, row.region, &prefix);
         if let Some(before) = before.as_deref() {
             assert_eq!(
-                before, cname,
-                "case {:?}: the value the prefix was reported to reserve is the value the \
-                 environment that took it publishes",
+                before, name,
+                "case {:?}: the value the prefix was reported to reserve is the name that prefix \
+                 forms in this Region",
+                row.case
+            );
+            // And the two reads are about the one prefix in the one Region: the
+            // name the environment publishes leads with that prefix, which is what
+            // a client recovers from either read.
+            assert_eq!(
+                eb::state::environment_address_parts(&cname),
+                eb::state::environment_address_parts(before),
+                "case {:?}: the reported name and the published name must name one prefix in \
+                 one Region, got {cname:?} after {before:?}",
                 row.case
             );
         }
@@ -270,7 +281,7 @@ async fn one_prefix_names_one_cname_in_both_reads() {
         );
         assert_eq!(
             named.as_deref(),
-            Some(cname.as_str()),
+            Some(name.as_str()),
             "case {:?}: the freed prefix reserves the same value it did before",
             row.case
         );
@@ -317,8 +328,8 @@ async fn wait_for_status_in(emulator: &Emulator, row: &Row, expected: &str) {
     }
 }
 
-/// RULE: the address follows the NAME and not the environment, so after a
-/// `SwapEnvironmentCNAMEs` each environment publishes the address the other was
+/// RULE: the name follows the NAME and not the environment, so after a
+/// `SwapEnvironmentCNAMEs` each environment publishes the name the other was
 /// reached at — and neither prefix's reservation travels with the name, so both
 /// prefixes report available while each name goes on being served by whichever
 /// environment carries it now.
@@ -372,14 +383,14 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
         swapped.status, swapped.body
     );
 
-    // Each environment now publishes the address the other was reached at, and
+    // Each environment now publishes the name the other was reached at, and
     // each name is served by the environment carrying it now.
     for (at, (environment, prefix)) in environments.iter().enumerate() {
         let now_held = published_cname(&emulator, case, TEST_REGION, environment).await;
         let was_the_others = published[1 - at].clone();
         assert_eq!(
             now_held, was_the_others,
-            "case {case:?}: the swap gives {environment} the address the other was reached at"
+            "case {case:?}: the swap gives {environment} the name the other was reached at"
         );
         // Neither prefix's RESERVATION travelled with the name: the swap released
         // both, so both report available while the names go on being served.
@@ -391,8 +402,8 @@ async fn a_swapped_prefix_is_published_by_the_environment_holding_it() {
         let name = name_of(case, TEST_REGION, prefix);
         assert_eq!(
             named.as_deref(),
-            Some(published[at].as_str()),
-            "case {case:?}: a released prefix reserves the value published for that prefix, got \
+            Some(name.as_str()),
+            "case {case:?}: a released prefix reserves the bare name that prefix forms, got \
              {named:?}"
         );
         assert_eq!(

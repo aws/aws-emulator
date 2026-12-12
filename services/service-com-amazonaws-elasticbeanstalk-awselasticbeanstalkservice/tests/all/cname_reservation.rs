@@ -24,7 +24,7 @@
 //! has been swapped.
 
 use crate::lifecycle::{
-    assert_published_cname, wait_for_status, Answer, Emulator,
+    assert_published_cname, assert_reserved_cname, wait_for_status, Answer, Emulator,
     SOLUTION_STACK, TEST_REGION,
 };
 
@@ -150,10 +150,10 @@ async fn assert_free(emulator: &Emulator, case: &str, region: &str, prefix: &str
         "case {case:?}: {why} ({prefix}), got {}",
         answer.body
     );
-    // The CNAME it would reserve is the ONE value this service publishes for
-    // that prefix — the address the environment taking it reports as its own
-    // `CNAME` — so the report is held to that form.
-    assert_published_cname(
+    // The CNAME it would reserve is the bare name that prefix forms in that
+    // Region — the name the environment taking it then publishes under a label of
+    // its own — so the report is held to that form.
+    assert_reserved_cname(
         case,
         answer.expect("FullyQualifiedCNAME", case),
         region,

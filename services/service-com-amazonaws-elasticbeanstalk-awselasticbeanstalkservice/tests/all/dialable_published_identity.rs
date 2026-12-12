@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! Whether the ADDRESS an environment publishes can be reached by the client that
+//! Whether the NAME an environment publishes can be reached by the client that
 //! was handed it, over the service's own HTTP surface.
 //!
 //! RULE: every value this service publishes as an environment's reachable identity
 //! — `EnvironmentDescription$CNAME` ("the URL to the CNAME for this environment")
 //! and the `EndpointURL` beside it ("for load-balanced, autoscaling environments,
 //! the URL to the LoadBalancer. For single-instance environments, the IP address of
-//! the instance") — is an address THIS EMULATOR ANSWERS AT, and dialling it exactly
-//! as published reaches the deployed application of the environment that address
-//! names now. A client of this emulator resolves none of the hosts Amazon Web
-//! Services publishes those members in, so the published value is this emulator's
-//! own `host:port` followed by the plane path that says what the traffic is for.
+//! the instance") — is the name or the address of what it names, and a client that
+//! RESOLVES it to this emulator and states it exactly as published reaches the
+//! deployed application of the environment that value names now. WHERE the traffic
+//! is answered is the listener's question: the plane serves a request stating the
+//! published value, whichever socket it arrived on.
 //!
 //! The NAME a CNAME prefix forms is the other half of the same identity, and it is
 //! what `CheckDNSAvailability$FullyQualifiedCNAME` reports ("the fully qualified
 //! CNAME to reserve when CreateEnvironment is called with the provided prefix"):
-//! the ONE value this service publishes for that prefix, which is the address the
-//! environment taking it publishes as its own `CNAME`. `SwapEnvironmentCNAMEs`
+//! the ONE bare name this service publishes for that prefix, which leads the name
+//! the environment taking it publishes as its own `CNAME`. `SwapEnvironmentCNAMEs`
 //! ("swaps the CNAMEs of two
-//! environments") moves each name and the address it is answered at between the two
-//! environments — so the application answering at an address a client holds
+//! environments") moves each name between the two
+//! environments — so the application answering at a name a client holds
 //! changes, while each environment's own address goes on reaching its own — and it
 //! transfers neither prefix's RESERVATION, so afterwards `CheckDNSAvailability`
 //! reports both prefixes available.
@@ -37,10 +37,10 @@
 //! `published_environment_name.rs`'s.
 
 use crate::lifecycle::{
-    assert_published_address, assert_published_cname, wait_for_status, Emulator, SOLUTION_STACK,
+    assert_published_address, assert_reserved_cname, wait_for_status, Emulator, SOLUTION_STACK,
     TEST_REGION,
 };
-use crate::published_environment_name::dialled_request;
+use crate::published_environment_name::{dialled_request, plane_port};
 use crate::running_application_process::{launched, published};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
@@ -176,23 +176,17 @@ async fn published_address(
 /// the probe's `/boot`: a value a later request sees again only if it reached the
 /// same process, which is what says WHICH environment's application answered.
 ///
-/// The address is dialled exactly as the API published it — its own socket, its own
-/// path — with no credential, and looked at again until the APPLICATION has
-/// answered or [`ANSWER_DEADLINE`] has passed.
+/// The published value is stated exactly as the API published it, on a connection
+/// to the socket this emulator serves the environment plane on — which is what a
+/// client that resolved the name here does — with no credential, and looked at
+/// again until the APPLICATION has answered or [`ANSWER_DEADLINE`] has passed.
 async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
-    let at = address.find('/').unwrap_or(address.len());
-    let (authority, path) = address.split_at(at);
-    let port: u16 = authority
-        .rsplit_once(':')
-        .and_then(|(_host, port)| port.parse().ok())
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: expected the published address to carry a port, got {address:?}")
-        });
-    let _ = emulator;
-    let target = format!("{path}/boot");
+    assert_published_address(case, "address", address);
+    let port = plane_port(emulator, case);
+    let target = "/boot";
     let deadline = std::time::Instant::now() + ANSWER_DEADLINE;
     loop {
-        let answered = dialled_request(case, port, authority, &target).await;
+        let answered = dialled_request(case, port, address, target).await;
         let status: u16 = answered
             .split_whitespace()
             .nth(1)
@@ -228,9 +222,9 @@ async fn boot_at(emulator: &Emulator, case: &str, address: &str) -> String {
     }
 }
 
-/// RULE: both addresses an environment publishes are addresses this emulator
-/// answers on, and a client that knows nothing but the published value dials it and
-/// is answered by that environment's own deployed application.
+/// RULE: both values an environment publishes name what reaches it, and a client
+/// that knows nothing but the published value resolves it here and is answered by
+/// that environment's own deployed application.
 #[tokio::test]
 async fn every_published_identity_is_dialled_as_published_and_answered() {
     let case = "a dialled published identity";
@@ -246,9 +240,8 @@ async fn every_published_identity_is_dialled_as_published_and_answered() {
         let mut answered_by: Vec<(Member, String)> = Vec::new();
         for member in [Member::Cname, Member::Endpoint] {
             let address = published_address(&emulator, row.case, row.name, member).await;
-            // An address of this emulator's own, and nothing else: a value
-            // carrying a scheme, a path or a host nothing here answers on could
-            // not be dialled at all.
+            // A name or an address of what it names, and nothing else: a value
+            // carrying a scheme, a port or a path could not be resolved at all.
             assert_published_address(row.case, member.member(), &address);
             let boot = boot_at(&emulator, row.case, &address).await;
             answered_by.push((member, boot));
@@ -266,15 +259,15 @@ async fn every_published_identity_is_dialled_as_published_and_answered() {
             );
         }
     }
-    // No two of the addresses published across the rows are the same value: the
-    // port is what says which address of which environment a client dialled.
+    // No two of the published values across the rows are the same: each names one
+    // thing, which is what says which environment a client reached.
     for (at, address) in dialled.iter().enumerate() {
         assert!(
             dialled
                 .iter()
                 .enumerate()
                 .all(|(other, beside)| other == at || beside != address),
-            "case {case:?}: every published address names one thing, got {dialled:?}"
+            "case {case:?}: every published value names one thing, got {dialled:?}"
         );
     }
 }
@@ -319,9 +312,9 @@ const NAME_ROWS: &[NameRow] = &[
 
 /// RULE: the value a prefix is reported to reserve — what
 /// `CheckDNSAvailability$FullyQualifiedCNAME` names — is the ONE value this
-/// service publishes for that prefix in that Region: the address this emulator
-/// answers that prefix's traffic at, which the environment taking it then
-/// publishes as its own `CNAME`.
+/// service publishes for that prefix in that Region: the bare DNS name it forms in
+/// Elastic Beanstalk's own zone, which leads the name the environment taking it
+/// then publishes as its own `CNAME`.
 #[tokio::test]
 async fn the_name_a_prefix_reserves_is_the_prefix_then_the_region() {
     let emulator = Emulator::new();
@@ -348,15 +341,14 @@ async fn the_name_a_prefix_reserves_is_the_prefix_then_the_region() {
             answer.body
         );
         let reported = answer.expect("FullyQualifiedCNAME", case);
-        assert_published_cname(case, reported, region, &prefix);
+        assert_reserved_cname(case, reported, region, &prefix);
     }
 }
 
-/// RULE: a swap moves each NAME and the address it is answered at between the two
-/// environments — so the application answering at an address a client holds is the
-/// other environment's, while each environment's own address still reaches its own
-/// — and it transfers neither prefix's reservation, so both prefixes report
-/// available afterwards.
+/// RULE: a swap moves each NAME between the two environments — so the application
+/// answering at a name a client holds is the other environment's, while each
+/// environment's own address still reaches its own — and it transfers neither
+/// prefix's reservation, so both prefixes report available afterwards.
 #[tokio::test]
 async fn a_swap_moves_each_address_and_releases_both_prefixes() {
     let case = "a blue/green cut-over";
@@ -372,7 +364,7 @@ async fn a_swap_moves_each_address_and_releases_both_prefixes() {
     let blue_own = published_address(&emulator, case, "cutover-blue", Member::Endpoint).await;
     assert_ne!(
         blue, green,
-        "case {case:?}: the two environments must publish different addresses"
+        "case {case:?}: the two environments must publish different names"
     );
     let blue_boot = boot_at(&emulator, case, &blue).await;
     let green_boot = boot_at(&emulator, case, &green).await;
@@ -401,30 +393,30 @@ async fn a_swap_moves_each_address_and_releases_both_prefixes() {
         swapped.status, swapped.body
     );
 
-    // Each environment now publishes the address the other was reached at …
+    // Each environment now publishes the name the other was reached at …
     assert_eq!(
         published_address(&emulator, case, "cutover-blue", Member::Cname).await,
         green,
-        "case {case:?}: the swap must hand blue the address green was reached at"
+        "case {case:?}: the swap must hand blue the name green was reached at"
     );
     assert_eq!(
         published_address(&emulator, case, "cutover-green", Member::Cname).await,
         blue,
-        "case {case:?}: the swap must hand green the address blue was reached at"
+        "case {case:?}: the swap must hand green the name blue was reached at"
     );
-    // … and the traffic follows: the address that was blue's is answered by
+    // … and the traffic follows: the name that was blue's is answered by
     // green's application and the other way round, which is the whole point of
     // the operation.
     assert_eq!(
         boot_at(&emulator, case, &blue).await,
         green_boot,
-        "case {case:?}: after the swap the address blue published must be answered by green's \
+        "case {case:?}: after the swap the name blue published must be answered by green's \
          application"
     );
     assert_eq!(
         boot_at(&emulator, case, &green).await,
         blue_boot,
-        "case {case:?}: after the swap the address green published must be answered by blue's \
+        "case {case:?}: after the swap the name green published must be answered by blue's \
          application"
     );
     // Only the names moved: blue's own address is where it was and still reaches
@@ -457,7 +449,7 @@ async fn a_swap_moves_each_address_and_releases_both_prefixes() {
             "case {case:?}: the swap released {prefix:?}, got {}",
             answer.body
         );
-        assert_published_cname(
+        assert_reserved_cname(
             case,
             answer.expect("FullyQualifiedCNAME", case),
             TEST_REGION,

@@ -8,18 +8,16 @@
 //! environment") and the `EndpointURL` beside it ("for load-balanced, autoscaling
 //! environments, the URL to the LoadBalancer. For single-instance environments, the
 //! IP address of the instance"), both from
-//! `smithy_query(query="operation", operation="DescribeEnvironments")` — is an
-//! address THIS EMULATOR ANSWERS AT: the `host:port` of a socket it has open,
-//! followed by the path that names the environment the traffic is for. A client
-//! that reads one of them, opens a connection to the address it names and asks for
-//! the path it names is answered by the application the environment's deployed
-//! version runs — which is the only published way to that application.
+//! `smithy_query(query="operation", operation="DescribeEnvironments")` — names what
+//! answers for that environment, and a client that RESOLVES it to this emulator and
+//! states it is served the application the environment's deployed version runs —
+//! which is the only published way to that application.
 //!
-//! The dial here is a REAL TCP connection to the address as published, parsed as a
-//! socket address and nothing else: no knowledge of this emulator's endpoint, no
-//! resolver, no rewriting of the value. A published value that names a host nothing
-//! on this machine answers, or that carries no port, fails at the connect rather
-//! than at an assertion about its spelling.
+//! The dial here is a REAL TCP connection, to the socket this emulator serves the
+//! environment plane on, stating the published value as the request's `Host` and
+//! nothing else about the environment: no plane path, no rewriting of the value.
+//! WHERE the traffic is answered is the listener's question; WHICH environment
+//! answers is decided by the published value alone.
 //!
 //! The table spans what the rule generalises over: WHICH member published the value
 //! (the name's address and the environment's own), whether the launch supplied the
@@ -40,7 +38,7 @@ use std::time::Instant;
 use crate::application_version_processing::zip_of;
 use crate::harness::{wait_for_status, Emulator, SOLUTION_STACK};
 use crate::lifecycle::{assert_published_address, POLL_INTERVAL, TEST_REGION};
-use crate::published_environment_name::ok_in;
+use crate::published_environment_name::{ok_in, plane_port};
 
 use service_com_amazonaws_elasticbeanstalk_awselasticbeanstalkservice as eb;
 
@@ -227,40 +225,25 @@ async fn published(
     .to_string()
 }
 
-/// The LOOPBACK address a published value names, and the path under which the
-/// environment it addresses is served: the authority parsed as a SOCKET ADDRESS of
-/// this machine — which is what makes the value dialable at all — and the rest.
-fn dialable(case: &str, published: &str) -> (std::net::SocketAddr, String) {
-    let at = published.find('/').unwrap_or(published.len());
-    let (authority, base) = published.split_at(at);
-    let address = authority.parse::<std::net::SocketAddr>().unwrap_or_else(|error| {
-        panic!(
-            "case {case:?}: a client dials the published value as given, so it names an address \
-             of this machine and the port it is answered on, got {published:?}: {error}"
-        )
-    });
-    assert!(
-        address.ip().is_loopback(),
-        "case {case:?}: the published value names the interface this emulator binds, got \
-         {published:?}"
-    );
-    (address, base.to_string())
-}
-
 /// The status and the body a client gets for `path` under the published value
-/// `value`, dialled exactly as published: the socket that value names, opened to
-/// the port it carries, with its own authority stated and its own path asked for.
+/// `value`, stated exactly as published: a connection to the socket this emulator
+/// serves the environment plane on, with that value as the request's `Host`.
 ///
 /// The dial itself is the one this binary already owns
 /// (`dialled_published_address::dialled_read`), so there is one statement of how a
-/// published address is reached and of which answers are the application's.
-async fn answered(case: &str, value: &str, path: &str) -> (u16, String) {
-    let (address, _base) = dialable(case, value);
-    crate::dialled_published_address::dialled_read(case, address.port(), value, path).await
+/// published value is reached and of which answers are the application's.
+async fn answered(
+    emulator: &Emulator,
+    case: &str,
+    value: &str,
+    path: &str,
+) -> (u16, String) {
+    let port = plane_port(emulator, case);
+    crate::dialled_published_address::dialled_read(case, port, value, path).await
 }
 
 /// RULE: a client holding nothing but a value this service published reaches the
-/// environment's deployed application by dialling it as given.
+/// environment's deployed application by resolving it here and stating it.
 #[tokio::test]
 async fn a_published_value_is_dialled_as_published_and_answered_by_the_application() {
     let emulator = Emulator::with_object_storage();
@@ -301,10 +284,10 @@ async fn a_published_value_is_dialled_as_published_and_answered_by_the_applicati
             let value =
                 published(&emulator, &case, row.region, row.environment_name, request.member)
                     .await;
-            // The value is an address of this emulator's, which is what the dial
-            // below then holds it to for real.
+            // The value names what answers for this environment, which is what the
+            // dial below then holds it to for real.
             assert_published_address(&case, request.member.element(), &value);
-            let (status, body) = answered(&case, &value, request.path).await;
+            let (status, body) = answered(&emulator, &case, &value, request.path).await;
             assert_eq!(
                 status, request.status,
                 "case {case:?}: expected {} from {value}{}, got {status} and body {body:?}",

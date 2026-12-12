@@ -4,24 +4,23 @@
 //! service's awsQuery HTTP surface.
 //!
 //! The rule under test: every member an operation of this service publishes an
-//! environment's reachable identity in is an ADDRESS THIS EMULATOR ANSWERS AT —
-//! its own `host:port` followed by the plane path that says which environment the
-//! traffic is for. `EnvironmentDescription$CNAME` ("the URL to the CNAME for this
-//! environment", target `DNSCname` @length 1..255, from
-//! `smithy_query(query="operation", operation="DescribeEnvironments")`) is the
-//! address of the NAME the environment's CNAME prefix holds, so it carries that
-//! prefix and its Region; `EndpointURL` ("for load-balanced, autoscaling
-//! environments, the URL to the LoadBalancer. For single-instance environments,
-//! the IP address of the instance") is the address of the ENVIRONMENT ITSELF, keyed
-//! by its `EnvironmentId`, which is what answers behind that name.
+//! environment's reachable identity in carries the NAME or the ADDRESS of what it
+//! names, with no port and no path. `EnvironmentDescription$CNAME` ("the URL to the
+//! CNAME for this environment", target `DNSCname` @length 1..255, from
+//! `smithy_query(query="operation", operation="DescribeEnvironments")`) is the DNS
+//! name the environment's CNAME prefix holds, so it carries that prefix as its
+//! first label and its Region behind it; `EndpointURL` ("for load-balanced,
+//! autoscaling environments, the URL to the LoadBalancer. For single-instance
+//! environments, the IP address of the instance") is what ANSWERS behind that name
+//! — the host of the load balancer in front of the environment, or the address of
+//! its own instance.
 //!
-//! Why it has to be an address of this emulator's: a client READS these values and
-//! DIALS them, and that is the only published way to the deployed application. The
-//! load balancer in front of an environment and the instance running one are this
-//! process either way, and the host Amazon Web Services would name for them
-//! resolves nowhere near it — so a client handed such a name reaches nothing. This
-//! suite therefore asserts the published value is an own address AND that the
-//! emulator answers a request to it for the environment that published it.
+//! Why those and not an address of this emulator's: a client RESOLVES these values,
+//! so each is published as Amazon Web Services publishes it and WHERE the traffic
+//! is answered is the listener's question — the plane serves a request stating
+//! either of them, whichever socket it arrived on. This suite therefore asserts the
+//! published value's form AND that the emulator answers a request stating it for
+//! the environment that published it.
 //!
 //! The rows span what the rule generalises over: whether the launch supplies the
 //! CNAME prefix or leaves it to be generated, the prefix's length at the
@@ -214,11 +213,14 @@ pub(crate) async fn load_balancer_of(
 }
 
 /// Hold the published `EndpointURL` `endpoint` to the form it is published in: the
-/// address this emulator answers the environment `environment_id` ITSELF at — its
-/// own `host:port`, then the plane path keyed by that `EnvironmentId`.
+/// host of the load balancer `load_balancer` in front of the environment, as Amazon
+/// Web Services publishes one, and for an environment with no load balancer the
+/// address of the instance running its application — exactly the two cases the
+/// member documents.
 ///
-/// The environment's own address, which is why no `SwapEnvironmentCNAMEs` and no
-/// change to the inventory the environment is made of moves it.
+/// What ANSWERS behind the environment's name, which is why no
+/// `SwapEnvironmentCNAMEs` moves it: the names trade places and what answers behind
+/// each stays where it is.
 ///
 /// `pub(crate)` for the sibling suite in this same binary that holds the same
 /// member to the same rule (`published_pair_across_mutations.rs`), so one statement
@@ -227,15 +229,22 @@ pub(crate) fn assert_endpoint_form(
     case: &str,
     endpoint: &str,
     region: &str,
-    environment_id: &str,
+    load_balancer: Option<&str>,
 ) {
     assert_published_address(case, "EndpointURL", endpoint);
-    let path = eb::state::environment_own_plane_path(region, environment_id);
-    assert!(
-        endpoint.ends_with(&path),
-        "case {case:?}: the published EndpointURL is the address of the environment itself, so it \
-         carries {path:?}, got {endpoint:?}"
-    );
+    match load_balancer {
+        Some(name) => assert_eq!(
+            endpoint,
+            eb::state::load_balancer_host(eb::state::LOAD_BALANCER_ZONE, region, name),
+            "case {case:?}: the published EndpointURL is the host of the load balancer in front \
+             of this environment"
+        ),
+        None => assert!(
+            endpoint.parse::<std::net::IpAddr>().is_ok(),
+            "case {case:?}: the published EndpointURL of an environment with no load balancer is \
+             the address of its instance, got {endpoint:?}"
+        ),
+    }
 }
 
 /// What a request STATING the host `host` is answered: a client that resolved that
@@ -266,10 +275,10 @@ async fn described(
     .to_string()
 }
 
-/// RULE: the pair an environment publishes is an address of this emulator's each —
-/// the CNAME the address of the name its prefix holds, the `EndpointURL` the
-/// address of the environment itself — and this emulator answers a request to
-/// either one for that environment.
+/// RULE: the pair an environment publishes is the NAME its prefix holds and the
+/// ADDRESS of what answers behind it — the balancer's host or the instance's
+/// address — and this emulator answers a request stating either one for that
+/// environment.
 #[tokio::test]
 async fn an_environment_publishes_two_own_addresses() {
     let emulator = Emulator::new();
@@ -293,7 +302,6 @@ async fn an_environment_publishes_two_own_addresses() {
         // them.
         let launched_cname = launched.expect("CNAME", case).to_string();
         let launched_endpoint = launched.expect("EndpointURL", case).to_string();
-        let environment_id = launched.expect("EnvironmentId", case).to_string();
         // "Ready: Environment is available to have an action performed on it" —
         // waited for as the CONDITION the environment reaches, never as a fixed
         // time.
@@ -308,8 +316,8 @@ async fn an_environment_publishes_two_own_addresses() {
             "case {case:?}: the launch must publish the pair the environment reads back as"
         );
 
-        // The CNAME: the address of the name this prefix holds, within the member's
-        // modelled length, and never the address of the environment itself.
+        // The CNAME: the name this prefix holds, within the member's modelled
+        // length, and never the address of what answers behind it.
         let prefix = row
             .cname_prefix
             .map(str::to_string)
@@ -329,8 +337,8 @@ async fn an_environment_publishes_two_own_addresses() {
              holds"
         );
 
-        // The EndpointURL: the address of the environment itself, whatever the
-        // environment is made of.
+        // The EndpointURL: what answers behind that name, which follows what the
+        // environment is MADE of.
         let load_balancer = load_balancer_of(&emulator, case, row.region, row.environment_name).await;
         assert_eq!(
             load_balancer.is_none(),
@@ -339,7 +347,7 @@ async fn an_environment_publishes_two_own_addresses() {
             "case {case:?}: only an environment with no load balancer in front of it has none, \
              got {load_balancer:?}"
         );
-        assert_endpoint_form(case, &endpoint, row.region, &environment_id);
+        assert_endpoint_form(case, &endpoint, row.region, load_balancer.as_deref());
 
         // The documented route back to the prefix: the prefix this environment
         // reserves, which `CheckDNSAvailability` accepts and reports as taken.
@@ -359,21 +367,22 @@ async fn an_environment_publishes_two_own_addresses() {
             checked.body
         );
 
-        // And both published addresses are ANSWERED for this environment, which
-        // runs no application here: a request to either reaches it, while a name no
-        // environment of this store holds reaches nothing.
+        // And both published values are ANSWERED for this environment, which
+        // runs no application here: a request stating either reaches it, while a
+        // name no environment of this store holds reaches nothing.
         for (member, address) in [("CNAME", &cname), ("EndpointURL", &endpoint)] {
             let answered = emulator.get_url(&format!("http://{address}/")).await;
             assert_eq!(
                 answered.status, NO_APPLICATION_STATUS,
-                "case {case:?}: a request to the published {member} {address:?} must be \
+                "case {case:?}: a request stating the published {member} {address:?} must be \
                  answered for the environment that published it, got {} and body {}",
                 answered.status, answered.body
             );
         }
-        // While a client that resolved the NAME here itself is served the same
-        // environment, and a name no environment of this store carries reaches
-        // nothing.
+        // The BARE name this prefix forms is a name a client may resolve here
+        // itself — the plane serves it for the environment carrying the prefix,
+        // which is what makes the published name's leading labels the identity —
+        // while a prefix no environment of this store holds reaches nothing.
         let name = format!("{recovered}.{}.{CNAME_ZONE}", row.region);
         let answered = answered_at(&emulator, &name).await;
         assert_eq!(
@@ -393,11 +402,10 @@ async fn an_environment_publishes_two_own_addresses() {
     }
 }
 
-/// RULE, restated as an equality: the pair an environment publishes IS the plane
-/// addressing this emulator serves it on — the CNAME the address of the prefix it
-/// holds in its Region, the `EndpointURL` the address keyed by its
-/// `EnvironmentId` — so a client that has only the published value reaches the
-/// environment, and the two addresses are not the same address.
+/// RULE, restated from the LISTENER's side: the published pair is answered for the
+/// environment that published it, and so is the plane addressing of this emulator's
+/// OWN that a client resolving no name reaches the same environment by — which is
+/// what makes the published name a name rather than an address of this process.
 #[tokio::test]
 async fn the_published_pair_is_the_plane_addressing_it_is_served_on() {
     let case = "the plane's own addressing";
@@ -449,11 +457,20 @@ async fn the_published_pair_is_the_plane_addressing_it_is_served_on() {
              environment, got {} and body {}",
             answered.status, answered.body
         );
-        // And it is what the member PUBLISHES: the value a client reads is the
-        // address this emulator answers on, port and path included.
-        assert_eq!(
+        // And it is NOT what the member publishes: the value a client reads is a
+        // name or an address of the resource it names, carrying neither the port
+        // this emulator answers on nor a path.
+        assert_ne!(
             published, &address,
-            "case {case:?}: the published {member} must be {which} plane address"
+            "case {case:?}: the published {member} is {which} resource's own name, not the plane \
+             address this emulator answers it at"
+        );
+        let answered = emulator.get_url(&format!("http://{published}/")).await;
+        assert_eq!(
+            answered.status, NO_APPLICATION_STATUS,
+            "case {case:?}: the published {member} {published:?} must be answered for this \
+             environment too, got {} and body {}",
+            answered.status, answered.body
         );
     }
     assert_ne!(
@@ -488,14 +505,16 @@ async fn every_operation_reporting_an_environment_publishes_the_same_pair() {
         tier: &[],
     };
     let launched = launch(&emulator, &row).await;
-    let environment_id = launched.expect("EnvironmentId", case).to_string();
+    let _environment_id = launched.expect("EnvironmentId", case).to_string();
     wait_for_status(&emulator, case, row.environment_name, eb::state::STATUS_READY).await;
 
     let cname = described(&emulator, case, TEST_REGION, row.environment_name, "CNAME").await;
     let endpoint =
         described(&emulator, case, TEST_REGION, row.environment_name, "EndpointURL").await;
+    let load_balancer =
+        load_balancer_of(&emulator, case, TEST_REGION, row.environment_name).await;
     assert_published_cname(case, &cname, TEST_REGION, prefix);
-    assert_endpoint_form(case, &endpoint, TEST_REGION, &environment_id);
+    assert_endpoint_form(case, &endpoint, TEST_REGION, load_balancer.as_deref());
 
     for (action, params) in [
         (
