@@ -364,6 +364,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &vpc_id,
         )?;
 
+        // The same restriction a CREATE of this route is held to: a destination inside the
+        // VPC's own address space may only be handed to a target inside that VPC, read
+        // through the one reading of that rule
+        // ([`crate::ops::create_route::local_target_restriction`]), so a route cannot be
+        // re-pointed at a target it could not have been created toward. Asked of the CIDR
+        // destinations only — a prefix list is not one block (the rule's own doc).
+        if member != "destinationPrefixListId" {
+            crate::ops::create_route::local_target_restriction(
+                &store,
+                &vpc_id,
+                &destination,
+                target_member,
+            )?;
+        }
+
         // "The value that you provide must match the CIDR of an existing route in the table"
         // (`$DestinationCidrBlock`): a destination the table holds no route for has no route to
         // replace, which is read HERE — before the dry run below — so a dry run can never

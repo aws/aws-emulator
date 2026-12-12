@@ -336,21 +336,38 @@ async fn deleting_the_interface_releases_its_prefixes_to_the_subnet() {
     }
 }
 
+/// The sentence EC2 answers a request that asks for an interface's IPv4 space through more
+/// than one of the members that ask for it: fixed text enumerating them, with nothing of the
+/// request in it. Spelled out here rather than read from the crate.
+const ONE_IP_SPECIFICATION_MEMBER: &str = "You can specify one and only one \
+                                           secondaryPrivateIpAddressCount or \
+                                           secondaryPrivateIpAddressCount or ipv4Prefixes or \
+                                           ipv4PrefixCount.";
+
+/// The sentence EC2 answers a prefix that is not a range of the subnet's own block: fixed text
+/// around the prefix the REQUEST named.
+fn outside_the_blocks_message(prefix: &str) -> String {
+    format!("The prefix {prefix} is outside of the subnet's cidrBlock.")
+}
+
 /// The combination rules the two prefix members carry, and the rules the subnet's own block
-/// imposes on a prefix: each refused with the code that says why, with nothing created.
+/// imposes on a prefix: each refused with the code that says why — and, where EC2 words the
+/// rule in a sentence of its own, with that sentence — and nothing created.
 #[tokio::test]
 async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
     let fixtures = fixtures("the fixtures").await;
 
-    // (case, the members beside SubnetId, the code the refusal carries)
-    let rows: Vec<(&str, Vec<Param>, &str)> = vec![
+    // (case, the members beside SubnetId, the code the refusal carries, the message when the
+    // rule has a sentence of its own)
+    let rows: Vec<(&str, Vec<Param>, &str, Option<String>)> = vec![
         (
             "named prefixes beside a count of them",
             vec![
                 named_prefix(1, "10.150.2.16/28"),
                 param("Ipv4PrefixCount", "1"),
             ],
-            "InvalidParameterCombination",
+            "InvalidParameterValue",
+            Some(ONE_IP_SPECIFICATION_MEMBER.to_string()),
         ),
         (
             "a prefix beside private addresses the request names",
@@ -358,7 +375,8 @@ async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
                 named_prefix(1, "10.150.2.16/28"),
                 param("PrivateIpAddresses.1.PrivateIpAddress", "10.150.2.5"),
             ],
-            "InvalidParameterCombination",
+            "InvalidParameterValue",
+            Some(ONE_IP_SPECIFICATION_MEMBER.to_string()),
         ),
         (
             "a prefix beside a count of private addresses",
@@ -366,7 +384,8 @@ async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
                 param("Ipv4PrefixCount", "1"),
                 param("SecondaryPrivateIpAddressCount", "2"),
             ],
-            "InvalidParameterCombination",
+            "InvalidParameterValue",
+            Some(ONE_IP_SPECIFICATION_MEMBER.to_string()),
         ),
         (
             "a prefix on an interface type that carries no addresses",
@@ -375,11 +394,13 @@ async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
                 param("Ipv4PrefixCount", "1"),
             ],
             "InvalidParameterCombination",
+            None,
         ),
         (
             "a prefix count below zero",
             vec![param("Ipv4PrefixCount", "-1")],
             "InvalidParameterValue",
+            None,
         ),
         (
             "more prefixes than one interface holds",
@@ -388,41 +409,55 @@ async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
                 &(MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE + 1).to_string(),
             )],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a prefix of another size",
             vec![named_prefix(1, "10.150.2.64/27")],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a prefix of the whole subnet",
             vec![named_prefix(1, SUBNET_IPV4_BLOCK)],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a value that is no CIDR block",
             vec![named_prefix(1, "10.150.2.64")],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a value that is no address at all",
             vec![named_prefix(1, "not-a-prefix/28")],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a prefix outside the subnet's block",
             vec![named_prefix(1, "10.150.9.16/28")],
             "InvalidParameterValue",
+            Some(outside_the_blocks_message("10.150.9.16/28")),
+        ),
+        (
+            "a prefix of another subnet of the same VPC",
+            vec![named_prefix(1, "10.150.3.16/28")],
+            "InvalidParameterValue",
+            Some(outside_the_blocks_message("10.150.3.16/28")),
         ),
         (
             "a prefix covering the addresses the subnet reserves",
             vec![named_prefix(1, "10.150.2.0/28")],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a prefix covering the subnet's last address",
             vec![named_prefix(1, "10.150.2.240/28")],
             "InvalidParameterValue",
+            None,
         ),
         (
             "one prefix named twice",
@@ -431,16 +466,18 @@ async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
                 named_prefix(2, "10.150.2.32/28"),
             ],
             "InvalidParameterValue",
+            None,
         ),
         (
             "a prefix count no subnet of this size can serve",
             vec![param("Ipv4PrefixCount", "15")],
             "InsufficientFreeAddressesInSubnet",
+            None,
         ),
     ];
 
     let before = described_ids(&fixtures.router).await;
-    for (case, members, expected) in rows {
+    for (case, members, expected, message) in rows {
         let mut params = vec![param("SubnetId", &fixtures.ipv4_only_subnet)];
         params.extend(members);
         let (status, body) = call(&fixtures.router, "CreateNetworkInterface", &params).await;
@@ -453,6 +490,13 @@ async fn a_prefix_request_the_subnet_or_the_members_cannot_serve_is_refused() {
             expected,
             "case {case:?}: expected the code {expected:?}, got {body}"
         );
+        if let Some(message) = message {
+            assert_eq!(
+                error_message(&body),
+                message,
+                "case {case:?}: expected the message {message:?}, got {body}"
+            );
+        }
     }
     let after = described_ids(&fixtures.router).await;
     assert_eq!(

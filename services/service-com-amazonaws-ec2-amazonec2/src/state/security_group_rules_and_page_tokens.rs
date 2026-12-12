@@ -2770,6 +2770,8 @@ pub fn validate_ip_permission_port_range<E>(
     from_port: Option<i32>,
     to_port: Option<i32>,
 ) -> Result<(), Scaffolded<E>> {
+    // "For `tcp`, `udp`, and `icmp`, you must specify a port range"
+    // (`IpPermission$IpProtocol`): a protocol that needs one is refused without it.
     if protocol_requires_port_range(protocol) && (from_port.is_none() || to_port.is_none()) {
         return Err(invalid_parameter_value(format!(
             "{member} must specify both fromPort and toPort for protocol \
@@ -2792,40 +2794,61 @@ pub fn validate_ip_permission_port_range<E>(
     } else {
         MAX_PORT
     };
-    for (port_member, value) in [("fromPort", from_port), ("toPort", to_port)] {
+    for (bound, value) in [(PORT_BOUND_FROM, from_port), (PORT_BOUND_TO, to_port)] {
         if value != ALL_PORTS && !(0..=highest).contains(&value) {
-            // The member a value outside what it admits is reported as is the WIRE member it
-            // arrived in — `fromPort` or `toPort` — and not an entry number of ours: EC2's
-            // refusals about a rule's ports name neither `ipPermissions` nor its position,
-            // which is what the recorded refusal of an out-of-order range shows
-            // ([`invalid_tcp_udp_port_range`]). The sentence states the range that member
-            // admits: the value that stands for all of them, and every number up to the
-            // highest this protocol has — ports for TCP and UDP, an ICMP type and code for
-            // ICMP ("this is the ICMP type", "this is the ICMP code" —
-            // `IpPermission$FromPort` and `$ToPort`).
-            return Err(invalid_parameter_value(format!(
-                "Invalid value '{value}' for {port_member}. Value must be between \
-                 {ALL_PORTS} and {highest}."
-            )));
+            return Err(port_out_of_range(bound, value));
         }
     }
-    if from_port == ALL_PORTS && to_port != ALL_PORTS {
-        return Err(invalid_permission_malformed(format!(
-            "{member} starts at {ALL_PORTS} (all values), so toPort must be \
-             {ALL_PORTS} too"
-        )));
-    }
-    if from_port != ALL_PORTS
-        && to_port != ALL_PORTS
-        && from_port > to_port
-        // For ICMP the two members are a TYPE and a CODE rather than the ends of a range
+    if protocol_is_icmp(protocol) {
+        // For ICMP the two members are a TYPE and a CODE rather than the ends of one range
         // ("this is the ICMP type", "this is the ICMP code" — `IpPermission$FromPort` and
-        // `$ToPort`), so there is no order between them to hold.
-        && !protocol_is_icmp(protocol)
-    {
+        // `$ToPort`), so there is no order between them to hold; the one rule the model does
+        // state about the pair is that "if the start port is -1 (all ICMP types), then the end
+        // port must be -1 (all ICMP codes)" (`IpPermission$ToPort`).
+        if from_port == ALL_PORTS && to_port != ALL_PORTS {
+            return Err(invalid_permission_malformed(format!(
+                "{member} starts at {ALL_PORTS} (all types), so toPort must be \
+                 {ALL_PORTS} too"
+            )));
+        }
+    } else if (from_port == ALL_PORTS) != (to_port == ALL_PORTS) || from_port > to_port {
+        // For every other protocol the two members are the ENDS of one port range, so a pair
+        // that is no range is refused: one that ends before it starts, and one where only ONE
+        // end carries the value that stands for every port — "to specify all ports, use -1"
+        // describes the whole range, which both ends have to carry. Both are the same thing
+        // wrong with the pair, so both earn the one sentence EC2 words a TCP/UDP pair that is
+        // not a range with ([`invalid_tcp_udp_port_range`]), naming the pair the request sent.
         return Err(invalid_tcp_udp_port_range(from_port, to_port));
     }
     Ok(())
+}
+
+/// Which END of a rule's port range a value arrived in, as EC2 names it inside the refusal
+/// below: the parenthesised word after the address space.
+///
+/// The two members are the two ends of one range (`IpPermission$FromPort` / `$ToPort`), and the
+/// refusal says which of them was out of range, so a caller that sent both knows which to fix.
+const PORT_BOUND_FROM: &str = "from";
+const PORT_BOUND_TO: &str = "to";
+
+/// Refuse a port, ICMP type or ICMP code outside the space its protocol admits: HTTP 400
+/// [`INVALID_PARAMETER_VALUE`], `TCP/UDP (<bound>) port (<value>) out of range`.
+///
+/// EC2's own sentence for this error class, as the wire corpus records it: the FIXED text is
+/// `TCP/UDP (`, `) port (` and `) out of range`, and the VARIABLE parts are which END of the
+/// range was violated and the value the REQUEST sent. ONE sentence for every protocol — the
+/// address space it names belongs to that fixed text rather than being a word chosen per
+/// protocol — so a rule's two port members are refused in one wording whichever protocol the
+/// rule is on, even though what they MEAN differs for ICMP ("this is the ICMP type" / "this is
+/// the ICMP code", `IpPermission$FromPort` and `$ToPort`), which is what decides the range
+/// each is held to. No member name of the request and no entry number of ours appears in it,
+/// the same way EC2's refusal of an out-of-order range names only the range
+/// ([`invalid_tcp_udp_port_range`]).
+///
+/// The ONE place this refusal lives, so every port member of every rule-authoring operation
+/// is refused in one wording.
+fn port_out_of_range<E>(bound: &str, value: i32) -> Scaffolded<E> {
+    invalid_parameter_value(format!("TCP/UDP ({bound}) port ({value}) out of range"))
 }
 
 /// Refuse a TCP or UDP rule whose two port members are not a port range: HTTP 400

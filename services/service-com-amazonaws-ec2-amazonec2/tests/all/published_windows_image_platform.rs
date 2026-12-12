@@ -11,9 +11,10 @@
 //! derivation compares against — and a build of any other operating system reports no
 //! platform at all. The instance launched from such a build reports the same word ("this
 //! value is `windows` for Windows instances; otherwise, it is empty", `Instance$Platform`),
-//! and the `platform` filter of both reads answers off that value, with the spelling the
-//! modelled `PlatformValues` enum carries accepted beside it so a caller that took the word
-//! off the model still finds the same images.
+//! and the `platform` filter of both reads answers off THAT value and nothing else: a filter
+//! selects by comparing the caller's value against the value the operation reports for the
+//! member it names, so the spelling the modelled `PlatformValues` enum carries — which is also
+//! the word the `platformDetails` member of the same build carries — selects no image at all.
 //!
 //! The rows span what the rule generalises over rather than the one family a Windows
 //! derivation is usually written against: EVERY Windows build the catalog publishes — four
@@ -40,8 +41,9 @@ const REGION: &str = "us-west-2";
 /// predicate compares against.
 const REPORTED_WINDOWS: &str = "windows";
 
-/// The spelling the modelled `PlatformValues` enum carries for that same platform, which a
-/// `platform` filter accepts beside the reported one.
+/// The spelling the modelled `PlatformValues` enum carries for that same platform, which is
+/// NOT a value the `platform` filter selects on: the filter answers off the word the member
+/// reports.
 const MODELLED_WINDOWS: &str = "Windows";
 
 /// The namespace Amazon publishes its Windows AMI aliases under
@@ -207,10 +209,12 @@ async fn every_published_build_reports_the_platform_word_its_member_publishes() 
     }
 }
 
-/// The `platform` filter answers off the value the image reports, and the spelling the
-/// modelled enum carries selects the same set; a platform no build reports selects none.
+/// The `platform` filter answers off the value the image REPORTS and off nothing else: the
+/// lower-case word selects every Windows build, and no other spelling of that platform — the
+/// modelled enum's, the capitalised word `platformDetails` carries, an upper-case one — selects
+/// any image.
 #[tokio::test]
-async fn the_platform_filter_selects_the_windows_builds_under_either_spelling() {
+async fn the_platform_filter_selects_the_windows_builds_under_the_reported_word() {
     let (router, _engine) = super::ec2_query::emulator();
     let catalog = catalog("the published catalog", &router).await;
     let expected: BTreeSet<String> = catalog
@@ -224,8 +228,7 @@ async fn the_platform_filter_selects_the_windows_builds_under_either_spelling() 
     );
 
     // (the value the filter carries, the ids it must select)
-    let rows: [(&str, &BTreeSet<String>); 2] =
-        [(REPORTED_WINDOWS, &expected), (MODELLED_WINDOWS, &expected)];
+    let rows: [(&str, &BTreeSet<String>); 1] = [(REPORTED_WINDOWS, &expected)];
     for (value, wanted) in rows {
         let case = format!("the platform filter spelled {value:?}");
         let selected: BTreeSet<String> = described(
@@ -247,9 +250,10 @@ async fn the_platform_filter_selects_the_windows_builds_under_either_spelling() 
         );
     }
 
-    // A platform no build of the catalog reports selects nothing, which is an answer rather
-    // than a refusal — the "otherwise, it is blank" half read through the filter.
-    for value in ["linux", "Linux", "WINDOWS"] {
+    // A value no build of the catalog REPORTS for the member selects nothing, which is an
+    // answer rather than a refusal — the "otherwise, it is blank" half read through the
+    // filter, and the same answer for a second spelling of the platform a build does report.
+    for value in ["linux", "Linux", "WINDOWS", MODELLED_WINDOWS] {
         let case = format!("the platform filter spelled {value:?}");
         let selected = described(
             &case,

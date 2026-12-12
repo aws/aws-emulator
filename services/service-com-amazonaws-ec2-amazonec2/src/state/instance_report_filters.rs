@@ -353,24 +353,14 @@ impl ComAmazonawsEc2Amazonec2State {
             // "platform - The platform. To list only Windows instances, use `windows`"
             // (`DescribeInstancesRequest$Filters`): answered off the value the instance
             // REPORTS for the member ([`INSTANCE_PLATFORM_WINDOWS`]), which is that same
-            // word, so the filter and the report cannot disagree. The spelling the modelled
-            // `PlatformValues` enum carries ([`PLATFORM_VALUES_WINDOWS`]) selects the
-            // instance as well, the way `DescribeImages` answers the same filter with both
-            // spellings, so a caller that took the value off the model still finds the
-            // instances it launched.
-            "platform" => Some(
-                reported
-                    .platform
-                    .iter()
-                    .flat_map(|platform| {
-                        if platform == INSTANCE_PLATFORM_WINDOWS {
-                            vec![platform.clone(), PLATFORM_VALUES_WINDOWS.to_string()]
-                        } else {
-                            vec![platform.clone()]
-                        }
-                    })
-                    .collect(),
-            ),
+            // word, and off NOTHING ELSE — a filter selects by comparing the caller's value
+            // against the value the operation reports for that member, so no second spelling
+            // of one value selects a resource the member does not report it for. That is what
+            // lets a caller tell this member from the one that classifies every operating
+            // system (`platform-details`, whose values are capitalised and name Linux too):
+            // a value of that member selects nothing HERE, because no instance reports it
+            // here.
+            "platform" => one(reported.platform.clone()),
             "platform-details" => one(reported.platform_details.clone()),
             "private-dns-name-options.enable-resource-name-dns-a-record" => {
                 flag(hostname.and_then(|options| options.enable_resource_name_dns_a_record))

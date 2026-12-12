@@ -11,6 +11,13 @@
 //! enum member `Windows`). An instance launched from an AMI with no platform at all reports
 //! no platform, which is the "otherwise" half.
 //!
+//! And the FILTER of that member selects by comparing the caller's value against the value the
+//! instance reports for it, and against nothing else: a second spelling of the same platform
+//! selects no instance. That is what tells this member apart from `platformDetails`, which
+//! classifies the operating system of EVERY instance and carries a capitalised word for it —
+//! `Windows` for a Windows instance, `Linux/UNIX` for a Linux one — so each member's filter
+//! answers off its own value and a value of the one selects nothing through the other.
+//!
 //! The rows are taken from the catalog the service itself publishes: the suite asks
 //! `DescribeImages` which images carry a platform and which do not, so neither the AMI ids
 //! nor the platform words are written into the table.
@@ -19,6 +26,15 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use ec2::state::{IMAGE_PLATFORM_WINDOWS, INSTANCE_PLATFORM_WINDOWS};
+
+/// The spelling the modelled `PlatformValues` enum carries for the Windows platform, which is
+/// also the word the `platformDetails` member carries for a Windows instance — written out
+/// here, because what the rule is about is that the two members' filters each answer off their
+/// own value.
+const MODELLED_WINDOWS: &str = "Windows";
+
+/// The `platformDetails` word a Linux instance carries, written out here for the same reason.
+const LINUX_PLATFORM_DETAILS: &str = "Linux/UNIX";
 
 use super::ec2_query::{call, element, filters, indexed};
 use super::wire::{child, child_text, document};
@@ -176,26 +192,82 @@ async fn an_instance_reports_the_platform_word_its_member_publishes() {
         launched.push((case, instance_id));
     }
 
-    // The filter selects on the value the instance REPORTS, and the spelling the modelled
-    // enum carries selects it too — the way `DescribeImages` answers the same filter — so a
-    // caller that took the word off an image's own report still finds its instances.
+    // The filter selects on the value the instance REPORTS, and on nothing else: the
+    // lower-case word finds the Windows instance, every other spelling of that platform finds
+    // nothing, and the wildcard finds the instances that report the member at all. The
+    // capitalised word is the one `platformDetails` carries for the same instance, which is
+    // the member it belongs to — asserted below.
     let windows_instance = launched[0].1.clone();
-    for spelling in [INSTANCE_PLATFORM_WINDOWS, IMAGE_PLATFORM_WINDOWS] {
-        let case = format!("the platform filter spelled {spelling:?}");
-        let found = selected(&router, &case, &filters(&[("platform", &[spelling])])).await;
-        assert_eq!(
-            found,
+    let other_instance = launched[1].1.clone();
+    let no_instance: Vec<String> = Vec::new();
+
+    // (case, the value the `platform` filter carries, the instances it must select)
+    let platform_rows: Vec<(&str, &str, Vec<String>)> = vec![
+        (
+            "the word the member reports",
+            INSTANCE_PLATFORM_WINDOWS,
             vec![windows_instance.clone()],
-            "case {case:?}: expected only the Windows instance, got {found:?}"
+        ),
+        (
+            "the spelling the modelled enum carries, which is also the platform-details word",
+            MODELLED_WINDOWS,
+            no_instance.clone(),
+        ),
+        (
+            "the word in upper case",
+            "WINDOWS",
+            no_instance.clone(),
+        ),
+        (
+            "the platform-details word of the instance that reports no platform",
+            LINUX_PLATFORM_DETAILS,
+            no_instance.clone(),
+        ),
+        (
+            "a platform no instance runs",
+            "linux",
+            no_instance.clone(),
+        ),
+        (
+            "every value there is, which selects the instances reporting the member",
+            "*",
+            vec![windows_instance.clone()],
+        ),
+    ];
+    for (case, value, wanted) in platform_rows {
+        let found = selected(&router, case, &filters(&[("platform", &[value])])).await;
+        assert_eq!(
+            found, wanted,
+            "case {case:?}: expected the platform filter {value:?} to select {wanted:?}, got \
+             {found:?}"
         );
     }
 
-    // And a value no instance's platform matches selects none, which is a normal answer
-    // rather than a refusal.
-    let case = "a platform no instance runs";
-    let found = selected(&router, case, &filters(&[("platform", &["linux"])])).await;
-    assert!(
-        found.is_empty(),
-        "case {case:?}: expected no instance, got {found:?}"
-    );
+    // And the OTHER member's filter answers off its own value, which is how the two are told
+    // apart: every instance carries a platform-details word, Windows and Linux alike.
+    let details_rows: Vec<(&str, &str, Vec<String>)> = vec![
+        (
+            "the platform details of the Windows instance",
+            MODELLED_WINDOWS,
+            vec![windows_instance.clone()],
+        ),
+        (
+            "the platform details of the instance that reports no platform",
+            LINUX_PLATFORM_DETAILS,
+            vec![other_instance.clone()],
+        ),
+        (
+            "the lower-case platform word, which is no platform-details value",
+            INSTANCE_PLATFORM_WINDOWS,
+            no_instance.clone(),
+        ),
+    ];
+    for (case, value, wanted) in details_rows {
+        let found = selected(&router, case, &filters(&[("platform-details", &[value])])).await;
+        assert_eq!(
+            found, wanted,
+            "case {case:?}: expected the platform-details filter {value:?} to select \
+             {wanted:?}, got {found:?}"
+        );
+    }
 }

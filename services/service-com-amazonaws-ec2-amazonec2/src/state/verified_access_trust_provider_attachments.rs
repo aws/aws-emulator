@@ -138,8 +138,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// the STORED trust provider, never of a request.
     ///
     /// The instance's `LastUpdatedTime` moves, because the set the instance reports is what
-    /// this call changed; the trust provider's does not, because the modelled trust provider
-    /// shape carries no member for the attachment and so nothing about that record changed.
+    /// THIS call changed — the call is addressed to the instance — while the trust provider's
+    /// does not, because the modelled trust provider shape carries no member for the
+    /// attachment and so nothing about that record changed. A call addressed to the trust
+    /// provider moves neither
+    /// ([`Self::resync_verified_access_trust_provider_attachments`]).
     /// The caller-chosen bytes are re-charged across the write — the record this replaces is
     /// refunded and the record it becomes is charged — so a caller cannot grow the store past
     /// [`MAX_STORED_BYTES`] by attaching and detaching repeatedly; a handler asks about that
@@ -193,8 +196,8 @@ impl ComAmazonawsEc2Amazonec2State {
     }
 
     /// Bring every instance that names the trust provider `trust_provider_id` back in step
-    /// with the trust provider store as of `at`: an entry whose trust provider is still stored
-    /// is re-derived from it, and one whose trust provider is GONE is dropped.
+    /// with the trust provider store: an entry whose trust provider is still stored is
+    /// re-derived from it, and one whose trust provider is GONE is dropped.
     ///
     /// The condensed entry an instance carries is a copy of facts the trust provider owns, so
     /// a writer that CHANGES or REMOVES a trust provider lands here rather than leaving an
@@ -203,13 +206,15 @@ impl ComAmazonawsEc2Amazonec2State {
     /// [`Self::remove_verified_access_trust_provider`] calls it with the record already gone,
     /// which is what ends the attachments a deleted trust provider had.
     ///
-    /// An instance whose set this leaves unchanged is NOT rewritten and its `LastUpdatedTime`
-    /// does not move: nothing about that instance changed.
-    pub fn resync_verified_access_trust_provider_attachments(
-        &mut self,
-        trust_provider_id: &str,
-        at: SystemTime,
-    ) {
+    /// NO instance's `LastUpdatedTime` moves here, whether its set changed or not: "the last
+    /// updated time" (`VerifiedAccessInstance$LastUpdatedTime`) is the instant a call
+    /// MODIFIED THAT INSTANCE — its own create, modify, attach or detach — and a call
+    /// addressed to another resource is not one of those. The entry an instance carries is a
+    /// COPY of facts the trust provider owns, so re-deriving it keeps the instance's report
+    /// in step with the record that owns those facts rather than recording a change to the
+    /// instance; a caller comparing the instant against one it read earlier would otherwise
+    /// see a modification of the instance that never happened.
+    pub fn resync_verified_access_trust_provider_attachments(&mut self, trust_provider_id: &str) {
         let rederived = self
             .verified_access_trust_providers
             .get(trust_provider_id)
@@ -267,7 +272,6 @@ impl ComAmazonawsEc2Amazonec2State {
                 continue;
             }
             view.verified_access_trust_providers = Some(attached);
-            view.last_updated_time = Some(iso8601_utc(at));
             let charge = verified_access_instance_payload_bytes(&view, None);
             self.verified_access_instances
                 .insert(instance_id.clone(), view);

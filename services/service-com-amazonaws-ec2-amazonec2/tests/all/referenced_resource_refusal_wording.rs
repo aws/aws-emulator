@@ -26,9 +26,9 @@
 //!    reference, by id or by name. Only a group no network of the account holds is reported as
 //!    a group that does not exist.
 //! 5. A rule's port members admit the value that stands for every port and every number up to
-//!    the highest the protocol has, and any other value is refused naming the WIRE member it
-//!    arrived in and the range that member admits, while a TCP or UDP pair that ends before it
-//!    starts is refused naming the range itself.
+//!    the highest the protocol has, and any other value is refused in EC2's one sentence for
+//!    that class — which end of the range was violated and the value the request sent — while
+//!    a TCP or UDP pair that ends before it starts is refused naming the range itself.
 //!
 //! Every table row is a distinct input along what its rule generalises over: which form an
 //! unresolvable id takes (the two lengths EC2 mints, a length it does not, another kind's
@@ -634,19 +634,25 @@ fn invalid_port_range_message(from_port: i32, to_port: i32) -> String {
     format!("Invalid TCP/UDP port range({from_port}:{to_port})")
 }
 
-/// The sentence EC2 answers a port, ICMP type or ICMP code outside what that member holds: the
-/// WIRE member the value arrived in, with no entry number in front of it, and the range that
-/// member admits.
-fn port_out_of_range_message(value: i32, member: &str, highest: i32) -> String {
-    format!("Invalid value '{value}' for {member}. Value must be between {ALL_PORTS} and {highest}.")
+/// The sentence EC2 answers a port, ICMP type or ICMP code outside the space its protocol
+/// admits: `TCP/UDP (<end>) port (<value>) out of range` — ONE template for every protocol,
+/// the address space being part of its fixed text, with the END of the range that was violated
+/// and the value the request sent as its only variable parts. No member name of the request and
+/// no entry number of ours appears in it. Written out here rather than read from the service.
+fn port_out_of_range_message(value: i32, bound: &str) -> String {
+    format!("TCP/UDP ({bound}) port ({value}) out of range")
 }
+
+/// The two ends of a rule's port range, as that sentence names them.
+const PORT_BOUND_FROM: &str = "from";
+const PORT_BOUND_TO: &str = "to";
 
 /// RULE: a rule's `FromPort` and `ToPort` admit the value that stands for all of them and every
 /// number up to the highest the protocol has — ports for TCP and UDP, an ICMP type and code for
-/// ICMP — and a value outside that range is refused `InvalidParameterValue` naming the WIRE
-/// member it arrived in, while a TCP or UDP pair that ends before it starts is refused naming
-/// the range itself. The published bounds themselves, and the value that stands for all of
-/// them, are served.
+/// ICMP — and a value outside that range is refused `InvalidParameterValue` in EC2's ONE
+/// sentence for that class, naming which end of the range was violated and the value sent,
+/// while a TCP or UDP pair that ends before it starts is refused naming the range itself. The
+/// published bounds themselves, and the value that stands for all of them, are served.
 #[tokio::test]
 async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_member() {
     let case = "the group whose rules carry the ports";
@@ -695,33 +701,21 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
             "tcp",
             HIGHEST_PORT + 1,
             HIGHEST_PORT + 1,
-            Some(port_out_of_range_message(
-                HIGHEST_PORT + 1,
-                "fromPort",
-                HIGHEST_PORT,
-            )),
+            Some(port_out_of_range_message(HIGHEST_PORT + 1, PORT_BOUND_FROM)),
         ),
         (
             "one TCP port past the highest there is, as toPort alone",
             "tcp",
             22,
             HIGHEST_PORT + 1,
-            Some(port_out_of_range_message(
-                HIGHEST_PORT + 1,
-                "toPort",
-                HIGHEST_PORT,
-            )),
+            Some(port_out_of_range_message(HIGHEST_PORT + 1, PORT_BOUND_TO)),
         ),
         (
             "a TCP port one below the value that stands for all of them",
             "tcp",
             ALL_PORTS - 1,
             22,
-            Some(port_out_of_range_message(
-                ALL_PORTS - 1,
-                "fromPort",
-                HIGHEST_PORT,
-            )),
+            Some(port_out_of_range_message(ALL_PORTS - 1, PORT_BOUND_FROM)),
         ),
         (
             "a TCP range that ends before it starts",
@@ -729,6 +723,20 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
             23,
             22,
             Some(invalid_port_range_message(23, 22)),
+        ),
+        (
+            "a TCP range only one end of which stands for every port",
+            "tcp",
+            ALL_PORTS,
+            22,
+            Some(invalid_port_range_message(ALL_PORTS, 22)),
+        ),
+        (
+            "a TCP range whose other end alone stands for every port",
+            "tcp",
+            22,
+            ALL_PORTS,
+            Some(invalid_port_range_message(22, ALL_PORTS)),
         ),
         (
             "the highest ICMP type there is",
@@ -744,8 +752,7 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
             ALL_PORTS,
             Some(port_out_of_range_message(
                 HIGHEST_ICMP_TYPE + 1,
-                "fromPort",
-                HIGHEST_ICMP_TYPE,
+                PORT_BOUND_FROM,
             )),
         ),
         (
@@ -755,8 +762,7 @@ async fn a_port_outside_the_range_its_protocol_admits_is_refused_naming_that_mem
             HIGHEST_ICMP_TYPE + 1,
             Some(port_out_of_range_message(
                 HIGHEST_ICMP_TYPE + 1,
-                "toPort",
-                HIGHEST_ICMP_TYPE,
+                PORT_BOUND_TO,
             )),
         ),
     ];

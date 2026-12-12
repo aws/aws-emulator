@@ -324,7 +324,6 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         self.resync_verified_access_trust_provider_attachments(
             &modification.verified_access_trust_provider_id,
-            at,
         );
         Some(view)
     }

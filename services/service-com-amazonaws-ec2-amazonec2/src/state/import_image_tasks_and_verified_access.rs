@@ -1681,10 +1681,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 self.forget_verified_access_trust_provider_deletion(0);
             }
         }
-        self.resync_verified_access_trust_provider_attachments(
-            trust_provider_id,
-            SystemTime::now(),
-        );
+        self.resync_verified_access_trust_provider_attachments(trust_provider_id);
         Some(provider)
     }
 

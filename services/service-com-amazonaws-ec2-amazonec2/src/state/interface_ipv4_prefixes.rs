@@ -29,9 +29,9 @@ use crate::ops::types::Ipv4PrefixSpecificationRequest;
 use crate::scaffolded::Scaffolded;
 
 use super::{
-    canonical_ipv4_cidr, echoed_resource_id, efa_only_interface_has_no_ip_addresses,
-    invalid_parameter_combination, invalid_parameter_value, is_assignable_subnet_address,
-    missing_parameter, CidrProblem, ComAmazonawsEc2Amazonec2State,
+    canonical_ipv4_cidr, cidr_block_contains_block, echoed_resource_id,
+    efa_only_interface_has_no_ip_addresses, invalid_parameter_value,
+    is_assignable_subnet_address, missing_parameter, CidrProblem, ComAmazonawsEc2Amazonec2State,
     MAX_PRIVATE_IPS_PER_NETWORK_INTERFACE,
 };
 
@@ -84,7 +84,8 @@ impl RequestedInterfaceIpv4Prefixes {
 /// * "You can't specify IPv4 prefixes if you've specified one of the following: a count of
 ///   IPv4 prefixes, specific private IPv4 addresses, or a count of private IPv4 addresses"
 ///   (`Ipv4Prefixes`), which `Ipv4PrefixCount` states from its own side — so at most ONE of
-///   the two prefix members may ask, and neither may ask beside the private-address members;
+///   the two prefix members may ask, and neither may ask beside the private-address members,
+///   which is ONE rule and so ONE refusal ([`one_ip_specification_member`]);
 /// * "If you specify efa-only, do not assign any IP addresses to the network interface"
 ///   (`InterfaceType`), through the one wording site that rule has;
 /// * each entry has to carry the prefix it specifies;
@@ -116,16 +117,8 @@ pub fn requested_interface_ipv4_prefixes<E>(
         )));
     }
     let asking = !prefixes.is_empty() || prefix_count > 0;
-    if !prefixes.is_empty() && prefix_count > 0 {
-        return Err(invalid_parameter_combination(
-            "You may specify only one of ipv4Prefixes and ipv4PrefixCount",
-        ));
-    }
-    if asking && asks_for_private_addresses {
-        return Err(invalid_parameter_combination(
-            "You cannot specify ipv4Prefixes or ipv4PrefixCount together with \
-             privateIpAddresses or secondaryPrivateIpAddressCount",
-        ));
+    if (!prefixes.is_empty() && prefix_count > 0) || (asking && asks_for_private_addresses) {
+        return Err(one_ip_specification_member());
     }
     if asking && efa_only {
         return Err(efa_only_interface_has_no_ip_addresses());
@@ -236,13 +229,18 @@ impl ComAmazonawsEc2Amazonec2State {
                 return Err(interface_ipv4_prefix_size_refusal(prefix));
             }
             let addresses = interface_ipv4_prefix_addresses(&canonical);
-            // A prefix is a range OF the subnet, so every address it covers has to be one
-            // the subnet can assign: a prefix overlapping the addresses AWS reserves, or
-            // reaching outside the subnet's block, is not the subnet's to delegate.
-            if addresses.is_empty()
-                || !addresses
-                    .iter()
-                    .all(|address| is_assignable_subnet_address(cidr_block, address))
+            // A prefix is a range OF the subnet, so a prefix that reaches outside the
+            // subnet's own block is not the subnet's to delegate at all — the refusal EC2
+            // words naming the prefix and the block it is outside of.
+            if addresses.is_empty() || !cidr_block_contains_block(cidr_block, &canonical) {
+                return Err(prefix_outside_the_subnets_block(prefix));
+            }
+            // And a prefix INSIDE the block still has to be one the subnet can ASSIGN: the
+            // addresses AWS reserves in every subnet CIDR block are not its to hand out, so a
+            // prefix covering one of them is refused rather than swallowing it.
+            if !addresses
+                .iter()
+                .all(|address| is_assignable_subnet_address(cidr_block, address))
             {
                 return Err(invalid_parameter_value(format!(
                     "Value ({value}) for parameter ipv4Prefixes is invalid. \
@@ -349,6 +347,39 @@ impl ComAmazonawsEc2Amazonec2State {
         }
         addresses
     }
+}
+
+/// Refuse a prefix that is not a range of the subnet's own CIDR block: HTTP 400
+/// `InvalidParameterValue`.
+///
+/// "Assign a /28 IPv4 prefix" out of the subnet (Amazon EC2 User Guide, "Assign prefixes to
+/// Amazon EC2 network interfaces"): a delegated prefix is a range OF the subnet's block, so a
+/// prefix reaching outside it names addresses the subnet does not have. EC2's sentence for that
+/// class is fixed text around the prefix the REQUEST named — `The prefix <prefix> is outside of
+/// the subnet's cidrBlock.`, the trailing full stop included — and names no member of ours.
+fn prefix_outside_the_subnets_block<E>(prefix: &str) -> Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "The prefix {prefix} is outside of the subnet's cidrBlock.",
+        prefix = echoed_resource_id(prefix),
+    ))
+}
+
+/// Refuse a request that asks for its interface's IPv4 space through more than one of the
+/// members that ask for it: HTTP 400 `InvalidParameterValue`.
+///
+/// "You can't specify IPv4 prefixes if you've specified one of the following: a count of IPv4
+/// prefixes, specific private IPv4 addresses, or a count of private IPv4 addresses"
+/// (`Ipv4Prefixes`), which `Ipv4PrefixCount`, `PrivateIpAddresses` and
+/// `SecondaryPrivateIpAddressCount` each state from their own side: the members are
+/// ALTERNATIVES, so ONE rule is broken however two of them are combined, and EC2 states that
+/// rule in one fixed sentence that enumerates them and interpolates nothing from the request.
+/// It is a refusal about the VALUES the request gave those members, which is the class EC2
+/// answers it under.
+fn one_ip_specification_member<E>() -> Scaffolded<E> {
+    invalid_parameter_value(
+        "You can specify one and only one secondaryPrivateIpAddressCount or \
+         secondaryPrivateIpAddressCount or ipv4Prefixes or ipv4PrefixCount.",
+    )
 }
 
 /// Refuse a prefix of a size AWS does not delegate: HTTP 400 `InvalidParameterValue`, naming

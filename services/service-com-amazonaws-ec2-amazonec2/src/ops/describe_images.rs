@@ -120,9 +120,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    ComAmazonawsEc2Amazonec2State, EXECUTABLE_BY_ALL, IMAGE_OWNER_ALIASES, IMAGE_PLATFORM_WINDOWS,
+    ComAmazonawsEc2Amazonec2State, EXECUTABLE_BY_ALL, IMAGE_OWNER_ALIASES,
     IMAGE_STATE_DISABLED, MAX_FILTER_VALUE_BYTES, MAX_FILTER_VALUES, MAX_FILTERS, MAX_PAGE_SIZE,
-    MAX_RESOURCE_IDS, OWNER_SELF, PLATFORM_VALUES_WINDOWS, aws_account_id_is_well_formed,
+    MAX_RESOURCE_IDS, OWNER_SELF, aws_account_id_is_well_formed,
     decode_page_token, dry_run_operation, encode_page_token, filter_value_matches,
     image_id_is_well_formed, image_is_deprecated, image_is_visible, invalid_ami_id_malformed,
     invalid_ami_id_not_found, invalid_pagination_token_for, invalid_parameter_value,
@@ -645,20 +645,11 @@ fn filter_values(image: &Image, name: &str) -> Vec<String> {
         "owner-alias" => text(image.image_owner_alias.as_deref()),
         "owner-id" => text(image.owner_id.as_deref()),
         // The member reports the lower-case word its own documentation publishes
-        // ([`IMAGE_PLATFORM_WINDOWS`]), and the spelling the modelled `PlatformValues` enum
-        // carries selects the image as well, so a caller that took the word off the model
-        // rather than off a report still finds the Windows images.
-        "platform" => image
-            .platform
-            .as_deref()
-            .map(|platform| {
-                if platform == IMAGE_PLATFORM_WINDOWS {
-                    vec![platform.to_string(), PLATFORM_VALUES_WINDOWS.to_string()]
-                } else {
-                    vec![platform.to_string()]
-                }
-            })
-            .unwrap_or_default(),
+        // ([`IMAGE_PLATFORM_WINDOWS`]), and the filter selects by comparing the caller's value
+        // against THAT value and nothing else: a filter answers off the value the operation
+        // reports for the member it names, so no second spelling of one value selects an image
+        // the member does not report it for.
+        "platform" => text(image.platform.as_deref()),
         "product-code" => image
             .product_codes
             .iter()

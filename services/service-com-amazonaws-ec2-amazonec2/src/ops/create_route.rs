@@ -321,6 +321,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &vpc_id,
         )?;
 
+        // "The destination CIDR block … is equal to or more specific than one of this VPC's
+        // CIDR blocks": a destination inside the VPC's own address space may only be handed
+        // to a target INSIDE that VPC, which is read through the one reading of that rule
+        // ([`local_target_restriction`]). Asked before the table is looked at for a route
+        // already carrying the destination, because the VPC's own block is exactly what the
+        // table's local route carries: the restriction is what EC2 answers for it rather than
+        // reporting the destination taken.
+        if let Some(destination) = destination_cidr_block
+            .as_deref()
+            .or(destination_ipv6_cidr_block.as_deref())
+        {
+            local_target_restriction(&store, &vpc_id, destination, target_member)?;
+        }
+
         // "The ID of a prefix list used for the destination match"
         // (`$DestinationPrefixListId`): a list this account does not hold matches nothing,
         // so it is refused rather than stored.
@@ -570,6 +584,73 @@ pub(crate) fn resolve_target<E>(
             "a route with a {member} target"
         ))),
     }
+}
+
+/// Hold a route whose destination lies inside the VPC's OWN address space to the targets EC2
+/// allows for one.
+///
+/// "Every route table contains a local route for communication within the VPC" (Amazon VPC
+/// User Guide, "Route tables"), and that route is EC2's: a route whose destination is the
+/// VPC's own block, or a longer prefix inside it, would be matched before the local route for
+/// traffic that never leaves the VPC, so EC2 admits one only toward a target that is itself an
+/// address INSIDE the VPC — "this route can target only an interface or an instance" — and
+/// refuses every other target in one fixed sentence whose only variable part is the
+/// destination the request gave. The destination is read in the CANONICAL form the route would
+/// be created with ("we modify the specified CIDR block to its canonical form",
+/// `CreateRouteRequest$DestinationCidrBlock`), so the sentence names the block the rule was
+/// applied to.
+///
+/// WHICH targets those are is read off the target MEMBER the request named, because that is
+/// what says which kind of resource the id names: `networkInterfaceId` and `instanceId` name
+/// the two the sentence lists, and `vpcEndpointId` names a resource EC2 reaches through an
+/// endpoint network interface of the VPC ("an endpoint network interface is created … in an
+/// Availability Zone", `CreateVpcEndpointRequest$SubnetIds`) — which is the interface this
+/// service already names such a target by ([`endpoint_target_noun`]) — so an endpoint is an
+/// interface for this rule as it is for that one. Every other member names a gateway or a
+/// peering of ANOTHER network.
+///
+/// `vpc_id` is the VPC the route table routes for and `destination` the destination block of
+/// either family, which is compared against every block that VPC HOLDS
+/// ([`crate::state::held_ipv4_cidr_blocks`] and its IPv6 counterpart, the one reading of a
+/// VPC's own address space) — so a block on its way out of the VPC restricts nothing, and a
+/// destination of the other family is no narrower than a block it shares no address with
+/// ([`crate::state::cidr_block_contains_block`]). A destination naming a PREFIX LIST is not
+/// one block at all and is not asked this: the list's entries are the account's to change
+/// after the route is created.
+///
+/// Shared with [`crate::ops::replace_route`], which re-points a route at a target by the same
+/// rule, so a route that could not be created toward a target cannot be re-pointed at one
+/// either.
+pub(crate) fn local_target_restriction<E>(
+    store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    vpc_id: &str,
+    destination: &str,
+    target_member: &str,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    use crate::state;
+    // The targets that are themselves inside the VPC, so nothing further is asked of a route
+    // toward one of them.
+    if matches!(
+        target_member,
+        "networkInterfaceId" | "instanceId" | "vpcEndpointId"
+    ) {
+        return Ok(());
+    }
+    let Some(vpc) = store.vpcs.get(vpc_id) else {
+        // A table whose VPC this account no longer holds has no address space to shadow.
+        return Ok(());
+    };
+    let shadows_a_held_block = state::held_ipv4_cidr_blocks(vpc)
+        .into_iter()
+        .chain(state::held_ipv6_cidr_blocks(vpc))
+        .any(|block| state::cidr_block_contains_block(&block, destination));
+    if shadows_a_held_block {
+        return Err(state::invalid_parameter_value(format!(
+            "The destination CIDR block {destination} is equal to or more specific than one of \
+             this VPC's CIDR blocks. This route can target only an interface or an instance."
+        )));
+    }
+    Ok(())
 }
 
 /// Whether `value` is under the VPC ENDPOINT's own resource id form: that prefix, a `-`, and a

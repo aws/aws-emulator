@@ -898,19 +898,16 @@ async fn each_documented_filter_selects_the_images_whose_attribute_matches_a_val
             vec![PARTNER_ACCOUNT.into()],
             vec!["partner-public-image"],
         ),
-        // The member carries the lower-case word its own documentation publishes, the
-        // spelling the modelled `PlatformValues` enum carries selects the same images, and
-        // either selects every Windows image.
+        // The member carries the lower-case word its own documentation publishes, and the
+        // filter selects by comparing the caller's value against THAT value: the word selects
+        // every Windows image, and the spelling the modelled `PlatformValues` enum carries —
+        // which is the word `platformDetails` carries for the same image — selects none.
         (
             "platform",
             vec!["windows".into()],
             borrowed_with(&windows_catalog, &["app-windows-image"]),
         ),
-        (
-            "platform",
-            vec!["Windows".into()],
-            borrowed_with(&windows_catalog, &["app-windows-image"]),
-        ),
+        ("platform", vec!["Windows".into()], vec![]),
         (
             "product-code",
             vec!["abc123prodcode".into()],
