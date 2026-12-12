@@ -294,6 +294,30 @@ pub(crate) fn settle_created_associations(engine: &Arc<engine::InMemoryEngine>) 
     let span = associations::ASSOCIATION_CREATION_DELAY
         .max(associations::ASSOCIATION_EXECUTION_DELAY)
         + CLEAR_OF_THE_BOUNDARY;
+    age_every_association(engine, span);
+}
+
+/// Leave every association the store holds standing where a host that took `delay` between one
+/// read and the next would leave it.
+///
+/// A reading this service decides by comparing a stored instant with the clock depends on the
+/// SPAN between the two and on nothing else, so a clock that has moved on by `delay` and a store
+/// whose instants have moved back by it are the same thing to every read — and the second is the
+/// one a case can arrange, because nothing here may move the host's clock. A case about what a
+/// LATER caller reads therefore ages the store by the delay it stands for and reads again,
+/// instead of waiting that long for the clock to do it.
+///
+/// THE one way these suites stand in for a delay between two reads, so no suite invents its own.
+pub(crate) fn as_if_the_host_took(engine: &Arc<engine::InMemoryEngine>, delay: Duration) {
+    age_every_association(engine, delay);
+}
+
+/// Move every instant the store holds for every association — the association's own, its
+/// versions' and its runs' — BACK by `span`, which is the one write both drives above are.
+///
+/// Relative, so the order the instants stand in is kept: an association created before another
+/// still was, and a run dispatched after another still is.
+fn age_every_association(engine: &Arc<engine::InMemoryEngine>, span: Duration) {
     let state = engine.state::<ComAmazonawsSsmAmazonssmState>();
     let mut store = state.lock();
     for held in store.associations.values_mut() {

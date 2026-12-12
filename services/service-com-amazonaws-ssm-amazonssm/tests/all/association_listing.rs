@@ -639,6 +639,23 @@ async fn a_listing_changes_nothing_a_later_caller_sees() {
     // then and the one taken now are compared member for member — the association's own
     // progress among them, which nothing but a write may move.
     for ((label, id), description) in created_ids.iter().zip(&descriptions) {
+        // That the baseline IS the settled association is asserted rather than assumed: a
+        // progress read inside a span the clock is still working through would be moved by the
+        // clock alone, and a case comparing two such readings turns on how long the host took
+        // between them. Pinned here, so a fixture that stopped being settled fails this case on
+        // every host instead of only on a slow one — and what a delay between the two reads
+        // leaves is the subject of `crate::association_reads_outlast_a_slow_host`.
+        assert_eq!(
+            description["Overview"]["Status"],
+            json!("Success"),
+            "case {label:?}: expected the status a settled association reports, got \
+             {description:?}"
+        );
+        assert_eq!(
+            description["Overview"]["DetailedStatus"],
+            json!("Success"),
+            "case {label:?}: expected the detail of a finished run, got {description:?}"
+        );
         let read = described(&router, label, &json!({"AssociationId": id})).await;
         assert_eq!(
             &read, description,
