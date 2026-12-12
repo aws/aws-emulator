@@ -444,7 +444,13 @@ impl DbClusterParameterGroupRecord {
         Parameter {
             parameter_name: Some(name.to_string()),
             parameter_value: setting.map(|setting| setting.value.clone()),
-            description: spec.and_then(|spec| published_column(spec.description)),
+            // The published `Description` of the parameter's own catalog entry, reported
+            // whenever the catalog carries one for it, exactly as
+            // [`engine_default_parameter_to_wire`] reports it: a caller's VALUE replaces the
+            // published value and none of the published metadata columns, so the entry's text
+            // is reported beside it \u2014 as the empty text where the published list carries no
+            // sentence for the entry.
+            description: spec.map(|spec| spec.description.to_string()),
             source: Some(PARAMETER_SOURCE_USER.to_string()),
             apply_type: spec.map(|spec| spec.apply_type.to_string()),
             data_type: spec.map(|spec| spec.data_type.to_string()),
@@ -606,7 +612,13 @@ impl DbParameterGroupRecord {
         Parameter {
             parameter_name: Some(name.to_string()),
             parameter_value: setting.map(|setting| setting.value.clone()),
-            description: spec.and_then(|spec| published_column(spec.description)),
+            // The published `Description` of the parameter's own catalog entry, reported
+            // whenever the catalog carries one for it, exactly as
+            // [`engine_default_parameter_to_wire`] reports it: a caller's VALUE replaces the
+            // published value and none of the published metadata columns, so the entry's text
+            // is reported beside it \u2014 as the empty text where the published list carries no
+            // sentence for the entry.
+            description: spec.map(|spec| spec.description.to_string()),
             source: Some(PARAMETER_SOURCE_USER.to_string()),
             apply_type: spec.map(|spec| spec.apply_type.to_string()),
             data_type: spec.map(|spec| spec.data_type.to_string()),
@@ -1001,12 +1013,17 @@ pub fn db_parameter_default_apply_method(family: &str, name: &str) -> &'static s
 /// version, since "the earliest engine version to which the parameter can apply" is a fact
 /// about the engine's release history and not something this front door can derive.
 ///
-/// `ParameterValue`, `AllowedValues` and `Description` are reported only where the catalog
-/// publishes one. A parameter the engine AUTOSIZES at startup publishes no default, one the
-/// engine publishes neither an enumeration nor a range for has no allowed values, and one the
-/// published list carries no explanatory text for has no description; reporting an empty
-/// string for any of them would say the engine runs that parameter at the empty value, admits
-/// only it, or describes it as the empty sentence, none of which the engine ever published.
+/// `ParameterValue` and `AllowedValues` are reported only where the catalog publishes one. A
+/// parameter the engine AUTOSIZES at startup publishes no default and one the engine publishes
+/// neither an enumeration nor a range for has no allowed values; reporting an empty string for
+/// either would say the engine runs that parameter at the empty value or admits only it,
+/// neither of which the engine ever published.
+///
+/// `Description` is a column of EVERY published entry, so it is reported for every entry the
+/// catalog carries — as the empty text for an entry the published list carries no sentence for,
+/// which is a described-as-nothing entry rather than an entry with no description member at all.
+/// A parameter the catalog carries no entry for reports none, because there is no published
+/// column to report.
 ///
 /// `Source` is "the source of the parameter value": a value the managed service itself
 /// supplies is reported under [`PARAMETER_SOURCE_SYSTEM`] and one the engine's own build
@@ -1019,7 +1036,7 @@ pub fn engine_default_parameter_to_wire(family: &str, spec: &ClusterParameterSpe
     Parameter {
         parameter_name: Some(spec.name.to_string()),
         parameter_value: published_default(spec.default_value),
-        description: published_column(spec.description),
+        description: Some(spec.description.to_string()),
         source: Some(published_parameter_source(family, spec.name).to_string()),
         apply_type: Some(spec.apply_type.to_string()),
         data_type: Some(spec.data_type.to_string()),

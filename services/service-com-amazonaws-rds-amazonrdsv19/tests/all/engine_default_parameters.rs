@@ -63,28 +63,39 @@ pub(crate) const DATA_TYPES: [&str; 4] = ["boolean", "float", "integer", "string
 /// MyISAM concurrent-insert mode are settled by the engine's own build with no value pinned by
 /// the managed service, so the published list states none for them either; the Aurora MySQL
 /// cluster-level ceiling on outstanding Fast Online DDL operations is published with no default
-/// of its own in the same way. Every other
+/// of its own in the same way, and the session character sets are settled per CONNECTION rather
+/// than by a value the published list pins. Every other
 /// published parameter must report the value its engine runs with — or, where the managed
 /// service supplies that value, the value it supplies ([`SERVICE_SUPPLIED_PARAMETERS`]); these
 /// are the NAMED exceptions, not a licence to omit one.
-pub(crate) const NO_PUBLISHED_VALUE: [&str; 7] = [
+pub(crate) const NO_PUBLISHED_VALUE: [&str; 12] = [
     "aurora_max_alter_table_log_entries",
     "auto_increment_increment",
     "auto_increment_offset",
     "back_log",
+    "character_set_client",
+    "character_set_connection",
+    "character_set_database",
+    "character_set_filesystem",
+    "character_set_results",
     "completion_type",
     "concurrent_insert",
     "host_cache_size",
 ];
 
-/// The published parameters the list carries NO description for, and which therefore report
-/// no `Description` at all rather than the empty sentence: the MySQL-compatible engines'
-/// deprecated on-disk temporary-table switch and the address the managed server listens on,
-/// both rows the published list of the 8.0 release line carries without text. Every other
-/// published parameter must report its published sentence; these are the NAMED exceptions.
+/// The published parameters the list carries no SENTENCE for, and which therefore report an
+/// EMPTY `Description` rather than a sentence of this emulator's own: the MySQL-compatible
+/// engines' deprecated on-disk temporary-table switch, the address the managed server listens
+/// on, and the switch that writes a nontransactional update straight to the binary log — three
+/// rows the published list of the 8.0 release line carries without text. Every other published
+/// parameter must report its published sentence; these are the NAMED exceptions.
 ///
 /// Source: recorded behaviour of those families' published defaults.
-pub(crate) const NO_PUBLISHED_DESCRIPTION: [&str; 2] = ["big_tables", "bind_address"];
+pub(crate) const NO_PUBLISHED_DESCRIPTION: [&str; 3] = [
+    "big_tables",
+    "bind_address",
+    "binlog_direct_non_transactional_updates",
+];
 
 /// The published parameters whose reported value the managed SERVICE supplies rather than the
 /// engine's own build, and which a report therefore sources `system` with that value: the
@@ -118,17 +129,19 @@ pub(crate) fn published_source(name: &str) -> &'static str {
 ///
 /// Source: recorded behaviour of the MySQL families' published defaults — the 5.7-line list
 /// carries no entry for the server's on-disk temporary-table choice, for the address the
-/// server listens on, or for the roles the later line activates on login, while the 8.0-line
-/// list carries all three and names no engine version for any of them; the 5.7-line CLUSTER
+/// server listens on, for the roles the later line activates on login, or for the switch that
+/// writes a nontransactional update straight to the binary log, while the 8.0-line
+/// list carries all four and names no engine version for any of them; the 5.7-line CLUSTER
 /// list likewise carries neither of the two temporary-object entries the 8.0-line list
 /// carries. `pub(crate)` for the
 /// sibling suites that compare two lines of one engine.
-pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 5] = [
+pub(crate) const PUBLISHED_FROM_THE_LATER_LINE: [&str; 6] = [
     "activate_all_roles_on_login",
     "aurora_tmpdir_upgrade",
     "aurora_tmptable_enable_per_table_limit",
     "big_tables",
     "bind_address",
+    "binlog_direct_non_transactional_updates",
 ];
 
 /// The parameters the engine bounds by NOTHING it publishes, and which therefore report no

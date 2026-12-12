@@ -27,8 +27,8 @@
 //!    days — it opens at the first instant of its start day and closes at the LAST instant
 //!    of its end day — standard support opens before it closes, and Extended Support opens
 //!    at the first instant of the day after the day standard support closes on and runs the
-//!    three years AWS offers it for, except for the families whose published window AWS has
-//!    moved out, which are named and asserted as literal windows.
+//!    three years AWS offers it for, except for the families whose published end date AWS has
+//!    set elsewhere, which are named and asserted as literal windows.
 //! 4. `MaxRecords` holds its published bounds, the `Marker` walks every entry exactly
 //!    once, and a `Marker` no prior page issued is refused.
 //! 5. The report is a READ: two identical calls answer identically.
@@ -76,14 +76,18 @@ const DAY: i64 = 24 * 60 * 60;
 /// The days in the three years Amazon RDS Extended Support runs for past the end of
 /// standard support: three calendar years are 1095 days, or 1096 when a 29 February falls
 /// inside them. Every family's window is that long, except the ones
-/// [`EXTENDED_PAST_THREE_YEARS`] names, whose published end date AWS has moved out.
+/// [`EXTENDED_WINDOW_PUBLISHED_OTHERWISE`] names, whose published end date AWS has set
+/// elsewhere.
 const EXTENDED_SUPPORT_DAYS: std::ops::RangeInclusive<i64> = 1095..=1096;
 
-/// The families whose published Extended Support window runs LONGER than the three years the
-/// offering's floor is, as `(Engine, MajorEngineVersion)`. Each one's two windows are
-/// asserted as literals in [`PUBLISHED_WINDOWS`], so the exception is pinned rather than
-/// merely tolerated.
-const EXTENDED_PAST_THREE_YEARS: [(&str, &str); 1] = [("aurora-mysql", "5.7")];
+/// The families whose published Extended Support window does NOT run the three years the
+/// offering's floor is, as `(Engine, MajorEngineVersion)`: AWS publishes an end date of its
+/// own for them — later than the floor where it has moved the window out, and EARLIER where
+/// it aligned the family's Extended Support end with another engine's while extending the
+/// family's own standard support past it. Each one's two windows are asserted as literals in
+/// [`PUBLISHED_WINDOWS`], so the exception is pinned rather than merely tolerated.
+const EXTENDED_WINDOW_PUBLISHED_OTHERWISE: [(&str, &str); 2] =
+    [("aurora-mysql", "5.7"), ("aurora-mysql", "8.0")];
 
 /// The time of day the last instant of a published support day falls at: a window closes
 /// when the whole of its published end day is over, so its end bound is that day's last
@@ -467,19 +471,19 @@ async fn an_open_source_family_reports_its_support_lifecycles() {
             );
             let extended_end = instant(&case, "LifecycleSupportEndDate", &extended.end);
             let days = (extended_end - standard_end) / DAY;
-            // A family whose published window AWS moved out is named in the exception table
-            // and asserted as a literal window; every other family's runs the three years
-            // the offering is published as.
-            let moved_out = EXTENDED_PAST_THREE_YEARS.contains(&(
+            // A family whose published end date AWS set elsewhere is named in the exception
+            // table and asserted as a literal window; every other family's runs the three
+            // years the offering is published as.
+            let published_otherwise = EXTENDED_WINDOW_PUBLISHED_OTHERWISE.contains(&(
                 family.engine.as_str(),
                 family.major_engine_version.as_str(),
             ));
-            if moved_out {
+            if published_otherwise {
                 assert!(
-                    days > *EXTENDED_SUPPORT_DAYS.end(),
-                    "case {case:?}: this family is named as one whose Extended Support window \
-                     AWS moved out, so it must run past {EXTENDED_SUPPORT_DAYS:?} days, got \
-                     {days} between {:?} and {:?}",
+                    !EXTENDED_SUPPORT_DAYS.contains(&days),
+                    "case {case:?}: this family is named as one whose Extended Support end AWS \
+                     publishes elsewhere, so its window must differ from \
+                     {EXTENDED_SUPPORT_DAYS:?} days, got {days} between {:?} and {:?}",
                     standard.end,
                     extended.end
                 );
@@ -582,17 +586,26 @@ type PublishedWindows = (
 /// rather than moving with it.
 ///
 /// The rows span the engines the lifecycles differ by: an Aurora family whose Extended
-/// Support runs past the three-year floor, an RDS family at the floor, the one engine
-/// offered no Extended Support at all, and a PostgreSQL family — including families no
-/// issue cited. Every bound is the instant its published DAY bounds: the first instant of a
-/// day a window opens on and the LAST instant of the day it closes on.
-const PUBLISHED_WINDOWS: [PublishedWindows; 4] = [
+/// Support runs past the three-year floor, an Aurora family whose Extended Support END AWS
+/// aligned with another engine's while extending its own standard support past the floor, an
+/// RDS family at the floor, the one engine offered no Extended Support at all, and a
+/// PostgreSQL family — including families no issue cited. Every bound is the instant its
+/// published DAY bounds: the first instant of a day a window opens on and the LAST instant of
+/// the day it closes on.
+const PUBLISHED_WINDOWS: [PublishedWindows; 5] = [
     (
         "aurora-mysql",
         "5.7",
         "2018-02-06T00:00:00Z",
         "2024-10-31T23:59:59.999Z",
         Some(("2024-11-01T00:00:00Z", "2029-06-30T23:59:59.999Z")),
+    ),
+    (
+        "aurora-mysql",
+        "8.0",
+        "2021-11-18T00:00:00Z",
+        "2028-04-30T23:59:59.999Z",
+        Some(("2028-05-01T00:00:00Z", "2029-07-31T23:59:59.999Z")),
     ),
     (
         "mysql",

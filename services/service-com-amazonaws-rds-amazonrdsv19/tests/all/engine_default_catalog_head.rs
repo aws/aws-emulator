@@ -89,12 +89,14 @@ const INTRODUCED_IN_8_0: [(&str, &str); 2] = [
 /// `MinimumEngineVersion` ([`INTRODUCED_IN`] is the other kind).
 ///
 /// Source: the published defaults of these families — the 5.7-line list carries no entry for
-/// the server's on-disk temporary-table choice, for the address the server listens on, or for
-/// the roles the later line activates on login, while the 8.0-line list carries all three.
-const PUBLISHED_FROM_8_0: [(&str, &str); 3] = [
+/// the server's on-disk temporary-table choice, for the address the server listens on, for the
+/// roles the later line activates on login, or for the switch that writes a nontransactional
+/// update straight to the binary log, while the 8.0-line list carries all four.
+const PUBLISHED_FROM_8_0: [(&str, &str); 4] = [
     ("activate_all_roles_on_login", "8.0"),
     ("big_tables", "8.0"),
     ("bind_address", "8.0"),
+    ("binlog_direct_non_transactional_updates", "8.0"),
 ];
 
 /// The parameters the engine DROPPED in its 8.4 release line, each with the release that
@@ -120,12 +122,12 @@ const HEAD_8_0: [&str; PAGE] = [
     "bind_address",
     "binlog_cache_size",
     "binlog_checksum",
+    "binlog_direct_non_transactional_updates",
     "binlog_error_action",
     "binlog_expire_logs_seconds",
     "binlog_format",
     "binlog_group_commit_sync_delay",
     "binlog_group_commit_sync_no_delay_count",
-    "binlog_gtid_simple_recovery",
 ];
 
 /// The same page for a family of the 5.7 line: the same published order with the parameters
@@ -177,7 +179,7 @@ fn head(line: Line) -> Vec<&'static str> {
 
 /// The parameter that follows the 8.0 line's head, which is also the name the 8.4 line's
 /// removal pulls onto its own page.
-const AFTER_HEAD_8_0: &str = "binlog_max_flush_queue_time";
+const AFTER_HEAD_8_0: &str = "binlog_gtid_simple_recovery";
 
 /// The parameter that follows the head of `line`, so the page after the first page's
 /// `Marker` is asserted to continue the one ordered sequence.
@@ -185,7 +187,7 @@ fn after_head(line: Line) -> &'static str {
     match line {
         Line::Mysql5_7 => "binlog_stmt_cache_size",
         Line::Mysql8_0 | Line::Mariadb => AFTER_HEAD_8_0,
-        Line::Mysql8_4 => "binlog_order_commits",
+        Line::Mysql8_4 => "binlog_max_flush_queue_time",
     }
 }
 
@@ -220,7 +222,7 @@ type Declared = (
 /// catalog carries: a parameter the managed engine does not let a caller modify, an
 /// enumerated domain and a numeric range, a parameter the engine autosizes and so publishes
 /// no default for, and both apply types.
-const DECLARED: [Declared; 8] = [
+const DECLARED: [Declared; 9] = [
     (
         "allow-suspicious-udfs",
         APPLY_TYPE_STATIC,
@@ -275,6 +277,16 @@ const DECLARED: [Declared; 8] = [
         Some("NONE,CRC32"),
         Some("CRC32"),
         true,
+    ),
+    (
+        // The switch the published list of the 8.0 line carries without text, which the
+        // managed engine does not let a caller set.
+        "binlog_direct_non_transactional_updates",
+        APPLY_TYPE_DYNAMIC,
+        "boolean",
+        Some("0,1"),
+        Some("0"),
+        false,
     ),
     (
         "binlog_format",
@@ -433,10 +445,9 @@ fn publishes(line: Line, name: &str) -> bool {
     !(line == Line::Mysql8_4 && REMOVED_IN_8_4.iter().any(|(entry, _)| *entry == name))
 }
 
-/// The named rows the published list carries no text for, which therefore report no
-/// `Description` at all; see the crate's catalog for why an empty column is reported as an
-/// absent member.
-const NO_PUBLISHED_TEXT: [&str; 1] = ["bind_address"];
+/// The named rows the published list carries no text for, which therefore report an EMPTY
+/// `Description`; see the crate's catalog for how an empty column is projected.
+const NO_PUBLISHED_TEXT: [&str; 2] = ["bind_address", "binlog_direct_non_transactional_updates"];
 
 /// Each named parameter reports the whole record its engine publishes for it, and a
 /// parameter the engine autosizes reports no `ParameterValue` at all rather than an empty

@@ -658,8 +658,9 @@ const REMOVED_PARAMETERS: &[(ParameterVocabulary, &str, &str)] = &[
 ///
 /// Source: recorded behaviour of the MySQL-compatible families' published defaults, whose 5.7
 /// line's list carries no entry for the server's on-disk temporary-table choice, for the
-/// address the server listens on, or for the roles the 8.0 line activates on login, while the
-/// 8.0 line's list carries all three (and names no engine version for any of them) — and whose
+/// address the server listens on, for the roles the 8.0 line activates on login, or for the
+/// switch that writes a nontransactional update straight to the binary log, while the 8.0
+/// line's list carries all four (and names no engine version for any of them) — and whose
 /// CLUSTER-level 5.7 list likewise carries neither of the two temporary-object entries the 8.0
 /// line's list carries.
 const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
@@ -672,6 +673,11 @@ const CATALOG_PUBLISHED_FROM: &[(ParameterVocabulary, &str, &str)] = &[
     ),
     (ParameterVocabulary::MysqlCompatible, "big_tables", "8.0"),
     (ParameterVocabulary::MysqlCompatible, "bind_address", "8.0"),
+    (
+        ParameterVocabulary::MysqlCompatible,
+        "binlog_direct_non_transactional_updates",
+        "8.0",
+    ),
 ];
 
 /// The release line from which the published list of a family of `engine` carries the entry
@@ -1116,6 +1122,25 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
          in the binary log.",
     ),
     parameter(
+        // Whether the server writes an update to a nontransactional table straight to the
+        // binary log. The published list of a family of the engine's 8.0 line carries this
+        // entry and the lists of the earlier lines do not ([`CATALOG_PUBLISHED_FROM`]), and it
+        // names no engine release, so no `MinimumEngineVersion` is reported for it.
+        "binlog_direct_non_transactional_updates",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "boolean",
+        "0,1",
+        "0",
+        // The managed engine keeps the switch to itself: a request that would set it is
+        // refused rather than stored.
+        false,
+        "",
+        // The published list carries NO text for this entry, which is reported as an empty
+        // `Description` rather than as a sentence of this crate's own
+        // (`crate::state::engine_default_parameter_to_wire`).
+        "",
+    ),
+    parameter(
         "binlog_error_action",
         crate::state::APPLY_TYPE_DYNAMIC,
         "string",
@@ -1133,7 +1158,10 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "integer",
         "0-4294967295",
         "2592000",
-        true,
+        // The managed service owns how long the binary log is kept — the retention a caller
+        // asks for is set through the engine's own stored procedure rather than through the
+        // parameter group — so the published entry does not let a caller modify it.
+        false,
         "8.0.1",
         "The number of seconds after which the server purges a binary log file.",
     ),
@@ -1269,6 +1297,62 @@ pub(crate) const MYSQL_PARAMETERS: &[crate::state::ClusterParameterSpec] = &[
         "",
         "The size in bytes of the cache holding changes to statements that use \
          nontransactional tables during a transaction.",
+    ),
+    parameter(
+        // The session character sets: the engine settles each of them per connection rather
+        // than from a value the published list pins, so every entry of the group publishes the
+        // engine's character-set table as its domain ([`MYSQL_CHARACTER_SETS`]) and no default
+        // value at all — which is why a group that sets one reports it under the caller's own
+        // source (`crate::state::DbParameterGroupRecord::parameter_is_the_callers`).
+        "character_set_client",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_CHARACTER_SETS,
+        "",
+        true,
+        "",
+        "The character set for statements that arrive from the client.",
+    ),
+    parameter(
+        "character_set_connection",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_CHARACTER_SETS,
+        "",
+        true,
+        "",
+        "The character set used for literals that do not have a character set introducer \
+         and for number-to-string conversion.",
+    ),
+    parameter(
+        "character_set_database",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_CHARACTER_SETS,
+        "",
+        true,
+        "",
+        "The character set used by the default database.",
+    ),
+    parameter(
+        "character_set_filesystem",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_CHARACTER_SETS,
+        "",
+        true,
+        "",
+        "The file system character set.",
+    ),
+    parameter(
+        "character_set_results",
+        crate::state::APPLY_TYPE_DYNAMIC,
+        "string",
+        MYSQL_CHARACTER_SETS,
+        "",
+        true,
+        "",
+        "The character set used for returning query results to the client.",
     ),
     parameter(
         "character_set_server",

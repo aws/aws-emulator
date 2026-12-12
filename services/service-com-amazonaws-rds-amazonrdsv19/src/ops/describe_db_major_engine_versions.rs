@@ -478,9 +478,9 @@ const LIFECYCLE_CALENDAR: &[MajorVersionLifecycle] = &[
     lifecycle(
         "aurora-mysql",
         "8.0",
-        "2022-01-27",
-        "2026-10-31",
-        Some("2029-10-31"),
+        "2021-11-18",
+        "2028-04-30",
+        Some("2029-07-31"),
     ),
     // --- Aurora PostgreSQL ------------------------------------------------
     lifecycle(
