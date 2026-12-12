@@ -43,6 +43,17 @@
 //! render, the `null` an absent member is stated with — keeps the framework's own text,
 //! which is the fail-safe direction: the clause still names the member, the requirement and
 //! the bound that was broken.
+//!
+//! # The one clause that states NO value
+//!
+//! A value the answer's own document cannot carry. This service answers over XML, whose
+//! `Char` production admits a tab, a newline, a carriage return, `#x20`-`#xD7FF`,
+//! `#xE000`-`#xFFFD` and `#x10000`-`#x10FFFF` and nothing else, so a clause about a value
+//! carrying any other character could only quote it as the replacement character — text the
+//! caller never submitted, in the one place the server reports the offending input back. Such
+//! a clause names the member and the requirement alone ([`withholds_unquotable_value`], asked
+//! by the layer that states the clause), which is what the recorded refusals of a value
+//! outside the character class those members declare show.
 
 use service_common::validation::SubmittedEcho;
 use service_common::validation_message::{
@@ -63,9 +74,39 @@ pub(crate) fn quoted(violation: Violation, echo: SubmittedEcho) -> Violation {
     quoting_the_submitted_collection(whole, echo)
 }
 
+/// Whether the clause `violation` states quotes NO value: whether the value half it would
+/// otherwise carry holds a character the answer's own document cannot ([`quotable`]).
+///
+/// Asked about the violation rather than about its member path, because the same member
+/// quotes the value it submitted for one clause and states none for another: a group name one
+/// character past its maximum is quoted in full, and the same member carrying a control
+/// character is not.
+pub(crate) fn withholds_unquotable_value(violation: &Violation) -> bool {
+    violation.value.as_deref().is_some_and(|half| !quotable(half))
+}
+
+/// Whether every character of `value` is one the XML 1.0 `Char` production admits, and so one
+/// this service's answer can carry:
+///
+/// ```text
+/// Char ::= #x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]
+/// ```
+///
+/// A surrogate code point cannot occur in a Rust `char`, so the gap between the two BMP
+/// ranges is unreachable here and is not stated.
+fn quotable(value: &str) -> bool {
+    value.chars().all(|character| {
+        matches!(character,
+            '\u{9}' | '\u{A}' | '\u{D}'
+            | '\u{20}'..='\u{D7FF}'
+            | '\u{E000}'..='\u{FFFD}'
+            | '\u{10000}'..='\u{10FFFF}')
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::quoted;
+    use super::{quoted, withholds_unquotable_value};
     use service_common::validation::SubmittedEcho;
     use smithy_server_runtime::{Violation, ViolationKind};
 
@@ -124,6 +165,45 @@ mod tests {
                 Some(expected.as_str()),
                 "case {case:?}: unexpected value half, got {:?}",
                 stated.value
+            );
+        }
+    }
+
+    /// RULE: a clause states no value exactly when the value half it would carry holds a
+    /// character the answer's own XML document cannot — and quotes it for every value the
+    /// document can carry, whichever constraint the clause is about.
+    ///
+    /// The rows span each published bound of that production, one character past the two it
+    /// bounds from below, the whitespace characters it names on their own, and a clause with
+    /// no value half at all.
+    #[test]
+    fn a_clause_states_no_value_only_for_one_the_answer_cannot_carry() {
+        // (case, the value half of the clause — `None` for one that carries none, whether the
+        //  clause withholds it)
+        let rows: [(&str, Option<&str>, bool); 10] = [
+            ("plain text", Some("asg-group"), false),
+            ("the lowest character the production names", Some("a\u{20}b"), false),
+            ("the top of its first range", Some("a\u{D7FF}b"), false),
+            ("the bottom of its second range", Some("a\u{E000}b"), false),
+            ("the top of its second range", Some("a\u{FFFD}b"), false),
+            ("a character above the Basic Multilingual Plane", Some("a\u{1F600}b"), false),
+            ("the whitespace it names", Some("a\t\r\nb"), false),
+            ("a C0 control character", Some("a\u{7}b"), true),
+            ("one character past its second range", Some("a\u{FFFE}b"), true),
+            ("a clause with no value half", None, false),
+        ];
+        for (case, half, expected) in rows {
+            let violation = Violation {
+                path: "autoScalingGroupName".to_string(),
+                kind: ViolationKind::Pattern("[a-z]+".to_string()),
+                value: half.map(::std::string::ToString::to_string),
+                sensitive: false,
+            };
+            let withheld = withholds_unquotable_value(&violation);
+            assert_eq!(
+                withheld, expected,
+                "case {case:?}: expected the clause to withhold its value {expected:?}, got \
+                 {withheld:?}"
             );
         }
     }

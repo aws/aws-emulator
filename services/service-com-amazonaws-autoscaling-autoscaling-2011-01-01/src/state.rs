@@ -156,6 +156,12 @@ pub use lifecycle_hooks::{
 /// is held in, the token a client completes the hold with, and the events that announce it.
 pub mod lifecycle_actions;
 
+/// How a request ADDRESSES a group — by the group's name or by its ARN — which is read as part
+/// of admitting the request, before any state is resolved.
+pub mod addressed_groups;
+
+pub use addressed_groups::{addressed_group, INVALID_ARN_MESSAGE, MAX_GROUP_NAME};
+
 pub use lifecycle_actions::{
     abandoned_launch_cause, abandoned_lifecycle_action_message, no_active_action_by_instance_message,
     no_active_action_by_token_message, no_active_action_under_hook_message, not_addressed_message,
@@ -4386,13 +4392,28 @@ pub fn group_arn(region: &str, resource_id: &str, name: &str) -> String {
 /// operation's own.
 const ABSENT_GROUP_PREFIX: &str = "AutoScalingGroup name not found - ";
 
+/// The absent-group refusal that is ONE sentence naming the group as the resource and the
+/// name it was asked for, with no [`ABSENT_GROUP_PREFIX`] before it — the whole message
+/// `TerminateInstanceInAutoScalingGroup` answers a name no group of the account answers to
+/// with, as its recorded refusal states it.
+///
+/// The name is the only part taken from the request; the rest of the sentence, punctuation
+/// included, is fixed text. The detail [`absent_group_message`] states behind that prefix is
+/// this same sentence, so the two cannot drift in how the group is named.
+pub fn absent_group_message_naming_group(name: &str) -> String {
+    format!("AutoScalingGroup {name} not found")
+}
+
 /// The absent-group refusal whose detail names the group as the resource and the name
 /// it was asked for, unquoted.
 ///
 /// The name is the only part taken from the request; the rest of the sentence,
 /// punctuation included, is fixed text.
 pub fn absent_group_message(name: &str) -> String {
-    format!("{ABSENT_GROUP_PREFIX}AutoScalingGroup {name} not found")
+    format!(
+        "{ABSENT_GROUP_PREFIX}{}",
+        absent_group_message_naming_group(name)
+    )
 }
 
 /// The fixed text every refusal of a request naming a launch configuration the account

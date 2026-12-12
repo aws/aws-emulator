@@ -2164,6 +2164,39 @@ pub fn aws_validation_refusal_over_elements_quoting_withholding(
     )
 }
 
+/// [`aws_validation_refusal_over_elements_quoting_withholding`], with the clauses that state
+/// NO VALUE decided from the VIOLATION rather than from its member path — the entry point for
+/// a service whose recordings show the collection a grouped clause quotes AND a value half
+/// withheld for something only the violation itself answers.
+///
+/// The two choices are the ones [`aws_validation_refusal_over_elements_quoting`] and
+/// [`aws_validation_refusal_withholding_violations`] take one each, composed over the one
+/// [`grouped_refusal`] body: a grouped clause quotes the collection `quoted_collection`
+/// answers for, and every OTHER clause drops its value half where `withholds_value` answers
+/// `true` for the violation as it will be STATED — which no set of member paths can express,
+/// since the same member states its value for one clause and withholds it for another. A
+/// grouped clause is never asked the second question, so the two rules compose rather than
+/// overlap, and everything neither covers — the grouping, the element sets read off
+/// `input_schemas`, the envelope, the member paths, the `@pattern` rendering and every other
+/// requirement — is that same body's and the framework's.
+pub fn aws_validation_refusal_over_elements_quoting_withholding_violations(
+    refusal: &Refusal,
+    input_schemas: &[&'static Schema],
+    quote_pattern: impl Fn(&str) -> String,
+    quoted_collection: impl Fn(&str) -> Option<String>,
+    withholds_value: impl Fn(&Violation) -> bool,
+) -> Option<Refused> {
+    grouped_refusal(
+        refusal,
+        input_schemas,
+        &quote_pattern,
+        &quoted_collection,
+        &withholds_value,
+        &|_| None,
+        &|_| None,
+    )
+}
+
 /// [`aws_validation_refusal_over_elements_stating`], with the members whose value the
 /// refusal WITHHOLDS chosen by the caller too — the entry point for a service that states
 /// BOTH halves at once: the nested requirement of a grouped clause, and the value half of

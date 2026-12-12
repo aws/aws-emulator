@@ -921,10 +921,19 @@ async fn a_termination_the_service_cannot_resolve_is_refused() {
         answer.message
     );
 
-    // A group the account does not hold, refused like every other group-scoped write of
-    // this service: the fixed sentence whose detail field is unfilled.
-    for absent in ["asg-absent", "ASG-Shape", "asg-shape-but-longer"] {
-        let answer = terminate(&router, Some(absent), Some(&held[0]), &[], true).await;
+    // A group the account does not hold, refused with the ONE sentence this operation's own
+    // recorded refusal states: the group as the resource and the name the request asked for.
+    // The rows differ in the name, which is that sentence's only variable part — including a
+    // name that differs from a group the account DOES hold only by its case, and one that
+    // differs only by trailing whitespace the member's character class admits.
+    for absent in [
+        "asg-absent".to_string(),
+        "ASG-Shape".to_string(),
+        "asg-shape-but-longer".to_string(),
+        "asg-shape\t".to_string(),
+        "asg shape".to_string(),
+    ] {
+        let answer = terminate(&router, Some(&absent), Some(&held[0]), &[], true).await;
         assert_eq!(
             answer.status, 400,
             "case {absent:?}: expected HTTP 400, got {} with {:?} {:?}",
@@ -935,9 +944,10 @@ async fn a_termination_the_service_cannot_resolve_is_refused() {
             "case {absent:?}: expected the ValidationError code, got {:?} {:?}",
             answer.code, answer.message
         );
+        let expected = format!("AutoScalingGroup {absent} not found");
         assert_eq!(
-            answer.message, "AutoScalingGroup name not found - null",
-            "case {absent:?}: expected the no-detail absent-group sentence, got {:?}",
+            answer.message, expected,
+            "case {absent:?}: expected the absent-group sentence {expected:?}, got {:?}",
             answer.message
         );
     }

@@ -8,14 +8,13 @@
 //! An AWS constraint-validation message is a strict template built from the REQUEST and the
 //! MODEL — `N validation error(s) detected: Value '<value>' at '<member path>' failed to
 //! satisfy constraint: <requirement>` — and everything but the value, the member path and
-//! the limit numbers is fixed text. Three renderings inside it are not the ones the
+//! the limit numbers is fixed text. Four renderings inside it are not the ones the
 //! framework's own constraint walk writes, and each is applied here:
 //!
 //! * the value is the caller's own bytes, in FULL, and a COLLECTION over its own `@length`
 //!   is quoted as the collection, `[<element>, …]`. The walk writes something else at both
 //!   positions — an elision of a long value, and a summary of a collection's size — which
 //!   is wire text AWS never emits ([`crate::service::quoted_values`]).
-//! * a constraint broken by one of a list's ELEMENTS is stated once at the LIST MEMBER —
 //! * a constraint broken by one of a list's ELEMENTS is stated once at the LIST MEMBER —
 //!   the whole list as the value, the member named with no position and no collection step,
 //!   and the element shape's WHOLE declared constraint set nested inside
@@ -26,10 +25,27 @@
 //!   expression into their own validator, where an anchored one behaves differently. The
 //!   CHECK still ran the model's expression exactly as written; only the rendering drops
 //!   them.
+//! * a clause whose value half the answer's own document cannot carry states NO value
+//!   ([`crate::service::quoted_values`]), which is what the recorded refusal of a value
+//!   outside a member's modelled character class shows: the clause names the member and the
+//!   requirement alone.
 //!
 //! and one member PATH is not the walk's either: the group name a callback is AUTHORIZED
-//! against is checked as the identifier of the authorization resource built from it, so its
-//! clause is stated there ([`stated_at`]).
+//! against is held to the LENGTH the identifier of the authorization resource built from it
+//! carries, so that clause is stated there ([`stated_at`]).
+//!
+//! # The requirements the walk declares and cannot apply
+//!
+//! A `@pattern` the engine behind the framework's walk cannot COMPILE is treated there as
+//! satisfied, so the requirement the model states for such a member reaches no request at all
+//! and a value AWS refuses as invalid input travels into a handler instead, where it is
+//! answered from a state lookup — a different error class, and a diagnostic naming the wrong
+//! thing. This model's string shapes carry exactly such an expression: the printable range of
+//! XML, whose planes above the Basic Multilingual Plane are written as a UTF-16
+//! surrogate-pair range. Those violations are collected here beside the walk's own
+//! ([`service_common::unapplied_patterns`], which reads which members carry one off the
+//! operation's input schema and evaluates the model's own expression text) and stated as ONE
+//! refusal with them.
 //!
 //! None of that is this service's own invention: each rendering lives in `service_common`
 //! ([`service_common::validation_message`]), shared with every other emulated service whose
@@ -41,7 +57,7 @@
 //!
 //! # Why a per-operation wrapper
 //!
-//! Two of the three renderings need the REQUEST, and
+//! Two of the renderings need the REQUEST, and
 //! [`Service::override_refusal`](smithy_server_runtime::Service::override_refusal) is handed
 //! the violations ALONE: by then the value the walk elided is gone, the list a clause should
 //! quote was never carried on a violation at all, and nothing says which operation's input
@@ -85,13 +101,15 @@ use std::sync::Arc;
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::Schema;
+use service_common::unapplied_patterns::{stated_together, unapplied_violations};
 use service_common::validation::{
     element_member_path, refusing_violations_with_mapped_echoes, unanchored, SubmittedEcho,
 };
-use service_common::validation_message::aws_validation_refusal_over_elements_quoting;
+use service_common::validation_message::
+    aws_validation_refusal_over_elements_quoting_withholding_violations;
 use smithy_server_runtime::{
     BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
-    Refused, ServerHttpProtocol, Service, Violation,
+    Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 
 /// The member path the framework's walk reports a constraint broken by an Auto Scaling
@@ -106,26 +124,36 @@ const AUTHORIZATION_RESOURCES_MEMBER: &str = "authorizationResources";
 /// against.
 const RESOURCE_IDENTIFIER_MEMBER: &str = "resourceIdentifier";
 
-/// The operation whose clause about the group name is stated at the AUTHORIZATION RESOURCE
-/// built from that name rather than at the request member it arrived on.
+/// The operation whose clause about the group name's own BOUND is stated at the AUTHORIZATION
+/// RESOURCE built from that name rather than at the request member it arrived on.
 ///
 /// `CompleteLifecycleAction` is the one: a callback is authorized against the Auto Scaling
 /// group it addresses, and the group name the request carried is the IDENTIFIER of that
-/// resource, so the service checks the name there — its recorded refusal of an over-long
-/// `AutoScalingGroupName` reports the submitted value at the first authorization resource's
-/// own identifier member. Every other operation of this service reports such a value at the
-/// request member, which is why this is a row rather than a rule over all of them.
+/// resource, so the service holds the name to the identifier's own length there — its recorded
+/// refusal of an over-long `AutoScalingGroupName` reports the submitted value at the first
+/// authorization resource's own identifier member. Every other operation of this service
+/// reports such a value at the request member, which is why this is a row rather than a rule
+/// over all of them.
 const AUTHORIZED_BY_GROUP_NAME: &str = "CompleteLifecycleAction";
 
 /// The member path a clause of `operation` is stated at, for a violation the framework's
 /// walk reports at `path` — and `None` wherever the two agree, which is every other
-/// operation and every other member.
+/// operation, every other member and every other CLASS of clause.
+///
+/// Only a clause about the identifier's own BOUND moves: what the authorization resource
+/// carries is a length, so a value outside the member's modelled character class is refused by
+/// the layer that reads the REQUEST and is stated at the request member, as this service's
+/// recorded refusals of each show.
 ///
 /// The path is spelled by the shared reading of a list element's member path
 /// ([`element_member_path`]), so a path this service states reads exactly like one the
 /// framework's walk builds.
-fn stated_at(operation: &str, path: &str) -> Option<String> {
-    (operation == AUTHORIZED_BY_GROUP_NAME && path == GROUP_NAME_MEMBER).then(|| {
+fn stated_at(operation: &str, path: &str, kind: &ViolationKind) -> Option<String> {
+    let bound = matches!(
+        kind,
+        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_)
+    );
+    (bound && operation == AUTHORIZED_BY_GROUP_NAME && path == GROUP_NAME_MEMBER).then(|| {
         element_member_path(AUTHORIZATION_RESOURCES_MEMBER, 0, RESOURCE_IDENTIFIER_MEMBER)
     })
 }
@@ -133,7 +161,7 @@ fn stated_at(operation: &str, path: &str) -> Option<String> {
 /// `violation` at the member path `operation` states it at ([`stated_at`]), and untouched
 /// where that is the path the walk already reported.
 fn at_stated_path(operation: &str, violation: Violation) -> Violation {
-    match stated_at(operation, &violation.path) {
+    match stated_at(operation, &violation.path, &violation.kind) {
         Some(path) => Violation { path, ..violation },
         None => violation,
     }
@@ -158,11 +186,12 @@ fn stated(
     // restated on the VIOLATION so the clause, the member path and the echoed value stay
     // with the one layer that writes them.
     let published = Refusal::Invalid(super::enum_value_sets::in_published_order(violations));
-    let refused = aws_validation_refusal_over_elements_quoting(
+    let refused = aws_validation_refusal_over_elements_quoting_withholding_violations(
         &published,
         input_schemas,
         unanchored,
         quoted_collection,
+        super::quoted_values::withholds_unquotable_value,
     )?;
     Some(Refused {
         // The message travels with the code this service answers EVERY problem with a
@@ -201,25 +230,34 @@ type Collect = fn(
     HashMap<String, String>,
 );
 
+/// How this layer reads one request for the expressions the framework's own walk DECLARES and
+/// cannot APPLY, bound to ONE operation's input schema.
+///
+/// Held as a function pointer for the same reason [`Collect`] is: the body behind it is the
+/// same work for every operation.
+type CollectUnapplied = fn(&dyn ServerHttpProtocol, &RtRequest) -> Vec<Violation>;
+
 /// What one operation this layer serves contributes to stating its own refusals: its
-/// modelled name, its input schema and the walk bound to that schema.
+/// modelled name, its input schema and the two walks bound to that schema.
 ///
 /// Read off the operation's own [`Operation`] impl when it is filed ([`serve`]), so none of
-/// the three can drift from the operation behind the wrapper.
+/// them can drift from the operation behind the wrapper.
 #[derive(Debug, Clone, Copy)]
 struct ServedOperation {
     name: &'static str,
     input_schema: &'static Schema,
     collect: Collect,
+    unapplied: CollectUnapplied,
 }
 
 impl ServedOperation {
-    /// The three facts about `O`.
+    /// The four facts about `O`.
     fn of<O: Operation>() -> Self {
         Self {
             name: O::NAME,
             input_schema: O::INPUT_SCHEMA,
             collect: refusing_violations_with_mapped_echoes::<O>,
+            unapplied: unapplied_violations::<O>,
         }
     }
 }
@@ -230,7 +268,14 @@ impl ServedOperation {
 ///
 /// The violations and the lists come from one walk over one built input
 /// ([`refusing_violations_with_mapped_echoes`]), so the request's body is read once here
-/// however many clauses the refusal states.
+/// however many clauses the refusal states — and the expressions that walk DECLARES and
+/// cannot APPLY are collected beside them ([`unapplied_violations`], whose own reading is
+/// skipped entirely for an operation declaring no such expression), so a member's modelled
+/// character class is a fact of the REQUEST here rather than something a handler meets as a
+/// state miss. The two sets are stated as ONE refusal
+/// ([`stated_together`], which places each clause where its member is declared), so a request
+/// breaking an expression this layer applies and a bound the walk applies is one counted
+/// refusal.
 fn refusal(svc: &dyn Service, req: &RtRequest, served: &ServedOperation) -> Option<RtResponse> {
     // The codec this request is SERVED in: this service's own where it replaces the
     // model-derived one (see the module docs), so this walk and the one behind it read one
@@ -239,15 +284,17 @@ fn refusal(svc: &dyn Service, req: &RtRequest, served: &ServedOperation) -> Opti
         .override_protocol()
         .unwrap_or_else(|| svc.definition().protocol());
     let (refusing, lists) = (served.collect)(protocol, req);
-    if refusing.is_empty() {
+    let unapplied = (served.unapplied)(protocol, req);
+    if refusing.is_empty() && unapplied.is_empty() {
         return None;
     }
-    let violations: Vec<Violation> = refusing
+    let walked: Vec<Violation> = refusing
         .into_iter()
         .map(|(violation, echo)| {
             at_stated_path(served.name, super::quoted_values::quoted(violation, echo))
         })
         .collect();
+    let violations = stated_together(served.input_schema, walked, unapplied);
     let stated = stated(&violations, &[served.input_schema], &|member| {
         lists.get(member).cloned()
     })?;
@@ -597,46 +644,67 @@ mod tests {
         );
     }
 
-    /// RULE: the group name a callback is AUTHORIZED against is checked as the identifier of
-    /// the authorization resource built from it, so its clause is stated at that resource's
-    /// own member — and every other operation's group name, and every other member of the
-    /// callback, keeps the path the framework's walk reported.
+    /// RULE: the group name a callback is AUTHORIZED against is held to the LENGTH the
+    /// identifier of the authorization resource built from it carries, so THAT clause is
+    /// stated at that resource's own member — and every other operation's group name, every
+    /// other member of the callback, and every clause about a requirement the identifier does
+    /// not carry, keep the path the framework's walk reported.
     #[test]
     fn the_authorized_group_name_is_stated_at_its_authorization_resource() {
         let restated = element_member_path("authorizationResources", 0, "resourceIdentifier");
-        // (case, the operation, the path the walk reported, the path a clause states)
-        let rows: [(&str, &str, &str, &str); 4] = [
+        let class = r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\r\n\t]*$";
+        // (case, the operation, the path the walk reported, the clause's own class, the path
+        //  a clause states)
+        let rows: [(&str, &str, &str, ViolationKind, &str); 6] = [
             (
-                "the group name of the callback",
+                "the group name of the callback, over the identifier's maximum",
                 "CompleteLifecycleAction",
                 "autoScalingGroupName",
+                ViolationKind::MaxLength(1600),
                 restated.as_str(),
+            ),
+            (
+                "the group name of the callback, under the identifier's minimum",
+                "CompleteLifecycleAction",
+                "autoScalingGroupName",
+                ViolationKind::MinLength(1),
+                restated.as_str(),
+            ),
+            (
+                "the group name of the callback, outside its character class",
+                "CompleteLifecycleAction",
+                "autoScalingGroupName",
+                ViolationKind::Pattern(class.to_string()),
+                "autoScalingGroupName",
             ),
             (
                 "another member of the callback",
                 "CompleteLifecycleAction",
                 "lifecycleHookName",
+                ViolationKind::MaxLength(255),
                 "lifecycleHookName",
             ),
             (
                 "the group name of another operation",
                 "DeleteLifecycleHook",
                 "autoScalingGroupName",
+                ViolationKind::MaxLength(255),
                 "autoScalingGroupName",
             ),
             (
                 "a group name nested under another member",
                 "CompleteLifecycleAction",
                 "someMember.autoScalingGroupName",
+                ViolationKind::MaxLength(1600),
                 "someMember.autoScalingGroupName",
             ),
         ];
-        for (case, operation, reported, expected) in rows {
+        for (case, operation, reported, kind, expected) in rows {
             let stated = at_stated_path(
                 operation,
                 Violation {
                     path: reported.to_string(),
-                    kind: ViolationKind::MaxLength(1600),
+                    kind,
                     value: Some("asg".to_string()),
                     sensitive: false,
                 },

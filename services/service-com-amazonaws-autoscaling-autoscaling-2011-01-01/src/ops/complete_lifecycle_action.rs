@@ -171,6 +171,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::unknown_lifecycle_action_result_message(),
             ));
         }
+        // A callback that names NEITHER a token nor an instance addresses no lifecycle action
+        // at all, which is what it is refused for — ahead of the group reference it carried and
+        // of every lookup, as the recorded refusals of an unaddressed callback show whatever
+        // the account holds ([`crate::state::not_addressed_message`]).
+        if input.lifecycle_action_token.is_none() && input.instance_id.is_none() {
+            return Err(crate::scaffolded::Scaffolded::validation_error(
+                crate::state::not_addressed_message(),
+            ));
+        }
+        // Which group the callback is addressed at: this member admits the group's NAME or its
+        // ARN (`ResourceName`), so the reference is READ before any action is looked for — a
+        // value that can only be an ARN and is not a well-formed one addresses no group at all
+        // ([`crate::state::addressed_groups`]).
+        let group_name = crate::state::addressed_group(&group_name)
+            .map_err(crate::scaffolded::Scaffolded::invalid_parameter_value)?
+            .to_string();
 
         let now = ::std::time::SystemTime::now();
         let mut state = state.lock();

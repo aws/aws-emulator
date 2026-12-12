@@ -435,25 +435,33 @@ const DOT_MATCHES_A_LINE_TERMINATOR: &str = "(?s)";
 
 /// `pattern` compiled by the look-around-capable engine, in the first of the READINGS of its
 /// text that engine accepts: the text as the model wrote it, that text with the literal
-/// hyphens of a character class escaped, and that text with the shorthand classes INSIDE a
+/// hyphens of a character class escaped, that text with the shorthand classes INSIDE a
 /// character class written as the ASCII sets an ECMA-262 expression means by them
-/// ([`respelt`]). Every reading carries [`DOT_MATCHES_A_LINE_TERMINATOR`].
+/// ([`respelt`]), and each of those with the UTF-16 surrogate PAIRS its escapes spell written
+/// as the code points they encode ([`with_paired_surrogates`]). Every reading carries
+/// [`DOT_MATCHES_A_LINE_TERMINATOR`].
 ///
 /// The later readings are not other expressions: a model writes an expression for the engine
-/// AWS validates with, which reads a `-` beside a shorthand class as a hyphen and reads `\w`,
-/// `\d` and `\s` as ASCII, so recovering what the model requires is reading its text that
-/// way — and the ASCII reading is also what keeps a wide repetition of a shorthand class
-/// inside an engine's own program-size ceiling. A reading is used only once this engine has
-/// COMPILED it, and `None` — no reading compiles — leaves the value admitted, the framework's
-/// own treatment.
+/// AWS validates with, which reads a `-` beside a shorthand class as a hyphen, reads `\w`,
+/// `\d` and `\s` as ASCII, and reads a surrogate pair as the one character it encodes, so
+/// recovering what the model requires is reading its text that way — and the ASCII reading is
+/// also what keeps a wide repetition of a shorthand class inside an engine's own program-size
+/// ceiling. A reading is used only once this engine has COMPILED it, and `None` — no reading
+/// compiles — leaves the value admitted, the framework's own treatment.
 fn compiled(pattern: &str) -> Option<Arc<::fancy_regex::Regex>> {
     let readings = [
         pattern.to_string(),
         respelt(pattern, Shorthands::AsWritten),
         respelt(pattern, Shorthands::AsAscii),
     ];
-    let mut read: Vec<&String> = Vec::with_capacity(readings.len());
-    for reading in &readings {
+    // Read after every reading that leaves the escapes as written, so an expression that
+    // already compiles is compiled from exactly the text it was before.
+    let paired: Vec<String> = readings
+        .iter()
+        .map(|reading| with_paired_surrogates(reading))
+        .collect();
+    let mut read: Vec<&String> = Vec::with_capacity(readings.len() + paired.len());
+    for reading in readings.iter().chain(paired.iter()) {
         if !read.contains(&reading) {
             read.push(reading);
         }
@@ -591,6 +599,88 @@ fn respelt(regex: &str, shorthands: Shorthands) -> String {
                 after_shorthand_class = false;
                 out.push(character);
                 at += 1;
+            }
+        }
+    }
+    out
+}
+
+/// How many characters a `\uHHHH` escape is written with: the backslash, the `u` and the four
+/// hexadecimal digits.
+const UNICODE_ESCAPE_LENGTH: usize = 6;
+
+/// The code units a UTF-16 HIGH surrogate is written in, and the ones a LOW surrogate is.
+///
+/// Neither is a scalar value of its own: a character above the Basic Multilingual Plane is
+/// encoded as one of each, in that order, and that PAIR is the character.
+const HIGH_SURROGATES: ::std::ops::RangeInclusive<u32> = 0xD800..=0xDBFF;
+const LOW_SURROGATES: ::std::ops::RangeInclusive<u32> = 0xDC00..=0xDFFF;
+
+/// The code unit the `\uHHHH` escape at `at` spells, or `None` when no escape of that form
+/// sits there.
+fn unicode_escape(text: &[char], at: usize) -> Option<u32> {
+    if text.get(at) != Some(&'\\') || text.get(at + 1) != Some(&'u') {
+        return None;
+    }
+    let mut value = 0u32;
+    for digit in text.get(at + 2..at + UNICODE_ESCAPE_LENGTH)? {
+        value = value * 16 + digit.to_digit(16)?;
+    }
+    Some(value)
+}
+
+/// `regex` with every UTF-16 SURROGATE PAIR its escapes spell written as the one code point
+/// that pair encodes: `\uD800\uDC00` becomes `\u{10000}`.
+///
+/// A model written for the engine AWS validates with spells a character above the Basic
+/// Multilingual Plane the way UTF-16 encodes it — a high surrogate escape followed by a low
+/// one — and that engine reads the pair as the single character it encodes. These engines read
+/// each escape on its own, and a surrogate is no scalar value, so an expression whose class
+/// states an astral RANGE that way compiles in neither of them as written and its requirement
+/// reaches no request at all. Pairing the escapes recovers exactly the characters the model
+/// asks for.
+///
+/// Nothing else about the expression moves, and no escape is paired on its own: a high
+/// surrogate escape with no low one after it is left as written, which leaves an expression
+/// carrying one as an expression no reading here compiles — the framework's own treatment of
+/// one nothing can evaluate, and the safe direction. An escaped backslash is copied with the
+/// character it escapes, so the `u` after one is the literal it is rather than the opening of
+/// an escape.
+fn with_paired_surrogates(regex: &str) -> String {
+    let text: Vec<char> = regex.chars().collect();
+    let mut out = String::with_capacity(regex.len());
+    let mut at = 0usize;
+    while let Some(&character) = text.get(at) {
+        let Some(high) = unicode_escape(&text, at) else {
+            out.push(character);
+            at += 1;
+            if character == '\\' {
+                if let Some(&escaped) = text.get(at) {
+                    out.push(escaped);
+                    at += 1;
+                }
+            }
+            continue;
+        };
+        let low = HIGH_SURROGATES
+            .contains(&high)
+            .then(|| unicode_escape(&text, at + UNICODE_ESCAPE_LENGTH))
+            .flatten()
+            .filter(|low| LOW_SURROGATES.contains(low));
+        match low {
+            Some(low) => {
+                let encoded = 0x1_0000
+                    + ((high - HIGH_SURROGATES.start()) << 10)
+                    + (low - LOW_SURROGATES.start());
+                out.push_str(&format!("\\u{{{encoded:X}}}"));
+                at += 2 * UNICODE_ESCAPE_LENGTH;
+            }
+            None => {
+                // The escape was READ at `at`, so these characters are there; `get` rather
+                // than a slice expression keeps that fact from being a panic if it ever
+                // stops holding.
+                out.extend(text.get(at..at + UNICODE_ESCAPE_LENGTH).unwrap_or_default());
+                at += UNICODE_ESCAPE_LENGTH;
             }
         }
     }
@@ -1037,6 +1127,74 @@ mod tests {
             None,
             "an expression no engine here compiles must decide nothing"
         );
+    }
+
+    /// RULE: a class whose astral range is spelled as a UTF-16 surrogate PAIR admits exactly
+    /// the characters that pair encodes, and the check is made for every character of the
+    /// value.
+    ///
+    /// The expression is the one Amazon EC2 Auto Scaling declares on `XmlStringMaxLen255`,
+    /// `XmlStringMaxLen19` and `ResourceName`
+    /// (`smithy_query(query="shape",shape="XmlStringMaxLen255")`) — the printable range of XML
+    /// 1.0, with the planes above the Basic Multilingual Plane written as the surrogate-pair
+    /// range that encodes them, which is exactly what the boundary's engine cannot compile.
+    ///
+    /// The rows span each published bound of that class, one character past each, and the
+    /// three whitespace characters it names on their own.
+    #[test]
+    fn a_surrogate_pair_range_admits_the_characters_it_encodes() {
+        const XML_STRING: &str =
+            r"^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\r\n\t]*$";
+        // (case, the value, whether the class admits it)
+        let rows: [(&str, &str, Option<bool>); 12] = [
+            ("plain text", "asg-group", Some(true)),
+            ("the lowest character the class names", "a\u{20}b", Some(true)),
+            ("the top of the first range", "a\u{D7FF}b", Some(true)),
+            ("the bottom of the second range", "a\u{E000}b", Some(true)),
+            ("the top of the second range", "a\u{FFFD}b", Some(true)),
+            ("the first character a pair encodes", "a\u{10000}b", Some(true)),
+            ("a character inside the astral range", "a\u{1F600}b", Some(true)),
+            ("the last character a pair encodes", "a\u{10FFFF}b", Some(true)),
+            ("the three whitespace characters it names", "a\r\n\tb", Some(true)),
+            ("one character below the first range", "a\u{1F}b", Some(false)),
+            ("a C0 control character", "a\u{7}b", Some(false)),
+            ("one character past the second range", "a\u{FFFE}b", Some(false)),
+        ];
+        for (case, value, expected) in rows {
+            let decided = satisfies(XML_STRING, value);
+            assert_eq!(
+                decided, expected,
+                "case {case:?}: expected the modelled expression to decide {expected:?}, got \
+                 {decided:?}"
+            );
+        }
+    }
+
+    /// RULE: pairing an escape is confined to a HIGH surrogate escape followed by a LOW one;
+    /// every other escape, and every other character, is left exactly as the model wrote it.
+    ///
+    /// The rows span what the scan can meet: no escape at all, a pair, a Basic
+    /// Multilingual Plane escape, a high surrogate with no low one after it, two high
+    /// surrogates in a row, and an ESCAPED backslash before a `u`, which opens no escape.
+    #[test]
+    fn only_a_surrogate_pair_is_written_as_one_code_point() {
+        // (case, the expression as a model writes it, the expression this reading compiles)
+        let rows: [(&str, &str, &str); 7] = [
+            ("no escape at all", r"^[a-z]+$", r"^[a-z]+$"),
+            ("a surrogate pair", r"[\uD800\uDC00]", r"[\u{10000}]"),
+            ("the highest pair", r"[\uDBFF\uDFFF]", r"[\u{10FFFF}]"),
+            ("an escape below the surrogates", r"[\u0020-\uD7FF]", r"[\u0020-\uD7FF]"),
+            ("a high surrogate with no low one", r"[\uD800-x]", r"[\uD800-x]"),
+            ("two high surrogates in a row", r"[\uD800\uDBFF]", r"[\uD800\uDBFF]"),
+            ("an escaped backslash before a u", r"[\\u0020]", r"[\\u0020]"),
+        ];
+        for (case, declared, expected) in rows {
+            let paired = with_paired_surrogates(declared);
+            assert_eq!(
+                paired, expected,
+                "case {case:?}: expected the reading {expected:?}, got {paired:?}"
+            );
+        }
     }
 
     /// RULE: a value held to a modelled expression with no built input to walk is decided by

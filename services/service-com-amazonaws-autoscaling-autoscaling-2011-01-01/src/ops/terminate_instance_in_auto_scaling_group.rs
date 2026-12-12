@@ -237,11 +237,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         };
-        // A name no group answers to is refused with the wording this service's
-        // group-scoped writes answer with, its detail field left unfilled.
+        // A name no group answers to is refused with the ONE sentence this operation's own
+        // recorded refusal states: the group as the resource and the name the request asked
+        // for ([`crate::state::absent_group_message_naming_group`]), rather than the
+        // detail-less form several of this service's other group-scoped writes answer with.
         let Some(group) = state.groups.get(&group_name) else {
             return Err(crate::scaffolded::Scaffolded::validation_error(
-                crate::state::ABSENT_GROUP_MESSAGE_WITHOUT_DETAIL,
+                crate::state::absent_group_message_naming_group(&group_name),
             ));
         };
 

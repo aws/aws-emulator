@@ -272,6 +272,38 @@ pub static INVALID_QUERY_PARAMETER_SCHEMA: Schema = Schema::new_struct(
     &[&INVALID_QUERY_PARAMETER_MESSAGE],
 );
 
+/// The `message` member of the synthetic `InvalidParameterValue` error shape.
+static INVALID_PARAMETER_VALUE_MESSAGE: Schema = Schema::new_member(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterValue$message",
+        "smithy.framework",
+        "message",
+    ),
+    ShapeType::String,
+    "message",
+    0,
+)
+.with_xml_name("Message");
+
+/// Schema for the synthetic `InvalidParameterValue` error shape.
+///
+/// In the `smithy.framework` namespace for the same reason as `NotImplemented`: the shape is
+/// not in any service's model, so it must not collide with a modeled one. It exists because
+/// `InvalidParameterValue` — not the generic `ValidationError` — is the error code Amazon EC2
+/// Auto Scaling answers a member whose value it cannot READ AS THE REFERENCE the member takes
+/// with (a name-or-ARN member carrying a value that can only be an ARN and is not one), and
+/// the error code is what a client branches on. It is a CLIENT fault (HTTP 400), so the query
+/// envelope reports it as `<Type>Sender</Type>`.
+pub static INVALID_PARAMETER_VALUE_SCHEMA: Schema = Schema::new_struct(
+    ShapeId::from_static(
+        "smithy.framework#InvalidParameterValue",
+        "smithy.framework",
+        "InvalidParameterValue",
+    ),
+    ShapeType::Structure,
+    &[&INVALID_PARAMETER_VALUE_MESSAGE],
+);
+
 /// The `message` member of the synthetic `AccessDenied` error shape.
 static ACCESS_DENIED_MESSAGE: Schema = Schema::new_member(
     ShapeId::from_static(
@@ -338,6 +370,12 @@ pub enum Scaffolded<E> {
     /// launch source cannot serve the group it would configure. The payload is the same
     /// single `message` member as the refusals above; only the wire code differs.
     InvalidQueryParameter(ValidationException),
+    /// The request was refused with HTTP 400 and the error code `InvalidParameterValue` — the
+    /// code this service answers a member whose value it could not read as the REFERENCE that
+    /// member takes, which is a fault in the request rather than a resource that is absent.
+    /// The payload is the same single `message` member as the refusals above; only the wire
+    /// code differs.
+    InvalidParameterValue(ValidationException),
     /// The caller may not perform the action the request named, with HTTP 403 and the error
     /// code `AccessDenied`. Not a bad request: the request is one the service would serve
     /// for a caller the IAM policies in force permit. The payload is the same single
@@ -393,6 +431,16 @@ impl<E> Scaffolded<E> {
         Self::InvalidQueryParameter(ValidationException::new(message))
     }
 
+    /// Refuse the request with HTTP 400 `InvalidParameterValue`.
+    ///
+    /// For a member whose value this service could not read as the reference that member takes
+    /// — a name-or-ARN member carrying a value that can only be an ARN and is not a well-formed
+    /// one. The request is permanently malformed, which is what this code tells a caller apart
+    /// from a resource that happens to be absent.
+    pub fn invalid_parameter_value(message: impl Into<String>) -> Self {
+        Self::InvalidParameterValue(ValidationException::new(message))
+    }
+
     /// Refuse the operation outright with HTTP 400 `UnsupportedOperation`.
     ///
     /// For an operation Amazon EC2 Auto Scaling still models but no longer serves
@@ -423,6 +471,7 @@ impl<E: std::fmt::Display> std::fmt::Display for Scaffolded<E> {
             Self::ValidationError(e) => write!(f, "{e}"),
             Self::UnsupportedOperation(e) => write!(f, "{e}"),
             Self::InvalidQueryParameter(e) => write!(f, "{e}"),
+            Self::InvalidParameterValue(e) => write!(f, "{e}"),
             Self::AccessDenied(e) => write!(f, "{e}"),
         }
     }
@@ -439,6 +488,7 @@ impl<E: std::error::Error + 'static> std::error::Error for Scaffolded<E> {
             Self::ValidationError(e) => e.source(),
             Self::UnsupportedOperation(e) => e.source(),
             Self::InvalidQueryParameter(e) => e.source(),
+            Self::InvalidParameterValue(e) => e.source(),
             Self::AccessDenied(e) => e.source(),
         }
     }
@@ -457,6 +507,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationError(e) => e,
             Self::UnsupportedOperation(e) => e,
             Self::InvalidQueryParameter(e) => e,
+            Self::InvalidParameterValue(e) => e,
             Self::AccessDenied(e) => e,
         }
     }
@@ -469,6 +520,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationError(_) => &VALIDATION_ERROR_SCHEMA,
             Self::UnsupportedOperation(_) => &UNSUPPORTED_OPERATION_SCHEMA,
             Self::InvalidQueryParameter(_) => &INVALID_QUERY_PARAMETER_SCHEMA,
+            Self::InvalidParameterValue(_) => &INVALID_PARAMETER_VALUE_SCHEMA,
             Self::AccessDenied(_) => &ACCESS_DENIED_SCHEMA,
         }
     }
@@ -485,6 +537,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationError(_) => "ValidationError",
             Self::UnsupportedOperation(_) => "UnsupportedOperation",
             Self::InvalidQueryParameter(_) => "InvalidQueryParameter",
+            Self::InvalidParameterValue(_) => "InvalidParameterValue",
             Self::AccessDenied(_) => "AccessDenied",
         }
     }
@@ -501,6 +554,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationError(_) => 400,
             Self::UnsupportedOperation(_) => 400,
             Self::InvalidQueryParameter(_) => 400,
+            Self::InvalidParameterValue(_) => 400,
             Self::AccessDenied(_) => 403,
         }
     }
@@ -519,6 +573,7 @@ impl<E: OperationError> OperationError for Scaffolded<E> {
             Self::ValidationError(_) => None,
             Self::UnsupportedOperation(_) => None,
             Self::InvalidQueryParameter(_) => None,
+            Self::InvalidParameterValue(_) => None,
             // Same reason again: the synthetic shape carries no `awsQueryError` trait, so the
             // `<Code>AccessDenied</Code>` comes from `shape_name`.
             Self::AccessDenied(_) => None,
