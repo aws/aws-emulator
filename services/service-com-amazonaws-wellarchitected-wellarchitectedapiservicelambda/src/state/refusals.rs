@@ -340,19 +340,26 @@ pub fn decode_review_template_next_token(token: &str) -> Option<String> {
     decode_keyed_cursor(token, "t")
 }
 
-/// Encode a `ListProfiles` cursor: the `ProfileArn` last served, in the same opaque
-/// scheme as [`encode_next_token`]. Profiles are enumerated in `ProfileArn` order
-/// ([`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::profile_order`]),
-/// so that ARN is the whole cursor. Its own key, so a cursor issued by another paginated
-/// operation is not a cursor here.
-pub fn encode_profile_next_token(profile_arn: &str) -> String {
-    encode_keyed_cursor("o", profile_arn)
+/// Encode a `ListProfiles` cursor: the position of the last profile the page served, in the
+/// same opaque scheme as [`encode_next_token`]. Profiles are enumerated most recently
+/// created first
+/// ([`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::profile_order`]), so
+/// the position is that profile's creation instant together with the `ProfileArn` that
+/// orders two profiles created at the same instant — both fixed for the profile's whole
+/// life, so the cursor resumes the enumeration even for a profile deleted between two
+/// pages. Its own keys, so a cursor issued by another paginated operation is not a cursor
+/// here.
+pub fn encode_profile_next_token(created_at: SystemTime, profile_arn: &str) -> String {
+    encode_cursor(&::serde_json::json!({ "o": profile_arn, "c": epoch_nanos(created_at) }))
 }
 
-/// The `ProfileArn` a `ListProfiles` `NextToken` points just past, or `None` when the
-/// token is not one this service issued.
-pub fn decode_profile_next_token(token: &str) -> Option<String> {
-    decode_keyed_cursor(token, "o")
+/// The [`ProfileListKey`] a `ListProfiles` `NextToken` points just past, or `None` when the
+/// token is not one this service issued ([`decode_cursor`]).
+pub fn decode_profile_next_token(token: &str) -> Option<ProfileListKey> {
+    let cursor = decode_cursor(token)?;
+    let profile_arn = cursor.get("o")?.as_str()?.to_string();
+    let created_at_nanos = cursor.get("c")?.as_u64()?;
+    Some((::std::cmp::Reverse(created_at_nanos), profile_arn))
 }
 
 /// Encode a `ListProfileNotifications` cursor: the `(WorkloadId, ProfileArn)` of the last

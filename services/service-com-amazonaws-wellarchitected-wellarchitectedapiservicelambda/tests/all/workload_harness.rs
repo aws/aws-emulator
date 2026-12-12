@@ -937,20 +937,66 @@ pub(crate) fn member<'a>(answer: &'a Answer, name: &str) -> &'a str {
 /// (`smithy_query(query="operation", operation="CreateProfile")`). The one profile request
 /// builder this crate's suites share.
 ///
-/// The answer names a question the published profile template asks and a choice that
-/// question offers, which is what a profile may record: both ids are read off
-/// `state::PROFILE_TEMPLATE_QUESTIONS`, the table `GetProfileTemplate` serves, so this
+/// The answers are [`every_required_answer`]: a create has to answer every question the
+/// published template asks for a choice of, so the ids are read off
+/// `state::PROFILE_TEMPLATE_QUESTIONS`, the table `GetProfileTemplate` serves, and this
 /// request stays valid however that table is revised.
 pub(crate) fn minimal_profile(name: &str) -> Value {
     json!({
         "ProfileName": name,
         "ProfileDescription": "a profile under test",
-        "ProfileQuestions": [{
-            "QuestionId": template_question(0),
-            "SelectedChoiceIds": [template_choice(0, 0)],
-        }],
+        "ProfileQuestions": every_required_answer(),
         "ClientRequestToken": format!("tok-{name}"),
     })
+}
+
+/// An answer to every question the published profile template asks for a choice of, each
+/// selecting the first choices that question offers up to the `MinSelectedChoices` it asks
+/// for.
+///
+/// A `CreateProfile` that leaves one of those questions unanswered is refused — a profile
+/// is built FROM the template — so this is the `ProfileQuestions` a minimal create carries.
+/// Read off `state::PROFILE_TEMPLATE_QUESTIONS`, so it follows a revision of the template.
+pub(crate) fn every_required_answer() -> Value {
+    Value::Array(
+        state::PROFILE_TEMPLATE_QUESTIONS
+            .iter()
+            .filter(|question| question.min_selected_choices > 0)
+            .map(|question| {
+                let selected: Vec<&str> = question
+                    .choices
+                    .iter()
+                    .take(usize::try_from(question.min_selected_choices).unwrap_or(0))
+                    .map(|choice| choice.choice_id)
+                    .collect();
+                json!({ "QuestionId": question.question_id, "SelectedChoiceIds": selected })
+            })
+            .collect(),
+    )
+}
+
+/// `answers` with an entry added for every question the published template asks for a
+/// choice of that `answers` does not name, so a case that varies the answer to SOME of the
+/// template's questions still carries a create the service accepts.
+pub(crate) fn completed_answers(answers: &Value) -> Value {
+    let carried: Vec<Value> = answers.as_array().cloned().unwrap_or_default();
+    let named: Vec<&str> = carried
+        .iter()
+        .filter_map(|answer| answer.get("QuestionId").and_then(Value::as_str))
+        .collect();
+    let added: Vec<Value> = every_required_answer()
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|answer| {
+            answer
+                .get("QuestionId")
+                .and_then(Value::as_str)
+                .is_some_and(|question_id| !named.contains(&question_id))
+        })
+        .collect();
+    Value::Array(carried.iter().cloned().chain(added).collect())
 }
 
 /// The `QuestionId` of the question at `index` in the table the profile template publishes
@@ -970,11 +1016,28 @@ pub(crate) fn template_choice(index: usize, choice: usize) -> &'static str {
     question.choices[choice % question.choices.len()].choice_id
 }
 
+/// Whether `version` is the form this service numbers a profile's revisions in: a dotted
+/// `<major>.<minor>.<patch>` of decimal components, inside the modelled `ProfileVersion`
+/// `@length(1, 32)` (`smithy_query(query="shape", shape="ProfileVersion")`).
+///
+/// The recorded service answers this form, which the modelled `^[A-Za-z0-9-]+$` pattern
+/// cannot carry, so what a suite pins is the form rather than that pattern.
+pub(crate) fn is_profile_version(version: &str) -> bool {
+    let components: Vec<&str> = version.split('.').collect();
+    (1..=32).contains(&version.len())
+        && components.len() == 3
+        && components
+            .iter()
+            .all(|component| {
+                !component.is_empty() && component.chars().all(|digit| digit.is_ascii_digit())
+            })
+}
+
 /// A profile minted over HTTP: its `ProfileArn` and the `ProfileVersion` the service put
-/// it at, both checked against the modelled forms
-/// (`^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$`
-/// and `@length(1, 32)` `^[A-Za-z0-9-]+$`). The one profile-minting helper this crate's
-/// suites share.
+/// it at, both checked against the forms the service answers — the modelled
+/// `^arn:aws[-a-z]*:wellarchitected:[a-z]{2}(-gov)?-[a-z]+-\d:\d{12}:profile/[a-z0-9]+$`
+/// for the ARN and [`is_profile_version`] for the version. The one profile-minting helper
+/// this crate's suites share.
 pub(crate) async fn created_profile(client: &Client, name: &str) -> (String, String) {
     let answer = client.create_profile(minimal_profile(name)).await;
     assert_eq!(
@@ -991,11 +1054,9 @@ pub(crate) async fn created_profile(client: &Client, name: &str) -> (String, Str
         "case {name:?}: unexpected ProfileArn {arn:?}"
     );
     assert!(
-        (1..=32).contains(&version.len())
-            && version
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-'),
-        "case {name:?}: ProfileVersion must match ^[A-Za-z0-9-]{{1,32}}$, got {version:?}"
+        is_profile_version(&version),
+        "case {name:?}: ProfileVersion must be a dotted <major>.<minor>.<patch> within \
+         @length(1, 32), got {version:?}"
     );
     (arn, version)
 }

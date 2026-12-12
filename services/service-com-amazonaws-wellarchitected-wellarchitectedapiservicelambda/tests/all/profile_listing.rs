@@ -16,10 +16,10 @@
 //!    account owns, `SHARED` the ones another account owns, and a request naming neither
 //!    asks for both.
 //! 4. `MaxResults`/`NextToken` page over the selection: however small the page, following
-//!    `NextToken` enumerates every selected profile exactly once in one stable order, and
-//!    the page that holds the rest of the selection carries no `NextToken`. The published
-//!    `@range(1, 50)` bounds of `MaxResults` are served and a value past either of them is
-//!    refused.
+//!    `NextToken` enumerates every selected profile exactly once in the order the list
+//!    reports them — the most recently created profile first — and the page that holds the
+//!    rest of the selection carries no `NextToken`. The published `@range(1, 50)` bounds of
+//!    `MaxResults` are served and a value past either of them is refused.
 //! 5. A `NextToken` this service did not issue cannot be decoded, so it is a
 //!    `400 ValidationException` classified `CANNOT_PARSE` and naming `NextToken` — not an
 //!    empty page.
@@ -35,7 +35,8 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::workload_harness::{
-    created_profile, member, minimal_profile, template_choice, template_question, Answer, Client,
+    completed_answers, created_profile, member, minimal_profile, template_choice,
+    template_question, Answer, Client,
 };
 
 /// Every member `ProfileSummary` declares, from
@@ -56,7 +57,7 @@ const SUMMARY_MEMBERS: [&str; 7] = [
 const NON_SUMMARY_MEMBERS: [&str; 3] = ["ProfileQuestions", "Tags", "ShareInvitationId"];
 
 /// The `ProfileSummaries` a successful `ListProfiles` answered with.
-fn summaries(answer: &Answer, case: &str) -> Vec<Value> {
+pub(crate) fn summaries(answer: &Answer, case: &str) -> Vec<Value> {
     assert_eq!(
         answer.status, 200,
         "case {case:?}: expected ListProfiles 200, got {answer:?}"
@@ -71,7 +72,7 @@ fn summaries(answer: &Answer, case: &str) -> Vec<Value> {
         })
 }
 
-fn arn_of(summary: &Value) -> String {
+pub(crate) fn arn_of(summary: &Value) -> String {
     summary
         .get("ProfileArn")
         .and_then(Value::as_str)
@@ -83,7 +84,12 @@ fn arn_of(summary: &Value) -> String {
 /// the last with pages of `page_size` (or in one request when `page_size` is `None`), with
 /// `filters` (already query-encoded, empty for none) carried by each request. Answers the
 /// summaries in the order the pages served them.
-async fn walk(client: &Client, case: &str, page_size: Option<i64>, filters: &str) -> Vec<Value> {
+pub(crate) async fn walk(
+    client: &Client,
+    case: &str,
+    page_size: Option<i64>,
+    filters: &str,
+) -> Vec<Value> {
     let mut walked: Vec<Value> = Vec::new();
     let mut token: Option<String> = None;
     // One more request than there can be pages, so a handler that never stops paging
@@ -128,8 +134,9 @@ async fn walk(client: &Client, case: &str, page_size: Option<i64>, filters: &str
     );
 }
 
-/// Create `count` profiles named `<prefix>-<index>` and answer their ARNs.
-async fn seed(client: &Client, prefix: &str, count: usize) -> Vec<String> {
+/// Create `count` profiles named `<prefix>-<index>` and answer their ARNs, in the order
+/// they were created.
+pub(crate) async fn seed(client: &Client, prefix: &str, count: usize) -> Vec<String> {
     let mut arns = Vec::new();
     for index in 0..count {
         let (arn, _) = created_profile(client, &format!("{prefix}-{index:03}")).await;
@@ -148,9 +155,9 @@ async fn every_stored_profile_is_reported_as_its_modelled_summary() {
     let cases: Vec<(&str, Value)> = vec![
         ("minimal", json!({})),
         ("tagged", json!({ "Tags": { "Env": "test" } })),
-        ("no-questions", json!({ "ProfileQuestions": [] })),
+        ("no-answers-of-its-own", json!({ "ProfileQuestions": [] })),
         (
-            "two-questions",
+            "another-question-answered-with-several-choices",
             json!({ "ProfileQuestions": [
                 {
                     "QuestionId": template_question(0),
@@ -180,6 +187,9 @@ async fn every_stored_profile_is_reported_as_its_modelled_summary() {
         for (name, value) in overrides.as_object().expect("overrides are an object") {
             request[name] = value.clone();
         }
+        // A create has to answer every question the published template asks for a choice
+        // of, so a case that varies SOME answers carries the rest as they stand.
+        request["ProfileQuestions"] = completed_answers(&request["ProfileQuestions"]);
         let created = client.create_profile(request.clone()).await;
         assert_eq!(
             created.status, 200,
@@ -261,7 +271,7 @@ async fn every_stored_profile_is_reported_as_its_modelled_summary() {
 }
 
 /// Rule 1's other half: a store that holds no profile reports an empty page, and each
-/// profile joins the list as it is stored.
+/// profile joins the list as it is stored — at its HEAD, the most recently created first.
 #[tokio::test]
 async fn the_list_reports_exactly_what_the_store_holds() {
     let client = Client::new();
@@ -282,8 +292,9 @@ async fn the_list_reports_exactly_what_the_store_holds() {
     for index in 0..4 {
         let case = format!("after-{index}-creates");
         let (arn, _) = created_profile(&client, &format!("grown-{index:03}")).await;
-        stored.push(arn);
-        stored.sort();
+        // The list reports the most recently created profile first, so the newest joins at
+        // the head.
+        stored.insert(0, arn);
         let reported: Vec<String> = walk(&client, &case, None, "")
             .await
             .iter()
@@ -319,13 +330,14 @@ async fn the_name_prefix_selects_the_profiles_whose_name_begins_with_it() {
     }
 
     let expected_for = |prefix: &str| -> Vec<String> {
-        let mut arns: Vec<String> = by_name
+        // The list reports the most recently created profile first, so the selection is the
+        // creation order reversed.
+        by_name
             .iter()
+            .rev()
             .filter(|(name, _)| name.starts_with(prefix))
             .map(|(_, arn)| arn.clone())
-            .collect();
-        arns.sort();
-        arns
+            .collect()
     };
 
     let rows: Vec<(&str, String)> = vec![
@@ -383,17 +395,19 @@ async fn the_name_prefix_selects_the_profiles_whose_name_begins_with_it() {
 #[tokio::test]
 async fn the_owner_type_selects_profiles_by_who_owns_them() {
     let client = Client::new();
-    let mut own = seed(&client, "owned", 3).await;
-    own.sort();
+    // Created oldest first, so the list must report each set in the reverse of this order.
+    let own: Vec<String> = seed(&client, "owned", 3).await.into_iter().rev().collect();
     // Two foreign owners, so `SHARED` is selecting on the profile's `Owner` rather than on
-    // one account id.
-    let mut foreign = vec![
+    // one account id. Both are recorded after the profiles above, so they are the two most
+    // recently created of the store.
+    let foreign: Vec<String> = vec![
         client.seed_foreign_profile("foreign-one", "210987654321", "aaaaaaaa1111"),
         client.seed_foreign_profile("foreign-two", "123456789012", "bbbbbbbb2222"),
-    ];
-    foreign.sort();
-    let mut everything: Vec<String> = own.iter().chain(foreign.iter()).cloned().collect();
-    everything.sort();
+    ]
+    .into_iter()
+    .rev()
+    .collect();
+    let everything: Vec<String> = foreign.iter().chain(own.iter()).cloned().collect();
 
     for (case, owner_type, expected) in [
         ("self", "SELF", own.clone()),
@@ -448,10 +462,9 @@ async fn the_owner_type_selects_profiles_by_who_owns_them() {
 async fn paging_enumerates_every_profile_exactly_once() {
     let client = Client::new();
     let created = seed(&client, "paged", 7).await;
-    let mut expected: Vec<String> = created.clone();
-    // The emulator's order is `ProfileArn`, the only member of a profile that is both
-    // unique and fixed for its whole life.
-    expected.sort();
+    // The list reports the most recently created profile first, so the enumeration is the
+    // creation order reversed.
+    let expected: Vec<String> = created.iter().rev().cloned().collect();
 
     for (case, page_size) in [
         ("omitted", None),
@@ -470,7 +483,8 @@ async fn paging_enumerates_every_profile_exactly_once() {
             .collect();
         assert_eq!(
             walked, expected,
-            "case {case:?}: paging must enumerate every profile exactly once in ARN order"
+            "case {case:?}: paging must enumerate every profile exactly once, most recently \
+             created first"
         );
     }
 
@@ -596,8 +610,7 @@ async fn a_next_token_this_service_did_not_issue_is_refused() {
 async fn listing_writes_nothing() {
     let client = Client::new();
     let created = seed(&client, "reporting", 5).await;
-    let mut expected: Vec<String> = created.clone();
-    expected.sort();
+    let expected: Vec<String> = created.iter().rev().cloned().collect();
 
     for (case, page_size) in [
         ("omitted", None),

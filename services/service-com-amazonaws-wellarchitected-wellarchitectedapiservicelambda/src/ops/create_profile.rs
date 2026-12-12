@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateProfile
-//! IMPLEMENTED: normalizes the profile questions the request answers, mints a profile and
+//! IMPLEMENTED: normalizes the profile questions the request answers, refuses a request
+//! that leaves a question the published profile template asks unanswered, mints a profile and
 //! stores the whole record in
 //! [`crate::state::ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::profiles`],
 //! so `GetProfile` reads back exactly what was created.
@@ -179,6 +180,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // at most once.
         let questions = crate::state::recorded_profile_questions(&input.profile_questions)
             .map_err(CreateProfileErrorModeled::ValidationException)?;
+
+        // A profile is built FROM the published template, so a create has to ANSWER that
+        // template: a question it asks for a choice of and the request leaves unanswered
+        // makes the whole create a bad request, and nothing is stored for it — the profile
+        // a later `GetProfile` or `ListProfiles` reports is only ever one a create was
+        // accepted for. Judged after the per-entry resolution above, so a request that both
+        // carries an entry no profile can record and misses a question is still refused
+        // naming the entry the caller has to fix.
+        let unanswered = !crate::state::answers_every_template_question(&questions);
+        if unanswered {
+            return Err(CreateProfileErrorModeled::ValidationException(
+                crate::state::unanswered_questions_exception(),
+            )
+            .into());
+        }
 
         let tags: std::collections::BTreeMap<String, String> =
             input.tags.unwrap_or_default().into_iter().collect();

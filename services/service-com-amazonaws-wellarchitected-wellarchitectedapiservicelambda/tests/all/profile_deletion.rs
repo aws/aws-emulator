@@ -42,8 +42,8 @@ use serde_json::{json, Value};
 
 use super::profile_lifecycle::{absent_profile_arn, created};
 use super::workload_harness::{
-    age_workload, assert_not_found_by_id, created_id, created_profile, minimal_create,
-    profiles_of, template_choice, template_question, updated_at_of, Answer, Client,
+    age_workload, assert_not_found_by_id, completed_answers, created_id, created_profile,
+    minimal_create, profiles_of, template_choice, template_question, updated_at_of, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -74,10 +74,11 @@ fn assert_profile_absent(answer: &Answer, profile_arn: &str, case: &str) {
 }
 
 /// One row of the table below: a `CreateProfile` request whose profile is then deleted.
-/// The rows differ along how many questions the profile answers, how many choices each
-/// answer selects, how many tags it carries and where its name and description sit in the
-/// modelled `@length(3, 100)` — so the delete is exercised over profiles that differ in
-/// everything a profile can differ in, not over four copies of one.
+/// The rows differ along which questions the profile answers beyond the ones a create has
+/// to answer, how many choices each answer selects, how many tags it carries and where its
+/// name and description sit in the modelled `@length(3, 100)` — so the delete is exercised
+/// over profiles that differ in everything a profile can differ in, not over four copies of
+/// one.
 struct Case {
     name: &'static str,
     profile_name: String,
@@ -89,23 +90,23 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            name: "no-questions-no-tags",
+            name: "only-the-questions-a-create-must-answer-no-tags",
             profile_name: "pro".to_string(),
             profile_description: "min".to_string(),
             questions: Vec::new(),
             tags: Vec::new(),
         },
         Case {
-            name: "one-question-one-choice",
+            name: "another-choice-of-one-question",
             profile_name: "single-question-profile".to_string(),
-            profile_description: "answers one question".to_string(),
+            profile_description: "answers one question its own way".to_string(),
             questions: vec![(template_question(0), vec![template_choice(0, 2)])],
             tags: vec![("owner", "platform")],
         },
         Case {
-            name: "three-questions-zero-one-and-two-choices",
+            name: "zero-one-and-two-choices-across-three-questions",
             profile_name: "many-question-profile".to_string(),
-            profile_description: "answers three questions".to_string(),
+            profile_description: "answers three questions itself".to_string(),
             questions: vec![
                 (
                     template_question(3),
@@ -127,19 +128,21 @@ fn cases() -> Vec<Case> {
 }
 
 /// The `CreateProfile` body for a case. `Tags` is omitted when the case carries none:
-/// `TagMap` is `@length(min: 1)`, so an empty map is a request the boundary refuses.
+/// `TagMap` is `@length(min: 1)`, so an empty map is a request the boundary refuses. The
+/// case's own answers are completed with every other question the published template asks
+/// for a choice of ([`completed_answers`]), which a create has to answer.
 fn create_body(case: &Case, token: &str) -> Value {
     let mut body = json!({
         "ProfileName": case.profile_name,
         "ProfileDescription": case.profile_description,
-        "ProfileQuestions": case
+        "ProfileQuestions": completed_answers(&Value::Array(case
             .questions
             .iter()
             .map(|(question_id, choices)| json!({
                 "QuestionId": question_id,
                 "SelectedChoiceIds": choices,
             }))
-            .collect::<Vec<Value>>(),
+            .collect::<Vec<Value>>())),
         "ClientRequestToken": token,
     });
     if !case.tags.is_empty() {

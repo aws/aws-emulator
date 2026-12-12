@@ -29,7 +29,7 @@ use std::collections::BTreeSet;
 use serde_json::{json, Value};
 
 use super::profile_lifecycle::{created, profile_of};
-use super::workload_harness::Client;
+use super::workload_harness::{completed_answers, Client};
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
 
@@ -251,10 +251,10 @@ async fn reading_the_profile_template_changes_nothing_a_later_caller_sees() {
     let answer = client
         .create_profile(create_request(
             "template-read-is-a-report",
-            json!([{
+            completed_answers(&json!([{
                 "QuestionId": member(&answered, "QuestionId"),
                 "SelectedChoiceIds": [choice],
-            }]),
+            }])),
         ))
         .await;
     assert_eq!(
@@ -302,10 +302,12 @@ async fn a_discovered_question_round_trips_through_a_created_profile() {
             let answer = client
                 .create_profile(create_request(
                     &name,
-                    json!([{
+                    // A create has to answer every question the template asks for a choice
+                    // of, so the case's own answer travels beside the rest.
+                    completed_answers(&json!([{
                         "QuestionId": question_id,
                         "SelectedChoiceIds": selection,
-                    }]),
+                    }])),
                 ))
                 .await;
             let (arn, _version) = created(&answer, &case);
@@ -320,6 +322,16 @@ async fn a_discovered_question_round_trips_through_a_created_profile() {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let reported = recorded
+                .iter()
+                .find(|reported| member(reported, "QuestionId") == question_id)
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {case:?}: the profile must report the question it answered, \
+                         got {recorded:?}"
+                    )
+                });
 
             // The stored answer: the question answered, and the choices selected for it as
             // a set — so the profile reports the selection it recorded, in question-id
@@ -327,8 +339,8 @@ async fn a_discovered_question_round_trips_through_a_created_profile() {
             let mut expected_selection = selection.clone();
             expected_selection.sort();
             assert_eq!(
-                recorded,
-                vec![json!({
+                reported,
+                json!({
                     "QuestionId": question_id,
                     "SelectedChoiceIds": expected_selection,
                     "QuestionTitle": question.get("QuestionTitle"),
@@ -336,7 +348,7 @@ async fn a_discovered_question_round_trips_through_a_created_profile() {
                     "QuestionChoices": question.get("QuestionChoices"),
                     "MinSelectedChoices": question.get("MinSelectedChoices"),
                     "MaxSelectedChoices": question.get("MaxSelectedChoices"),
-                })],
+                }),
                 "case {case:?}: the profile must report the stored selection beside the \
                  question's published text, got {recorded:?}"
             );

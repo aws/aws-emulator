@@ -134,6 +134,10 @@ pub mod upgrade_review_template_lens_review_types;
 // model does not declare, so it is generated from the overlay model beside the snapshot
 // (`smithy-model/LOCAL-ADDITIONS.md`) rather than from the snapshot.
 pub mod workload_projection_types;
+// Hand-authored, not rendered, for the same reason: the version the service puts a profile
+// at is outside the snapshot's `ProfileVersion` pattern, so `GetProfileInput` is generated
+// from that same overlay model.
+pub mod profile_version_read_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_lenses_types::*;
@@ -367,4 +371,9 @@ pub use workload_projection_types::*;
 // `use super::types::*` resolves: `shared_types` declares the snapshot's shape of the same
 // name, and an explicit re-export takes precedence over a glob.
 pub use workload_projection_types::Workload;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use profile_version_read_types::*;
+// EXPLICIT, for the same reason: this `GetProfileInput` is the one whose `ProfileVersion`
+// can carry the version the service mints.
+pub use profile_version_read_types::GetProfileInput;
 

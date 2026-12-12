@@ -46,8 +46,7 @@ use serde_json::{json, Value};
 
 use super::resource_tags::{TAGGING_NOT_FOUND_CODE, TAGGING_NOT_FOUND_MESSAGE};
 use super::workload_harness::{
-    created_id, encode_path_segment, minimal_create, template_choice, template_question, Answer,
-    Client,
+    created_id, encode_path_segment, every_required_answer, minimal_create, Answer, Client,
 };
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
@@ -226,10 +225,7 @@ async fn resource_arn(client: &Client, kind: Kind, label: &str) -> String {
                     Some(json!({
                         "ProfileName": label,
                         "ProfileDescription": "a profile under test",
-                        "ProfileQuestions": [{
-                            "QuestionId": template_question(0),
-                            "SelectedChoiceIds": [template_choice(0, 0)],
-                        }],
+                        "ProfileQuestions": every_required_answer(),
                         "ClientRequestToken": format!("{label}-create"),
                     })),
                 )

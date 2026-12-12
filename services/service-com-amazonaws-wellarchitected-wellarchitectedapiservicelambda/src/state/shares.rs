@@ -524,26 +524,35 @@ pub struct CreateReviewTemplateToken {
 /// version it holds to a later one, and `ProfileNotificationSummary` compares a
 /// workload's `CurrentProfileVersion` with the profile's `LatestProfileVersion`
 /// (`smithy_query(query="shape", shape="ProfileNotificationSummary")`) — so the version
-/// is the SERVICE's own counter over a profile's revisions, not a value a request
-/// carries. A profile nothing has revised yet is at its first revision, and `1`
-/// satisfies the modelled `ProfileVersion` (`@length(1, 32)`, `^[A-Za-z0-9-]+$`).
-/// Minting the next one belongs to `UpdateProfile` ([`next_profile_version`]).
-pub const INITIAL_PROFILE_VERSION: &str = "1";
-
-/// The version a revision of a profile moves it to: the next value of the service's own
-/// counter over that profile's revisions.
+/// is the SERVICE's own revision number for a profile, not a value a request carries.
 ///
-/// A profile's version is that counter — [`INITIAL_PROFILE_VERSION`] for a profile nothing
-/// has revised, and one more for each revision after it — so the next version is the
-/// current count plus one, which is what a workload reviewed against the earlier version
-/// is then behind by (`ProfileNotificationSummary$CurrentProfileVersion` against
-/// `$LatestProfileVersion`). Only this service writes the member, so a stored version that
-/// is not a count has none to advance and the counter starts over at the first revision.
+/// The recorded service numbers those revisions as a dotted `<major>.<minor>.<patch>`
+/// string and puts a profile nothing has revised at the first of them; the modelled
+/// `ProfileVersion` publishes `@length(1, 32)` and `^[A-Za-z0-9-]+$`, which the dotted form
+/// is outside, so the form is the service's own convention rather than one the model
+/// states. Minting the next one belongs to `UpdateProfile` ([`next_profile_version`]).
+pub const INITIAL_PROFILE_VERSION: &str = "1.0.0";
+
+/// The version a revision of a profile moves it to: the next of the service's own revision
+/// numbers for that profile.
+///
+/// A revision of a profile's answers is a new revision of the profile, which the recorded
+/// service numbers by advancing the MAJOR component and starting the rest over —
+/// [`INITIAL_PROFILE_VERSION`] for a profile nothing has revised, the next major for each
+/// revision after it — and that is what a workload reviewed against the earlier version is
+/// then behind by (`ProfileNotificationSummary$CurrentProfileVersion` against
+/// `$LatestProfileVersion`). Only this service writes the member, so a stored version whose
+/// major component is not a number has none to advance and the numbering starts over at the
+/// first revision.
 pub fn next_profile_version(current: &str) -> String {
-    current.parse::<u64>().map_or_else(
-        |_| INITIAL_PROFILE_VERSION.to_string(),
-        |count| count.saturating_add(1).to_string(),
-    )
+    current
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u64>().ok())
+        .map_or_else(
+            || INITIAL_PROFILE_VERSION.to_string(),
+            |major| format!("{}.0.0", major.saturating_add(1)),
+        )
 }
 
 /// The most Well-Architected Tool profiles this emulator holds for its one account and

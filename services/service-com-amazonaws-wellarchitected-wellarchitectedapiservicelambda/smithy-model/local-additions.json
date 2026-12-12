@@ -237,8 +237,27 @@
     "com.amazonaws.wellarchitected#ProfileVersion": {
       "type": "string",
       "traits": {
-        "smithy.api#length": { "min": 1, "max": 32 },
-        "smithy.api#pattern": "^[A-Za-z0-9-]+$"
+        "smithy.api#length": { "min": 1, "max": 32 }
+      }
+    },
+    "com.amazonaws.wellarchitected#GetProfileInput": {
+      "type": "structure",
+      "members": {
+        "ProfileArn": {
+          "target": "com.amazonaws.wellarchitected#ProfileArn",
+          "traits": { "smithy.api#required": {}, "smithy.api#httpLabel": {} }
+        },
+        "ProfileVersion": {
+          "target": "com.amazonaws.wellarchitected#ProfileVersion",
+          "traits": { "smithy.api#httpQuery": "ProfileVersion" }
+        }
+      }
+    },
+    "com.amazonaws.wellarchitected#GetProfile": {
+      "type": "operation",
+      "input": { "target": "com.amazonaws.wellarchitected#GetProfileInput" },
+      "traits": {
+        "smithy.api#http": { "method": "GET", "uri": "/profiles/{ProfileArn}", "code": 200 }
       }
     },
     "com.amazonaws.wellarchitected#WorkloadJiraConfigurationOutput": {

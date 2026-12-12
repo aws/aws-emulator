@@ -12,9 +12,10 @@
 //!    as stored. The answer is the profile as STORED, so a later `GetProfile` reports the
 //!    same thing.
 //! 2. A REVISION MOVES THE VERSION AND THE INSTANT. A profile's version is the service's
-//!    own counter over its revisions, so a revision that changes what the profile records
-//!    moves it to the next count and moves `UpdatedAt`; a request that records nothing new
-//!    moves neither and reports the profile exactly as it stands.
+//!    own revision number for it — a dotted `<major>.<minor>.<patch>` — so a revision that
+//!    changes what the profile records advances it to the next major and moves `UpdatedAt`;
+//!    a request that records nothing new moves neither and reports the profile exactly as
+//!    it stands.
 //! 3. THE VERSION A READ AND AN ASSOCIATION RESOLVE AT. A profile is read AT a version, so
 //!    after a revision the version it moved off resolves to nothing while the new one
 //!    resolves; a workload's association stays pinned where it was until
@@ -70,22 +71,36 @@ const AGE: Duration = Duration::from_secs(3600);
 /// each carrying its selection as a set.
 type Questions = BTreeMap<String, BTreeSet<String>>;
 
-/// The answers every profile in this suite starts from, so a revision has answers to
-/// replace and answers to leave alone. Both questions are ones the published profile
-/// template asks, and each selection is a choice that question offers.
+/// The answers every profile in this suite starts from: every question the published
+/// template asks for a choice of — which a create has to answer — with two of them answered
+/// the way the revisions below then replace or leave alone. Each selection is a choice the
+/// question it answers offers, read off `state::PROFILE_TEMPLATE_QUESTIONS`.
 fn starting_questions() -> Questions {
-    [
+    let mut questions: Questions = state::PROFILE_TEMPLATE_QUESTIONS
+        .iter()
+        .filter(|question| question.min_selected_choices > 0)
+        .map(|question| {
+            (
+                question.question_id.to_string(),
+                question
+                    .choices
+                    .iter()
+                    .take(usize::try_from(question.min_selected_choices).unwrap_or(0))
+                    .map(|choice| choice.choice_id.to_string())
+                    .collect(),
+            )
+        })
+        .collect();
+    for (question_id, choices) in [
         (template_question(0), vec![template_choice(0, 0)]),
         (template_question(3), vec![template_choice(3, 3)]),
-    ]
-    .into_iter()
-    .map(|(question_id, choices)| {
-        (
+    ] {
+        questions.insert(
             question_id.to_string(),
             choices.into_iter().map(str::to_string).collect(),
-        )
-    })
-    .collect()
+        );
+    }
+    questions
 }
 
 /// A question map as the wire carries it: the `ProfileQuestionUpdates` a request sends.
@@ -171,13 +186,25 @@ fn instant(profile: &Value, name: &str, case: &str) -> f64 {
         .unwrap_or_else(|| panic!("case {case:?}: the profile must report {name}, got {profile:?}"))
 }
 
-/// The version a revision moves a profile to: the next value of the service's counter over
-/// that profile's revisions, computed here from the version the profile is at.
+/// The version a revision moves a profile to: the next of the service's own revision
+/// numbers for that profile, computed here from the version the profile is at.
+///
+/// The service numbers a revision by advancing the MAJOR component of the dotted
+/// `<major>.<minor>.<patch>` version and starting the rest over, which is the form the
+/// recorded service answers (`super::workload_harness::is_profile_version`).
 fn next_version(current: &str, case: &str) -> String {
-    let count: u64 = current
+    let major: u64 = current
+        .split('.')
+        .next()
+        .unwrap_or_default()
         .parse()
-        .unwrap_or_else(|_| panic!("case {case:?}: a minted ProfileVersion is a count, got {current:?}"));
-    (count + 1).to_string()
+        .unwrap_or_else(|_| {
+            panic!(
+                "case {case:?}: a minted ProfileVersion is a dotted <major>.<minor>.<patch>, \
+                 got {current:?}"
+            )
+        });
+    format!("{}.0.0", major + 1)
 }
 
 /// Rules 1 and 2. The rows differ along WHAT the revision names — the description, one
@@ -409,9 +436,9 @@ async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
     }
 }
 
-/// Rule 2, over a SEQUENCE of revisions: each one that changes the profile moves it one
-/// count further and the answers accumulate, so the version is a count of revisions rather
-/// than a flag.
+/// Rule 2, over a SEQUENCE of revisions: each one that changes the profile advances the
+/// version one revision further and the answers accumulate, so the version counts the
+/// revisions rather than being a flag.
 #[tokio::test]
 async fn successive_revisions_advance_the_count_and_accumulate() {
     let revisions: Vec<(&str, Value)> = vec![
@@ -456,9 +483,9 @@ async fn successive_revisions_advance_the_count_and_accumulate() {
     let client = Client::new();
     let mut questions = starting_questions();
     let (arn, first_version) = stored_profile(&client, "sequenced-profile", &questions).await;
-    let mut count: u64 = first_version
-        .parse()
-        .expect("a minted ProfileVersion is a count");
+    // The service numbers the revisions by the major component of the dotted version, so
+    // the count this test follows is that component.
+    let mut expected_version = first_version.clone();
 
     for (case, body) in revisions {
         let expected_questions = match body.get("ProfileQuestions") {
@@ -471,7 +498,7 @@ async fn successive_revisions_advance_the_count_and_accumulate() {
             .and_then(Value::as_str)
             .is_some_and(|asked| Some(asked) != stored_description.as_deref());
         if description_changes || expected_questions != questions {
-            count += 1;
+            expected_version = next_version(&expected_version, case);
         }
         questions = expected_questions;
 
@@ -483,8 +510,8 @@ async fn successive_revisions_advance_the_count_and_accumulate() {
         let revised = profile_of(&answer);
         assert_eq!(
             revised.get("ProfileVersion").and_then(Value::as_str),
-            Some(count.to_string().as_str()),
-            "case {case:?}: expected the count to stand at {count}, got {revised:?}"
+            Some(expected_version.as_str()),
+            "case {case:?}: expected the version to stand at {expected_version:?}, got {revised:?}"
         );
         let expected_reported = reported_questions(&questions);
         assert_eq!(

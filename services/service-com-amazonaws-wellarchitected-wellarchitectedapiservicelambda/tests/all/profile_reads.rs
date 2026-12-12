@@ -35,7 +35,7 @@ use serde_json::{json, Value};
 use super::profile_lifecycle::{
     absent_profile_arn, created, expected_questions, member, minimal_profile, profile_of,
 };
-use super::workload_harness::{template_choice, template_question, Client};
+use super::workload_harness::{completed_answers, template_choice, template_question, Client};
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
 
@@ -78,14 +78,14 @@ fn store_snapshot(client: &Client) -> String {
 
 /// One profile the tests span, as the request that creates it.
 ///
-/// The rows differ along what a read has to report: how many questions the profile
-/// answers (none, one, several), how many choices one question selects, whether a choice
-/// is named twice, whether the profile carries tags, and the name and description
+/// The rows differ along what a read has to report: which questions the profile answers
+/// beyond the ones a create has to answer, how many choices one question selects, whether a
+/// choice is named twice, whether the profile carries tags, and the name and description
 /// lengths at their published `@length(3, 100)` bounds — so a read that reported a
 /// neighbour's state, or a projection that lost a member, cannot pass.
 fn rows() -> Vec<(&'static str, Value)> {
     vec![
-        ("no-questions", json!({ "ProfileQuestions": [] })),
+        ("no-answers-of-its-own", json!({ "ProfileQuestions": [] })),
         (
             "one-question-one-choice",
             json!({
@@ -166,6 +166,10 @@ async fn seed(client: &Client) -> Vec<Created> {
         for (name, value) in overrides.as_object().expect("overrides are an object") {
             request[name] = value.clone();
         }
+        // A create has to answer every question the published template asks for a choice
+        // of, so a row that varies the answers to SOME of them carries the rest as they
+        // stand; every expectation below is computed from the request as SENT.
+        request["ProfileQuestions"] = completed_answers(&request["ProfileQuestions"]);
         let answer = client.create_profile(request.clone()).await;
         let (arn, version) = created(&answer, case);
         created_profiles.push(Created {

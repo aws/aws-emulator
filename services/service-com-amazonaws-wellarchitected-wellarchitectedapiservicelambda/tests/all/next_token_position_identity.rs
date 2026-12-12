@@ -323,6 +323,13 @@ fn is_modelled_token(token: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=' | '_' | '-'))
 }
 
+/// A fixed instant a profile was created at, `offset` whole seconds apart from the first:
+/// half of the composite position a `ListProfiles` cursor names. Fixed rather than read off
+/// the clock, so encoding one position twice below is encoding the SAME position.
+fn profile_created_at(offset: u64) -> std::time::SystemTime {
+    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + offset)
+}
+
 /// Rules 1 and 3, over every read under test.
 #[tokio::test]
 async fn one_position_is_one_token_and_it_still_resumes() {
@@ -493,9 +500,10 @@ async fn a_position_is_the_same_token_in_another_instance() {
 ///
 /// Rows are the cursor kinds the paginated reads of this service carry — a 32-hex
 /// `WorkloadId`, a `ShareId`, a `QuestionId`, a lens catalog key
-/// (`state::lens_catalog_key`), a `ProfileArn` and a `MilestoneNumber`, the one
-/// number-valued cursor — so the rule is pinned over string, ARN and numeric positions
-/// rather than over the one read that filed it.
+/// (`state::lens_catalog_key`), the `(creation instant, ProfileArn)` a profile listing
+/// resumes at — a COMPOSITE position, pinned over each half of it — and a
+/// `MilestoneNumber`, the one number-valued cursor, so the rule is pinned over string, ARN,
+/// composite and numeric positions rather than over the one read that filed it.
 #[test]
 fn the_shared_cursor_encoders_are_functions_of_their_position() {
     let rows: Vec<(&str, String, String, String)> = vec![
@@ -533,15 +541,33 @@ fn the_shared_cursor_encoders_are_functions_of_their_position() {
             )),
         ),
         (
-            "ListProfiles/ProfileArn",
+            "ListProfiles/(CreatedAt, ProfileArn)",
             state::encode_profile_next_token(
+                profile_created_at(0),
                 "arn:aws:wellarchitected:us-west-2:000000000000:profile/one",
             ),
             state::encode_profile_next_token(
+                profile_created_at(0),
                 "arn:aws:wellarchitected:us-west-2:000000000000:profile/one",
             ),
             state::encode_profile_next_token(
+                profile_created_at(0),
                 "arn:aws:wellarchitected:us-west-2:000000000000:profile/two",
+            ),
+        ),
+        (
+            "ListProfiles/the same profile created a second later",
+            state::encode_profile_next_token(
+                profile_created_at(0),
+                "arn:aws:wellarchitected:us-west-2:000000000000:profile/one",
+            ),
+            state::encode_profile_next_token(
+                profile_created_at(0),
+                "arn:aws:wellarchitected:us-west-2:000000000000:profile/one",
+            ),
+            state::encode_profile_next_token(
+                profile_created_at(1),
+                "arn:aws:wellarchitected:us-west-2:000000000000:profile/one",
             ),
         ),
         (

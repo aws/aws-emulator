@@ -1347,16 +1347,23 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         keys
     }
 
-    /// The stable list order `ListProfiles` pages over: `ProfileArn`, which is also what
-    /// [`Self::profiles`] is keyed by.
+    /// The order `ListProfiles` enumerates the stored profiles in: the MOST RECENTLY
+    /// created profile first, each entry the [`profile_list_key`] of the profile it names.
     ///
-    /// The model publishes no order for `ProfileSummaries`, so this is the emulator's own,
-    /// chosen for the reason [`Self::review_template_order`] gives: the `NextToken` carries
-    /// the key of the last profile a page served, so that key has to be unique and fixed
-    /// for the profile's whole life. The ARN is both, where `ProfileName` is a member
-    /// `UpdateProfile` can move.
-    pub fn profile_order(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.profiles.keys().cloned().collect();
+    /// The model publishes no order for `ProfileSummaries`, so the order is the service's
+    /// own, and the recorded service enumerates a profile before every profile created
+    /// before it — a client that lists to pick the profile it has just created finds it at
+    /// the head. The `ProfileArn` orders two profiles created at the same instant and makes
+    /// the order TOTAL: the `NextToken` carries the key of the last profile a page served,
+    /// so a key that repeated or moved would serve a profile twice or skip it, and the ARN
+    /// is both unique and fixed for the profile's whole life where `ProfileName` is a
+    /// member `UpdateProfile` can move.
+    pub fn profile_order(&self) -> Vec<ProfileListKey> {
+        let mut keys: Vec<ProfileListKey> = self
+            .profiles
+            .values()
+            .map(|record| profile_list_key(record.created_at, &record.profile_arn))
+            .collect();
         keys.sort();
         keys
     }

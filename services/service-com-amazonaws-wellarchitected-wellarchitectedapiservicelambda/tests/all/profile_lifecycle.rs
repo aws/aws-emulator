@@ -33,7 +33,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use super::workload_harness::{template_choice, template_question, Answer, Client};
+use super::workload_harness::{
+    completed_answers, every_required_answer, is_profile_version, template_choice,
+    template_question, Answer, Client,
+};
 
 use service_com_amazonaws_wellarchitected_wellarchitectedapiservicelambda::state;
 
@@ -91,16 +94,13 @@ pub(crate) fn names_what_it_refused(answer: &Answer, questions: &Value) -> bool 
 }
 
 /// A minimal valid `CreateProfile` request; a caller overrides the members its case
-/// varies. The question it answers and the choice it selects are read off the table the
-/// profile template publishes, which is what a profile may record.
+/// varies. It answers every question the published template asks for a choice of
+/// ([`every_required_answer`]), which is what a create has to answer.
 pub(crate) fn minimal_profile(name: &str, token: &str) -> Value {
     json!({
         "ProfileName": name,
         "ProfileDescription": "a profile under test",
-        "ProfileQuestions": [{
-            "QuestionId": template_question(0),
-            "SelectedChoiceIds": [template_choice(0, 0)],
-        }],
+        "ProfileQuestions": every_required_answer(),
         "ClientRequestToken": token,
     })
 }
@@ -151,11 +151,9 @@ pub(crate) fn created(answer: &Answer, case: &str) -> (String, String) {
     );
     let version = member(answer, "ProfileVersion").to_string();
     assert!(
-        (1..=32).contains(&version.len())
-            && version
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-'),
-        "case {case:?}: ProfileVersion must satisfy @length(1, 32) and ^[A-Za-z0-9-]+$, got {version:?}"
+        is_profile_version(&version),
+        "case {case:?}: ProfileVersion must be a dotted <major>.<minor>.<patch> within \
+         @length(1, 32), got {version:?}"
     );
     (arn, version)
 }
@@ -230,7 +228,7 @@ pub(crate) fn reported_question(question_id: &str, selected: BTreeSet<String>) -
 async fn a_created_profile_round_trips_through_get() {
     let cases: Vec<(&str, Value)> = vec![
         ("minimal", json!({})),
-        ("no-questions-answered", json!({ "ProfileQuestions": [] })),
+        ("no-answers-of-its-own", json!({ "ProfileQuestions": [] })),
         (
             "question-without-a-selection",
             json!({ "ProfileQuestions": [{ "QuestionId": template_question(0) }] }),
@@ -324,7 +322,10 @@ async fn a_created_profile_round_trips_through_get() {
         for (name, value) in overrides.as_object().expect("overrides are an object") {
             request[name] = value.clone();
         }
-
+        // A create has to answer every question the published template asks for a choice
+        // of, so a case that varies the answers to SOME of them carries the rest as they
+        // stand; the expectations below are computed from the request as SENT.
+        request["ProfileQuestions"] = completed_answers(&request["ProfileQuestions"]);
         let answer = client.create_profile(request.clone()).await;
         let (arn, version) = created(&answer, case);
         assert!(
@@ -490,7 +491,7 @@ async fn the_client_request_token_decides_what_a_retry_means() {
         let client = Client::new();
         let token = format!("tok-{case}");
         let mut first = minimal_profile("retried-profile", &token);
-        first["ProfileQuestions"] = json!([
+        first["ProfileQuestions"] = completed_answers(&json!([
             {
                 "QuestionId": template_question(0),
                 "SelectedChoiceIds": [template_choice(0, 0)],
@@ -499,7 +500,7 @@ async fn the_client_request_token_decides_what_a_retry_means() {
                 "QuestionId": template_question(3),
                 "SelectedChoiceIds": [template_choice(3, 3)],
             },
-        ]);
+        ]));
         first["Tags"] = json!({ "Env": "test" });
 
         let original = client.create_profile(first.clone()).await;
@@ -509,6 +510,10 @@ async fn the_client_request_token_decides_what_a_retry_means() {
         for (name, value) in overrides.as_object().expect("overrides are an object") {
             retry[name] = value.clone();
         }
+        // The retry has to be a create the service accepts too: a request that leaves a
+        // question the published template asks unanswered is refused before the token is
+        // ever looked at.
+        retry["ProfileQuestions"] = completed_answers(&retry["ProfileQuestions"]);
         let replayed = client.create_profile(retry).await;
 
         if same_request {

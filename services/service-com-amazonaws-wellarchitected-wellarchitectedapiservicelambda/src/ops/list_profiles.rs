@@ -2,7 +2,8 @@
 
 //! @op ListProfiles
 //! IMPLEMENTED: pages over the stored Well-Architected Tool profiles the request's
-//! `ProfileNamePrefix` and `ProfileOwnerType` select, projected to `ProfileSummary`.
+//! `ProfileNamePrefix` and `ProfileOwnerType` select, most recently created first,
+//! projected to `ProfileSummary`.
 //! Reporting only — the `NextToken` it emits carries the whole cursor, so listing never
 //! writes to state.
 //!
@@ -179,17 +180,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let caller = ::engine::emulator_account_id();
         let store = state.lock();
         let order = store.profile_order();
-        // The cursor is start-EXCLUSIVE: the page resumes just past the ARN already
+        // The cursor is start-EXCLUSIVE: the page resumes just past the position already
         // served, so every profile is enumerated exactly once across the pages, and a
-        // profile created or deleted between two pages moves nothing already served.
+        // profile created or deleted between two pages moves nothing already served — the
+        // cursor carries the position itself, so it resumes even where the profile it names
+        // is gone.
         let start = match &cursor {
-            Some(profile_arn) => order.partition_point(|candidate| candidate <= profile_arn),
+            Some(position) => order.partition_point(|candidate| candidate <= position),
             None => 0,
         };
 
         let matching: Vec<&crate::state::ProfileRecord> = order[start..]
             .iter()
-            .filter_map(|profile_arn| store.profiles.get(profile_arn))
+            .filter_map(|position| store.profiles.get(&position.1))
             .filter(|record| {
                 // "An optional string added to the beginning of each profile name returned
                 // in the results": the member selects the profiles whose name BEGINS with
@@ -217,9 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A cursor is issued only when the selection did NOT fit in this page, so the last
         // page omits `NextToken` and a caller following it terminates.
         let next_token = match page.last() {
-            Some(record) if matching.len() > page.len() => {
-                Some(crate::state::encode_profile_next_token(&record.profile_arn))
-            }
+            Some(record) if matching.len() > page.len() => Some(
+                crate::state::encode_profile_next_token(record.created_at, &record.profile_arn),
+            ),
             _ => None,
         };
 

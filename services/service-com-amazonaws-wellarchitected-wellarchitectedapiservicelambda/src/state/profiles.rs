@@ -85,6 +85,101 @@ pub fn recorded_profile_questions(
 /// selected choice and not about the list.
 pub const SELECTED_CHOICE_ID_SUBJECT: &str = "selectedChoiceId";
 
+/// The ids of the questions the published profile template asks an answer of, in the
+/// template's own order: the questions a created profile has to answer.
+///
+/// A profile is built FROM that template, so every question it asks for a choice of
+/// ([`ProfileTemplateQuestionEntry::min_selected_choices`] above zero) is a question a
+/// profile has to carry an answer to. A question that asks for no choice at all
+/// (`MinSelectedChoices` `0`) is answered by selecting none of them, so a request that
+/// leaves one out has answered it.
+///
+/// Read off [`PROFILE_TEMPLATE_QUESTIONS`] rather than restated, so a revision of the
+/// template is a revision of what a profile has to answer.
+pub fn answerable_template_questions() -> Vec<&'static str> {
+    PROFILE_TEMPLATE_QUESTIONS
+        .iter()
+        .filter(|question| question.min_selected_choices > 0)
+        .map(|question| question.question_id)
+        .collect()
+}
+
+/// Whether `answered` answers every question [`answerable_template_questions`] names.
+pub fn answers_every_template_question(answered: &BTreeMap<String, BTreeSet<String>>) -> bool {
+    answerable_template_questions()
+        .iter()
+        .all(|question_id| answered.contains_key(*question_id))
+}
+
+/// The modelled `ValidationException` (HTTP 400) a create of a profile that leaves one of
+/// the published template's questions unanswered is refused with: the rule it broke, and the
+/// questions the template asks an answer of, which is what it has to answer to satisfy it.
+///
+/// The envelope is [`unstated_reason_exception`]'s — the finding is about the request as a
+/// whole rather than about one value of one member, so there is nothing for a client to
+/// look in `Fields` for.
+pub fn unanswered_questions_exception() -> crate::ops::types::ValidationException {
+    unstated_reason_exception(format!(
+        "All questions must be answered: [{}]",
+        answerable_template_questions().join(", ")
+    ))
+}
+
+/// `instant` as the epoch SECOND it falls in — the granularity this service reports an
+/// instant at, so a reported timestamp never carries a fraction of a second.
+///
+/// An instant before the epoch has no epoch second to report, and this service records
+/// none: every instant it holds is either read off the clock or seeded from a whole second.
+pub fn epoch_seconds(instant: SystemTime) -> i64 {
+    instant
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since_epoch| {
+            i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// `instant` as the timestamp a response carries it in: the whole epoch second it falls in.
+///
+/// The ONE place a profile's instants are rendered ([`ProfileRecord::to_profile`],
+/// [`ProfileRecord::to_summary`]), so a read of a profile and a listing of it cannot report
+/// the same stored instant differently.
+pub fn whole_second_timestamp(instant: SystemTime) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from_secs(epoch_seconds(instant))
+}
+
+/// `instant` as the number of nanoseconds since the epoch, which is how a stored instant
+/// travels inside a cursor ([`encode_profile_next_token`]): the enumeration order a cursor
+/// resumes is by the instant a profile was created, and the whole second a response reports
+/// cannot tell two profiles created in the same second apart.
+pub fn epoch_nanos(instant: SystemTime) -> u64 {
+    instant
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since_epoch| {
+            u64::try_from(since_epoch.as_nanos()).unwrap_or(u64::MAX)
+        })
+}
+
+/// Where one profile sits in the order `ListProfiles` enumerates them in: the instant it
+/// was created, the MOST RECENT first, and the `ProfileArn` that names it to order two
+/// profiles created at the same instant.
+///
+/// `Reverse` over the instant is what makes the order descend while the key itself still
+/// ascends, so a page is a contiguous run of the sorted keys and the cursor that resumes it
+/// compares as a key ([`profile_list_key`]).
+pub type ProfileListKey = (::std::cmp::Reverse<u64>, String);
+
+/// The [`ProfileListKey`] of the profile `profile_arn` names, created at `created_at`.
+///
+/// The one place the key is built, so the order the store enumerates profiles in
+/// ([`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::profile_order`]) and
+/// the position a cursor carries cannot disagree.
+pub fn profile_list_key(created_at: SystemTime, profile_arn: &str) -> ProfileListKey {
+    (
+        ::std::cmp::Reverse(epoch_nanos(created_at)),
+        profile_arn.to_string(),
+    )
+}
+
 /// `ProfileOwnerType$SELF`: a profile the CALLING account owns
 /// (`smithy_query(query="shape", shape="ProfileOwnerType")`, which publishes `SELF` and
 /// `SHARED`).
@@ -156,8 +251,11 @@ impl ProfileRecord {
             profile_description: Some(self.profile_description.clone()),
             profile_questions: Some(self.profile_questions()),
             owner: Some(self.owner.clone()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            // Reported at the whole second the instant falls in
+            // ([`whole_second_timestamp`]), the granularity this service reports an instant
+            // at.
+            created_at: Some(whole_second_timestamp(self.created_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
             // "The ID assigned to the share invitation": only a profile reached THROUGH a
             // share invitation carries one. An invitation is offered to the principal a
             // profile was shared with, and this emulator attributes every request to the
@@ -187,8 +285,8 @@ impl ProfileRecord {
             profile_name: Some(self.profile_name.clone()),
             profile_description: Some(self.profile_description.clone()),
             owner: Some(self.owner.clone()),
-            created_at: Some(::aws_smithy_types::DateTime::from(self.created_at)),
-            updated_at: Some(::aws_smithy_types::DateTime::from(self.updated_at)),
+            created_at: Some(whole_second_timestamp(self.created_at)),
+            updated_at: Some(whole_second_timestamp(self.updated_at)),
         }
     }
 
