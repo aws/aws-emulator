@@ -38,12 +38,15 @@ const ACTION: &str = "DescribeVpcEndpointServices";
 /// about the report is tied to one Region.
 const REGIONS: [&str; 2] = ["us-west-2", "eu-central-1"];
 
-/// The PrivateLink endpoint domain this emulator publishes its endpoint DNS names in: the
-/// `vpce` label in the zone a resolver answers with the loopback interface, which is where the
-/// core binds its listeners unless the operator names another address. A base endpoint DNS name
-/// is a name a consumer resolves and then dials, so it names this process rather than a host in
-/// a zone Amazon Web Services serves.
-const ENDPOINT_DOMAIN: &str = "vpce.localhost";
+/// The PrivateLink endpoint domain Amazon Web Services publishes an INTERFACE endpoint
+/// service's base endpoint DNS name in: the `vpce` label under the DNS suffix of the Region's
+/// partition. Written out here, independently of the code that builds it.
+const ENDPOINT_DOMAIN: &str = "vpce.amazonaws.com";
+
+/// The domain a GATEWAY endpoint service's base endpoint DNS name sits in: the service's own
+/// endpoint under the Region's partition, a gateway endpoint being reached through the service's
+/// prefix list in a route table rather than through PrivateLink.
+const GATEWAY_ENDPOINT_DOMAIN: &str = "amazonaws.com";
 
 /// The `ServiceType` member an interface endpoint service reports.
 const INTERFACE: &str = "Interface";
@@ -344,7 +347,12 @@ async fn one_row_per_endpoint_service_published_under_a_name() {
                     "case {case:?}: expected a vpce-svc- id of 17 hexadecimal digits, got {:?}",
                     service.id
                 );
-                let expected_dns = vec![format!("{}.{region}.{ENDPOINT_DOMAIN}", row.dns_host)];
+                let domain = if *endpoint_type == INTERFACE {
+                    ENDPOINT_DOMAIN
+                } else {
+                    GATEWAY_ENDPOINT_DOMAIN
+                };
+                let expected_dns = vec![format!("{}.{region}.{domain}", row.dns_host)];
                 assert_eq!(
                     service.base_dns_names, expected_dns,
                     "case {case:?}: expected the base endpoint DNS name {expected_dns:?}, got \
@@ -491,7 +499,7 @@ async fn a_page_walk_cuts_between_two_endpoint_services_of_one_name() {
 }
 
 /// Two endpoint services published under ONE name are two services: different ids, the same
-/// name, and the same base endpoint DNS name the service publishes.
+/// name, and the base endpoint DNS name of the way each is reached.
 #[tokio::test]
 async fn the_two_endpoint_services_of_one_name_differ_only_in_what_the_type_decides() {
     let router = super::ec2_query::emulator().0;
@@ -526,10 +534,20 @@ async fn the_two_endpoint_services_of_one_name_differ_only_in_what_the_type_deci
         "case {case:?}: both are published under the one service name, got {:?} and {:?}",
         gateway.name, interface.name
     );
+    // The base endpoint DNS name follows HOW the service is reached, so it is one of the things
+    // the endpoint TYPE decides: a PrivateLink name for the interface endpoint service, and the
+    // service's own endpoint for the gateway one, which is reached through a prefix list in a
+    // route table and has no PrivateLink name of its own.
+    let expected_gateway =
+        vec![format!("{}.{region}.{GATEWAY_ENDPOINT_DOMAIN}", both_ways.dns_host)];
+    let expected_interface = vec![format!("{}.{region}.{ENDPOINT_DOMAIN}", both_ways.dns_host)];
     assert_eq!(
-        gateway.base_dns_names, interface.base_dns_names,
-        "case {case:?}: the base endpoint DNS name is a fact of the service, got {:?} and {:?}",
-        gateway.base_dns_names, interface.base_dns_names
+        (gateway.base_dns_names.clone(), interface.base_dns_names.clone()),
+        (expected_gateway.clone(), expected_interface.clone()),
+        "case {case:?}: expected the base endpoint DNS names {expected_gateway:?} and \
+         {expected_interface:?}, got {:?} and {:?}",
+        gateway.base_dns_names,
+        interface.base_dns_names
     );
     assert!(
         gateway.private_dns_name.is_none() && interface.private_dns_name.is_some(),

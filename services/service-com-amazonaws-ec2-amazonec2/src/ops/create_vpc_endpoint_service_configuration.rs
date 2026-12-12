@@ -542,7 +542,7 @@ fn derived_name_bytes(region: &str) -> usize {
         + region.len()
         + crate::state::AWS_ENDPOINT_SERVICE_PREFIX.len()
         + crate::state::PARTNER_ENDPOINT_SERVICE_LABEL.len()
-        + crate::state::ENDPOINT_DNS_SUFFIX.len()
+        + crate::state::private_link_dns_domain(region).len()
         // The separating dots of the longest form.
         + 4;
     per_name.saturating_mul(2)

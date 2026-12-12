@@ -1030,8 +1030,8 @@ pub const ARCHITECTURE_ARM64_MAC: &str = "arm64_mac";
 /// The ZONE the name sits in is this emulator's own ([`PUBLIC_DNS_ZONE`]): a public hostname is
 /// a name a client RESOLVES AND DIALS to reach the instance, and the zone AWS publishes those
 /// names in resolves nowhere near this process or, worse, at genuine infrastructure — so the
-/// name leads to the interface this emulator answers on instead. The same reading the
-/// PrivateLink names this crate publishes take ([`ENDPOINT_DNS_SUFFIX`]).
+/// name leads to the interface this emulator answers on instead. The same reading the DNS
+/// entries of a VPC endpoint take ([`announced_endpoint_host`]).
 pub fn public_dns_domain(region: &str) -> String {
     if region == EC2_INTERNAL_REGION {
         format!("compute-1.{PUBLIC_DNS_ZONE}")

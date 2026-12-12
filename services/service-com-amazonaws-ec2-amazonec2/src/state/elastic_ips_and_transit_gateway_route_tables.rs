@@ -2593,7 +2593,7 @@ pub const MAX_ELASTIC_IP_PROBES: u32 = 4096;
 /// ([`cidr_block_is_public`], which is what a range brought to AWS is held to). Nothing of this
 /// emulator is DIALLED at such an address: a resource whose data plane this emulator serves
 /// publishes the address the core bound its listeners on, which is what the endpoint and
-/// hostname surfaces of this crate carry ([`crate::state::ENDPOINT_DNS_SUFFIX`]), and the guest
+/// hostname surfaces of this crate carry ([`crate::state::announced_endpoint_host`]), and the guest
 /// network of this store resolves one resource's address against another's by VALUE
 /// ([`ComAmazonawsEc2Amazonec2State::instance_id_at_address`]) rather than by opening a socket
 /// to it. So the published class costs this emulator no reachability.

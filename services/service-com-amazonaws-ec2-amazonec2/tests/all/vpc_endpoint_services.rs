@@ -357,11 +357,17 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
                     service.zone_ids
                 );
                 // "The DNS names for the service": the base name the endpoint-specific names
-                // of an endpoint to it sit under, in the PrivateLink endpoint domain this
-                // emulator publishes its endpoints in — a name a consumer resolves has to
-                // lead back to this process rather than into a zone AWS serves. It is a fact
-                // of the service, so each of its endpoint services reports the one name.
-                let expected_dns = vec![format!("{}.{region}.{ENDPOINT_DOMAIN}", row.dns_host)];
+                // of an endpoint to it sit under, which follows from HOW the service is
+                // reached — an interface endpoint through PrivateLink, whose names sit in the
+                // Region's PrivateLink domain, and a gateway endpoint through the service's
+                // own prefix list, which leaves the service's own endpoint as the one name
+                // there is for it.
+                let domain = if *endpoint_type == "Interface" {
+                    ENDPOINT_DOMAIN
+                } else {
+                    GATEWAY_ENDPOINT_DOMAIN
+                };
+                let expected_dns = vec![format!("{}.{region}.{domain}", row.dns_host)];
                 assert_eq!(
                     service.base_dns_names, expected_dns,
                     "case {case:?}: expected the base endpoint DNS names {expected_dns:?}, \
@@ -479,11 +485,15 @@ async fn each_catalogued_service_is_reported_for_the_region_asked_about() {
     }
 }
 
-/// The PrivateLink endpoint domain this emulator publishes its endpoint DNS names in: the
-/// `vpce` label in the zone a resolver answers with the loopback interface, which is where the
-/// core binds its listeners unless the operator names another address. A name a consumer
-/// resolves must lead back to this process, so it is never published in a zone AWS serves.
-const ENDPOINT_DOMAIN: &str = "vpce.localhost";
+/// The PrivateLink endpoint domain AWS publishes an interface endpoint service's base endpoint
+/// DNS name in: the `vpce` label under the DNS suffix of the Region's partition. Written out
+/// here rather than read from the code that builds it, so the suite pins the published form.
+const ENDPOINT_DOMAIN: &str = "vpce.amazonaws.com";
+
+/// The domain a GATEWAY endpoint service's one base endpoint DNS name sits in: the service's own
+/// endpoint under the Region's partition, there being no PrivateLink name for an endpoint that is
+/// reached through a prefix list in a route table rather than through PrivateLink.
+const GATEWAY_ENDPOINT_DOMAIN: &str = "amazonaws.com";
 
 /// The address families a GATEWAY endpoint service of `label` answers on: IPv4, and IPv6 when
 /// the Region publishes the service's IPv6 prefix list beside its IPv4 one — the lists a route
@@ -1465,12 +1475,12 @@ async fn a_created_endpoints_dns_names_sit_under_the_reported_base_name() {
              {dns_name:?}"
         );
     }
-    // The catalogue's own name is still the one it publishes, in the PrivateLink endpoint
-    // domain this emulator publishes its services under.
+    // The catalogue's own name is still the one AWS publishes for the service, in the
+    // PrivateLink endpoint domain of the Region.
+    let suffix = format!("{REGION}.{ENDPOINT_DOMAIN}");
     assert!(
-        base.ends_with(ec2::state::ENDPOINT_DNS_SUFFIX),
-        "case {case:?}: expected the base endpoint DNS name under {suffix:?}, got {base:?}",
-        suffix = ec2::state::ENDPOINT_DNS_SUFFIX
+        base.ends_with(&suffix),
+        "case {case:?}: expected the base endpoint DNS name under {suffix:?}, got {base:?}"
     );
 }
 
