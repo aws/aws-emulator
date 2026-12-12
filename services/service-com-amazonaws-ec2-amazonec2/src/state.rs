@@ -2919,6 +2919,12 @@ pub use guest_console::*;
 pub mod guest_commands;
 pub use guest_commands::*;
 
+/// The STAGES one guest run's writes land in — what its script had written by each of its own
+/// waits, for a caller whose clock reaches those instants. A SUBMODULE for the same reason
+/// [`image_usage_reports`] is one.
+pub mod guest_run_stages;
+pub use guest_run_stages::*;
+
 /// The INSTANCE METADATA SERVICE one instance's guest reads itself from, and the programs of
 /// that guest which read it: the instance's own facts and the signed identity document its
 /// agents register with. A SUBMODULE for the same reason [`image_usage_reports`] is one.

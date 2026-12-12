@@ -196,6 +196,15 @@ pub struct CommandInvocationRecord {
     /// status it was MINTED with until it moves off it
     /// ([`super::command_events::take_command_status_changes`]).
     pub published_status: String,
+    /// The writes of this invocation's RUN that are not on the node yet: what its script wrote
+    /// after a wait of its own, each piece owed at the instant the run reaches it
+    /// ([`super::command_guest_writes`]).
+    ///
+    /// Empty for an invocation whose script never waited — such a run left the whole of what
+    /// it wrote on the node as it was performed — and emptied as each piece is applied. A
+    /// CANCEL empties it ([`Self::cancel`]): "attempts to cancel the command" stops the work
+    /// the invocation was still doing, so what its script had not got to does not happen.
+    pub staged_writes: Vec<super::command_guest_writes::OwedGuestWrites>,
 }
 
 /// The script one node's agent has not picked up yet, kept so that the agent runs THAT script
@@ -694,6 +703,8 @@ impl CommandInvocationRecord {
             // The status a send ANSWERED is the status the caller already read, so the first
             // event this invocation publishes is the first status it moves to.
             published_status: COMMAND_STATUS_PENDING.to_string(),
+            // Nothing has run for this invocation yet, so it owes the node no write.
+            staged_writes: Vec::new(),
         }
     }
 
@@ -714,11 +725,18 @@ impl CommandInvocationRecord {
     /// "Attempts to cancel the command specified by the Command ID" (`CancelCommand`): an
     /// invocation that has already reached a terminal status has finished, so a cancel of it
     /// stops nothing and leaves the status it reached — only one still running is cancelled.
+    ///
+    /// What a cancel stops is WORK, not only the reading of it: the writes the invocation's
+    /// script had not got to are owed at instants this cancel stands before
+    /// ([`Self::staged_writes`]), so they are dropped here and never reach the node — which is
+    /// what tells a cancel that stopped a running script from one that only renamed its status.
+    /// What the script had already written stays where it is: that work was done.
     pub fn cancel(&mut self, now: SystemTime) -> bool {
         if is_terminal_status(&self.status) {
             return false;
         }
         self.cancel_settles_at = Some(now + CANCEL_SETTLES_AFTER);
+        self.staged_writes.clear();
         true
     }
 

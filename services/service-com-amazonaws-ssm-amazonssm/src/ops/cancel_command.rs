@@ -188,6 +188,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // names against the inventory, so it is materialised before anything here resolves
         // one — the same reading `SendCommand` resolves its nodes through.
         crate::state::node_registration::settle_registrations(&*self.engine, &region);
+        // ... and so is what the runs already going on those nodes have WRITTEN there by now: a
+        // script that waits writes what comes after its wait when the run reaches that instant,
+        // and what this cancel stops is the work the script had NOT got to — so the pieces the
+        // clock already owed are written here, before the cancel drops the rest
+        // (`crate::state::command_guest_writes`).
+        crate::state::command_guest_writes::settle_due_guest_writes(&*self.engine, &region, now);
         // The store's guard is taken for the cancel alone and released with this block: the
         // events the cancel's own moves produce are published after it, and reaching
         // EventBridge with this guard held would deadlock a rule's target that calls back.

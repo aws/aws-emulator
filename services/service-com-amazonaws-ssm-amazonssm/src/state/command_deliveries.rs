@@ -262,9 +262,13 @@ async fn record_run<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
+    let mut run = run;
+    // The pieces of what the script wrote that are not on the node yet, read off the run before
+    // its streams are moved into the outcome below.
+    let staged = ::std::mem::take(&mut run.staged);
     // The record is written with the guard held and the guard ends with this block, so
     // the delivery below — which reaches CloudWatch Logs — holds none.
-    let streaming = {
+    let (streaming, owed_writes) = {
         let mut store = state.lock();
         let Some(invocation) = store
             .command_mut(region, &owed.command_id)
@@ -276,10 +280,18 @@ async fn record_run<Eng: Send + Sync + 'static>(
             return;
         }
         // An invocation a client CANCELLED was terminated before it was completed, so what the
-        // step went on to do is no longer what it reports: the cancel stands.
+        // step went on to do is no longer what it reports: the cancel stands. What the script
+        // had not written on the node yet is dropped with it — the pieces below are simply not
+        // kept, so the work the cancel stopped never reaches the node.
         if invocation.cancel_settles_at.is_some() {
             return;
         }
+        // When this run ENDS: the instant the SEND fixed, or the end of the run this delivery
+        // performed where that stands later.
+        let taken_at = SystemTime::now();
+        let ends_at = owed
+            .due_at
+            .max(super::commands::run_finishes_at(taken_at, run.took));
         let outcome = InvocationOutcome {
             plugin_name: owed.plugin_name.clone(),
             output: run.output,
@@ -292,12 +304,10 @@ async fn record_run<Eng: Send + Sync + 'static>(
             // finished before the send said it would be, and a script that waits is still
             // running until that wait is out
             // ([`super::commands::run_finishes_at`]).
-            due_at: owed
-                .due_at
-                .max(super::commands::run_finishes_at(SystemTime::now(), run.took)),
+            due_at: ends_at,
             // The agent picked the script up now, which is what its move off `Pending` is
             // measured from.
-            taken_at: SystemTime::now(),
+            taken_at,
             delivered: true,
             // The agent picked the script up and ran it, so nothing of this node was withheld.
             withheld: false,
@@ -312,8 +322,17 @@ async fn record_run<Eng: Send + Sync + 'static>(
             .clone()
             .map(|log_group| (log_group, outcome.clone()));
         invocation.delivered(outcome);
-        streaming
+        // ... and what this run has still to write on the node is kept beside the invocation,
+        // for the instants the run reaches those pieces at
+        // ([`super::command_guest_writes`]).
+        let staged = super::command_guest_writes::owed(staged, taken_at, ends_at);
+        invocation.staged_writes = staged.clone();
+        (streaming, staged)
     };
+    // The pieces this run still owes its node are armed for their own instants, with no guard
+    // of this store held: what a run writes is read through the node rather than through this
+    // service, so nothing of it waits for a later call here.
+    super::command_guest_writes::arm_owed_guest_writes(engine, region, &owed_writes);
     // Delivered with NO guard of this store held, the way the send's own deliveries are:
     // the records go in through CloudWatch Logs' own ingest path.
     if let Some((log_group, outcome)) = streaming {
@@ -528,7 +547,11 @@ pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
 /// One armed task's place in [`MAX_ARMED_DELIVERY_TASKS`], given back however the task that
 /// holds it ends — including one dropped at runtime shutdown or unwound by a panic, which a
 /// trailing statement would leak.
-struct Armed {
+///
+/// The one ceiling the armed work of this crate's Run Command path shares, so a task waiting
+/// for the writes a run still owes its node ([`super::command_guest_writes`]) is counted beside
+/// the deliveries rather than against a second ceiling of its own.
+pub(super) struct Armed {
     /// The store the count is held on, so the place is given back to the one that took it.
     state: ::engine::ServiceState<ComAmazonawsSsmAmazonssmState>,
 }
@@ -539,7 +562,7 @@ impl Armed {
     ///
     /// Counted BEFORE the task starts, so two sends arriving together cannot each see a free
     /// place.
-    fn take<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
+    pub(super) fn take<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
         let state = super::service_state(engine)?;
         {
             let mut store = state.lock();

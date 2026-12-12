@@ -490,6 +490,27 @@ pub struct ShellSession {
     /// How many FUNCTIONS are being performed inside one another right now, which is what
     /// bounds a function that calls itself ([`Self::run_function`]).
     function_depth: usize,
+    /// Where every WAIT of this program is reported, for an environment that asked to be told
+    /// ([`Self::reporting_waits`]); `None` for one that takes what the whole run left at once.
+    waits: Option<::std::sync::Arc<dyn ProgramWaits>>,
+}
+
+/// What the environment a session runs in is TOLD when the program WAITS.
+///
+/// A program that waits has not done what comes after the wait yet: the files it had written
+/// when it began waiting are the whole of what it has written, and they stay the whole of it
+/// until that wait is over. A caller whose API reports the state of the machine the program
+/// runs in — which another program of that machine reads while this one is still waiting —
+/// takes that reading here, so what it reports follows the program's own waits rather than
+/// landing in one piece when the run is over.
+pub trait ProgramWaits: Send + Sync + ::std::fmt::Debug {
+    /// The program has now stated it took `waited` in total, having written `files` — as
+    /// `(path, contents)` in path order, the whole tree it works over.
+    ///
+    /// Answers whether a LATER wait of the same program is to be reported as well: an
+    /// environment that has taken all it keeps answers `false` and is told no further wait,
+    /// which is what bounds what reporting them costs.
+    fn waited(&self, waited: ::std::time::Duration, files: Vec<(String, String)>) -> bool;
 }
 
 /// What a `break` or a `continue` asked for: which of the two it was, and how many enclosing
@@ -709,6 +730,7 @@ impl ShellSession {
             functions: BTreeMap::new(),
             returned: false,
             function_depth: 0,
+            waits: None,
             config,
         };
         for (name, value) in variables {
@@ -1081,6 +1103,41 @@ impl ShellSession {
     #[must_use]
     pub fn slept(&self) -> ::std::time::Duration {
         self.slept
+    }
+
+    /// REPORT every wait of this session's program to `waits`, with the tree the program has
+    /// written by then ([`ProgramWaits`]).
+    ///
+    /// For a caller whose API reports the state of the machine the program runs in WHILE it
+    /// runs: a program that waits has not done what comes after the wait yet, so what it had
+    /// written by the wait is what that machine holds until the wait is over. A session this is
+    /// not called on reports nothing, which is a caller that takes what the whole run left at
+    /// once.
+    #[must_use]
+    pub fn reporting_waits(mut self, waits: ::std::sync::Arc<dyn ProgramWaits>) -> Self {
+        self.waits = Some(waits);
+        self
+    }
+
+    /// Tell the environment this session runs in that the program has WAITED, where that
+    /// environment asked to be told ([`Self::reporting_waits`]).
+    ///
+    /// Called by `sleep` once the wait it states has been taken, so what is reported is the
+    /// stated time the program has taken in total and the tree it had written by then. An
+    /// environment that answers it wants no more of them is told no further wait of this
+    /// program, which is what bounds what reporting them costs.
+    pub(super) fn report_wait(&mut self) {
+        let Some(waits) = self.waits.clone() else {
+            return;
+        };
+        let files: Vec<(String, String)> = self
+            .tree_files()
+            .into_iter()
+            .map(|(path, contents)| (path.to_string(), contents.to_string()))
+            .collect();
+        if !waits.waited(self.slept, files) {
+            self.waits = None;
+        }
     }
 
 

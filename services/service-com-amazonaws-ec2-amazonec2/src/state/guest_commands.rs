@@ -177,6 +177,17 @@ pub struct GuestRun {
     /// says nothing. A caller whose own API reports a duration, or whose work is not finished
     /// until the program is, honours it; one that reports no duration ignores it.
     pub took: ::std::time::Duration,
+    /// The writes of this run that are NOT on the machine yet: what the script wrote after a
+    /// wait of its own, each piece with the stated time of the run it falls due after
+    /// ([`super::StagedGuestWrites`]).
+    ///
+    /// Empty for every run performed in one piece ([`PreparedGuestRun::performed`]) and for one
+    /// whose script never waited: such a run left the whole of what it wrote on the machine
+    /// already. A caller that asked for the stages ([`PreparedGuestRun::performed_in_stages`])
+    /// applies each piece when its own clock reaches the instant that far after the run began,
+    /// and a piece of a run whose work was CANCELLED before then is never applied at all —
+    /// which is what makes a cancel reach the work of a script that was still waiting.
+    pub staged: Vec<super::StagedGuestWrites>,
 }
 
 /// What performing one script in a session came to: what the run ANSWERED ([`GuestRun`]) and
@@ -240,8 +251,38 @@ impl PreparedGuestRun {
     /// here-document opened on one line carry the lines under it, and what makes the script's
     /// own exit status the status of its LAST command rather than of whichever line happened to
     /// be last in the list.
+    ///
+    /// The whole of what the script wrote is what the machine takes ([`GuestRun::staged`] is
+    /// empty): for a caller whose work is not over until the script's own waits are, the form
+    /// that follows those waits is [`Self::performed_in_stages`].
     #[must_use]
     pub fn performed(self, commands: &[String]) -> Option<PerformedGuestRun> {
+        self.performed_reading_waits(commands, None)
+    }
+
+    /// [`Self::performed`], with what the script wrote AFTER a wait of its own kept OFF the
+    /// machine until that wait is over.
+    ///
+    /// For a caller whose API reports the script as still running while it waits — Run Command
+    /// reports an invocation "In Progress" until the run has ended — because a program of the
+    /// same machine that reads its storage during that wait must find what the script had
+    /// written by then and not what it goes on to write. What the machine takes here is the
+    /// tree as of the script's first wait; the pieces after it are handed back on
+    /// [`GuestRun::staged`], each with the stated time of the run it falls due after, for that
+    /// caller's own clock to apply ([`super::guest_run_stages`]).
+    #[must_use]
+    pub fn performed_in_stages(self, commands: &[String]) -> Option<PerformedGuestRun> {
+        self.performed_reading_waits(commands, Some(::std::sync::Arc::default()))
+    }
+
+    /// The one performance of a prepared run, reading the script's own waits into `stages`
+    /// where the caller asked for them ([`Self::performed_in_stages`]) and not otherwise
+    /// ([`Self::performed`]).
+    fn performed_reading_waits(
+        self,
+        commands: &[String],
+        stages: Option<::std::sync::Arc<super::WaitStages>>,
+    ) -> Option<PerformedGuestRun> {
         let Self {
             instance_id,
             session,
@@ -249,15 +290,26 @@ impl PreparedGuestRun {
             services_disks,
             network,
         } = self;
+        // The session reports each wait of the program to the stages, which is what the split
+        // below reads; a run performed in one piece reports none.
+        let session = match stages.as_ref() {
+            Some(stages) => session.reporting_waits(::std::sync::Arc::clone(stages) as _),
+            None => session,
+        };
         let script = commands.join("\n");
         let Performed { run, volume } = performed(session, &script)?;
+        let ended_with: ::std::collections::BTreeMap<String, String> = volume
+            .stored_files()
+            .map(|(path, contents)| (path.to_string(), contents.to_string()))
+            .collect();
+        let (files, staged) = match stages {
+            Some(stages) => stages.split(ended_with, run.took),
+            None => (ended_with, Vec::new()),
+        };
         Some(PerformedGuestRun {
             instance_id,
-            run,
-            files: volume
-                .stored_files()
-                .map(|(path, contents)| (path.to_string(), contents.to_string()))
-                .collect(),
+            run: GuestRun { staged, ..run },
+            files,
             services: services.taken(),
             disks: services_disks.taken(),
             attempts: network.taken_attempts(),
@@ -428,6 +480,10 @@ fn performed(mut session: ShellSession, script: &str) -> Option<Performed> {
                 output_ends_with_newline,
                 errors_end_with_newline,
                 took,
+                // The pieces of what the script wrote are split out of the tree afterwards,
+                // where the caller asked for them
+                // ([`PreparedGuestRun::performed_in_stages`]).
+                staged: Vec::new(),
             },
             volume: session.into_volume().unwrap_or_default(),
         }
@@ -671,6 +727,12 @@ impl ComAmazonawsEc2Amazonec2State {
     /// that device — the same three writes a run performed in one step makes. An instance this
     /// store no longer holds takes none of them; the run itself is still reported, because it
     /// happened.
+    ///
+    /// The files are the ones the performance handed over, which for a run performed in stages
+    /// are the ones the script had written by its first wait: the pieces it wrote after a wait
+    /// are handed back on [`GuestRun::staged`] for the caller's own clock to apply, through the
+    /// agent's own write seams ([`Self::put_in_instance_guest`],
+    /// [`Self::remove_in_instance_guest`]).
     pub fn commit_instance_guest_run(&mut self, performed: PerformedGuestRun) -> GuestRun {
         let PerformedGuestRun {
             instance_id,

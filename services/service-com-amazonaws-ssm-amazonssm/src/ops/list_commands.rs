@@ -280,6 +280,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // guest came up at the instant Amazon EC2 owed its boot, whether or not anybody called
         // — is materialised before the store is read, with no guard of it held.
         crate::state::command_deliveries::settle_due_deliveries(&self.engine, ctx, &region).await;
+        // ... and so is what the runs on those nodes have already WRITTEN there
+        // (`crate::state::command_guest_writes`), owed to the clock the same way.
+        crate::state::command_guest_writes::settle_due_guest_writes(
+            &*self.engine,
+            &region,
+            ::std::time::SystemTime::now(),
+        );
         // The moves the clock already owed are then materialised — the drop of a command
         // whose history is no longer retained, and the status each command and invocation
         // has reached — and the status changes that materialisation left behind are

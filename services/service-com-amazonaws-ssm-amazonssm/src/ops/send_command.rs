@@ -836,6 +836,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to is recorded on its invocation when it ends
         // (`crate::state::command_deliveries::record_finishing_deliveries`).
         let mut finishing: Vec<crate::state::command_deliveries::FinishingDelivery> = Vec::new();
+        // The pieces of what this send's runs wrote that are NOT on their nodes yet — one per
+        // wait a script took — armed below for the instants the clock owes them at
+        // (`crate::state::command_guest_writes::arm_owed_guest_writes`).
+        let mut armed_writes: Vec<crate::state::command_guest_writes::OwedGuestWrites> =
+            Vec::new();
         // Until when this send waits for the runs it delivers, read off this host's monotonic
         // clock: Run Command answers a send before the script has run, so a script that WAITS is
         // one the send answers over rather than one it holds the request open for
@@ -853,6 +858,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::commands::errors_allowed(&record.max_errors, invocations.len());
         let mut failures: usize = 0;
         let mut stopped_after: Option<String> = None;
+        // What the runs of EARLIER commands already owe their nodes is written first: a script
+        // that waited has written what comes after its wait by the instant that wait was over,
+        // and this send's own scripts read the node as those runs left it
+        // (`crate::state::command_guest_writes`). Owed to the clock whether or not anybody
+        // called, so making it due here adds nothing of this call.
+        crate::state::command_guest_writes::settle_due_guest_writes(&*self.engine, &region, now);
         for (id, step) in scripts
             .into_iter()
             .take(crate::state::commands::MAX_GUEST_DELIVERIES_PER_SEND)
@@ -999,6 +1010,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !invocations.contains_key(&id) {
                 continue;
             }
+            // When this run ENDS, which is the instant the invocation reports it finished at and
+            // the last instant any piece of what its script wrote falls due at
+            // (`crate::state::command_guest_writes`).
+            let ends_at = crate::state::commands::run_finishes_at(now, run.took);
+            // The pieces of what the script wrote that are not on the node yet: what it wrote
+            // after a wait of its own, each owed at the instant the run reaches it. Read off the
+            // run before its streams are moved into the outcome.
+            let mut run = run;
+            let staged = crate::state::command_guest_writes::owed(
+                ::std::mem::take(&mut run.staged),
+                now,
+                ends_at,
+            );
             let outcome = crate::state::commands::InvocationOutcome {
                 plugin_name: step.name,
                 output: run.output,
@@ -1010,7 +1034,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // when the script it ran stated it was
                 // (`crate::state::commands::run_finishes_at`): a script that waits is an
                 // invocation that is still running until that wait is out.
-                due_at: crate::state::commands::run_finishes_at(now, run.took),
+                due_at: ends_at,
                 // The agent took the command as this send went through.
                 taken_at: now,
                 delivered: true,
@@ -1042,6 +1066,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // on a non-zero exit code.
                 let failed = outcome.status() == crate::state::commands::INVOCATION_STATUS_FAILED;
                 invocation.delivered(outcome);
+                // ... and what the run has still to write on the node is kept beside the
+                // invocation, so the pieces it owes are applied when the run reaches them and
+                // are dropped where the invocation is cancelled first.
+                armed_writes.extend(staged.iter().cloned());
+                invocation.staged_writes = staged;
                 ran_on.push(id.clone());
                 if failed {
                     failures += 1;
@@ -1194,6 +1223,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.callback(),
             &region,
             finishing,
+        );
+        // ... and so is what those runs have still to WRITE on their nodes: a script that waits
+        // writes what comes after the wait when the run reaches it, and that is read through the
+        // node — the next command a client sends — rather than through this service, so each
+        // piece is armed for its own instant.
+        crate::state::command_guest_writes::arm_owed_guest_writes(
+            &self.engine,
+            &region,
+            &armed_writes,
         );
 
         Ok(SendCommandOutput {

@@ -85,7 +85,11 @@ struct ScriptCase {
 }
 
 /// Launch an instance that becomes a managed node and answer its id.
-async fn node(emulator: &Emulator, case: &str, role: &str) -> String {
+///
+/// `pub(crate)` for the same reason [`finish_due`] is: every suite that drives a script in a
+/// node's guest needs this one node, and a second copy of it would reach into Amazon EC2 and
+/// IAM a second way.
+pub(crate) async fn node(emulator: &Emulator, case: &str, role: &str) -> String {
     let image = emulator.image(case, AL2023_NAME_PATTERN).await;
     let profile = emulator
         .profile(case, role, &Grant::Attached(SSM_CORE_POLICY_ARN))

@@ -287,6 +287,10 @@ pub mod commands;
 /// the settle that performs it once that node's guest is up.
 pub mod command_deliveries;
 
+/// The WRITES a command's run still owes the node it runs on: what its script wrote after a
+/// wait of its own, applied when the run reaches it and dropped by a cancel.
+pub mod command_guest_writes;
+
 /// Where the output of a command whose send enabled it is streamed: the CloudWatch Logs log
 /// group that configuration names, and the two streams one invocation writes into it.
 pub mod command_cloudwatch_output;

@@ -87,6 +87,9 @@ fn ran(output: &[&str], errors: &[&str], status: i32) -> Option<GuestRun> {
         output_ends_with_newline: !output.is_empty(),
         errors_end_with_newline: !errors.is_empty(),
         took: Duration::ZERO,
+        // This run states no time at all, so it left nothing to write on the node later
+        // (`state::command_guest_writes`).
+        staged: Vec::new(),
     })
 }
 

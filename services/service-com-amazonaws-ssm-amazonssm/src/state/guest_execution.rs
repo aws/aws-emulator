@@ -709,6 +709,15 @@ fn node_attachment<Eng: Send + Sync + 'static>(
 /// ([`ec2_store::ComAmazonawsEc2Amazonec2State::prepare_instance_guest_run`]): the session is
 /// built under the guard, the script runs with the guard given up, and what it left is kept
 /// under the guard again.
+///
+/// The run is performed IN STAGES
+/// ([`ec2_store::PreparedGuestRun::performed_in_stages`]): an invocation's run lasts as long as
+/// the script states it takes, and what the script wrote after a wait of its own is not on the
+/// node while that wait is still running. Those pieces come back on
+/// [`ec2_store::GuestRun::staged`] for the caller to keep beside the invocation
+/// ([`super::command_guest_writes`]), which is what applies each when the run reaches it — and
+/// what a cancel of the invocation drops, so a cancelled script's unfinished work never reaches
+/// the node.
 #[must_use]
 pub fn perform_delivery<Eng: Send + Sync + 'static>(
     engine: &Eng,
@@ -728,7 +737,7 @@ pub fn perform_delivery<Eng: Send + Sync + 'static>(
     }?;
     // The run itself, with no guard of that store held — so a call a program of the guest makes
     // is served rather than waiting for a guard its own script holds.
-    let performed = prepared.performed(commands);
+    let performed = prepared.performed_in_stages(commands);
     let run = performed.map(|performed| ec2.lock().commit_instance_guest_run(performed));
     // What the script left the guest's own PUBLISHERS owing is published with no store guard
     // held: a CloudWatch agent the script configured and started has its first collections and

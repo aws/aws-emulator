@@ -429,6 +429,9 @@ impl ShellSession {
     /// ([`ShellSession::allowing_time`]) is where that environment ENDS it: the program
     /// never comes back from this wait, so nothing after it is performed and what it had
     /// written before it is all it ever wrote.
+    ///
+    /// A wait it DID come back from is reported to that environment where it asked to be told
+    /// ([`ShellSession::reporting_waits`]), with the tree the program had written by then.
     pub(super) fn run_sleep(&mut self, arguments: &[String], redirections: &Redirections) -> i32 {
         let Some(operand) = arguments.iter().find(|argument| !argument.starts_with('-')) else {
             let _ = self.write_stderr("sleep: missing operand\n", redirections);
@@ -455,6 +458,10 @@ impl ShellSession {
             self.end_for_time();
             return super::ENDED_FOR_TIME_STATUS;
         }
+        // The wait was TAKEN: the environment this session runs in is told so, with the tree
+        // the program had written by now — what the machine holds while the program waits,
+        // for a caller that reports it ([`ShellSession::reporting_waits`]).
+        self.report_wait();
         self.config.statuses.success
     }
 
