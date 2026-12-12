@@ -65,7 +65,10 @@ const MEMBER_D: &str = "444444444444";
 
 /// The accounts a membership answer reports for a request naming `account_ids`:
 /// each named account once, sorted the way [`reported_account_ids`] answers.
-fn distinct_sorted(account_ids: &[&str]) -> Vec<String> {
+///
+/// `pub(crate)` so the sibling suite about the SEQUENCES a configuration can
+/// arrive in expects an answer the same way instead of spelling it twice.
+pub(crate) fn distinct_sorted(account_ids: &[&str]) -> Vec<String> {
     let mut ids: Vec<String> = account_ids.iter().map(|id| (*id).to_string()).collect();
     ids.sort();
     ids.dedup();
@@ -97,7 +100,10 @@ fn expected_replay(operation: &str, requested: &[&str], configured: &[&str]) -> 
 ///
 /// The member has to BE there: an answer that carries no `errors` list at all fails here rather
 /// than satisfying a case that expects an empty one.
-fn reported_errors(body: &Value) -> Vec<String> {
+///
+/// `pub(crate)` so the sibling suite about the SEQUENCES a configuration can arrive in reads that
+/// member the same way instead of spelling a second reading of it.
+pub(crate) fn reported_errors(body: &Value) -> Vec<String> {
     let errors = member(body, "errors")
         .as_array()
         .cloned()

@@ -86,7 +86,10 @@ pub(crate) async fn put_configuration(
 }
 
 /// Remove the configuration stored on the account `account_id`.
-async fn delete_configuration(router: &MultiServiceRouter, account_id: &str, case: &str) {
+///
+/// `pub(crate)` so the sibling suites about WHEN this refusal is judged take a
+/// configuration away again through the same call instead of spelling it twice.
+pub(crate) async fn delete_configuration(router: &MultiServiceRouter, account_id: &str, case: &str) {
     call_ok(
         router,
         "DeleteOrganizationEnrollmentConfiguration",
