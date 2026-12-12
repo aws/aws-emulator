@@ -23,7 +23,8 @@
 //! * `ActionState$entityUrl` is the action type's published `entityUrlTemplate` with its
 //!   placeholders resolved for the read \u2014 every `{Config:<property>}` reference replaced
 //!   by the action's configuration value for that property, and the console and Region the
-//!   template names resolved to the Region's own AWS console and the Region read for \u2014 and
+//!   template names resolved to the endpoint this emulator answers the read on and the
+//!   Region read for \u2014 and
 //!   is absent for an action type that publishes no template;
 //! * retrying a stage runs its failed action AGAIN, and each ATTEMPT is an action
 //!   execution of its own: the history holds one record per attempt, each under its own
@@ -726,16 +727,18 @@ async fn an_action_state_reports_its_action_types_entity_url_resolved_for_the_ac
         });
         // The published template is a template: the console it opens in, the Region that
         // console is read in and the action's configuration are all placeholders a read
-        // resolves. The console a deep link opens in is that Region's own AWS console, so
-        // what is compared below is the whole resolved link.
-        let resolved = template
-            .replace(
-                "{Console}",
-                &crate::reported_action_links::console_base("us-east-1"),
-            )
-            .replace("{Region}", "us-east-1")
-            .replace("{Config:RepositoryName}", repository)
-            .replace("{Config:BranchName}", branch);
+        // resolves. A link this emulator hands a caller opens on the endpoint it answers
+        // the read on, so what is compared below is the published page's own text on that
+        // endpoint.
+        let resolved = crate::reported_action_links::resolved(
+            &template,
+            &json!({"RepositoryName": repository, "BranchName": branch}),
+            "us-east-1",
+            &crate::reported_action_links::announced_link_base(
+                None,
+                Some("codepipeline.us-east-1.amazonaws.com"),
+            ),
+        );
         assert!(
             !resolved.contains("{Config:") && !resolved.contains("{Region}"),
             "case {case:?}: every reference of the template is resolved by the action's \

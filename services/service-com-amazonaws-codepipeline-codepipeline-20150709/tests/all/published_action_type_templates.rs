@@ -387,8 +387,8 @@ async fn a_region_filter_does_not_choose_the_console_a_published_page_names() {
 /// One row of [`an_action_states_link_resolves_the_page_the_catalog_publishes`].
 struct LinkRow {
     case: &'static str,
-    /// The endpoint the reading request addressed, which the reported link does not
-    /// depend on.
+    /// The endpoint the reading request addressed, which the console page the link names is
+    /// reported on.
     host: &'static str,
     /// The Region every call of the row is signed for.
     region: &'static str,
@@ -441,8 +441,9 @@ fn declaration_of(row: &LinkRow, name: &str) -> (Value, usize) {
 }
 
 /// RULE at the other end of the same text: the link an action's state reports is the page the
-/// catalog publishes for its action type with the per-action references resolved — the
-/// console and the Region are already the ones the read is served for, so the two ends agree.
+/// catalog publishes for its action type with the per-action references resolved and the
+/// console base replaced by the endpoint the read is answered on — the Region is already the
+/// one the read is served for, so the two ends carry one text.
 ///
 /// The page is read back out of `ListActionTypes` rather than written out here, so what is
 /// asserted is that one text is published and the other resolved from it.
@@ -504,9 +505,14 @@ async fn an_action_states_link_resolves_the_page_the_catalog_publishes() {
             })
             .to_string();
 
-        // The link the published page resolves to for this action: only the action's own
-        // configuration is left to fill in.
-        let mut expected = page.clone();
+        // The link the published page resolves to for this action: the console base the
+        // listing publishes it on becomes the endpoint this read arrives at, and only the
+        // action's own configuration is left to fill in.
+        let announced = crate::reported_action_links::announced_link_base(None, Some(row.host));
+        let mut expected = page.replace(
+            &crate::reported_action_links::console_base(row.region),
+            &announced,
+        );
         for (property, value) in row.configuration.as_object().into_iter().flatten() {
             let value = value.as_str().unwrap_or_default();
             expected = expected.replace(&format!("{{Config:{property}}}"), value);
@@ -518,9 +524,10 @@ async fn an_action_states_link_resolves_the_page_the_catalog_publishes() {
             row.case
         );
         assert!(
-            !expected.contains(row.host),
-            "case {:?}: the resolved link names the system the action acts on, not the \
-             endpoint the read arrived at, got {expected:?}",
+            !page.starts_with(&crate::reported_action_links::console_base(row.region))
+                || expected.starts_with(&announced),
+            "case {:?}: a page named on the console is reported on the endpoint the read \
+             arrived at, got {expected:?}",
             row.case
         );
 

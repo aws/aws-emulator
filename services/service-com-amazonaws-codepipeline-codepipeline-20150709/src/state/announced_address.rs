@@ -11,13 +11,15 @@
 //! only one a client on the machine this process runs on resolves, so a URL announced
 //! anywhere else is one no caller of this emulator can reach.
 //!
-//! It is not the reading for a URL that NAMES A PAGE OF ANOTHER SYSTEM, which no plane of
-//! this emulator serves: an action type's `entityUrlTemplate` is "[t]he URL returned to the
-//! CodePipeline console that provides a deep link to the resources of the external system",
-//! so the catalog reports a template as that system publishes it
-//! ([`crate::state::built_in_catalog`]) and the deep link an action's state reports carries
-//! the host the resolved template names ([`crate::state::action_urls`]) rather than this
-//! emulator's.
+//! It is also the reading for a URL this service RESOLVES AND REPORTS for a caller to
+//! follow: an action type's `entityUrlTemplate` is "[t]he URL returned to the CodePipeline
+//! console that provides a deep link to the resources of the external system", so the
+//! catalog publishes that TEMPLATE as the system publishes it, on the console base of the
+//! read's partition ([`crate::state::built_in_catalog`]) — but the link an action's state
+//! RESOLVES from it is a URL a client receives and dials, so its console substitution point
+//! is resolved onto this address and the template's own path, query and fragment follow it
+//! ([`crate::state::action_urls`]). Whichever kind of URL it is, the authority this service
+//! publishes is the one it answers on.
 //!
 //! The reading is `service_common::data_plane_addressing`'s, in the order every data plane
 //! served at the front door announces an address in, so this service cannot drift from the
