@@ -1618,22 +1618,73 @@ pub fn enforced_license_count_rejection(
     .then(|| ENFORCED_LICENSE_COUNT_MESSAGE.to_string())
 }
 
+/// How this service refuses an ARN that names no resource of the kind the parameter
+/// it arrived at identifies: fixed text around that resource's own name and the ARN
+/// exactly as the request supplied it.
+///
+/// One sentence for every ARN-bearing parameter of this service, so an ARN whose
+/// grammar no ARN of that resource could have and one that merely resolves to
+/// nothing are refused in the same words — both say the ARN names no such resource,
+/// which is the only thing the caller can act on.
+pub fn invalid_arn_message(resource: &str, arn: &str) -> String {
+    format!("Invalid {resource} ARN {arn}.")
+}
+
+/// The resource a `licenseConfigurationArn` identifies.
+const CONFIGURATION_RESOURCE: &str = "license configuration";
+
+/// The resource a `resourceArn` identifies: the tagging operations are modelled
+/// against a generic `ResourceArn` rather than against one resource kind, so their
+/// refusal names the resource generically too.
+const GENERIC_RESOURCE: &str = "resource";
+
+/// The resource a `licenseAssetGroupArn` identifies.
+const ASSET_GROUP_RESOURCE: &str = "license asset group";
+
+/// The resource a `licenseAssetRulesetArn` identifies. AWS spells it as two words in
+/// this sentence where the model's own member documentation spells it as one
+/// (`smithy_query(query="doc",shape="DeleteLicenseAssetRulesetRequest",member="LicenseAssetRulesetArn")`),
+/// and what this names is the sentence.
+const ASSET_RULESET_RESOURCE: &str = "license asset rule set";
+
+/// The resource each ARN-bearing request parameter identifies, keyed by that
+/// parameter's own lowerCamel wire name.
+///
+/// The resource belongs to the PARAMETER rather than to the operation: every
+/// operation that reaches a resource through the same parameter refuses an
+/// unacceptable ARN in the same words. The parameter names are the model's own —
+/// each targets `Arn`
+/// (`smithy_query(query="operation",operation="DeleteLicenseAssetGroup")` and the
+/// operations beside it) — and a parameter absent from the catalog is one this
+/// service states no resource sentence for.
+const ARN_PARAMETER_RESOURCES: &[(&str, &str)] = &[
+    ("licenseAssetGroupArn", ASSET_GROUP_RESOURCE),
+    ("licenseAssetRulesetArn", ASSET_RULESET_RESOURCE),
+    ("licenseConfigurationArn", CONFIGURATION_RESOURCE),
+    ("resourceArn", GENERIC_RESOURCE),
+];
+
+/// The resource `parameter` identifies by ARN, or `None` when it is not a parameter
+/// this service names a resource for.
+pub fn arn_parameter_resource(parameter: &str) -> Option<&'static str> {
+    ARN_PARAMETER_RESOURCES
+        .iter()
+        .find(|(name, _)| *name == parameter)
+        .map(|(_, resource)| *resource)
+}
+
 /// How this service refuses a license-configuration ARN it resolves to no stored
-/// configuration: fixed text plus the ARN exactly as the request supplied it.
+/// configuration.
 ///
 /// Shared by every operation that reaches a configuration through its ARN, so one
 /// unresolvable ARN is refused the same way whichever of them was called.
 pub fn invalid_configuration_arn_message(arn: &str) -> String {
-    format!("Invalid license configuration ARN {arn}.")
+    invalid_arn_message(CONFIGURATION_RESOURCE, arn)
 }
 
-/// How this service refuses a resource ARN it resolves to no stored resource:
-/// fixed text plus the ARN exactly as the request supplied it.
-///
-/// The tagging operations are modelled against a generic `ResourceArn` rather than
-/// against one resource kind, so their refusal names the resource generically too.
+/// How this service refuses a resource ARN it resolves to no stored resource.
 pub fn invalid_resource_arn_message(arn: &str) -> String {
-    format!("Invalid resource ARN {arn}.")
+    invalid_arn_message(GENERIC_RESOURCE, arn)
 }
 
 /// How `UpdateLicenseConfiguration` refuses a configuration it cannot resolve for

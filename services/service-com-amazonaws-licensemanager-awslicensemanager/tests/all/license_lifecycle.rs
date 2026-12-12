@@ -30,6 +30,12 @@
 //!   the license that create minted and mints nothing new.
 //! * a license body this store will not hold is refused with a modelled 400 and
 //!   nothing is stored.
+//! * a value a modelled constraint will not admit is refused before any handler runs,
+//!   under the `InvalidParameterValueException` the operation declares, and the
+//!   `Message` names the parameter it was refused at: the resource an ARN parameter
+//!   identifies, the parameter itself for any other, and the model's own constraint
+//!   report for a member inside a nested structure. An omitted `@required` member
+//!   keeps the envelope the operation's own model declares.
 //!
 //! Every assertion is about STORED state: a response is checked against what an
 //! earlier, different call persisted, never against a value this file hands the
@@ -1318,18 +1324,314 @@ async fn an_entitlement_unit_outside_the_modelled_catalog_is_refused() {
     let router = emulator();
     // `Unit` targets the modelled `EntitlementUnit` enum, so a value outside its
     // catalog never reaches the store: the centralized constraint walk refuses it
-    // as a 400 `ValidationException`.
-    for (case, unit) in [
-        ("an invented unit", "Furlongs"),
-        ("a unit in the wrong case", "count"),
-        ("an empty unit", ""),
+    // before the handler runs, and the refusal is stated as this service states a
+    // refused value — the operation's own `InvalidParameterValueException`, carrying
+    // the model's constraint report, because the member sits inside the
+    // `Entitlements` list rather than at a parameter of the request.
+    for (case, token, unit) in [
+        ("an invented unit", "token-bad-unit-invented", "Furlongs"),
+        ("a unit in the wrong case", "token-bad-unit-case", "count"),
+        ("an empty unit", "token-bad-unit-empty", ""),
     ] {
-        let mut body = base_body(&format!("token-bad-unit-{case}"));
+        let mut body = base_body(token);
         body["Entitlements"] = json!([entitlement("seats", unit, &[("MaxCount", json!(1))])]);
         let (status, response) = call(&router, "CreateLicense", &body).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        let stated = refusal_message(case, &response);
+        let expected_opening = format!(
+            "1 validation error detected: Value '{unit}' at 'entitlements.1.member.unit' \
+             failed to satisfy constraint: Member must satisfy enum value set: ["
+        );
+        assert!(
+            stated.starts_with(&expected_opening),
+            "case {case:?}: expected a report opening {expected_opening:?}, got {stated:?}"
+        );
+        for admitted in ENTITLEMENT_UNITS {
+            assert!(
+                stated.contains(admitted),
+                "case {case:?}: the report does not state the admitted unit {admitted:?}: \
+                 {stated:?}"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// How this service REFUSES a value a modelled constraint will not admit: the
+// identity of the error, and the sentence it carries.
+// ---------------------------------------------------------------------------
+
+/// The `Message` member of a refusal body, as the modelled error shapes of this
+/// service carry it — `Message`, not the framework's own `message`.
+fn refusal_message(case: &str, body: &Value) -> String {
+    body.get("Message")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {case:?}: no Message member in {body}"))
+        .to_string()
+}
+
+/// The `@pattern` of `ISO8601DateTime`, exactly as the model writes it
+/// (`smithy_query(query="shape",shape="ISO8601DateTime")`): what the constraint
+/// report quotes back for a value outside it.
+const ISO8601_PATTERN: &str = r"^(-?(?:[1-9][0-9]*)?[0-9]{4})-(1[0-2]|0[1-9])-(3[0-1]|0[1-9]|[1-2][0-9])T(2[0-3]|[0-1][0-9]):([0-5][0-9]):([0-5][0-9])(\.[0-9]+)?(Z|[+-](?:2[ 0-3]|[0-1][0-9]):[0-5][0-9])+$";
+
+/// The `@range` of `MaxSize100`, the page member of the paged operations of this
+/// service (`smithy_query(query="shape",shape="MaxSize100")`).
+const MAX_SIZE_100_MIN: i64 = 1;
+
+/// See [`MAX_SIZE_100_MIN`].
+const MAX_SIZE_100_MAX: i64 = 100;
+
+/// An ARN no value of the modelled `Arn` shape can be, one row per way it breaks the
+/// shape: a resource field carrying a character the pattern's resource class does not
+/// admit, no `arn:` prefix at all, a service field past the pattern's own field
+/// bound, and a whole value past the shape's `@length` maximum
+/// (`smithy_query(query="shape",shape="Arn")`).
+fn unacceptable_arns(resource: &str) -> Vec<(&'static str, String)> {
+    vec![
+        (
+            "a resource id the ARN grammar does not admit",
+            format!("arn:aws:license-manager:us-west-2:{ACCOUNT_ID}:{resource}:not an id"),
+        ),
+        (
+            "an identifier that is no ARN at all",
+            format!("{resource}:lag-00000000000000000000000000000000"),
+        ),
+        (
+            "a service field past the grammar's field bound",
+            format!(
+                "arn:aws:{}:us-west-2:{ACCOUNT_ID}:{resource}:lag-0",
+                "license-manager".repeat(5)
+            ),
+        ),
+        (
+            "a whole ARN past the published length",
+            format!(
+                "arn:aws:license-manager:us-west-2:{ACCOUNT_ID}:{resource}:{}",
+                "0".repeat(2048)
+            ),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_arn_the_grammar_does_not_admit_is_refused_as_that_resource_s_arn() {
+    let router = emulator();
+    // The rule generalises over the operation and over the way the value breaks the
+    // modelled `Arn` shape: every operation that reaches a resource through the same
+    // ARN parameter states the same sentence, naming the resource that parameter
+    // identifies — the group operations the issue cites, and the readers of both
+    // resources, which it does not.
+    let rows: Vec<(&str, &str, &str, &str)> = vec![
+        (
+            "DeleteLicenseAssetGroup",
+            "LicenseAssetGroupArn",
+            "license-asset-group",
+            "license asset group",
+        ),
+        (
+            "GetLicenseAssetGroup",
+            "LicenseAssetGroupArn",
+            "license-asset-group",
+            "license asset group",
+        ),
+        (
+            "DeleteLicenseAssetRuleset",
+            "LicenseAssetRulesetArn",
+            "license-asset-ruleset",
+            "license asset rule set",
+        ),
+        (
+            "GetLicenseAssetRuleset",
+            "LicenseAssetRulesetArn",
+            "license-asset-ruleset",
+            "license asset rule set",
+        ),
+    ];
+
+    for (operation, member, resource, stated_resource) in rows {
+        for (how, arn) in unacceptable_arns(resource) {
+            let case = format!("{operation} with {how}");
+            let (status, response) = call(&router, operation, &json!({member: arn})).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected a 400, got {status} {response}"
+            );
+            assert_eq!(
+                error_code(&response),
+                "InvalidParameterValueException",
+                "case {case:?}: expected InvalidParameterValueException, got {response}"
+            );
+            assert_eq!(
+                refusal_message(&case, &response),
+                format!("Invalid {stated_resource} ARN {arn}."),
+                "case {case:?}: unexpected refusal sentence in {response}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_page_size_is_stated_as_the_parameter_it_was_asked_for() {
+    let router = emulator();
+    // `MaxResults` targets `MaxSize100`, so the range is the model's own: every value
+    // outside it is refused as the parameter it arrived at, and each published bound
+    // is accepted. The rows are each bound, one past each, and the extremes of the
+    // modelled integer.
+    for refused in [
+        MAX_SIZE_100_MIN - 1,
+        MAX_SIZE_100_MAX + 1,
+        -1,
+        i64::from(i32::MIN),
+        i64::from(i32::MAX),
+    ] {
+        let case = format!("ListReceivedLicenses with MaxResults {refused}");
+        let (status, response) =
+            call(&router, "ListReceivedLicenses", &json!({"MaxResults": refused})).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        assert_eq!(
+            refusal_message(&case, &response),
+            format!("Invalid parameter value {refused} for maxResults"),
+            "case {case:?}: unexpected refusal sentence in {response}"
+        );
+    }
+
+    // Each published bound is INSIDE the range, so neither is refused as a parameter
+    // value: what answers them is the operation itself, which is a stub of its own
+    // (its scaffold marker still stands), so only the refusal is asserted here.
+    for accepted in [MAX_SIZE_100_MIN, MAX_SIZE_100_MAX] {
+        let case = format!("ListReceivedLicenses with MaxResults {accepted}");
+        let (_, response) =
+            call(&router, "ListReceivedLicenses", &json!({"MaxResults": accepted})).await;
+        assert_ne!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: a page size inside the modelled range must not be refused as a \
+             parameter value, got {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_value_inside_a_nested_structure_is_stated_as_the_model_s_report() {
+    let router = emulator();
+    // A member of a structure the request holds is no parameter of the request, so
+    // the refusal is the model's own constraint report: the value the request
+    // carried, the member path the walk names it at, and the requirement it broke.
+    // The rows differ in the member of the nested structure and in the constraint
+    // class — a pattern and a length.
+    let over_long = format!("2099-12-31T00:00:00.{}Z", "1".repeat(30));
+    assert_eq!(
+        over_long.chars().count(),
+        ISO8601_MAX_LEN + 1,
+        "the over-long validity row must be exactly one character past the published \
+         length, got {over_long:?}"
+    );
+    let rows: Vec<(&str, &str, Value, String, String)> = vec![
+        (
+            "a begin instant with a space where the grammar requires a T",
+            "token-validity-begin-grammar",
+            json!({"Begin": "2026-01-01 00:00:00Z"}),
+            "validity.begin".to_string(),
+            format!("Member must satisfy regular expression pattern: {ISO8601_PATTERN}"),
+        ),
+        (
+            "an end instant with a space where the grammar requires a T",
+            "token-validity-end-grammar",
+            json!({"Begin": "2026-01-01T00:00:00Z", "End": "2099-12-31 00:00:00Z"}),
+            "validity.end".to_string(),
+            format!("Member must satisfy regular expression pattern: {ISO8601_PATTERN}"),
+        ),
+        (
+            "an end instant one character past the published length",
+            "token-validity-end-length",
+            json!({"Begin": "2026-01-01T00:00:00Z", "End": over_long.clone()}),
+            "validity.end".to_string(),
+            format!("Member must have length less than or equal to {ISO8601_MAX_LEN}"),
+        ),
+    ];
+
+    for (case, token, validity, path, requirement) in rows {
+        let mut body = base_body(token);
+        body["Validity"] = validity.clone();
+        let (status, response) = call(&router, "CreateLicense", &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "InvalidParameterValueException",
+            "case {case:?}: expected InvalidParameterValueException, got {response}"
+        );
+        let refused_value = validity[if path.ends_with("begin") { "Begin" } else { "End" }]
+            .as_str()
+            .expect("every row carries the value it is about")
+            .to_string();
+        assert_eq!(
+            refusal_message(case, &response),
+            format!(
+                "1 validation error detected: Value '{refused_value}' at '{path}' failed to \
+                 satisfy constraint: {requirement}"
+            ),
+            "case {case:?}: unexpected refusal sentence in {response}"
+        );
+    }
+
+    // The same operation's own top-level parameter keeps the per-parameter sentence:
+    // the report is for what sits inside a structure, not for every refused value.
+    let mut body = base_body("token with a space");
+    body["Validity"] = json!({"Begin": "2026-01-01T00:00:00Z"});
+    let case = "a client token the modelled pattern does not admit";
+    let (status, response) = call(&router, "CreateLicense", &body).await;
+    assert_eq!(
+        status, 400,
+        "case {case:?}: expected CreateLicense to answer 400, got {status} {response}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "InvalidParameterValueException",
+        "case {case:?}: expected InvalidParameterValueException, got {response}"
+    );
+    assert_eq!(
+        refusal_message(case, &response),
+        "Invalid parameter value token with a space for clientToken",
+        "case {case:?}: unexpected refusal sentence in {response}"
+    );
+}
+
+#[tokio::test]
+async fn an_omitted_required_member_keeps_the_envelope_the_operation_models() {
+    let router = emulator();
+    // The structure of a request is answered before its values: an operation that
+    // models `ValidationException` keeps the centralized walk's own refusal for a
+    // `@required` member the request omitted, however its refused VALUES are stated.
+    for (operation, body) in [
+        ("DeleteLicenseAssetGroup", json!({})),
+        ("GetLicenseAssetRuleset", json!({})),
+        ("CreateLicense", json!({"LicenseName": "no-other-member"})),
+    ] {
+        let case = format!("{operation} without its required members");
+        let (status, response) = call(&router, operation, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected a 400, got {status} {response}"
         );
         assert_eq!(
             error_code(&response),
@@ -1826,7 +2128,7 @@ async fn the_repeat_of_a_grant_create_reports_the_grant_the_first_one_minted() {
 /// The grant refusal table: one row per grant body this service will not store, with
 /// the modelled code it is refused under where the handler itself is what refuses it
 /// — a row whose value a modelled constraint already refuses is answered by the
-/// centralized walk, under the `ValidationException` this operation declares.
+/// centralized walk, before the handler runs.
 fn grant_refusal_rows(license_arn: &str) -> Vec<(&'static str, Value, Option<&'static str>)> {
     let refused_by_the_handler = Some("InvalidParameterValueException");
     vec![
