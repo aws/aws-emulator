@@ -781,7 +781,11 @@ async fn a_request_naming_no_release_no_type_or_no_domain_is_refused() {
         );
     }
 
-    // A deleted domain holds no record either, so the same refusal follows a delete.
+    // A deleted domain holds no record either, so the same refusal follows a delete. The
+    // class asked about here is one the quota publishes a single figure for, whichever
+    // subject the read names, so narrowing the read to a held domain reports the published
+    // limits unchanged; the burstable class, which the quota states two figures for, is
+    // [`super::provisioned_domain_node_quota`]'s own rule.
     let name = "limits-domain";
     let created = emulator.create(json!({ "DomainName": name })).await;
     assert_eq!(
@@ -795,8 +799,8 @@ async fn a_request_naming_no_release_no_type_or_no_domain_is_refused() {
     assert_eq!(
         limits_by_role(&scoped, "existing domain"),
         limits_by_role(&unscoped, "no domain"),
-        "case {name}: expected a published catalog, so naming a domain reports the same \
-         limits as naming none"
+        "case {name}: expected one published figure for this class, so naming a domain \
+         reports the same limits as naming none"
     );
     emulator
         .call("DELETE", &format!("{PREFIX}/opensearch/domain/{name}"), None)

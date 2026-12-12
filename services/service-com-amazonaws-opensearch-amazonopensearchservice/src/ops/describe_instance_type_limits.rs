@@ -13,6 +13,11 @@
 //! limit. Every figure comes from the derivation in
 //! [`crate::state::instance_type_limits`].
 //!
+//! `DomainName` decides WHICH SUBJECT those figures are reported for — the hardware
+//! itself, or one domain already provisioned on it
+//! ([`crate::state::LimitsSubject`]) — because the service's quota states a separate
+//! ceiling for a provisioned domain where it caps a class for a new one.
+//!
 //! A limit is published BY the service, never created by a caller, so this is a pure
 //! read: it writes nothing, and the same request answers the same way on every call.
 //! The only account state it reaches is the domain a request may name, which has to
@@ -215,20 +220,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // domain" — so a request that names one names an account resource that has to
         // exist, while one that names none is answered from the published catalog
         // alone. Reading the store leaves it exactly as it was.
-        if let Some(domain_name) = input.domain_name.as_deref() {
-            let store = state.lock();
-            if !store.domains.contains_key(domain_name) {
-                return Err(
-                    DescribeInstanceTypeLimitsErrorModeled::ResourceNotFoundException(
-                        crate::state::domain_not_found(domain_name),
-                    )
-                    .into(),
-                );
+        //
+        // That member is also WHICH SUBJECT the limits are reported for
+        // ([`crate::state::LimitsSubject`]): a read naming no domain publishes what the
+        // service publishes for the hardware, and one naming a domain the account holds
+        // reports the limits that domain is held to, which is a different figure wherever
+        // the service's quota states one for a provisioned domain.
+        let subject = match input.domain_name.as_deref() {
+            Some(domain_name) => {
+                let store = state.lock();
+                if !store.domains.contains_key(domain_name) {
+                    return Err(
+                        DescribeInstanceTypeLimitsErrorModeled::ResourceNotFoundException(
+                            crate::state::domain_not_found(domain_name),
+                        )
+                        .into(),
+                    );
+                }
+                crate::state::LimitsSubject::ExistingDomain
             }
-        }
+            None => crate::state::LimitsSubject::PublishedClass,
+        };
 
         Ok(DescribeInstanceTypeLimitsOutput {
-            limits_by_role: Some(crate::state::instance_type_limits(&input.instance_type)),
+            limits_by_role: Some(crate::state::instance_type_limits(
+                &input.instance_type,
+                subject,
+            )),
         })
     }
 }

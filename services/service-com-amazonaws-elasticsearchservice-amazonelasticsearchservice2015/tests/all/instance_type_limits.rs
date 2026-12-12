@@ -478,8 +478,12 @@ async fn a_release_that_does_not_offer_the_type_refuses_the_pairing() {
 }
 
 /// RULE: a request that narrows the read to a domain names an account resource that has to
-/// exist — a name the account holds no domain under is refused as missing, and the limits a
-/// request naming a held domain gets are the same the published catalog answers with.
+/// exist — a name the account holds no domain under is refused as missing — and the limits a
+/// request naming a held domain gets are the limits of THAT domain: "this should be present
+/// only if we are querying for Elasticsearch Limits for existing domain", so the published
+/// catalog's figure for the class and the figure a provisioned domain is held to are two
+/// answers to the same question about different subjects, and the data role's ceiling is
+/// where the service's quota states them apart.
 #[tokio::test]
 async fn the_domain_the_read_narrows_to_has_to_exist() {
     let router = router();
@@ -531,10 +535,37 @@ async fn the_domain_the_read_narrows_to_has_to_exist() {
         narrowed.status, narrowed.body
     );
     let published = limits(&router, "7.10", "t3.small.elasticsearch", None).await;
+
+    // Of the two answers only the data role's ceiling differs — the quota the service
+    // publishes for a domain of the burstable class and the one a domain already provisioned
+    // on it is held to — so writing that one member over the published answer has to leave
+    // the two identical. Which figure each subject gets is the shared catalog's rule, held by
+    // its own suite.
+    let pointer = "/LimitsByRole/data/InstanceLimits/InstanceCountLimits/MaximumInstanceCount";
+    let mut rewritten = published.body.clone();
+    let ceiling = narrowed
+        .body
+        .pointer(pointer)
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a data ceiling, got {}", narrowed.body));
+    if let Some(slot) = rewritten.pointer_mut(pointer) {
+        *slot = ceiling.clone();
+    }
     assert_eq!(
-        narrowed.body, published.body,
-        "case {case:?}: the limits of a held domain's type are the published ones, got {} and {}",
-        narrowed.body, published.body
+        rewritten, narrowed.body,
+        "case {case:?}: expected the two subjects to differ in the data ceiling alone, got {} \
+         and {}",
+        published.body, narrowed.body
+    );
+    let published_ceiling = published
+        .body
+        .pointer(pointer)
+        .cloned()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a data ceiling, got {}", published.body));
+    assert_ne!(
+        ceiling, published_ceiling,
+        "case {case:?}: expected a provisioned burstable domain to publish its own ceiling, got \
+         {ceiling} and {published_ceiling}"
     );
 }
 

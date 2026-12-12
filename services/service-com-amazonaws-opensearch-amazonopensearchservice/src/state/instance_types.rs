@@ -1323,36 +1323,69 @@ pub(super) const GP3_THROUGHPUT_RANGE_MIB: (i64, i64) = (125, 1_000);
 /// The fewest data nodes a domain runs: a single node is a whole domain.
 pub const MINIMUM_DATA_NODE_COUNT: i32 = 1;
 
+/// What a limits read is answered FOR.
+///
+/// `DescribeInstanceTypeLimits$DomainName` — "the name of the domain. Only specify if you
+/// need the limits for an existing domain" — is what picks between the two: a read that
+/// names no domain asks what the service publishes for the HARDWARE, and one that names a
+/// domain the account holds asks for the limits of THAT domain, already provisioned on it.
+/// The two are the same question about different subjects, so each published figure below
+/// is stated for the subject it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitsSubject {
+    /// No domain named: what the service publishes for the instance type's hardware class,
+    /// which is what a domain of that class may be created with.
+    PublishedClass,
+    /// A domain the request named and the account holds.
+    ExistingDomain,
+}
+
 /// The most data nodes the limit catalog publishes for the data role of an instance type
 /// the service does not cap more narrowly — the `MaximumInstanceCount`
 /// `DescribeInstanceTypeLimits` reports under it.
 ///
 /// It is the service's documented per-domain data-node quota: a domain runs up to eighty
 /// data nodes, and a caller that needs more asks for a quota increase rather than reading a
-/// larger figure here.
+/// larger figure here. The quota states one figure for this class whichever subject the
+/// read names, so a domain already provisioned on it is held to the same ceiling.
 pub const MAXIMUM_DATA_NODE_COUNT: i32 = 80;
 
-/// The same ceiling on a BURSTABLE instance type ([`BURSTABLE_FAMILIES`]), which the quota
-/// caps far lower: a burstable node bursts from a credit balance rather than holding a
-/// steady share of a host, and the documented quota states ten data nodes for that class
-/// where it states eighty for every other.
+/// The same ceiling for a BURSTABLE instance type ([`BURSTABLE_FAMILIES`]) a domain would be
+/// CREATED on, which the quota caps far lower: a burstable node bursts from a credit balance
+/// rather than holding a steady share of a host, so the quota states ten data nodes for a
+/// domain of that class where it states eighty for every other.
 ///
-/// The ceiling is the CLASS's, not one size's and not one release's: every size a burstable
-/// family is offered in publishes this same figure, on every release that offers it, because
-/// what the quota caps is the class of hardware and not the release asking about it.
+/// The figure is the CLASS's, not one size's and not one release's: every size a burstable
+/// family is offered in publishes it, on every release that offers the family, because what
+/// the quota caps is the class of hardware and not the release asking about it.
 pub const MAXIMUM_BURSTABLE_DATA_NODE_COUNT: i32 = 10;
 
-/// The most data nodes `instance_type` publishes for its data role: the burstable class's
-/// own ceiling for a burstable type and the per-domain quota for every other.
+/// The same ceiling for a domain ALREADY PROVISIONED on burstable hardware, which the quota
+/// states separately from — and above — the figure a new domain of the class is created
+/// with ([`MAXIMUM_BURSTABLE_DATA_NODE_COUNT`]): twenty data nodes.
+///
+/// The burstable class is the one class the quota publishes two figures for; for every other
+/// the single [`MAXIMUM_DATA_NODE_COUNT`] answers both subjects. Neither figure is in the
+/// model, which states no value and no range for `InstanceCountLimits` at all, so both are
+/// the service's published quota as its own limit read answers it — the published read for
+/// the class, and the read narrowed to a domain for a domain of it.
+pub const MAXIMUM_PROVISIONED_BURSTABLE_DATA_NODE_COUNT: i32 = 20;
+
+/// The most data nodes the service lets `subject` run on `instance_type`: the per-domain
+/// data-node quota of the class that type belongs to, as the quota publishes it for that
+/// subject.
 ///
 /// This is the ONE reading of that ceiling, so the figure the catalog publishes and the
 /// figure any gate holds a cluster to cannot drift apart.
-pub fn maximum_data_node_count(instance_type: &str) -> i32 {
+pub fn maximum_data_node_count(instance_type: &str, subject: LimitsSubject) -> i32 {
     let family = instance_family(instance_type).unwrap_or(instance_type);
-    if BURSTABLE_FAMILIES.contains(&family) {
-        MAXIMUM_BURSTABLE_DATA_NODE_COUNT
-    } else {
+    if !BURSTABLE_FAMILIES.contains(&family) {
         MAXIMUM_DATA_NODE_COUNT
+    } else {
+        match subject {
+            LimitsSubject::PublishedClass => MAXIMUM_BURSTABLE_DATA_NODE_COUNT,
+            LimitsSubject::ExistingDomain => MAXIMUM_PROVISIONED_BURSTABLE_DATA_NODE_COUNT,
+        }
     }
 }
 
@@ -1605,16 +1638,21 @@ pub(super) fn data_nodes_supported_by_master(instance_type: &str) -> i32 {
         .map_or(DATA_NODES_WITHOUT_MASTER, |(_, nodes)| *nodes)
 }
 
-/// The limits `instance_type` publishes for ONE of its roles: how many instances of it
-/// a domain holds in that role, the storage it can attach, and the additional limit
-/// that applies to that role.
+/// The limits `instance_type` publishes for ONE of its roles, as the read's `subject`
+/// asks about them: how many instances of it a domain holds in that role, the storage it
+/// can attach, and the additional limit that applies to that role.
+///
+/// Only the data role's instance-count ceiling differs between the two subjects
+/// ([`maximum_data_node_count`]): a master quorum and the warm tier publish the same range
+/// for a domain in hand as for the class, and so does every storage and additional limit,
+/// which are the HARDWARE's and not one domain's.
 ///
 /// Storage is published for the role that HOLDS the domain's data and for no other: an
 /// EBS volume "specifies the type of EBS volumes attached to data nodes"
 /// (`EBSOptions$VolumeType`), so a dedicated master — which holds no data and whose
 /// configuration carries no volume — publishes no storage type rather than a copy of
 /// the data role's, exactly as the warm tier publishes none.
-pub(super) fn role_limits(instance_type: &str, role: &str) -> Limits {
+pub(super) fn role_limits(instance_type: &str, role: &str, subject: LimitsSubject) -> Limits {
     let (minimum, maximum, additional) = match role {
         INSTANCE_ROLE_MASTER => (
             *MASTER_NODE_COUNT_RANGE.start(),
@@ -1633,7 +1671,7 @@ pub(super) fn role_limits(instance_type: &str, role: &str) -> Limits {
         ),
         _ => (
             MINIMUM_DATA_NODE_COUNT,
-            maximum_data_node_count(instance_type),
+            maximum_data_node_count(instance_type, subject),
             vec![additional_limit(
                 LIMIT_DATA_NODES_WITHOUT_MASTER,
                 DATA_NODES_WITHOUT_MASTER,
@@ -1658,16 +1696,21 @@ pub(super) fn role_limits(instance_type: &str, role: &str) -> Limits {
     }
 }
 
-/// Every limit `instance_type` publishes, keyed by the role it applies to: the
-/// `LimitsByRole` map of `DescribeInstanceTypeLimits`.
+/// Every limit `instance_type` publishes for the read's `subject`, keyed by the role it
+/// applies to: the `LimitsByRole` map of `DescribeInstanceTypeLimits`.
 ///
 /// That map's own documentation names the three roles it is keyed by — `data`,
 /// `master` and `ultra_warm` — so a role outside them publishes no entry: a dedicated
 /// coordinator node holds no data and is scaled with the cluster's request load rather
 /// than by a published per-type limit, so the catalog reports the role on the instance
 /// type ([`instance_roles`]) and no limit block under it.
+///
+/// Which roles a type serves, and every limit under them bar the data role's count ceiling,
+/// are the hardware's and so the same for either subject; it is the SERVICE's quota for the
+/// subject that `subject` selects ([`LimitsSubject`]).
 pub fn instance_type_limits(
     instance_type: &str,
+    subject: LimitsSubject,
 ) -> ::std::collections::HashMap<String, Limits> {
     instance_roles(instance_type)
         .into_iter()
@@ -1678,7 +1721,7 @@ pub fn instance_type_limits(
             } else {
                 role
             };
-            (key.to_string(), role_limits(instance_type, role))
+            (key.to_string(), role_limits(instance_type, role, subject))
         })
         .collect()
 }

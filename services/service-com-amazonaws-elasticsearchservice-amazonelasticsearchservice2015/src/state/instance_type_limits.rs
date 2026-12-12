@@ -27,6 +27,11 @@ use ::service_com_amazonaws_opensearch_amazonopensearchservice::state as opensea
 
 use crate::ops::types::*;
 
+/// Which SUBJECT a limits read is answered for, as the shared catalog states it: what the
+/// service publishes for the hardware, or the limits one domain already provisioned on it is
+/// held to. Re-exported rather than restated, so both surfaces name one distinction.
+pub use opensearch::LimitsSubject;
+
 /// The trailing token every instance type is spelled with on THIS surface, which
 /// `ESPartitionInstanceType`'s own values carry.
 pub const INSTANCE_TYPE_TOKEN: &str = ".elasticsearch";
@@ -117,16 +122,24 @@ pub fn unoffered_instance_type_refusal(
     (!offers_instance_type(version, instance_type)).then(|| invalid_instance_type(instance_type))
 }
 
-/// Every limit `instance_type` publishes, keyed by the node role it applies to: the
-/// `LimitsByRole` map `DescribeElasticsearchInstanceTypeLimits` answers with.
+/// Every limit `instance_type` publishes for the read's `subject`, keyed by the node role it
+/// applies to: the `LimitsByRole` map `DescribeElasticsearchInstanceTypeLimits` answers with.
 ///
 /// The map's own documentation names the roles it is keyed by — `data`, `master` and
 /// `ultra_warm` — and which of them an instance of a family can take is the catalog's
 /// answer, so a warm-tier type publishes the warm entry alone and a hot-tier one publishes
 /// the data and master entries. An instance type the catalog publishes no entry for
 /// publishes no limit either, which is an empty map and not a fabricated one.
-pub fn instance_type_limits(instance_type: &str) -> HashMap<String, Limits> {
-    opensearch::instance_type_limits(&catalog_instance_type(instance_type))
+///
+/// `DomainName` is "this should be present only if we are querying for Elasticsearch Limits
+/// for existing domain", so which SUBJECT a read is answered for is this surface's question
+/// too, and the shared catalog states the figures for both
+/// (`opensearch::LimitsSubject`).
+pub fn instance_type_limits(
+    instance_type: &str,
+    subject: opensearch::LimitsSubject,
+) -> HashMap<String, Limits> {
+    opensearch::instance_type_limits(&catalog_instance_type(instance_type), subject)
         .into_iter()
         .map(|(role, limits)| (role, declared_limits(limits)))
         .collect()

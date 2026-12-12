@@ -204,39 +204,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // alone. A domain is ONE resource published through two API versions, so a name this
         // surface's own store holds nothing under is resolved in the OpenSearch surface's
         // store before the call reports it missing. Reading either store leaves it as it was.
-        if let Some(domain_name) = input.domain_name.as_deref() {
-            let region = crate::state::request_region(&ctx.parts().headers);
-            let store = state.lock();
-            let held = store
-                .domains
-                .contains_key(&crate::state::domain_key(&region, domain_name));
-            // The other store is reached once this one is released, so no call holds two
-            // service stores at once, and it is reached through the read-only probe
-            // ([`crate::state::opensearch_surface::holds_domain`]): this operation reports
-            // published content, so it writes to neither store.
-            drop(store);
-            if !held
-                && !crate::state::opensearch_surface::holds_domain(
-                    &*self.engine,
-                    &region,
-                    domain_name,
-                )
-            {
-                // The resource named is not there, which this API answers with HTTP 404
-                // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`) and not with the
-                // `@httpError(409)` the model annotates on the shape.
-                return Err(crate::scaffolded::Scaffolded::not_found(
-                    DescribeElasticsearchInstanceTypeLimitsErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: Some(format!("Domain not found: {domain_name}")),
-                        },
-                    ),
-                ));
+        //
+        // The member is also WHICH SUBJECT the limits are reported for
+        // ([`crate::state::LimitsSubject`]): the hardware itself, or the one domain already
+        // provisioned on it that this request named.
+        let subject = match input.domain_name.as_deref() {
+            Some(domain_name) => {
+                let region = crate::state::request_region(&ctx.parts().headers);
+                let store = state.lock();
+                let held = store
+                    .domains
+                    .contains_key(&crate::state::domain_key(&region, domain_name));
+                // The other store is reached once this one is released, so no call holds two
+                // service stores at once, and it is reached through the read-only probe
+                // ([`crate::state::opensearch_surface::holds_domain`]): this operation reports
+                // published content, so it writes to neither store.
+                drop(store);
+                if !held
+                    && !crate::state::opensearch_surface::holds_domain(
+                        &*self.engine,
+                        &region,
+                        domain_name,
+                    )
+                {
+                    // The resource named is not there, which this API answers with HTTP 404
+                    // (`crate::scaffolded::RESOURCE_NOT_FOUND_STATUS`) and not with the
+                    // `@httpError(409)` the model annotates on the shape.
+                    return Err(crate::scaffolded::Scaffolded::not_found(
+                        DescribeElasticsearchInstanceTypeLimitsErrorModeled::ResourceNotFoundException(
+                            ResourceNotFoundException {
+                                message: Some(format!("Domain not found: {domain_name}")),
+                            },
+                        ),
+                    ));
+                }
+                crate::state::LimitsSubject::ExistingDomain
             }
-        }
+            None => crate::state::LimitsSubject::PublishedClass,
+        };
 
         Ok(DescribeElasticsearchInstanceTypeLimitsOutput {
-            limits_by_role: Some(crate::state::instance_type_limits(&input.instance_type)),
+            limits_by_role: Some(crate::state::instance_type_limits(
+                &input.instance_type,
+                subject,
+            )),
         })
     }
 }
