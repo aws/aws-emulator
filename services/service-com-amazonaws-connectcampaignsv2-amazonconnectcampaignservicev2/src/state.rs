@@ -2305,11 +2305,16 @@ pub fn campaign_absent_message(id: &str) -> String {
 /// so every refusal of this kind reads the same.
 pub const INSTANCE_NOT_ONBOARDED_MESSAGE: &str = "Instance is not onboarded";
 
-/// What `DeleteConnectInstanceConfig` answers when the instance whose configuration it
-/// was asked to remove still owns at least one campaign and the request named no
-/// `campaignDeletionPolicy`, at HTTP 409 under the modelled `InvalidStateException`:
+/// What a removal of an instance's configuration record is answered with when the
+/// instance still owns at least one campaign and the request did not say what is to
+/// become of those campaigns, at HTTP 409 under the modelled `InvalidStateException`:
 /// the campaigns of an instance depend on its configuration, so the un-forced delete is
 /// blocked rather than leaving them pointing at a configuration that is gone.
+///
+/// The one text both removers of that record state — `DeleteConnectInstanceConfig` on a
+/// request carrying no `campaignDeletionPolicy`, and `DeleteInstanceOnboardingJob`,
+/// whose wire carries no such parameter at all — so the two cannot disagree about a
+/// request they both refuse.
 ///
 /// A FIXED service string: it names neither the instance nor how many campaigns hold
 /// it, so every refusal of this kind reads the same.
@@ -3320,7 +3325,10 @@ impl RegionStore {
     /// The ONE place an instance's onboarding record is taken out of the store, so the
     /// two operations that remove one — `DeleteInstanceOnboardingJob` on a job that has
     /// failed and `DeleteConnectInstanceConfig` on the configuration a finished job
-    /// published — cannot disagree about what goes with it.
+    /// published — cannot disagree about what goes with it. Both ask the same question
+    /// before calling it
+    /// ([`ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State::configuration_held_by_campaigns`]),
+    /// so neither takes the record out from under a campaign that depends on it.
     fn remove_instance_configuration(&mut self, connect_instance_id: &str) {
         self.instance_onboarding.remove(connect_instance_id);
         self.instance_integrations.remove(connect_instance_id);
@@ -4061,6 +4069,14 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// [`RegionStore::remove_instance_configuration`], so it takes with it everything
     /// held on the configuration that record IS — the instance's integrations
     /// included — exactly as the other remover of that record does.
+    ///
+    /// An instance that still OWNS a campaign keeps its record:
+    /// [`DeleteOnboardingOutcome::HeldByCampaigns`] is the whole answer and nothing is
+    /// written, for the reason the other remover of the same record gives
+    /// ([`Self::configuration_held_by_campaigns`]) — this operation's wire carries no
+    /// parameter deciding what is to become of those campaigns, so the removal is
+    /// refused while there are any. Once the instance's last campaign is deleted the
+    /// identical call goes through.
     pub fn delete_instance_onboarding(
         &mut self,
         region: &str,
@@ -4073,10 +4089,28 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         if record.status_at(now) != ONBOARDING_STATUS_FAILED {
             return DeleteOnboardingOutcome::NotFailed;
         }
+        if self.configuration_held_by_campaigns(region, connect_instance_id) {
+            return DeleteOnboardingOutcome::HeldByCampaigns;
+        }
         if let Some(store) = self.regions.get_mut(region) {
             store.remove_instance_configuration(connect_instance_id);
         }
         DeleteOnboardingOutcome::Deleted
+    }
+
+    /// Whether campaigns of `connect_instance_id` in `region` still DEPEND on that
+    /// instance's configuration record, so a removal of that record which was not told
+    /// what to do with them is refused.
+    ///
+    /// The one place that question is asked, so the two operations that remove the
+    /// record through [`RegionStore::remove_instance_configuration`] — the removal of
+    /// the configuration a finished job published and the removal of a job that has
+    /// failed — cannot disagree about whether the record is still held: a campaign
+    /// names the instance whose configuration it was created against, and a record
+    /// taken out from under it would leave it pointing at a configuration no reader can
+    /// resolve and no cascading delete can reach.
+    fn configuration_held_by_campaigns(&self, region: &str, connect_instance_id: &str) -> bool {
+        self.instance_campaign_count(region, connect_instance_id) > 0
     }
 
     /// Remove every campaign `region` stores for `connect_instance_id`, in creation
@@ -4099,11 +4133,12 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     /// Delete the instance configuration `region` holds for `connect_instance_id`,
     /// and report whether there was one to delete.
     ///
-    /// `false` means the instance holds no configuration in that region at `now` — it
-    /// was never onboarded there, its onboarding job has not settled or settled
-    /// `FAILED`, or its configuration is already gone — so nothing was written, and the
-    /// caller answers as not found. A failed job is cleared by
-    /// `DeleteInstanceOnboardingJob`, the operation whose own resource that job is.
+    /// `NotConfigured` means the instance holds no configuration in that region at
+    /// `now` — it was never onboarded there, its onboarding job has not settled or
+    /// settled `FAILED`, or its configuration is already gone — so nothing was written,
+    /// and the caller answers as not found. A failed job is cleared by
+    /// `DeleteInstanceOnboardingJob`, the operation whose own resource that job is,
+    /// which weighs the instance's campaigns the same way this call does.
     ///
     /// Deleting the configuration takes with it everything held ON that
     /// configuration: the instance's onboarding record (so the instance is no longer
@@ -4138,7 +4173,7 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
             return InstanceConfigDeletion::NotConfigured;
         }
         if policy.blocked_by_campaigns()
-            && self.instance_campaign_count(region, connect_instance_id) > 0
+            && self.configuration_held_by_campaigns(region, connect_instance_id)
         {
             return InstanceConfigDeletion::HeldByCampaigns;
         }
@@ -4309,6 +4344,12 @@ pub enum DeleteOnboardingOutcome {
     NoSuchJob,
     /// The record is in a status other than FAILED and was left untouched.
     NotFailed,
+    /// The record had FAILED, and the instance it belongs to still owns at least one
+    /// campaign — which depends on the configuration that record IS — so the record was
+    /// left untouched. The caller answers this with the modelled `InvalidStateException`
+    /// (HTTP 409) carrying [`INSTANCE_HAS_CAMPAIGNS_MESSAGE`], the sentence the other
+    /// remover of the same record states for the same conflict.
+    HeldByCampaigns,
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

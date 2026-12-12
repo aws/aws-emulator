@@ -19,6 +19,11 @@
 //!   everything held on it goes with it: the instance's integrations are gone, an
 //!   instance onboarded again later starts out holding none, and the integrations of
 //!   every other instance are left where they are.
+//!
+//! What the removal weighs BESIDE the status — the campaigns of the instance the record
+//! belongs to, which depend on the configuration that record is — is pinned by
+//! `onboarding_record_campaign_dependency.rs`, which drives this operation through the
+//! helpers below so the two suites cannot drift on how a case reaches a failed job.
 
 use std::time::{Duration, Instant};
 
@@ -40,7 +45,11 @@ use super::connect_instance_integrations::{
 
 /// The region every case here signs for; nothing in the onboarding record is
 /// region-dependent, so one is enough.
-const REGION: &str = "us-east-1";
+///
+/// Shared with the suite of the dependency the removal weighs
+/// (`onboarding_record_campaign_dependency.rs`), which drives this operation through the
+/// helpers below, so the two suites sign for the one region.
+pub const REGION: &str = "us-east-1";
 
 /// `StartInstanceOnboardingJob` for `instance_id`, with the service's own key — on an
 /// instance registered in the account's Connect registry first, since onboarding
@@ -51,7 +60,7 @@ async fn start(router: &Harness, instance_id: &str) -> (u16, Value) {
 
 /// [`start`], on the `encryptionConfig` given — which is what decides the outcome the
 /// job settles on, so it is how a case reaches a FAILED job.
-async fn start_with(
+pub async fn start_with(
     router: &Harness,
     instance_id: &str,
     encryption_config: &Value,
@@ -68,7 +77,7 @@ async fn start_with(
 }
 
 /// `GetInstanceOnboardingJobStatus` for `instance_id`.
-async fn get_status(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
+pub async fn get_status(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
     call(
         router,
         REGION,
@@ -81,7 +90,7 @@ async fn get_status(router: &MultiServiceRouter, instance_id: &str) -> (u16, Val
 
 /// `GetConnectInstanceConfig` for `instance_id` — the read a refused delete must
 /// leave working.
-async fn get_config(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
+pub async fn get_config(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
     call(
         router,
         REGION,
@@ -93,7 +102,7 @@ async fn get_config(router: &MultiServiceRouter, instance_id: &str) -> (u16, Val
 }
 
 /// `DeleteInstanceOnboardingJob` for `instance_id`.
-async fn delete(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
+pub async fn delete(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
     call(
         router,
         REGION,
@@ -105,7 +114,7 @@ async fn delete(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) 
 }
 
 /// The `connectInstanceOnboardingJobStatus$status` a success body carries.
-fn job_status(response: &Value) -> &str {
+pub fn job_status(response: &Value) -> &str {
     response
         .pointer("/connectInstanceOnboardingJobStatus/status")
         .and_then(Value::as_str)
@@ -124,7 +133,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(20);
 /// sleeps for the transition — the record carries the instant its job is due at — and
 /// reporting the status is a pure read, so a case waits on the CONDITION that instant
 /// produces rather than on a span of the clock.
-async fn await_status(router: &Harness, instance_id: &str, expected: &str) {
+pub async fn await_status(router: &Harness, instance_id: &str, expected: &str) {
     let deadline = Instant::now() + ONBOARDING_JOB_DURATION + SETTLE_DEADLINE;
     loop {
         let (status, body) = get_status(router, instance_id).await;
@@ -144,7 +153,7 @@ async fn await_status(router: &Harness, instance_id: &str, expected: &str) {
 /// holds): the job put on it cannot be finished, so it settles FAILED — the one status
 /// this delete clears. The key store the job resolves the ARN in is AWS KMS's own and
 /// is empty in these cases, so the key really resolves to nothing.
-fn on_a_key_that_resolves_to_nothing() -> Value {
+pub fn on_a_key_that_resolves_to_nothing() -> Value {
     json!({
         "enabled": true,
         "encryptionType": "KMS",
@@ -155,7 +164,7 @@ fn on_a_key_that_resolves_to_nothing() -> Value {
 /// Onboard `instance_id` and leave it onboarded: the job starts on the service's own
 /// key, which needs no key of the caller's, so it settles SUCCEEDED and the instance
 /// becomes a target for integrations.
-async fn onboarded(router: &Harness, instance_id: &str) {
+pub async fn onboarded(router: &Harness, instance_id: &str) {
     let (status, body) = start(router, instance_id).await;
     assert_eq!(
         status, 200,

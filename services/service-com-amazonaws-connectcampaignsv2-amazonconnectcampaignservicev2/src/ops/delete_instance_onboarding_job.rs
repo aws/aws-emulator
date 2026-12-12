@@ -15,6 +15,13 @@
 //! the call is refused with the same HTTP 404 the sibling read of that record answers,
 //! and nothing of this service's store is written.
 //!
+//! An instance that still OWNS a campaign keeps its record even then: a campaign depends
+//! on the configuration of the instance it was created against, and this operation's wire
+//! carries no parameter deciding what is to become of those campaigns, so the removal is
+//! refused with the same `InvalidStateException` (HTTP 409) — and the same sentence — the
+//! other remover of that record answers an un-forced delete with, and nothing is written.
+//! Once the instance's last campaign is deleted the identical call goes through.
+//!
 //! A job settles FAILED when the dependency it needs is not one the service can use —
 //! the KMS key its encryption config names (see
 //! `crate::state::onboarding_encryption_failure`) — so clearing that record here is
@@ -304,6 +311,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     DeleteInstanceOnboardingJobErrorModeled::InvalidStateException(
                         InvalidStateException {
                             message: crate::state::ONBOARDING_JOB_NOT_FAILED_MESSAGE.to_string(),
+                            x_amz_error_type: None,
+                        },
+                    )
+                    .into(),
+                )
+            }
+            // The campaigns of the instance depend on the configuration this record IS,
+            // and the request named nothing to become of them — this operation takes no
+            // such parameter — so the record stays: the refusal is the same conflict the
+            // other remover of that record answers, worded the same way, and nothing of
+            // the record was written. Only the audit record of the attempt is left.
+            crate::state::DeleteOnboardingOutcome::HeldByCampaigns => {
+                crate::state::audit_onboarding_change(
+                    ctx.parts(),
+                    Self::NAME,
+                    &input.connect_instance_id,
+                    "InvalidStateException",
+                );
+                Err(
+                    DeleteInstanceOnboardingJobErrorModeled::InvalidStateException(
+                        InvalidStateException {
+                            message: crate::state::INSTANCE_HAS_CAMPAIGNS_MESSAGE.to_string(),
                             x_amz_error_type: None,
                         },
                     )
