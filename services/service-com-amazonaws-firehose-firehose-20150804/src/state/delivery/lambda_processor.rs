@@ -178,6 +178,9 @@ pub struct LambdaTransform {
     /// The `NumberOfRetries` parameter's value: how many FURTHER attempts an invocation that
     /// answered an error is given before its records are written to the error output.
     retries: u32,
+    /// The `BufferIntervalInSeconds` parameter's value: how long the records are buffered for
+    /// the TRANSFORMATION before the function is invoked with them.
+    buffer_interval: ::std::time::Duration,
 }
 
 impl LambdaTransform {
@@ -211,6 +214,11 @@ impl LambdaTransform {
             retries: parameter(crate::state::NUMBER_OF_RETRIES_PARAMETER)
                 .and_then(|value| value.parse().ok())
                 .unwrap_or_else(default_retries),
+            buffer_interval: parameter(crate::state::BUFFER_INTERVAL_PARAMETER)
+                .and_then(|value| value.parse().ok())
+                .map_or(DEFAULT_TRANSFORM_BUFFER_INTERVAL, |seconds| {
+                    ::std::time::Duration::from_secs(seconds)
+                }),
         })
     }
 
@@ -219,7 +227,18 @@ impl LambdaTransform {
     pub(super) fn function_arn(&self) -> &str {
         &self.function_arn
     }
+
+    /// How long the records are buffered for this transformation.
+    pub(crate) fn buffer_interval(&self) -> ::std::time::Duration {
+        self.buffer_interval
+    }
 }
+
+/// `BufferIntervalInSeconds` for a processor carrying none: "Currently the following default
+/// values are supported: 3 for `NumberOfRetries` and 60 for the `BufferIntervalInSeconds`"
+/// (`ProcessorParameter$ParameterName`).
+const DEFAULT_TRANSFORM_BUFFER_INTERVAL: ::std::time::Duration =
+    ::std::time::Duration::from_secs(60);
 
 /// `NumberOfRetries` for a processor carrying none — which only a configuration written before
 /// this service normalises its processors can be, since that normalisation fills the parameter

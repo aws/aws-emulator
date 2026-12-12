@@ -443,6 +443,10 @@ pub const RECORD_DE_AGGREGATION_PROCESSOR_TYPE: &str = "RecordDeAggregation";
 /// records with.
 pub const LAMBDA_ARN_PARAMETER: &str = "LambdaArn";
 
+/// The `ProcessorParameterName` carrying how long the records of a buffer are held for the
+/// TRANSFORMATION before the function is invoked with them.
+pub const BUFFER_INTERVAL_PARAMETER: &str = "BufferIntervalInSeconds";
+
 /// The `ProcessorParameterName` naming the engine a `MetadataExtraction` program is written
 /// for.
 pub const JSON_PARSING_ENGINE_PARAMETER: &str = "JsonParsingEngine";
