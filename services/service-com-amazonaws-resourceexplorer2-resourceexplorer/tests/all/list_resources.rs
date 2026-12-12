@@ -1745,9 +1745,17 @@ async fn the_supported_resource_types_cover_every_type_a_query_can_report() {
 /// `appconfig:application/environment`,
 /// `appmesh:mesh/virtualGateway/gatewayRoute`, `appmesh:mesh/virtualRouter/route`) and flat
 /// types of those same services (`apigateway:vpclinks`, `appconfig:extensionassociation`,
-/// both `app-integrations` types). The invariants are then asserted over EVERY row, and the
-/// whole answer is compared against an emulator holding no index and no resources at all,
-/// which is what says the catalogue is not derived from state.
+/// both `app-integrations` types). The same forms are checked again on rows of namespaces the
+/// table reaches further along the alphabet, so the set is asserted past the point an early
+/// omission used to end it: a namespace that is only digits and letters before its colon
+/// (`b2bi:capability`), a camel-cased type of another service (`omics:sequenceStore`), another
+/// namespace whose CloudFormation service differs (`geo:api-key` -> `AWS::Location::APIKey`),
+/// deep paths of services unrelated to the ones above (`bedrock:flow/alias`,
+/// `vpc-lattice:service/listener/rule`), and long single-mapping types
+/// (`sagemaker:model-explainability-job-definition`,
+/// `route53resolver:resolver-rule-association`). The invariants are then asserted over EVERY
+/// row, and the whole answer is compared against an emulator holding no index and no resources
+/// at all, which is what says the catalogue is not derived from state.
 #[tokio::test]
 async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() {
     let fixture = Fixture::new().await;
@@ -1852,6 +1860,42 @@ async fn the_published_catalogue_is_resource_explorers_fixed_service_metadata() 
             "app-integrations:event-integration",
             "app-integrations",
             vec!["AWS::AppIntegrations::EventIntegration"],
+        ),
+        // Rows further along the alphabet, where an omission used to cut the set short: a
+        // namespace whose first character is a digit, a camel-cased type segment, another
+        // namespace whose CloudFormation service name differs from it, deep paths of two more
+        // services, and types whose single CloudFormation identifier is a long one.
+        ("b2bi:capability", "b2bi", vec!["AWS::B2BI::Capability"]),
+        (
+            "omics:sequenceStore",
+            "omics",
+            vec!["AWS::Omics::SequenceStore"],
+        ),
+        ("geo:api-key", "geo", vec!["AWS::Location::APIKey"]),
+        (
+            "bedrock:flow/alias",
+            "bedrock",
+            vec!["AWS::Bedrock::FlowAlias"],
+        ),
+        (
+            "vpc-lattice:service/listener/rule",
+            "vpc-lattice",
+            vec!["AWS::VpcLattice::Rule"],
+        ),
+        (
+            "sagemaker:model-explainability-job-definition",
+            "sagemaker",
+            vec!["AWS::SageMaker::ModelExplainabilityJobDefinition"],
+        ),
+        (
+            "route53resolver:resolver-rule-association",
+            "route53resolver",
+            vec!["AWS::Route53Resolver::ResolverRuleAssociation"],
+        ),
+        (
+            "frauddetector:variable",
+            "frauddetector",
+            vec!["AWS::FraudDetector::Variable"],
         ),
     ];
     for (resource_type, service, cfn_resource_types) in rows {
@@ -2066,6 +2110,12 @@ async fn the_published_catalogue_is_the_set_of_types_the_service_indexes() {
         ("bedrock-agentcore:runtime", "bedrock:agent"),
         ("appstream:app-block", "appstream:application"),
         ("apprunner:autoscalingconfiguration", "apprunner:connection"),
+        // A digit sorts ahead of every letter, so a namespace carrying one opens its block.
+        ("autoscaling:launchConfiguration", "b2bi:capability"),
+        // The last row of one namespace before the first row of the next, at both ends of the
+        // stretch an early omission used to shift.
+        ("bedrock:knowledge-base", "budgets:budget"),
+        ("workspaces-web:portal", "workspaces:connectionalias"),
     ] {
         let case = format!("{earlier} before {later}");
         let at = |identifier: &str| {
@@ -2679,9 +2729,16 @@ async fn a_failures_detail_text_is_reported_in_the_message_member() {
 /// `appmesh:mesh/virtualRouter/route`), a child three segments down of a service no issue
 /// named (`globalaccelerator:accelerator/listener/endpoint-group`), one whose CloudFormation
 /// service name differs from its Resource Explorer namespace (`amplify:apps/branches`), and
-/// one of a family that is mostly children (`guardduty:detector/ipset`). The last assertion
-/// is the client-visible consequence the issue cites: filtering the answer to one `Service`
-/// yields that service's whole published set.
+/// one of a family that is mostly children (`guardduty:detector/ipset`), and — on services
+/// whose rows sit past where an early omission used to cut the catalogue short — a child of a
+/// type that is itself multiply mapped (`backup:backup-vault/recovery-point`), a child whose
+/// parent is a container resource (`connect:instance/routing-profile`,
+/// `kinesis:stream/consumer`), a one-segment child of another service (`bedrock:flow/alias`),
+/// and two children whose paths are camel-cased or three deep
+/// (`mediapackagev2:channelGroup/channel/originEndpoint`,
+/// `vpc-lattice:service/listener/rule`). The last assertions are the client-visible
+/// consequence the issue cites: filtering the answer to one `Service` yields that service's
+/// whole published set, for a two-row service and for the whole Bedrock block.
 #[tokio::test]
 async fn a_supported_child_resource_type_is_published_beside_its_parent() {
     let emulator = Emulator::new();
@@ -2721,6 +2778,21 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
         ),
         ("amplify:apps", "amplify:apps/branches"),
         ("guardduty:detector", "guardduty:detector/ipset"),
+        (
+            "backup:backup-vault",
+            "backup:backup-vault/recovery-point",
+        ),
+        ("connect:instance", "connect:instance/routing-profile"),
+        ("kinesis:stream", "kinesis:stream/consumer"),
+        ("bedrock:flow", "bedrock:flow/alias"),
+        (
+            "mediapackagev2:channelGroup/channel",
+            "mediapackagev2:channelGroup/channel/originEndpoint",
+        ),
+        (
+            "vpc-lattice:service/listener",
+            "vpc-lattice:service/listener/rule",
+        ),
     ];
 
     let order: Vec<&str> = catalogue
@@ -2786,6 +2858,29 @@ async fn a_supported_child_resource_type_is_published_beside_its_parent() {
         vec![
             "app-integrations:application",
             "app-integrations:event-integration"
+        ],
+        "case {case:?}: expected this service's published types, got {members:?}"
+    );
+
+    // The same projection for a service whose block the catalogue used to cut after its first
+    // row: every Bedrock type Resource Explorer publishes, in the published order.
+    let case = "bedrock";
+    let members: Vec<&str> = catalogue
+        .iter()
+        .filter(|entry| entry["Service"] == json!(case))
+        .map(|entry| entry["ResourceType"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        members,
+        vec![
+            "bedrock:agent",
+            "bedrock:agent-alias",
+            "bedrock:application-inference-profile",
+            "bedrock:data-automation-project",
+            "bedrock:flow",
+            "bedrock:flow/alias",
+            "bedrock:guardrail",
+            "bedrock:knowledge-base",
         ],
         "case {case:?}: expected this service's published types, got {members:?}"
     );
