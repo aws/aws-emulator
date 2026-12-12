@@ -40,6 +40,8 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+pub mod constraint_refusal;
+
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
@@ -97,16 +99,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared constraint) to let this
+        // service reword it. This service words that class itself — the counted
+        // envelope, the clause separator, the value half and the `@pattern`
+        // rendering are its own and differ from the framework's defaults — so the
+        // whole decision lives in one renderer behind every operation
+        // ([`constraint_refusal`]), which answers the code and the message
+        // together and `None` for a refusal it does not own.
+        constraint_refusal::constraint_refusal(refusal)
     }
 
     fn override_routing_error(

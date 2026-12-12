@@ -21,6 +21,10 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
+# The parts of a constraint-refusal message that are AWS's rather than this service's:
+# the requirement sentences, and the rendering of a `@pattern` without its whole-value
+# anchors.
+service-common = { path = "../common" }
 # Unique opaque ids for the resources this service mints (odbNetworkId).
 uuid = { version = "1", features = ["v4"] }
 # Hex codec for the opaque `nextToken` the list operations issue and parse back.

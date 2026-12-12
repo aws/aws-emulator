@@ -191,17 +191,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // `displayName`'s `@pattern` is written with a negative lookahead, which the
         // boundary validator's regex engine cannot compile — it passes such a pattern
-        // unchecked, so the constraint is enforced here.
+        // unchecked, so the constraint is enforced here. The refusal is worded by the
+        // one renderer behind every modelled-constraint refusal of this service, so a
+        // pattern checked here reads exactly like one the validator checked itself.
         if let Some(display_name) = input.display_name.as_deref() {
             if !crate::state::display_name_matches(display_name) {
-                return Err(field_validation(
+                return Err(pattern_validation(
                     "displayName",
-                    &format!(
-                        "Value '{}' does not satisfy the constraint: Member must satisfy regular \
-                         expression pattern: {}",
-                        display_name,
-                        crate::state::RESOURCE_DISPLAY_NAME_PATTERN
-                    ),
+                    crate::state::RESOURCE_DISPLAY_NAME_PATTERN,
                 ));
             }
         }
@@ -358,6 +355,27 @@ fn field_validation(member: &str, message: &str) -> UpdateOdbNetworkError {
         field_list: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: message.to_string(),
+        }]),
+    })
+    .into()
+}
+
+/// A modelled `ValidationException` (HTTP 400) for a value outside the `@pattern` the
+/// model declares on `member` — the one constraint class this handler checks itself,
+/// because the boundary validator's regex engine cannot compile a pattern written with
+/// look-around.
+///
+/// Worded by [`crate::service::constraint_refusal`], the renderer every
+/// modelled-constraint refusal of this service goes through: the counted envelope over
+/// one clause that names the member and the expression and quotes no value.
+fn pattern_validation(member: &str, pattern: &str) -> UpdateOdbNetworkError {
+    let clause = crate::service::constraint_refusal::pattern_clause(member, pattern);
+    UpdateOdbNetworkErrorModeled::ValidationException(ValidationException {
+        message: crate::service::constraint_refusal::stated_message(::std::slice::from_ref(&clause)),
+        reason: "fieldValidationFailed".to_string(),
+        field_list: Some(vec![ValidationExceptionField {
+            name: member.to_string(),
+            message: clause,
         }]),
     })
     .into()
