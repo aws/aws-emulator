@@ -10,9 +10,10 @@
 //! refused here, and they are refused differently because they are wrong in
 //! different places:
 //!
-//! * a reply that CANNOT BE DESERIALIZED — an enum-typed member carrying a value
-//!   outside the enum, or a dialog action missing a member that action requires —
-//!   is a failure of the dependency the turn reached, so it is
+//! * a reply that CANNOT BE DESERIALIZED — one carrying no dialog state at all,
+//!   an enum-typed member carrying a value outside the enum, or a dialog action
+//!   missing a member that action requires — is a failure of the dependency the
+//!   turn reached, so it is
 //!   [`CodeHookFailed::InvalidResponse`] (the modelled `DependencyFailedException`,
 //!   HTTP 424), worded as the reader that could not construct the response says
 //!   it;
@@ -53,6 +54,10 @@ const RESPONSE_SHAPE: &str = "IntentResponse";
 /// request stream with a position in it, so there is no source and no offset to
 /// report.
 const UNKNOWN_SOURCE: &str = "at [Source: UNKNOWN; byte offset: #UNKNOWN]";
+
+/// `sessionState`, as the refusal names the member it found null: the dialog the
+/// reply answers with, which the response is built around.
+const SESSION_STATE_MEMBER: &str = "SessionState";
 
 /// `sessionState.intent`, as the refusal names the member it found null.
 const INTENT_MEMBER: &str = "Intent";
@@ -155,15 +160,20 @@ const CONFIRMATION_STATE: ReplyEnum = ReplyEnum {
 /// Refuse a reply this service cannot read as an Amazon Lex V2 code-hook
 /// response.
 ///
-/// Two rules, each over the whole reply rather than over the member one case
+/// Four rules, each over the whole reply rather than over the member one case
 /// happened to misstate:
 ///
-/// 1. every member whose modelled target is an ENUM carries one of that enum's
+/// 1. the reply states the DIALOG STATE the conversation is in once the function
+///    has run: `SessionState` is the shape the response is built around — "the
+///    current state of the dialog between the user and the bot" — so a reply
+///    that carries none is one the reader cannot construct the response from at
+///    all, whichever pass it answered;
+/// 2. every member whose modelled target is an ENUM carries one of that enum's
 ///    values — `Message$contentType` is "required" and targets `MessageContentType`,
 ///    whose members are the four the model declares, and the same holds for the
 ///    dialog action's own type and style and for the intent's two states. A reply
 ///    carrying any other string is one the reader cannot deserialize;
-/// 2. a DIALOG ACTION carries the members that action requires: an `ElicitSlot`
+/// 3. a DIALOG ACTION carries the members that action requires: an `ElicitSlot`
 ///    action is "the next action is to elicit a slot value from the user"
 ///    (`DialogAction$type`), so the reply has to say which slot — `slotToElicit`
 ///    is "the name of the slot that should be elicited" — and of which intent.
@@ -172,7 +182,7 @@ const CONFIRMATION_STATE: ReplyEnum = ReplyEnum {
 ///    of the intent is refused as the member the ACTION itself named, since the
 ///    construction is of the response that action describes.
 ///
-/// 3. a reply whose dialog action CONCLUDES or redirects the dialog says which
+/// 4. a reply whose dialog action CONCLUDES or redirects the dialog says which
 ///    state that leaves the intent in, while one that delegates the next step or
 ///    carries on eliciting a slot of that intent need not: the state a reply omits
 ///    is the one the conversation already holds. No reply that decides the next
@@ -183,8 +193,12 @@ pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
     for message in reply.messages.iter().flatten() {
         MESSAGE_CONTENT_TYPE.check(Some(message.content_type.as_str()))?;
     }
+    // What the response is BUILT AROUND: the dialog state the function left the
+    // conversation in. A reply that answers none leaves the reader nothing to
+    // construct the response from, so it is refused as the member it found null —
+    // the same way a dialog action missing one of its own members is.
     let Some(state) = reply.session_state.as_ref() else {
-        return Ok(());
+        return Err(member_not_constructible(SESSION_STATE_MEMBER));
     };
     if let Some(action) = state.dialog_action.as_ref() {
         DIALOG_ACTION_TYPE.check(Some(action.r#type.as_str()))?;
@@ -255,6 +269,16 @@ pub fn check_readable(reply: &CodeHookReply) -> Result<(), CodeHookFailed> {
         }
     }
     Ok(())
+}
+
+/// The refusal a reply that leaves out a member the RESPONSE ITSELF requires
+/// earns: the reader could not construct the response, and it names the member it
+/// found null.
+fn member_not_constructible(member: &str) -> CodeHookFailed {
+    CodeHookFailed::InvalidResponse(format!(
+        "Cannot construct instance of `{RESPONSE_SHAPE}`, problem: {member} must not be null \
+         {UNKNOWN_SOURCE}"
+    ))
 }
 
 /// The refusal a reply whose dialog action leaves out a member that action
@@ -414,7 +438,17 @@ mod tests {
                     image_response_card: None,
                 }]
             }),
+            // The attributes a reply answers with are not part of what the reader
+            // constructs the response from, so no row here carries any.
+            request_attributes: None,
         }
+    }
+
+    /// A dialog state the reader accepts, for a row that is about something OTHER
+    /// than the dialog the reply states: a closed dialog whose intent says which
+    /// state that left it in.
+    fn settled() -> SessionState {
+        paired("Close", Some("Fulfilled"))
     }
 
     /// A dialog state of `action` on `intent`, eliciting `slot`.
@@ -454,28 +488,52 @@ mod tests {
         }
     }
 
-    /// RULE: a reply is applied only when every enum member carries one of its
-    /// enum's values, an `ElicitSlot` action names both the slot and the intent,
-    /// and the state of the intent it carries goes with the action it decided;
-    /// otherwise the turn is refused as a reply that cannot be read.
+    /// RULE: a reply is applied only when it states the dialog the conversation
+    /// is now in, every enum member carries one of its enum's values, an
+    /// `ElicitSlot` action names both the slot and the intent, and the state of
+    /// the intent it carries goes with the action it decided; otherwise the turn
+    /// is refused as a reply that cannot be read.
     #[test]
     fn a_reply_outside_the_response_format_is_refused() {
         // (case, the reply, the detail the refusal carries, empty where the reply
         // is one the reader accepts)
-        let rows: [(&str, CodeHookReply, &str); 21] = [
+        let rows: [(&str, CodeHookReply, &str); 24] = [
+            (
+                "a reply that states no dialog state at all",
+                reply(None, None),
+                "Cannot construct instance of `IntentResponse`, problem: SessionState must \
+                 not be null at [Source: UNKNOWN; byte offset: #UNKNOWN]",
+            ),
+            (
+                // The same refusal for a reply that said something: what the
+                // response cannot be constructed without is the DIALOG, so
+                // messages of its own do not stand in for it.
+                "a reply that answers with messages and no dialog state",
+                reply(None, Some("PlainText")),
+                "Cannot construct instance of `IntentResponse`, problem: SessionState must \
+                 not be null at [Source: UNKNOWN; byte offset: #UNKNOWN]",
+            ),
+            (
+                // And the rule is the MEMBER's presence, not what is inside it: a
+                // state that only carries attributes decides no action and names
+                // no intent, and the reader constructs the response from it.
+                "a dialog state carrying nothing but session attributes",
+                reply(Some(SessionState::default()), None),
+                "",
+            ),
             (
                 "a message whose contentType is the modelled PlainText",
-                reply(None, Some("PlainText")),
+                reply(Some(settled()), Some("PlainText")),
                 "",
             ),
             (
                 "a message whose contentType is another modelled value",
-                reply(None, Some("ImageResponseCard")),
+                reply(Some(settled()), Some("ImageResponseCard")),
                 "",
             ),
             (
                 "a message whose contentType is outside the enum",
-                reply(None, Some("Markdown")),
+                reply(Some(settled()), Some("Markdown")),
                 "Cannot deserialize value of type `MessageContentType` from String \
                  \"Markdown\": not one of the values accepted for Enum class: \
                  [ImageResponseCard, CustomPayload, PlainText, SSML] at [Source: UNKNOWN; \
@@ -483,7 +541,7 @@ mod tests {
             ),
             (
                 "a message whose contentType differs only in case",
-                reply(None, Some("plaintext")),
+                reply(Some(settled()), Some("plaintext")),
                 "Cannot deserialize value of type `MessageContentType` from String \
                  \"plaintext\": not one of the values accepted for Enum class: \
                  [ImageResponseCard, CustomPayload, PlainText, SSML] at [Source: UNKNOWN; \

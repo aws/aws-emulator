@@ -115,8 +115,9 @@ use crate::state::speech::{spoken_reply, synthesized, SpeechUnavailable, SpeechW
 // and words the one refusal each unserved value gets.
 use crate::state::{
     check_attribute_bytes, check_request_attributes, resolve_response_content_type,
-    AttributesRefused, ResponseContentTypeRefused, SessionKey, SessionStoreFull,
+    AttributesRefused, RefusedTurn, ResponseContentTypeRefused, SessionKey, SessionStoreFull,
 };
+use crate::state::code_hook::CodeHookFailed;
 use std::time::SystemTime;
 
 /// A server fault this operation declares, for a failure that is the emulator's
@@ -220,6 +221,26 @@ fn store_full(error: SessionStoreFull) -> PutSessionError {
         message: error.message(),
     })
     .into()
+}
+
+/// The Lambda code hook the dialog this call seeded reaches answered nothing this
+/// service can read, or nothing at all.
+///
+/// The same three classes the operations that take a turn answer such a failure
+/// with, since it is the one leg all of them run
+/// ([`crate::state::code_hook`]): a failure of the DEPENDENCY is the modelled
+/// `DependencyFailedException` (HTTP 424), a reply naming a dialog the bot does
+/// not declare is the request's own `ValidationException` (HTTP 400), and a
+/// failure of THIS service is its own modelled server error.
+fn code_hook_failed(error: CodeHookFailed) -> PutSessionError {
+    let message = error.message();
+    if error.is_internal() {
+        return internal(message);
+    }
+    if error.is_rejected() {
+        return invalid(message);
+    }
+    PutSessionErrorModeled::DependencyFailedException(DependencyFailedException { message }).into()
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -375,11 +396,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // session's own values reported below are read back off the stored
         // session, so what the response carries for them is what a later
         // GetSession observes and not the request echoed.
-        let (stored_state, stored_messages, stored_session_id) = {
+        //
+        // `refused` is what the conversation holds if the code-hook leg below
+        // refuses the call: the session as this call FOUND it — the one it
+        // replaced, or none at all where it created one — so a refused call
+        // leaves behind no session Amazon Lex V2 never settled
+        // ([`RefusedTurn::before`]).
+        let (refused, turn) = {
             let mut store = state.lock();
+            // The sessions the CLOCK has already expired are gone before this
+            // call reads what it found, so a conversation past its TTL is not put
+            // back by a refusal of this one.
+            store.expire_idle_sessions(now);
+            let found = store.sessions.get(&key).cloned();
             // `session_mut` is the bounded insertion path: it expires idle
             // sessions and refuses to grow the store past its cap.
-            let session = store.session_mut(key, now).map_err(store_full)?;
+            let session = store.session_mut(key.clone(), now).map_err(store_full)?;
             // The seeded dialog is completed against the bot's own locale and
             // interpreted as the dialog it describes, so what a later read
             // reports is the state the bot has rather than the request echoed.
@@ -387,11 +419,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             session.messages = messages;
             session.updated_at = now;
             (
-                session.visible_session_state(now),
-                session.messages.clone(),
-                session.session_id.clone(),
+                RefusedTurn::before(key.clone(), found),
+                session.as_set_turn(now),
             )
         };
+
+        // The LAMBDA CODE HOOK the dialog this call seeded reaches: "use the
+        // dialog action to determine the next step that Amazon Lex V2 should use
+        // in the conversation with the user" (`sessionState`), so a session
+        // seeded with a DELEGATING action is carried to the step that dialog is
+        // due — and where that step is the intent's fulfilment and the intent
+        // hands it to a function, the function runs inside this call and what it
+        // answered is what the session holds
+        // ([`crate::state::code_hook::run_session_code_hooks`], the same leg and
+        // the same reply reader the recognitions drive).
+        let turn = match crate::state::code_hook::run_session_code_hooks(
+            &*self.engine,
+            &state,
+            ctx,
+            &key,
+            now,
+            &locale,
+            &content_type,
+            input.request_attributes.as_ref(),
+            turn,
+        )
+        .await
+        {
+            Ok(turn) => turn,
+            Err(error) => {
+                refused.restore(&state);
+                return Err(code_hook_failed(error));
+            }
+        };
+        let stored_state = turn.session_state;
+        let stored_messages = turn.messages;
+        let stored_session_id = turn.session_id;
 
         // "If the requested content type was audio, … the audio version of the
         // message to convey to the user": the messages the session was left
@@ -414,11 +477,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(internal)?;
         let messages =
             encode_list_member(input_schema, "messages", &stored_messages).map_err(internal)?;
-        let request_attributes = match &input.request_attributes {
+        let request_attributes = match turn
+            .request_attributes
+            .as_ref()
+            .or(input.request_attributes.as_ref())
+        {
             // "These are the same as the requestAttribute parameter in the call
             // to the PutSession operation": the map THIS call carried, which
             // nothing of the session outlives, encoded back under the one
-            // encoding this service's structured headers travel in.
+            // encoding this service's structured headers travel in — or, where
+            // the code hook this call reached answered with a map of its own,
+            // that one, since those are the attributes the function decided
+            // ([`crate::state::Turn::request_attributes`]).
             Some(attributes) => encode_map_member(input_schema, "requestAttributes", attributes)
                 .map_err(internal)?,
             None => None,

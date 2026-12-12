@@ -461,8 +461,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // none is answered with none of an earlier turn's. RECORDED
             // behaviour: the body member is always PRESENT, so a request that
             // carried no attributes is answered with the empty map rather than
-            // with no member at all.
-            request_attributes: Some(input.request_attributes.unwrap_or_default()),
+            // with no member at all. Where a CODE HOOK of this turn answered
+            // with a map of its own, that map is what the turn reports — those
+            // are the attributes the function decided, which is what a client
+            // reads them off the turn for
+            // ([`crate::state::Turn::request_attributes`]).
+            request_attributes: Some(
+                turn.request_attributes
+                    .or(input.request_attributes)
+                    .unwrap_or_default(),
+            ),
             session_id: Some(turn.session_id),
             // A bot member is recognized only for a bot in a network of bots,
             // which this runtime holds no definition of.

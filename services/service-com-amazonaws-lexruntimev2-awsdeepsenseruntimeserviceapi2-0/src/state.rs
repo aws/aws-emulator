@@ -671,6 +671,9 @@ impl ComAmazonawsLexruntimev2Awsdeepsenseruntimeserviceapi20State {
             elicitation: plan.elicitation,
             asked: plan.asked,
             opened_intent: plan.opened_intent,
+            // No function has had its say yet: the attributes this turn reports
+            // are the request's own until a code hook answers with its own map.
+            request_attributes: None,
         };
         self.sessions.insert(key, session);
         turn
@@ -841,6 +844,16 @@ pub struct RefusedTurn {
 }
 
 impl RefusedTurn {
+    /// What the conversation holds if a call that REPLACES a session in full is
+    /// refused after it was stored: `session` is the conversation as the call
+    /// found it — the one it is about to replace, or `None` where it is about to
+    /// create one, in which case a refusal leaves none at all.
+    ///
+    /// The same rollback a refused turn applies ([`PlannedTurn::refused`]), taken
+    /// by the door that has no turn to plan ([`crate::ops::put_session`]).
+    pub fn before(key: SessionKey, session: Option<Session>) -> Self {
+        Self { key, session }
+    }
     /// Put the conversation back to what it holds for a refused turn.
     ///
     /// A session another request DELETED while this turn was in flight is not
@@ -1060,6 +1073,27 @@ impl Session {
         state
     }
 
+    /// The session as a call that SET it reports it: every value the doors that
+    /// advance a conversation report, read off the stored session.
+    ///
+    /// A session that was set was asked no question and activated no intent —
+    /// nothing was said to the bot — so it came through no step of a dialog, and
+    /// no function has yet said anything about the attributes the call reports.
+    /// It is what lets the code hook the seeded dialog reaches be run through the
+    /// one leg a recognition runs ([`code_hook::run_session_code_hooks`]).
+    pub fn as_set_turn(&self, now: SystemTime) -> Turn {
+        Turn {
+            session_id: self.session_id.clone(),
+            session_state: self.visible_session_state(now),
+            messages: self.messages.clone(),
+            interpretations: self.interpretations.clone(),
+            elicitation: None,
+            asked: None,
+            opened_intent: false,
+            request_attributes: None,
+        }
+    }
+
     /// Spend one conversation turn: drop the contexts that have expired and take
     /// a turn off the ones that remain.
     pub fn spend_turn(&mut self, now: SystemTime) {
@@ -1273,6 +1307,13 @@ pub struct Turn {
     /// Did this turn ACTIVATE its intent? The other half of which step the turn
     /// reached ([`nlu::TurnPlan::opened_intent`]).
     pub opened_intent: bool,
+    /// The request attributes the turn REPORTS, where a code hook answered with
+    /// a map of its own ([`code_hook::CodeHookReply::request_attributes`]), or
+    /// `None` where none did: the attributes are "request-specific information
+    /// passed between the client application and Amazon Lex V2", so nothing of
+    /// them is stored on the session — a turn no function spoke for reports what
+    /// the request itself carried.
+    pub request_attributes: Option<HashMap<String, String>>,
 }
 
 /// Why a turn was refused BEFORE it changed anything, so a refused turn leaves

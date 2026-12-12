@@ -254,15 +254,24 @@ pub fn fulfillment_hook_missing<Eng: Send + Sync + 'static>(
 }
 
 /// What a code hook answered, as a turn applies it: the dialog state it wants
-/// the conversation to be in, and the messages to convey.
+/// the conversation to be in, the messages to convey, and the request attributes
+/// the turn is to report.
 ///
-/// Both members are optional in the response format, and an absent one is not an
-/// empty one: a function that returns no `messages` leaves the ones the bot
-/// itself authored for this step in place.
+/// The dialog state is what the response is built around, so a reply carrying
+/// none is refused rather than applied
+/// ([`super::code_hook_reply::check_readable`]). The other two are optional, and
+/// an absent one is not an empty one: a function that returns no `messages`
+/// leaves the ones the bot itself authored for this step in place, and one that
+/// returns no `requestAttributes` says nothing about them, so the turn reports
+/// the ones the caller sent.
 #[derive(Debug, Clone, Default)]
 pub struct CodeHookReply {
     pub session_state: Option<SessionState>,
     pub messages: Option<Vec<Message>>,
+    /// "Request-specific information passed between the client application and
+    /// Amazon Lex V2" as the FUNCTION answered with it: the map the turn reports
+    /// back where the reply carried one.
+    pub request_attributes: Option<HashMap<String, String>>,
 }
 
 /// Why a turn whose intent enables a code hook could not be served.
@@ -382,6 +391,19 @@ impl<'a> TurnInput<'a> {
             mode: crate::state::speech::INPUT_MODE_SPEECH,
             transcript,
             confidence,
+        }
+    }
+
+    /// A step of the conversation NO utterance was taken on: `PutSession`
+    /// "creates a new session or modifies an existing session" rather than
+    /// processing input, so there is nothing that was said — the transcript is
+    /// empty and there is no reading of an input to be confident about. The mode
+    /// is the text one, since such a call carries no audio at all.
+    pub fn unspoken() -> Self {
+        Self {
+            mode: INPUT_MODE_TEXT,
+            transcript: "",
+            confidence: 0.0,
         }
     }
 }
@@ -620,48 +642,167 @@ async fn run_hook_passes<Eng: Send + Sync + 'static>(
     // `ReadyForFulfillment` states, whether the dialog engine decided it or the
     // dialog pass above left it there.
     if fulfillment_hook && ready_for_fulfillment(&turn) {
-        let answered = invoke_code_hook(
+        return fulfillment_pass(
             ctx,
+            store,
+            key,
+            now,
+            model,
             &hook,
-            INVOCATION_SOURCE_FULFILLMENT_CODE_HOOK,
-            // The fulfilment pass is not taken at a configured step of the
-            // dialog: it is the fulfilment itself, so it carries no label.
-            None,
-            &turn,
+            intent,
             input,
             response_content_type,
             request_attributes,
             budget,
+            turn,
+            pass,
         )
-        .await?;
-        let HookAnswer::Replied(reply) = answered else {
-            // The fulfilment nothing came back from: the intent failed, and the
-            // response the intent authored for a fulfilment that timed out is
-            // what the turn says — so the step the dialog pass was taken at has
-            // nothing further to play over it.
-            let played = intent.fulfillment_timeout_messages();
-            let timed_out = DialogPass {
-                step: None,
-                run: HookRun::Failed,
-                spoke: false,
-                // The fulfilment function was invoked — it is its RUN that the
-                // turn abandoned — so the fulfilment's own specification is the
-                // one that speaks for this turn.
-                fulfillment_ran: true,
-            };
-            return Ok((
-                record_timed_out(store, key, now, played, turn),
-                timed_out,
-            ));
-        };
-        super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
-        pass.spoke |= reply.messages.is_some();
-        // The fulfilment function RAN and completed, which is what the intent's
-        // `postFulfillmentStatusSpecification` speaks for ([`outcome_response`]).
-        pass.fulfillment_ran = true;
-        turn = record_reply(store, key, now, model, &reply, turn);
+        .await;
     }
     Ok((turn, pass))
+}
+
+/// The FULFILMENT pass itself: invoke the function the addressed alias names for
+/// the intent the dialog has carried to fulfilment, and apply what it answered.
+///
+/// Held apart from the passes above because two doors of this service reach it:
+/// a turn whose dialog ends ready to be fulfilled ([`run_hook_passes`]) and a
+/// session whose seeded dialog delegates its next step to exactly that point
+/// ([`run_session_code_hooks`]). Both therefore refuse the same reply the same
+/// way, and both play what the intent authored for the fulfilment they reached.
+#[allow(clippy::too_many_arguments)]
+async fn fulfillment_pass(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    store: &::engine::ServiceState<RuntimeState>,
+    key: &SessionKey,
+    now: SystemTime,
+    model: &BotLocaleModel,
+    hook: &CodeHook,
+    intent: &super::bot_model::ModelIntent,
+    input: TurnInput<'_>,
+    response_content_type: &str,
+    request_attributes: Option<&HashMap<String, String>>,
+    budget: Duration,
+    turn: Turn,
+    mut pass: DialogPass,
+) -> Result<(Turn, DialogPass), CodeHookFailed> {
+    let answered = invoke_code_hook(
+        ctx,
+        hook,
+        INVOCATION_SOURCE_FULFILLMENT_CODE_HOOK,
+        // The fulfilment pass is not taken at a configured step of the
+        // dialog: it is the fulfilment itself, so it carries no label.
+        None,
+        &turn,
+        input,
+        response_content_type,
+        request_attributes,
+        budget,
+    )
+    .await?;
+    let HookAnswer::Replied(reply) = answered else {
+        // The fulfilment nothing came back from: the intent failed, and the
+        // response the intent authored for a fulfilment that timed out is
+        // what the turn says — so the step the dialog pass was taken at has
+        // nothing further to play over it.
+        let played = intent.fulfillment_timeout_messages();
+        let timed_out = DialogPass {
+            step: None,
+            run: HookRun::Failed,
+            spoke: false,
+            // The fulfilment function was invoked — it is its RUN that the
+            // turn abandoned — so the fulfilment's own specification is the
+            // one that speaks for this turn.
+            fulfillment_ran: true,
+        };
+        return Ok((
+            record_timed_out(store, key, now, played, turn),
+            timed_out,
+        ));
+    };
+    super::code_hook_reply::check_declared_slots(model, &reply, turn_intent(&turn))?;
+    pass.spoke |= reply.messages.is_some();
+    // The fulfilment function RAN and completed, which is what the intent's
+    // `postFulfillmentStatusSpecification` speaks for ([`outcome_response`]).
+    pass.fulfillment_ran = true;
+    let turn = record_reply(store, key, now, model, &reply, turn);
+    Ok((turn, pass))
+}
+
+/// Run the code hook a SEEDED session's dialog reaches, and report the session as
+/// that left it.
+///
+/// "Use the dialog action to determine the next step that Amazon Lex V2 should
+/// use in the conversation with the user" (`PutSession`'s own `sessionState`),
+/// and "`Delegate`: the next action is determined by Amazon Lex V2"
+/// (`DialogAction$type`): a session seeded with a delegating action leaves the
+/// next step to this service, so where the dialog it seeded stands at the
+/// intent's FULFILMENT — "the bot has elicited all the slot values for the intent
+/// and is ready to fulfill the intent" (`Intent$state`) — and that intent hands
+/// its fulfilment to a function, the function runs inside this call and what it
+/// answered is what the session holds. The same pass, the same reader and the
+/// same refusals as a recognition's ([`fulfillment_pass`]), so a reply is refused
+/// here exactly as it is on a turn.
+///
+/// A seeded state that decides its own next action delegates nothing, so nothing
+/// of it is handed to a function; nor is a dialog that has not reached its
+/// fulfilment, which has a step of its own still to take.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_session_code_hooks<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    store: &::engine::ServiceState<RuntimeState>,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    key: &SessionKey,
+    now: SystemTime,
+    model: &BotLocaleModel,
+    response_content_type: &str,
+    request_attributes: Option<&HashMap<String, String>>,
+    turn: Turn,
+) -> Result<Turn, CodeHookFailed> {
+    let delegated = turn
+        .session_state
+        .dialog_action
+        .as_ref()
+        .is_some_and(|action| action.r#type == DIALOG_ACTION_DELEGATE);
+    if !delegated || !ready_for_fulfillment(&turn) {
+        return Ok(turn);
+    }
+    let Some(hook) = alias_code_hook(engine, &key.bot_id, &key.bot_alias_id, &key.locale_id) else {
+        return Ok(turn);
+    };
+    let Some(intent) = turn
+        .session_state
+        .intent
+        .as_ref()
+        .and_then(|intent| model.intent(&intent.name))
+    else {
+        return Ok(turn);
+    };
+    if !intent.fulfillment_by_code_hook() {
+        return Ok(turn);
+    }
+    let budget = invocation_budget(&turn);
+    let (turn, pass) = fulfillment_pass(
+        ctx,
+        store,
+        key,
+        now,
+        model,
+        &hook,
+        intent,
+        // Nothing was said to the bot: the session's dialog was SET, and this is
+        // the fulfilment that state is due ([`TurnInput::unspoken`]).
+        TurnInput::unspoken(),
+        response_content_type,
+        request_attributes,
+        budget,
+        turn,
+        DialogPass::default(),
+    )
+    .await?;
+    // What the intent authored for the fulfilment this call reached
+    // ([`outcome_response`]).
+    Ok(outcome_response(store, key, now, model, &pass, turn))
 }
 
 /// What the code-hook passes of ONE turn came to, which is what decides the
@@ -765,6 +906,9 @@ fn record_timed_out(
         elicitation: None,
         asked: turn.asked,
         opened_intent: turn.opened_intent,
+        // Nothing came back, so no function said anything about the attributes
+        // this turn reports.
+        request_attributes: turn.request_attributes,
     }
 }
 
@@ -830,6 +974,9 @@ fn record_step(
         elicitation: decided.elicitation,
         asked: turn.asked,
         opened_intent: turn.opened_intent,
+        // The step is the engine's; what the turn REPORTS for the attributes is
+        // whatever the pass that delegated to it left.
+        request_attributes: turn.request_attributes,
     }
 }
 
@@ -1118,6 +1265,14 @@ fn record_reply(
         elicitation: turn.elicitation,
         asked: turn.asked,
         opened_intent: turn.opened_intent,
+        // "The attributes sent in the request" as the FUNCTION answered with
+        // them: a reply that carried a map of its own is what the turn reports,
+        // and one that carried none says nothing about them, so what the caller
+        // sent stands ([`CodeHookReply::request_attributes`]).
+        request_attributes: reply
+            .request_attributes
+            .clone()
+            .or(turn.request_attributes),
     }
 }
 
@@ -1519,6 +1674,29 @@ fn read_reply(payload: &[u8]) -> Result<CodeHookReply, CodeHookFailed> {
     let reply = CodeHookReply {
         session_state,
         messages,
+        // "Request-specific information passed between the client application
+        // and Amazon Lex V2" is a `StringMap` wherever this service carries it,
+        // so a reply that answers with anything else under that name is one this
+        // service cannot read rather than one it silently ignores.
+        request_attributes: match members.get("requestAttributes") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(attributes)) => Some(
+                attributes
+                    .iter()
+                    .map(|(name, value)| match value.as_str() {
+                        Some(value) => Ok((name.clone(), value.to_string())),
+                        None => Err(CodeHookFailed::InvalidResponse(
+                            "requestAttributes must be a map of strings".to_string(),
+                        )),
+                    })
+                    .collect::<Result<HashMap<String, String>, CodeHookFailed>>()?,
+            ),
+            Some(_) => {
+                return Err(CodeHookFailed::InvalidResponse(
+                    "requestAttributes must be a map of strings".to_string(),
+                ))
+            }
+        },
     };
     // What the reply has to BE for the response to be constructed from it at
     // all: every enum-typed member inside its enum, and a dialog action carrying
@@ -1719,6 +1897,7 @@ mod tests {
             elicitation: asking.map(|(slot, asks)| question(name, slot, asks)),
             asked: asked.map(|(slot, asks)| question(name, slot, asks)),
             opened_intent,
+            request_attributes: None,
         }
     }
 
@@ -1886,8 +2065,8 @@ mod tests {
                 "InProgress",
             ),
             (
-                "a reply that carries no session state at all",
-                json!({"messages": []}),
+                "a session state carrying nothing but the attributes the hook set",
+                json!({"sessionState": {"sessionAttributes": {"asked": "yes"}}}),
                 "",
                 "",
             ),
@@ -1936,10 +2115,29 @@ mod tests {
     #[test]
     fn a_reply_that_is_not_a_response_is_refused() {
         // (case, reply bytes, the word the refusal must carry)
-        let rows: [(&str, String, &str); 7] = [
+        let rows: [(&str, String, &str); 10] = [
             ("a bare JSON string", "\"fulfilled\"".to_string(), "object"),
             ("a bare JSON number", "17".to_string(), "object"),
             ("bytes that are not JSON at all", "not json".to_string(), "not JSON"),
+            (
+                // The dialog state the response is built around: a reply that
+                // states none cannot be read as a response at all, however much
+                // else it says.
+                "a reply that answers with messages and no session state",
+                json!({"messages": [{"contentType": "PlainText", "content": "done"}]})
+                    .to_string(),
+                "SessionState must not be null",
+            ),
+            (
+                "a reply whose sessionState is null",
+                json!({"sessionState": null}).to_string(),
+                "SessionState must not be null",
+            ),
+            (
+                "a reply that is an empty response",
+                json!({}).to_string(),
+                "SessionState must not be null",
+            ),
             (
                 "a dialog action with no type",
                 json!({"sessionState": {"dialogAction": {"slotToElicit": "Roast"}}}).to_string(),
@@ -1987,6 +2185,114 @@ mod tests {
                 message.starts_with("Invalid Lambda Response: "),
                 "case {case:?}: expected the documented lead, got {message:?}"
             );
+        }
+    }
+
+    /// RULE: the `requestAttributes` of a reply are read as the string map that
+    /// member is wherever this service carries it, so a reply that answers with
+    /// one hands the turn that map and a reply that answers with none hands it
+    /// nothing to report of its own.
+    #[test]
+    fn a_reply_states_the_request_attributes_it_answers_with() {
+        /// One reply: the dialog every row carries, so each differs only in the
+        /// attributes member spelled beside it.
+        fn answered(attributes: Option<Value>) -> String {
+            let mut reply = json!({
+                "sessionState": {
+                    "dialogAction": {"type": "Close"},
+                    "intent": {"name": "BrewOrder", "state": "Fulfilled"},
+                },
+            });
+            if let Some(attributes) = attributes {
+                reply["requestAttributes"] = attributes;
+            }
+            reply.to_string()
+        }
+
+        /// One row: the attributes the reply spells, whether that reply is
+        /// refused, and the map the turn then reports.
+        struct Row {
+            case: &'static str,
+            spelled: Option<Value>,
+            refused: bool,
+            reported: Option<Vec<(&'static str, &'static str)>>,
+        }
+
+        let rows: [Row; 7] = [
+            Row {
+                case: "a reply carrying no such member",
+                spelled: None,
+                refused: false,
+                reported: None,
+            },
+            Row {
+                case: "a reply whose attributes are null",
+                spelled: Some(json!(null)),
+                refused: false,
+                reported: None,
+            },
+            Row {
+                case: "the empty map, which is still a map the function answered with",
+                spelled: Some(json!({})),
+                refused: false,
+                reported: Some(Vec::new()),
+            },
+            Row {
+                case: "one attribute",
+                spelled: Some(json!({"answered": "yes"})),
+                refused: false,
+                reported: Some(vec![("answered", "yes")]),
+            },
+            Row {
+                case: "several attributes",
+                spelled: Some(json!({"answered": "yes", "route": "locker-desk"})),
+                refused: false,
+                reported: Some(vec![("answered", "yes"), ("route", "locker-desk")]),
+            },
+            Row {
+                case: "an attribute whose value is not a string",
+                spelled: Some(json!({"answered": 7})),
+                refused: true,
+                reported: None,
+            },
+            Row {
+                case: "attributes that are not a map at all",
+                spelled: Some(json!("answered")),
+                refused: true,
+                reported: None,
+            },
+        ];
+
+        for row in rows {
+            let case = row.case;
+            match (row.refused, read_reply(answered(row.spelled).as_bytes())) {
+                (true, Ok(read)) => {
+                    panic!("case {case:?}: expected a refusal, got {read:?}")
+                }
+                (true, Err(failure)) => assert!(
+                    failure
+                        .message()
+                        .contains("requestAttributes must be a map of strings"),
+                    "case {case:?}: expected the refusal to name the member, got {:?}",
+                    failure.message()
+                ),
+                (false, Err(failure)) => panic!(
+                    "case {case:?}: expected the reply to be read, got {:?}",
+                    failure.message()
+                ),
+                (false, Ok(read)) => {
+                    let expected = row.reported.map(|pairs| {
+                        pairs
+                            .into_iter()
+                            .map(|(name, value)| (name.to_string(), value.to_string()))
+                            .collect::<HashMap<String, String>>()
+                    });
+                    assert_eq!(
+                        read.request_attributes, expected,
+                        "case {case:?}: the attributes the reply states"
+                    );
+                }
+            }
         }
     }
 

@@ -759,12 +759,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let interpretations =
             encode_list_member(turn_schema, "interpretations", &turn.interpretations)
                 .map_err(internal)?;
-        let request_attributes = match &request_attributes {
+        let request_attributes = match turn
+            .request_attributes
+            .as_ref()
+            .or(request_attributes.as_ref())
+        {
             // "The attributes sent in the request": the map THIS request
             // carried, encoded back under the same gzip-then-base64 encoding it
-            // arrived in. A request that carried no attributes reports none, as
-            // every optional header of this operation reports nothing for an
-            // empty collection.
+            // arrived in — or, where a CODE HOOK of this turn answered with a map
+            // of its own, that one, since those are the attributes the function
+            // decided ([`crate::state::Turn::request_attributes`]). A turn with
+            // no attributes at all reports none, as every optional header of this
+            // operation reports nothing for an empty collection.
             Some(attributes) => encode_map_member(turn_schema, "requestAttributes", attributes)
                 .map_err(internal)?,
             None => None,

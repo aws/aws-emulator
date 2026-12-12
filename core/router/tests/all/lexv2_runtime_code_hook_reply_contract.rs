@@ -53,16 +53,16 @@ use crate::lexv2_runtime_code_hook_refusals::create_granted_function;
 const DRAFT: &str = "DRAFT";
 
 /// The locale every bot here is built in.
-const LOCALE: &str = "en_US";
+pub(crate) const LOCALE: &str = "en_US";
 
 /// The version of the request-response an alias asks its function to be invoked with
 /// (`LambdaCodeHook$codeHookInterfaceVersion`, len 1..5).
 const CODE_HOOK_INTERFACE_VERSION: &str = "1.0";
 
 /// The intent every turn here matches, and the utterance that matches it.
-const INTENT: &str = "BookLocker";
+pub(crate) const INTENT: &str = "BookLocker";
 /// See [`INTENT`].
-const UTTERANCE: &str = "book a locker";
+pub(crate) const UTTERANCE: &str = "book a locker";
 
 /// The attribute one turn selects the reply its function answers with by, which the event hands
 /// the function as an ordinary (non-reserved) request attribute.
@@ -209,16 +209,19 @@ async fn lex_ok(
 /// The bot one test addresses: one built `en_US` locale declaring [`INTENT`] as the test
 /// configured it, published as a version and addressed through an alias whose `en_US` settings
 /// name the function.
-struct Bot {
-    bot_id: String,
-    alias_id: String,
+///
+/// Shared with every suite that needs a bot whose alias names a code hook, so there is one
+/// authoring of such a bot rather than a copy per suite.
+pub(crate) struct Bot {
+    pub(crate) bot_id: String,
+    pub(crate) alias_id: String,
 }
 
 impl Bot {
     /// Author, build, publish and alias the bot whose [`INTENT`] carries `settings` — the
     /// members of `CreateIntent` beside the name and the sample utterance — declaring one slot
     /// where `with_slot`.
-    async fn create(
+    pub(crate) async fn create(
         router: &MultiServiceRouter,
         bot_name: &str,
         lambda_arn: &str,
@@ -385,7 +388,7 @@ impl Bot {
     }
 
     /// The session URI one turn is addressed by.
-    fn session_path(&self, session_id: &str) -> String {
+    pub(crate) fn session_path(&self, session_id: &str) -> String {
         format!(
             "/bots/{}/botAliases/{}/botLocales/{LOCALE}/sessions/{session_id}",
             self.bot_id, self.alias_id
