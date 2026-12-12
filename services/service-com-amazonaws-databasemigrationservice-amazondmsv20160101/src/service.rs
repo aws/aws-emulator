@@ -49,66 +49,25 @@
 /// is the service's own rather than the model's declaration order.
 mod enum_value_sets;
 
+/// How this service states a request its model's own rules refused before any handler ran.
+mod refusals;
+
 /// Which timestamp members of this model carry the `date-time` form it declares for them,
 /// which the protocol this file serves supplies.
 pub mod date_time_members;
 
-use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
-};
+use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
-/// The error code DMS answers a parameter whose VALUE it will not accept with — including
-/// an enum member outside the set its shape admits.
+/// The error code DMS answers an argument it will not accept with — a VALUE outside what
+/// the argument takes, and a request its model's own rules refused before any handler ran.
 ///
 /// This service's model declares the shape nowhere (it is in no operation's `errors`), yet
-/// DMS answers a rejected parameter value with it, so the code is named here rather than
+/// DMS answers a rejected argument with it, so the code is named here rather than
 /// taken from a modelled error. The handler-side path to the same code is
 /// [`crate::scaffolded::Scaffolded::invalid_parameter_value`], so a value DMS rejects at
 /// the request boundary and one a handler rejects carry the one code.
 const INVALID_PARAMETER_VALUE_EXCEPTION: &str = "InvalidParameterValueException";
-
-/// The requirement an enum violation states: WHICH values the shape admits, listed in the
-/// order DMS states that enum's set in.
-///
-/// That order is a property of the SERVICE and not of the model — it is neither the
-/// model's declaration order nor a sort of the values — so an enum this service publishes
-/// an order for ([`enum_value_sets::published_order`]) is stated in it, whichever member
-/// carried the value and whichever operation it was sent to. A set no order is published
-/// for is stated as it was presented, which is the only order the emulator has a source
-/// for.
-fn stated_enum_value_set(allowed: &[String]) -> Vec<String> {
-    let presented: Vec<&str> = allowed.iter().map(String::as_str).collect();
-    let stated: &[&str] = match enum_value_sets::published_order(&presented) {
-        Some(published) => published,
-        None => &presented,
-    };
-    stated.iter().map(|value| (*value).to_string()).collect()
-}
-
-/// `violations` with every enum violation's value set re-stated in the order DMS lists
-/// that enum's set in, or `None` when any of them is NOT an out-of-set enum member.
-///
-/// `None` declines the whole refusal, leaving the framework's own code and wording in
-/// place: this service has a recorded code and a stated order for the enum class alone, so
-/// a length, range, pattern, uniqueness or absent-member refusal keeps what the framework
-/// answers for it. [`ViolationKind`] is `#[non_exhaustive]`, so a class added upstream is
-/// declined here too rather than silently reworded.
-fn enum_violations(violations: &[Violation]) -> Option<Vec<Violation>> {
-    if violations.is_empty() {
-        return None;
-    }
-    violations
-        .iter()
-        .map(|violation| match &violation.kind {
-            ViolationKind::EnumValue(allowed) => Some(Violation {
-                kind: ViolationKind::EnumValue(stated_enum_value_set(allowed)),
-                ..violation.clone()
-            }),
-            _ => None,
-        })
-        .collect()
-}
 
 /// The `com-amazonaws-databasemigrationservice-amazondmsv20160101` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -171,22 +130,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // DMS answers a member whose value is outside the set its enum shape admits as a
-        // PARAMETER-VALUE fault rather than as a generic validation failure: the code is
-        // `InvalidParameterValueException` (HTTP 400, as the framework already answers),
-        // which is also the code a handler of this service refuses a rejected parameter
-        // value with. The clause keeps the envelope AWS words every constraint refusal in
-        // — `N validation error(s) detected: Value '<value>' at '<path>' failed to satisfy
-        // constraint: …` — with the admitted values listed in the order this service
-        // states that enum's set in ([`stated_enum_value_set`]).
+        // DMS answers a request its model's own rules refused as a PARAMETER-VALUE fault
+        // rather than as a generic validation failure, whichever rule the argument broke —
+        // an absent required member, a bound, a pattern, a value outside the set an enum
+        // shape admits: the code is [`INVALID_PARAMETER_VALUE_EXCEPTION`] (HTTP 400, as the
+        // framework already answers), which is also the code a handler of this service
+        // refuses a rejected parameter value with, so a client branching on the code sees
+        // one code for a refused argument. The words are [`refusals::stated`], over the
+        // workspace's shared wording for AWS's constraint envelope.
         //
-        // Every other refusal class, and an authentication refusal, keeps the framework's
-        // own code and wording: this service has no recorded answer for them.
+        // An authentication refusal keeps the framework's own code and wording: this
+        // service has no recorded answer for it.
         match refusal {
-            Refusal::Invalid(violations) => Some(Refused {
-                code: INVALID_PARAMETER_VALUE_EXCEPTION.to_string(),
-                message: ::aws_smithy_schema_server::envelope(&enum_violations(violations)?)?,
-            }),
+            Refusal::Invalid(_) => refusals::stated(refusal),
             _ => None,
         }
     }

@@ -3,7 +3,7 @@
 //! The refusal paths of the DMS slice this crate implements: which requests DMS
 //! refuses, with which error code, and with which message.
 //!
-//! Three rules are asserted here, each over a SET of inputs rather than one request:
+//! Seven rules are asserted here, each over a SET of inputs rather than one request:
 //!
 //! 1. A member whose value has to name an entry in a catalog DMS publishes, or
 //!    another resource the account holds, is resolved before anything is persisted;
@@ -24,9 +24,13 @@
 //! 5. A member whose value falls outside the set its enum shape admits is refused as a
 //!    parameter value DMS does not accept too, carrying AWS's constraint envelope with
 //!    the admitted values listed in the order DMS states that enum's set in — which is
-//!    the service's order, not the model's declaration order. Every other refusal class
-//!    keeps the code the framework answers for it.
-//! 6. A member documented as the ARN of a resource is READ as an ARN before any record
+//!    the service's order, not the model's declaration order.
+//! 6. Every OTHER rule of the model the request boundary refuses is a refused argument as
+//!    well: one parameter-value code whichever rule was broken, stated in AWS's
+//!    constraint envelope — except an argument longer than the maximum its shape declares,
+//!    which DMS states per argument, naming the argument as the model spells it, the
+//!    value, its length and the maximum.
+//! 7. A member documented as the ARN of a resource is READ as an ARN before any record
 //!    is looked for: text that is not written as an ARN of this service is a
 //!    parameter-value fault attributed to the member, while an ARN that IS written as
 //!    one but names no record is the absent resource, worded as the refusing operation
@@ -976,7 +980,7 @@ async fn an_out_of_set_enum_member_is_refused_as_a_parameter_value_dms_does_not_
             MIGRATION_TYPE_VALUE_SET,
         ),
         (
-            // A three-value set on an operation whose ARN member rule 6 covers: the enum
+            // A three-value set on an operation whose ARN member rule 7 covers: the enum
             // is read at the boundary, so that ARN is never looked up.
             "a StartReplicationTaskType outside the set",
             "StartReplicationTask",
@@ -1016,14 +1020,82 @@ async fn an_out_of_set_enum_member_is_refused_as_a_parameter_value_dms_does_not_
     }
 }
 
+// ---------------------------------------------------------------------------------------
+// Rule 6: every rule of the model the request boundary refuses is a refused ARGUMENT.
+//
+// Whichever rule an argument broke — a required member left out, a bound, a value outside
+// an enum's set — DMS answers the one parameter-value code and never the generic
+// client-input code of another AWS dialect, so a client branching on the code sees one code
+// for "something about an argument is wrong". The words are AWS's constraint envelope for
+// every class but one: an argument longer than the maximum its shape declares is stated per
+// argument, naming the argument as the MODEL spells it, the value, the length that value
+// has and the maximum.
+//
+// The rows differ along what the rule generalises over: the class of rule broken (an absent
+// required member, a collection under its element-count bound, a value past a maximum
+// length), the operation (implemented ones and 501 stubs), the member the rule is attached
+// to, and — for the length — where the value sits relative to the modelled bound.
+// ---------------------------------------------------------------------------------------
+
+/// The whole message DMS answers an argument longer than the maximum its shape declares.
+///
+/// Fixed text around three variable parts — the value, the argument as the model spells it,
+/// the value's length and the declared maximum — as the recorded refusal of an over-long
+/// `MigrationProjectIdentifier` words it.
+fn argument_too_long_message(value: &str, argument: &str, maximum: usize) -> String {
+    format!(
+        "The parameter value {value} is not valid for argument {argument} due to its length \
+         {} exceeds {maximum}.",
+        value.chars().count()
+    )
+}
+
+/// The maximum length the model declares for `MigrationProjectIdentifier`
+/// (`smithy_query(query="shape",shape="MigrationProjectIdentifier")` -> length 0..255),
+/// which every schema-conversion operation's project argument targets.
+const MIGRATION_PROJECT_IDENTIFIER_MAX: usize = 255;
+
+/// The argument those operations carry it in, as the model spells it.
+const MIGRATION_PROJECT_IDENTIFIER: &str = "MigrationProjectIdentifier";
+
+/// The whole message AWS's constraint envelope carries for one broken rule.
+fn one_violation_envelope(clause: &str) -> String {
+    format!("1 validation error detected: {clause}")
+}
+
 #[tokio::test]
-async fn another_refusal_class_keeps_the_code_the_framework_answers_for_it() {
+async fn a_rule_of_the_model_is_refused_as_a_refused_argument() {
     let emulator = Emulator::new();
-    // The parameter-value code names the out-of-set enum class. A refusal class DMS has no
-    // recorded answer for keeps what the framework answers for it, so the rewording cannot
-    // leak into every refused request. Each row fails a DIFFERENT modelled rule: a
-    // required member left out, alone and beside a well-formed enum member.
-    for (case, operation, body) in [
+    let over_long = "x".repeat(MIGRATION_PROJECT_IDENTIFIER_MAX + 1);
+    let over_long_named = format!(
+        "project-{}",
+        "y".repeat(MIGRATION_PROJECT_IDENTIFIER_MAX + 1 - "project-".len())
+    );
+    // `(case, operation, body, expected message)`.
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            // A required member left out, on the operation the recorded refusal was
+            // addressed to: the envelope states it, under the parameter-value code.
+            "a required ConversionConfiguration left out",
+            "ModifyConversionConfiguration",
+            json!({ "MigrationProjectIdentifier": "schema-conversion-project" }),
+            one_violation_envelope(
+                "Value null at 'conversionConfiguration' failed to satisfy constraint: \
+                 Member must not be null",
+            ),
+        ),
+        (
+            "a required SelectionRules left out",
+            "DescribeMetadataModel",
+            json!({
+                "MigrationProjectIdentifier": "schema-conversion-project",
+                "Origin": "SOURCE",
+            }),
+            one_violation_envelope(
+                "Value null at 'selectionRules' failed to satisfy constraint: Member must \
+                 not be null",
+            ),
+        ),
         (
             "a required Origin left out entirely",
             "StartMetadataModelImport",
@@ -1032,25 +1104,138 @@ async fn another_refusal_class_keeps_the_code_the_framework_answers_for_it() {
                 "Refresh": false,
                 "SelectionRules": r#"{"rules":[]}"#,
             }),
+            one_violation_envelope(
+                "Value null at 'origin' failed to satisfy constraint: Member must not be \
+                 null",
+            ),
         ),
         (
+            // An implemented operation, so the code is the same whether a handler was
+            // reached or not.
             "a required ReplicationTaskArn left out beside a well-formed enum member",
             "StartReplicationTask",
             json!({ "StartReplicationTaskType": "start-replication" }),
+            one_violation_envelope(
+                "Value null at 'replicationTaskArn' failed to satisfy constraint: Member \
+                 must not be null",
+            ),
         ),
-    ] {
+        (
+            // A collection under the element count its member declares
+            // (`smithy_query(query="shape",shape="AssessmentReportTypesList")` -> length
+            // min 1): the envelope states it, quoting the collection the request sent,
+            // rather than the per-argument sentence, which has no value to quote.
+            "a collection under its element-count bound",
+            "ExportMetadataModelAssessment",
+            json!({
+                "MigrationProjectIdentifier": "schema-conversion-project",
+                "SelectionRules": r#"{"rules":[]}"#,
+                "AssessmentReportTypes": [],
+            }),
+            one_violation_envelope(
+                "Value '[]' at 'assessmentReportTypes' failed to satisfy constraint: \
+                 Member must have length greater than or equal to 1",
+            ),
+        ),
+        (
+            // A rule an ELEMENT of a collection broke is a verdict on the collection: it is
+            // stated on the member that carried it, quoting the element the refusal names,
+            // with the element's own requirement nested inside the clause — whose admitted
+            // values are listed in the order DMS states that enum's set in, as rule 5 says.
+            "an element of a collection outside its enum's value set",
+            "ExportMetadataModelAssessment",
+            json!({
+                "MigrationProjectIdentifier": "schema-conversion-project",
+                "SelectionRules": r#"{"rules":[]}"#,
+                "AssessmentReportTypes": ["html"],
+            }),
+            one_violation_envelope(
+                "Value '[html]' at 'assessmentReportTypes' failed to satisfy constraint: \
+                 Member must satisfy constraint: [Member must satisfy enum value set: \
+                 [csv, pdf]]",
+            ),
+        ),
+        (
+            // One past the declared maximum: the recorded shape of the defect.
+            "a project argument one character past its maximum length",
+            "DescribeExtensionPackAssociations",
+            json!({ "MigrationProjectIdentifier": over_long.clone() }),
+            argument_too_long_message(
+                &over_long,
+                MIGRATION_PROJECT_IDENTIFIER,
+                MIGRATION_PROJECT_IDENTIFIER_MAX,
+            ),
+        ),
+        (
+            // Another operation, another value: the same argument, the same sentence.
+            "the same argument past its maximum on another operation",
+            "ExportMetadataModelAssessment",
+            json!({
+                "MigrationProjectIdentifier": over_long_named.clone(),
+                "SelectionRules": r#"{"rules":[]}"#,
+            }),
+            argument_too_long_message(
+                &over_long_named,
+                MIGRATION_PROJECT_IDENTIFIER,
+                MIGRATION_PROJECT_IDENTIFIER_MAX,
+            ),
+        ),
+        (
+            // Past the maximum with every other member of the request well formed, so the
+            // length is the only rule broken.
+            "a project argument past its maximum beside well-formed members",
+            "DescribeMetadataModel",
+            json!({
+                "MigrationProjectIdentifier": over_long.clone(),
+                "SelectionRules": r#"{"rules":[]}"#,
+                "Origin": "SOURCE",
+            }),
+            argument_too_long_message(
+                &over_long,
+                MIGRATION_PROJECT_IDENTIFIER,
+                MIGRATION_PROJECT_IDENTIFIER_MAX,
+            ),
+        ),
+    ];
+
+    for (case, operation, body, expected) in rows {
         let (status, response) = emulator.call(operation, &body).await;
         assert_eq!(
-            (status, error_code(&response)),
-            (400, "ValidationException".to_string()),
-            "case {case:?} on {operation}: expected 400 ValidationException, got {status} \
-             {response}"
+            (status, error_code(&response), text(&response, "/message")),
+            (400, INVALID_PARAMETER_VALUE.to_string(), expected.clone()),
+            "case {case:?} on {operation}: expected 400 {INVALID_PARAMETER_VALUE} \
+             {expected:?}, got {status} {response}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_argument_at_its_declared_maximum_length_is_not_refused_for_its_length() {
+    let emulator = Emulator::new();
+    // The bound is inclusive, so a value AT the maximum (and one well short of it) breaks
+    // no rule: whatever the operation answers, it is not a refusal about this argument's
+    // length.
+    for (case, length) in [
+        ("at the declared maximum", MIGRATION_PROJECT_IDENTIFIER_MAX),
+        ("well short of the maximum", 8),
+    ] {
+        let identifier = "x".repeat(length);
+        let (status, response) = emulator
+            .call(
+                "DescribeExtensionPackAssociations",
+                &json!({ "MigrationProjectIdentifier": identifier }),
+            )
+            .await;
+        let message = text(&response, "/message");
+        assert!(
+            !message.contains("is not valid for argument"),
+            "case {case:?}: expected no argument-length refusal, got {status} {response}"
         );
     }
 }
 
 // ---------------------------------------------------------------------------------------
-// Rule 6: a member documented as the ARN of a resource is read as an ARN first.
+// Rule 7: a member documented as the ARN of a resource is read as an ARN first.
 //
 // Text that is not written as an ARN of this service names nothing DMS could look for, so
 // it is a parameter-value fault attributed to the member ("Invalid value <value> for
