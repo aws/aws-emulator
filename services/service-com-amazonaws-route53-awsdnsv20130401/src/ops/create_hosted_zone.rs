@@ -470,17 +470,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The guardrail statuses the create asks for, applied to the set a new zone starts
-        // with: every guardrail off. Decided from the request alone, so it is settled
-        // before the shared state lock is taken.
+        // with: every guardrail off. Held against the tier the new zone is created in,
+        // because the tier decides which guardrails the zone may turn on. Decided from the
+        // request alone, so it is settled before the shared state lock is taken.
         let mut enabled_change_guardrails = BTreeSet::new();
         if let Some(requested) = input.change_guardrails.as_deref() {
-            change_guardrails::apply(&mut enabled_change_guardrails, requested).map_err(
-                |problem| {
-                    CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
-                        message: Some(problem),
-                    })
-                },
-            )?;
+            change_guardrails::apply(
+                &mut enabled_change_guardrails,
+                requested,
+                // The tier a projection of the new zone will report: the one every zone is
+                // created in, and none at all for a private zone, which is in no tier.
+                (!private_zone).then_some(HOSTED_ZONE_TIER_STANDARD),
+            )
+            .map_err(|problem| {
+                CreateHostedZoneErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(problem),
+                })
+            })?;
         }
 
         // WHO submitted the change batch this create records in the zone's change history:

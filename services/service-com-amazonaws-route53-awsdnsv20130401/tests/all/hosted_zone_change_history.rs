@@ -41,7 +41,10 @@ use crate::vpc_associations::{create_private_zone, HOME_REGION};
 const APEX: &str = "history.example.com";
 
 /// `UpdateHostedZoneTier` for one zone.
-async fn update_tier(
+///
+/// `pub(crate)` so a sibling suite whose rule depends on the zone's TIER moves a zone
+/// between tiers through the SAME request rather than growing a second copy of it.
+pub(crate) async fn update_tier(
     router: &MultiServiceRouter,
     zone_id: &str,
     tier: &str,

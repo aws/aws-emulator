@@ -94,10 +94,34 @@ pub fn wildcard_source_of_synthesis(
 /// The walk starts at the name itself and goes up to the apex, so the cut is found whether the
 /// query asks about the delegated name or about a name below it.
 pub fn delegation_cut(zone: &StoredZone, name: &str) -> Option<String> {
-    let canonical = canonical_dns_name(name);
-    ::std::iter::once(canonical)
+    nearest_delegation(&zone.name, name, true, |candidate| {
+        !zone.records_at(candidate, RECORD_TYPE_NS).is_empty()
+    })
+}
+
+/// The closest name at or above `name` that HOLDS a delegation, other than the zone's own apex
+/// — the ONE walk every reading of the delegation tree takes.
+///
+/// `holds_delegation` answers whether one name holds an `NS` record set, so a caller judging
+/// the state a change batch would LEAVE and a caller reading the zone as it stands walk the
+/// same tree; `include_name_itself` is what tells the query "what answers for this name"
+/// (which a delegation AT the name ends) from the question "what stands above this name"
+/// (which only a delegation strictly above it answers).
+///
+/// The walk is bounded by the name's own labels and by the few names along the way, never by
+/// the zone's size, and it stops at the apex: a delegation above the apex stands in another
+/// zone, and the apex `NS` record set is the zone's own authority rather than a cut.
+pub fn nearest_delegation(
+    zone_name: &str,
+    name: &str,
+    include_name_itself: bool,
+    holds_delegation: impl Fn(&str) -> bool,
+) -> Option<String> {
+    include_name_itself
+        .then(|| canonical_dns_name(name))
+        .into_iter()
         .chain(dns_parent_names(name))
-        .take_while(|candidate| name_is_in_zone(candidate, &zone.name))
-        .filter(|candidate| *candidate != zone.name)
-        .find(|candidate| !zone.records_at(candidate, RECORD_TYPE_NS).is_empty())
+        .take_while(|candidate| name_is_in_zone(candidate, zone_name))
+        .filter(|candidate| candidate != zone_name)
+        .find(|candidate| holds_delegation(candidate))
 }

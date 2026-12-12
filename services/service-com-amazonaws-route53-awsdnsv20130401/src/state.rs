@@ -123,6 +123,10 @@ pub mod zone_tree;
 /// query with, the signature over that set, and the EDNS(0) reading a query's DO bit.
 pub mod dnssec_answers;
 
+/// Whether a hosted zone can have DNSSEC at all, and the sentence a DNSSEC operation
+/// addressed at one that cannot is refused with.
+pub mod zone_dnssec_support;
+
 /// The record data the record sets a traffic policy instance materialises answer with: the
 /// endpoints the policy document's own graph routes a query to.
 pub mod traffic_policy_endpoints;
@@ -3633,6 +3637,33 @@ pub struct DnsNameKey {
     /// being different names. Compared only after `dotted`, so it breaks exactly
     /// those ties and leaves the documented order alone.
     label_lengths: Vec<usize>,
+}
+
+impl DnsNameKey {
+    /// Whether this name lies strictly BELOW `ancestor` in the name tree: `ancestor`'s whole
+    /// labels are this name's suffix, and this name carries at least one more.
+    ///
+    /// Compared LABEL by label, as [`name_is_in_zone`] compares a name with a zone's: the
+    /// reversed labels' octets have to match AND so do their lengths, so a label that
+    /// carries a dot of its own (`a\.b.example.com` is two labels) is one step of the tree
+    /// and not two.
+    pub fn is_below(&self, ancestor: &DnsNameKey) -> bool {
+        let depth = ancestor.label_lengths.len();
+        self.label_lengths.len() > depth
+            && self.label_lengths[..depth] == ancestor.label_lengths[..]
+            && self.dotted.starts_with(&ancestor.dotted)
+    }
+
+    /// Whether this name shares `ancestor`'s SORT-POSITION prefix, which every name in
+    /// `ancestor`'s subtree does.
+    ///
+    /// The sort position opens with the reversed labels, so a subtree is a CONTIGUOUS range
+    /// of sort positions and this is the test that ends the range. It is a superset of
+    /// [`DnsNameKey::is_below`] — a label carrying a dot can share the prefix without being
+    /// below — so a walk bounded by it is refined by the exact test.
+    pub fn shares_subtree_prefix(&self, ancestor: &DnsNameKey) -> bool {
+        self.dotted.starts_with(&ancestor.dotted)
+    }
 }
 
 /// The [`DnsNameKey`] of a name.

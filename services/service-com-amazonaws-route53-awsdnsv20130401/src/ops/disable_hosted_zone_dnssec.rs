@@ -71,7 +71,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{no_such_hosted_zone, normalize_zone_id};
+use crate::state::{no_such_hosted_zone, normalize_zone_id, zone_dnssec_support};
 
 /// The modelled `DNSSECNotFound` (HTTP 400) for a zone that holds no DNSSEC
 /// resource to disable.
@@ -180,6 +180,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.hosted_zone_id,
             ))
         })?;
+
+        // A zone that can have no DNSSEC has no signing to turn off: the refusal is
+        // answered after the zone is resolved, so a zone id that names nothing is still
+        // reported as a missing zone, and before any of the zone's DNSSEC state is read or
+        // written ([`zone_dnssec_support`]).
+        if let Some(refusal) = zone_dnssec_support::unsupported_zone(zone) {
+            return Err(DisableHostedZoneDNSSECErrorModeled::InvalidArgument(refusal).into());
+        }
 
         // There is nothing to disable on a zone that holds no DNSSEC resource at
         // all — neither signing nor a key-signing key — which is exactly the

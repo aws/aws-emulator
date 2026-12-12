@@ -98,7 +98,7 @@ use super::types::*;
 
 use crate::state::signing_key::{self, INVALID_KEY_SIGNING_KEY_STATUS_MESSAGE};
 use crate::state::{
-    no_such_hosted_zone, normalize_zone_id, now_millis, resource_location,
+    no_such_hosted_zone, normalize_zone_id, now_millis, resource_location, zone_dnssec_support,
     MAX_KEY_SIGNING_KEYS_PER_ZONE, SIGNING_KEY_STATUS_ACTIVE, SIGNING_KEY_STATUS_INACTIVE,
 };
 
@@ -263,6 +263,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &input.hosted_zone_id,
                 ))
             })?;
+            // A zone that can have no DNSSEC can hold no key to sign it with: the refusal
+            // is answered after the zone is resolved, so a zone id that names nothing is
+            // still reported as a missing zone, and before the key material is computed
+            // ([`zone_dnssec_support`]).
+            if let Some(refusal) = zone_dnssec_support::unsupported_zone(zone) {
+                return Err(CreateKeySigningKeyErrorModeled::InvalidArgument(refusal).into());
+            }
             zone.name.clone()
         };
 

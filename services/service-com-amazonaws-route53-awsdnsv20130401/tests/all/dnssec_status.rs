@@ -14,7 +14,7 @@
 //! the read, being a report, leaves the store exactly as it was.
 //!
 //! One zone is one row of that class, so the tables below span it: zones
-//! differing in label count, in public/private, in record population and in
+//! differing in label count, in record population and in
 //! their position in the store all report their OWN state; the signing flag and
 //! the key-signing keys are read back over several counts (none, one, three) and
 //! statuses rather than the single case a recording happened to carry.
@@ -41,7 +41,6 @@ use service_com_amazonaws_route53_awsdnsv20130401::state::{
 use crate::hosted_zone_records::{
     call, change_batch_body, change_element, create_zone_ok, router, RecordRow, Reply,
 };
-use crate::vpc_associations::create_private_zone;
 
 /// A router with this service mounted on a fresh engine, PLUS the engine handle.
 ///
@@ -254,18 +253,17 @@ fn seed_dnssec(
 
 #[tokio::test]
 async fn a_zone_nobody_enabled_signing_for_reports_not_signing_and_no_keys() {
-    // The rows differ along what a zone can differ in at creation: the number of
-    // labels in its name, whether it is public or private, whether it holds
-    // records beyond the apex defaults, and where it sits among the zones the
-    // store holds. None of that is DNSSEC state, so every row reports the same
-    // unsigned status — and reports it with an EMPTY key list, not an absent one.
+    // The rows differ along what a PUBLIC zone can differ in at creation: the
+    // number of labels in its name, whether it holds records beyond the apex
+    // defaults, and where it sits among the zones the store holds. None of that is
+    // DNSSEC state, so every row reports the same unsigned status — and reports it
+    // with an EMPTY key list, not an absent one. A private zone has no DNSSEC to
+    // report at all, which the sibling `zone_dnssec_support` suite covers.
     let router = router();
 
     let plain = create_zone_ok(&router, "example.com", "dnssec-unsigned-0").await;
     let deep = create_zone_ok(&router, "a.b.c.deep.example.net", "dnssec-unsigned-1").await;
     let dotted = create_zone_ok(&router, "trailing.example.org.", "dnssec-unsigned-2").await;
-    let private =
-        create_private_zone(&router, "internal.example", "dnssec-unsigned-3", "vpc-1a2b3c4d").await;
 
     let with_records = create_zone_ok(&router, "records.example.com", "dnssec-unsigned-4").await;
     let row = RecordRow {
@@ -291,7 +289,6 @@ async fn a_zone_nobody_enabled_signing_for_reports_not_signing_and_no_keys() {
         ("a two-label public zone", plain),
         ("a five-label public zone", deep),
         ("a name given with the trailing dot", dotted),
-        ("a private zone", private),
         ("a zone holding a record beyond the apex defaults", with_records),
     ];
     for (case, zone) in cases {

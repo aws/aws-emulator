@@ -73,7 +73,7 @@
 use super::types::*;
 
 use crate::state::signing_key::INVALID_KEY_SIGNING_KEY_STATUS_MESSAGE;
-use crate::state::{no_such_hosted_zone, normalize_zone_id};
+use crate::state::{no_such_hosted_zone, normalize_zone_id, zone_dnssec_support};
 
 /// The modelled `KeySigningKeyWithActiveStatusNotFound` (HTTP 400) for a zone
 /// that holds no key-signing key Route 53 could sign with.
@@ -188,6 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.hosted_zone_id,
             ))
         })?;
+
+        // A zone that can have no DNSSEC cannot be signed: the refusal is answered after
+        // the zone is resolved, so a zone id that names nothing is still reported as a
+        // missing zone, and before any of the zone's signing state is read or written
+        // ([`zone_dnssec_support`]).
+        if let Some(refusal) = zone_dnssec_support::unsupported_zone(zone) {
+            return Err(EnableHostedZoneDNSSECErrorModeled::InvalidArgument(refusal).into());
+        }
 
         // A KSK left in INTERNAL_FAILURE has to be corrected "before you can
         // continue to work with DNSSEC signing, including actions that involve

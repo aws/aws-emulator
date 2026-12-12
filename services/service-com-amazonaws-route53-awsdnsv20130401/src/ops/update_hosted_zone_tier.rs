@@ -75,7 +75,8 @@
 use super::types::*;
 
 use crate::state::{
-    no_such_hosted_zone, normalize_zone_id, HOSTED_ZONE_TIER_ADVANCED, HOSTED_ZONE_TIER_STANDARD,
+    change_guardrails, no_such_hosted_zone, normalize_zone_id, HOSTED_ZONE_TIER_ADVANCED,
+    HOSTED_ZONE_TIER_STANDARD,
 };
 
 /// How the service words the refusal of a tier change for a PRIVATE hosted zone.
@@ -210,11 +211,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             zone.tier = requested_tier.to_string();
             // "When the hosted zone moves to a new tier, Route 53 turns on the features
             // that the new tier includes. Route 53 also disables any enabled features that
-            // the new tier doesn't include." The one such feature this API version carries
-            // is Change History, which the zone's own tier decides
-            // (`crate::state::change_history`), so it follows this write by itself: the
-            // zone's whole retained history becomes readable, from the instant
-            // `RetentionStartsAt` reports.
+            // the new tier doesn't include." Change History is one such feature, and the
+            // zone's own tier decides it (`crate::state::change_history`), so it follows
+            // this write by itself: the zone's whole retained history becomes readable,
+            // from the instant `RetentionStartsAt` reports. The Change Guardrails the new
+            // tier does not offer are the other, and they are held ON the zone, so moving
+            // to a tier without one turns it off here.
+            change_guardrails::retain_available_in_tier(
+                &mut zone.enabled_change_guardrails,
+                requested_tier,
+            );
         }
 
         // `UpdateHostedZoneTierResponse` models no members: the tier the update left is

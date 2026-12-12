@@ -63,7 +63,7 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::{no_such_hosted_zone, normalize_zone_id};
+use crate::state::{no_such_hosted_zone, normalize_zone_id, zone_dnssec_support};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -153,6 +153,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let zone = store.zones.get(id).ok_or_else(|| {
             GetDNSSECErrorModeled::NoSuchHostedZone(no_such_hosted_zone(&input.hosted_zone_id))
         })?;
+
+        // A zone that can have no DNSSEC has no DNSSEC state to report: the refusal is
+        // answered after the zone is resolved, so a zone id that names nothing is still
+        // reported as a missing zone, and before any DNSSEC state is read
+        // ([`zone_dnssec_support`]).
+        if let Some(refusal) = zone_dnssec_support::unsupported_zone(zone) {
+            return Err(GetDNSSECErrorModeled::InvalidArgument(refusal).into());
+        }
 
         Ok(GetDNSSECOutput {
             status: DNSSECStatus {

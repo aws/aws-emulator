@@ -250,17 +250,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The guardrail statuses the request asks for, applied to the set the zone holds
         // through the ONE helper the create applies them with: a guardrail the request does
-        // not name keeps the status it had, and a request naming one unusable entry leaves
-        // the zone's whole set as it was.
+        // not name keeps the status it had, a guardrail the zone's TIER does not offer is
+        // refused, and a request naming one unusable entry leaves the zone's whole set as
+        // it was.
         let mut enabled_change_guardrails = zone.enabled_change_guardrails.clone();
         if let Some(requested) = input.change_guardrails.as_deref() {
-            change_guardrails::apply(&mut enabled_change_guardrails, requested).map_err(
-                |problem| {
-                    UpdateHostedZoneFeaturesErrorModeled::InvalidInput(InvalidInput {
-                        message: Some(problem),
-                    })
-                },
-            )?;
+            change_guardrails::apply(
+                &mut enabled_change_guardrails,
+                requested,
+                // The tier the zone is in, as a projection of it reports it — and none at
+                // all for a private zone, which is in no tier.
+                zone.hosted_zone_tier(),
+            )
+            .map_err(|problem| {
+                UpdateHostedZoneFeaturesErrorModeled::InvalidInput(InvalidInput {
+                    message: Some(problem),
+                })
+            })?;
         }
 
         // "Specifies whether to validate the request without changing the features": every

@@ -110,7 +110,7 @@ use crate::state::geo_location::{self, Location};
 use crate::state::vpc_association_authority::caller_arn;
 use crate::state::{
     alias_target_not_found, alias_target_served_by, alias_target_zone_problem, canonical_dns_name,
-    change_history,
+    change_guardrails, change_history,
     change_ledger, dns_name_address, dns_name_fault, dns_name_fault_clause, dns_name_fault_subject,
     dns_sort_key, name_is_in_zone, name_not_permitted_in_zone_message, no_such_health_check,
     no_such_hosted_zone, normalize_zone_id, record_set_already_exists_message, record_set_label,
@@ -1847,6 +1847,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &input.hosted_zone_id,
                 record_count,
             ));
+        }
+
+        // THE ZONE'S ARMED CHANGE GUARDRAILS, over the state the batch would
+        // LEAVE: "when you submit a ChangeResourceRecordSets request, Route 53
+        // checks each change against every guardrail that is turned on. If a
+        // check fails, Route 53 rejects the whole request and returns an error
+        // that identifies the guardrail" (`ChangeGuardrail`). Which guardrails
+        // are on is the ZONE's own state, so the same batch is refused on a zone
+        // that has armed the guardrail and accepted on one that has not
+        // ([`change_guardrails::change_problems`]).
+        for problem in change_guardrails::change_problems(zone, &staged) {
+            problems.push(problem);
         }
 
         if !problems.is_empty() {

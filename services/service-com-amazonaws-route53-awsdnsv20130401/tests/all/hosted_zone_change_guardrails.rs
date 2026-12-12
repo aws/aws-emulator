@@ -33,12 +33,26 @@ use crate::hosted_zone_features_envelope::{update_comment, PUBLISHED_GUARDRAILS}
 use crate::hosted_zone_records::{call, create_zone_body, router, Reply};
 use crate::vpc_associations::{bare_zone_id, get_zone, vpc_block, HOME_REGION};
 
+/// The guardrails the tier EVERY zone is created in offers, which are the ones a request
+/// against a new zone can ask for: the published set
+/// ([`PUBLISHED_GUARDRAILS`]) less the ones only the `ADVANCED` tier offers
+/// (`change_guardrails::ADVANCED_TIER_GUARDRAILS`), whose own gate the sibling
+/// `change_guardrail_enforcement` suite covers.
+const STANDARD_TIER_GUARDRAILS: [&str; 3] = [
+    "NS_OCCLUSION_CHECK",
+    "NS_DELEGATION_AUTHORITY_CHECK",
+    "NS_FORMAT_CHECK",
+];
+
 /// The VPC the private row's zone is visible in — one the account HOLDS, because Route 53
 /// resolves the VPC a private-zone create names against the account's own inventory.
 const PRIVATE_ZONE_VPC: &str = "vpc-1a2b3c4d";
 
 /// The `ChangeGuardrails` list element a request carries for `entries`.
-fn guardrails_block(entries: &[(&str, &str)]) -> String {
+///
+/// `pub(crate)` so a sibling suite builds its guardrail requests through the SAME element
+/// rather than growing a second copy of the request shape.
+pub(crate) fn guardrails_block(entries: &[(&str, &str)]) -> String {
     let mut block = String::from("<ChangeGuardrails>");
     for (name, status) in entries {
         block.push_str(&format!(
@@ -50,7 +64,9 @@ fn guardrails_block(entries: &[(&str, &str)]) -> String {
 }
 
 /// `CreateHostedZone` carrying the guardrail statuses `entries` asks for.
-async fn create_zone_with_guardrails(
+///
+/// `pub(crate)` for the same reason [`guardrails_block`] is.
+pub(crate) async fn create_zone_with_guardrails(
     router: &MultiServiceRouter,
     name: &str,
     caller_reference: &str,
@@ -66,7 +82,9 @@ async fn create_zone_with_guardrails(
 }
 
 /// `UpdateHostedZoneFeatures` carrying the guardrail statuses `entries` asks for.
-async fn update_guardrails(
+///
+/// `pub(crate)` for the same reason [`guardrails_block`] is.
+pub(crate) async fn update_guardrails(
     router: &MultiServiceRouter,
     zone_id: &str,
     entries: &[(&str, &str)],
@@ -87,7 +105,10 @@ async fn update_guardrails(
 
 /// The `(Name, Status)` pair of every `ChangeGuardrail` entry the FIRST `Features`
 /// container of a reply carries, in document order.
-fn reported_set(reply: &Reply) -> Vec<(&str, &str)> {
+///
+/// `pub(crate)` so the sibling suite over the guardrails' ENFORCEMENT reads the posture back
+/// through the SAME reader rather than growing a second copy of it.
+pub(crate) fn reported_set(reply: &Reply) -> Vec<(&str, &str)> {
     let names = reply.all("ChangeGuardrail/Name");
     let statuses = reply.all("ChangeGuardrail/Status");
     assert_eq!(
@@ -165,38 +186,35 @@ fn set_rows() -> [SetRow; 6] {
             case: "two guardrails turned on, against the published order",
             name: "guardrail-reversed.example.org",
             requested: &[
-                ("ACTIVE_DELEGATION_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("NS_FORMAT_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
             ],
-            on: &["ACTIVE_DELEGATION_CHECK", "NS_OCCLUSION_CHECK"],
+            on: &["NS_FORMAT_CHECK", "NS_OCCLUSION_CHECK"],
         },
         SetRow {
-            case: "every published guardrail turned on at once",
+            case: "every guardrail the zone's tier offers turned on at once",
             name: "guardrail-all.example.com",
             requested: &[
                 ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("NS_FORMAT_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("ALIAS_TARGET_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("ACTIVE_DELEGATION_CHECK", CHANGE_GUARDRAIL_ENABLED),
             ],
-            on: &PUBLISHED_GUARDRAILS,
+            on: &STANDARD_TIER_GUARDRAILS,
         },
         SetRow {
             case: "one guardrail asked for OFF, which is the status a zone starts in",
             name: "guardrail-off.example.com",
-            requested: &[("ALIAS_TARGET_CHECK", CHANGE_GUARDRAIL_DISABLED)],
+            requested: &[("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_DISABLED)],
             on: &[],
         },
         SetRow {
             case: "one guardrail on and another off in the same request",
             name: "guardrail-mixed.example.com",
             requested: &[
-                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("NS_DELEGATION_AUTHORITY_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_DISABLED),
             ],
-            on: &["ACTIVE_RECORD_CHECK"],
+            on: &["NS_DELEGATION_AUTHORITY_CHECK"],
         },
     ]
 }
@@ -262,9 +280,10 @@ async fn a_features_update_applies_its_list_and_leaves_the_guardrails_it_does_no
     // zone created with one guardrail already on.
     let router = router();
     for (index, row) in set_rows().iter().enumerate() {
-        // The zone starts with one guardrail on, which no row below names: it is the
-        // guardrail that must still be on afterwards.
-        let kept = "ACTIVE_DELEGATION_CHECK";
+        // The zone starts with one guardrail on, which the rows below either name — in
+        // which case the row is skipped — or leave alone: it is then the guardrail that
+        // must still be on afterwards.
+        let kept = "NS_DELEGATION_AUTHORITY_CHECK";
         if row.requested.iter().any(|(name, _)| *name == kept) {
             continue;
         }
@@ -332,19 +351,19 @@ async fn a_list_naming_an_unusable_entry_is_refused_and_leaves_the_set_as_it_was
         ),
         (
             "a status outside the modelled pair",
-            &[("ALIAS_TARGET_CHECK", "ENABLING")][..],
+            &[("NS_FORMAT_CHECK", "ENABLING")][..],
         ),
         (
             "the same guardrail named twice",
             &[
-                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
-                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_DISABLED),
+                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_DISABLED),
             ][..],
         ),
         (
             "a usable entry beside an unusable one",
             &[
-                ("ACTIVE_RECORD_CHECK", CHANGE_GUARDRAIL_ENABLED),
+                ("NS_OCCLUSION_CHECK", CHANGE_GUARDRAIL_ENABLED),
                 ("NO_SUCH_CHECK", CHANGE_GUARDRAIL_ENABLED),
             ][..],
         ),
