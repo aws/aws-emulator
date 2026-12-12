@@ -699,7 +699,21 @@ impl Job {
             aggregate
         };
         let now = SystemTime::now();
-        if self.tasks().any(|task| task.started_at.is_some()) && self.started_at.is_none() {
+        // A job's run has BEGUN once the scheduler has placed one of its tasks on a worker:
+        // the job reports `RUNNING` from that moment, and `startedAt` is "the date and time
+        // the resource started running"
+        // (`smithy_query(query="doc", shape="GetJobResponse", member="startedAt")`), so a job
+        // reporting a status its run has reached cannot be reporting no start. A task a
+        // worker is holding or has reported on, and one that ran to an outcome, each say the
+        // run began; tasks still waiting, suspended or incompatible say it has not.
+        let begun = self
+            .tasks()
+            .any(|task| task.started_at.is_some() || task.in_flight())
+            || matches!(
+                status.as_str(),
+                TASK_RUN_STATUS_SUCCEEDED | TASK_RUN_STATUS_FAILED
+            );
+        if begun && self.started_at.is_none() {
             self.started_at = Some(now);
         }
         let ended = matches!(

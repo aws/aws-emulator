@@ -1276,7 +1276,7 @@ async fn the_schedule_names_the_level_it_cannot_find() {
         (
             404,
             "ResourceNotFoundException".to_string(),
-            "session-action".to_string(),
+            "sessionaction".to_string(),
             unknown.clone(),
         ),
         "expected a 404 naming the session action this worker does not hold, got {status} with \

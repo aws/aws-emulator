@@ -352,7 +352,7 @@ async fn the_reported_entries_are_checked_before_their_ids_are_resolved() {
                     string_at(&body, "resourceType"),
                     string_at(&body, "resourceId"),
                 ),
-                ("session-action".to_string(), absent_action.clone()),
+                ("sessionaction".to_string(), absent_action.clone()),
                 "case {row:?}: expected the 404 to name the unheld session action, got {body}"
             );
         }

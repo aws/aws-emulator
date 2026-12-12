@@ -16,6 +16,45 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-deadline-deadline.json");
 
+/// What one entry of a `ConflictException`'s `context` carries — "information about the
+/// resources in use when the exception was thrown" (`smithy_query(query="shape",
+/// shape="ConflictException", member="context")`).
+///
+/// A plain JSON value, because the entries the recorded refusals of this service state are
+/// not all scalars: a worker's status conflict states the status the worker is in as a string
+/// beside the LIST of statuses the call would have been accepted in (see
+/// `crate::state::worker_status_conflict`), and a client reads that list as a list. The
+/// snapshot declares the map's value as a string, so the one shape that carries such an entry
+/// is declared from this crate's overlay model instead — see
+/// `smithy-model/LOCAL-ADDITIONS.md`.
+pub type ExceptionContextValue = ::aws_smithy_types::Document;
+
+/// The overlay, read again here so cargo knows this module depends on it.
+///
+/// `#[smithy_macros::smithy(model = …)]` reads that file during macro expansion, and a file a
+/// proc macro reads is invisible to cargo's change detection: without this, an edit to the
+/// overlay would leave the already-compiled declaration in place. `include_str!` is the read
+/// cargo does see.
+const _OVERLAY_MODEL: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/smithy-model/local-additions.json"
+));
+
+/// One `context` entry whose value is a single token.
+pub fn exception_context_text(value: &str) -> ExceptionContextValue {
+    ExceptionContextValue::String(value.to_string())
+}
+
+/// One `context` entry whose value is a list of tokens, in the order given.
+pub fn exception_context_list(values: &[&str]) -> ExceptionContextValue {
+    ExceptionContextValue::Array(
+        values
+            .iter()
+            .map(|value| exception_context_text(value))
+            .collect(),
+    )
+}
+
 /// The namespace a response member the on-disk model does not declare has its own shape id
 /// in: NOT this service's, so a member this service answers with can neither claim to be
 /// modelled nor collide with a shape a later model refresh declares.
@@ -278,14 +317,20 @@ pub struct ResourceNotFoundException {
     pub context: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.deadline#ConflictException")]
+// Declared from this crate's overlay model rather than from the snapshot: the recorded 409 of
+// this service carries a LIST under one `context` entry, which the snapshot's string-valued
+// `ExceptionContext` cannot hold (see `smithy-model/LOCAL-ADDITIONS.md`).
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.deadline#ConflictException",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
     pub message: String,
     pub reason: String,
     pub resource_id: String,
     pub resource_type: String,
-    pub context: Option<std::collections::HashMap<String, String>>,
+    pub context: Option<std::collections::HashMap<String, ExceptionContextValue>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.deadline#MeteredProductSummary")]

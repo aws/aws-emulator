@@ -2354,10 +2354,12 @@ pub fn worker_not_deletable(worker_id: &str, status: &str) -> crate::ops::types:
 /// permit the call it just made.
 ///
 /// Worded, classified and addressed the way this crate answers every refusal a resource's own
-/// status makes ([`status_does_not_permit`]), with one addition the recorded refusals of a
-/// WORKER carry: `context` states the status the worker is in, so a caller reads it as a
-/// value beside the sentence rather than out of the prose. Both are read from the store and
-/// neither from the request.
+/// status makes ([`status_does_not_permit`]), with the two entries the recorded refusals of a
+/// WORKER carry in `context`: the status the worker is in, and `validStatuses`, the statuses
+/// the call WOULD have been accepted in — so a caller reads both as values beside the
+/// sentence rather than out of the prose, and learns from the list which transition to drive
+/// the worker through before retrying. Both are read from the store and the accepted list is
+/// the very one the call was decided on; neither comes from the request.
 ///
 /// The ONE constructor of this class: the two lists a worker's own calls are decided on
 /// ([`WORKER_WORKING_STATUSES`], [`WORKER_STARTABLE_STATUSES`]) reach it through
@@ -2370,9 +2372,18 @@ fn worker_status_conflict(
 ) -> crate::ops::types::ConflictException {
     crate::ops::types::ConflictException {
         context: Some(
-            [(CONFLICT_CONTEXT_STATUS.to_string(), status.to_string())]
-                .into_iter()
-                .collect(),
+            [
+                (
+                    CONFLICT_CONTEXT_STATUS.to_string(),
+                    crate::ops::types::exception_context_text(status),
+                ),
+                (
+                    CONFLICT_CONTEXT_VALID_STATUSES.to_string(),
+                    crate::ops::types::exception_context_list(valid_statuses),
+                ),
+            ]
+            .into_iter()
+            .collect(),
         ),
         ..status_does_not_permit(RESOURCE_TYPE_WORKER, worker_id, status, valid_statuses)
     }
@@ -2380,10 +2391,16 @@ fn worker_status_conflict(
 
 /// The `context` key a worker's status conflict states the worker's current status under.
 ///
-/// `ConflictException.context` is a plain string map (`smithy_query(query="shape",
-/// shape="ConflictException")`), so the key is the service's own: the recorded refusals state
-/// the status under this one.
+/// `ConflictException.context` is "information about the resources in use when the exception
+/// was thrown" (`smithy_query(query="shape", shape="ConflictException")`), so the keys are the
+/// service's own: the recorded refusals state the status under this one.
 const CONFLICT_CONTEXT_STATUS: &str = "status";
+
+/// The `context` key a worker's status conflict states the ACCEPTED statuses under.
+///
+/// The recorded refusals state them under this one, as a list of `WorkerStatus` values in the
+/// order the sentence lists them.
+const CONFLICT_CONTEXT_VALID_STATUSES: &str = "validStatuses";
 
 /// The 409 `UpdateWorker` answers when the worker it names cannot report itself STARTED from
 /// the status it is in.

@@ -33,8 +33,11 @@ pub const RESOURCE_TYPE_SESSION: &str = "session";
 
 /// `resourceType` this service reports for a session action in `ResourceNotFoundException`.
 ///
-/// The segment `/session-actions/` names it `session-action`.
-pub const RESOURCE_TYPE_SESSION_ACTION: &str = "session-action";
+/// The resource's own type name, which for a session action is ONE word: the modelled
+/// `SessionActionId` pattern spells it `^sessionaction-[0-9a-f]{32}-(0|([1-9][0-9]{0,9}))$`,
+/// so `sessionaction` is how the service names the type — not the hyphenated
+/// `/session-actions/` URI segment, which is how the path addresses the collection.
+pub const RESOURCE_TYPE_SESSION_ACTION: &str = "sessionaction";
 
 /// `SessionLifecycleStatus` a session carries while the worker is working through it.
 ///

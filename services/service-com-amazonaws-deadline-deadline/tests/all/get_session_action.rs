@@ -13,7 +13,10 @@
 //!   that carries none), its exit code, its progress and the manifests of its task run;
 //! * the read is a read: two reads of one action agree, and the action is reached only
 //!   through its own farm, queue and job, so each level the request names and this emulator
-//!   does not hold is a 404 naming that level.
+//!   does not hold is a 404 naming that level — and the level that is the action itself is
+//!   named by the resource's own type name, `sessionaction`, the one word the modelled
+//!   `SessionActionId` prefix spells, rather than by the hyphenated `/session-actions/`
+//!   segment the collection is addressed through.
 //!
 //! The harness (`Emulator`) and the farm, fleet and worker helpers are the ones the other
 //! suites drive the service with, so these tests go through routing, deserialization,
@@ -633,7 +636,7 @@ async fn a_session_action_is_reached_only_through_its_own_farm_queue_and_job() {
                 &other_job_id,
                 &action_id,
             ),
-            "session-action",
+            "sessionaction",
             action_id.clone(),
         ),
         (
@@ -644,7 +647,7 @@ async fn a_session_action_is_reached_only_through_its_own_farm_queue_and_job() {
                 &job_id,
                 &absent_action,
             ),
-            "session-action",
+            "sessionaction",
             absent_action.clone(),
         ),
     ];

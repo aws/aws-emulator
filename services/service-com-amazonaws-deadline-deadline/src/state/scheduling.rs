@@ -30,7 +30,11 @@
 //!   a report that breaks either is refused and none of the request is recorded (see
 //!   [`validate_reported_session_actions`]);
 //! * the job's own reported run status follows its tasks (see
-//!   [`super::Job::settle_run_status_from_tasks`]).
+//!   [`super::Job::settle_run_status_from_tasks`]);
+//! * a worker that has polled its schedule carries what the scheduler holds it on — `RUNNING`
+//!   while it holds an unfinished action, `IDLE` when it holds none — because those two
+//!   `WorkerStatus` values are the scheduler's own and this call is where it decides them
+//!   (see [`ComAmazonawsDeadlineDeadlineState::settle_worker_status`]).
 //!
 //! A job whose work this emulator did not fully read out of its template is placed on
 //! nothing (see `super::job_template`): the alternative is handing a worker a task set that
@@ -53,7 +57,8 @@ use super::{
     ENVIRONMENT_SCOPE_STEP, QUEUE_FLEET_ASSOCIATION_STATUS_ACTIVE,
     SESSION_ACTION_STATUS_RUNNING, SESSION_LIFECYCLE_ENDED, TASK_RUN_STATUS_ASSIGNED,
     TASK_RUN_STATUS_CANCELED, TASK_RUN_STATUS_FAILED, TASK_RUN_STATUS_READY,
-    TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCEEDED, WORKER_STATUS_STOPPED,
+    TASK_RUN_STATUS_RUNNING, TASK_RUN_STATUS_SUCCEEDED, WORKER_STATUS_IDLE,
+    WORKER_STATUS_RUNNING, WORKER_STATUS_STARTED, WORKER_STATUS_STOPPED,
 };
 use crate::ops::types::{AssignedSession, TaskParameterValue, UpdatedSessionActionInfo};
 
@@ -70,6 +75,19 @@ pub const DESIRED_WORKER_STATUS_STOPPED: &str = "STOPPED";
 /// itself stopping is one whose desired status is stopped, so the schedule gives it no
 /// further work and asks back the actions it still holds.
 pub const WORKER_STATUS_STOPPING: &str = "STOPPING";
+
+/// The statuses a worker's own agent does not own: the ones in which the SCHEDULER's account
+/// of what it holds the worker on is what the worker carries.
+///
+/// A worker that has reported itself started ([`super::WORKER_STATUS_STARTED`]) and one the
+/// scheduler has already settled ([`super::WORKER_STATUS_IDLE`],
+/// [`super::WORKER_STATUS_RUNNING`]) are the statuses a poll of the schedule re-decides; see
+/// [`ComAmazonawsDeadlineDeadlineState::settle_worker_status`].
+pub const SCHEDULER_SETTLED_STATUSES: &[&str] = &[
+    WORKER_STATUS_STARTED,
+    WORKER_STATUS_IDLE,
+    WORKER_STATUS_RUNNING,
+];
 
 /// How long the service asks a worker to wait before asking for its schedule again.
 ///
@@ -174,6 +192,12 @@ impl ComAmazonawsDeadlineDeadlineState {
         self.settle_worker_sessions(farm_id, worker_id);
         if !stopping {
             self.assign_next_action(farm_id, fleet_id, worker_id, &scheduling_queues);
+            // What the scheduler now holds this worker on, which is the status a reader of
+            // the worker sees. Only on the path that could place work: a worker that has
+            // reported itself stopping or stopped is winding down, and its status is its own
+            // agent's to report rather than the scheduler's to decide (which is also why
+            // neither status is in [`SCHEDULER_SETTLED_STATUSES`]).
+            self.settle_worker_status(farm_id, fleet_id, worker_id);
         }
 
         let mut schedule = WorkerSchedule {
@@ -462,6 +486,53 @@ impl ComAmazonawsDeadlineDeadlineState {
             session.lifecycle_status = SESSION_LIFECYCLE_ENDED.to_string();
             session.ended_at = Some(SystemTime::now());
             session.target_lifecycle_status = None;
+        }
+    }
+
+    /// Settle what the scheduler holds `worker_id` on, which is the status every reader of
+    /// that worker then reports.
+    ///
+    /// An agent reports one of `UpdatedWorkerStatus`'s three values — `STARTED`, `STOPPING`,
+    /// `STOPPED` (`smithy_query(query="shape", shape="UpdatedWorkerStatus")`) — while
+    /// `WorkerStatus` additionally spells `IDLE` and `RUNNING`
+    /// (`smithy_query(query="shape", shape="WorkerStatus")`). Those two are the SCHEDULER's
+    /// own, and a poll of the schedule is where the scheduler decides which of them holds:
+    /// the worker that has just been given work, or still holds some, is `RUNNING`, and the
+    /// one the scheduler has nothing to hand is `IDLE`. `STARTED` is the agent's report that
+    /// it has come up; these are the settled states of a worker the scheduler has since
+    /// looked at.
+    ///
+    /// Only a worker in one of the three statuses the scheduler holds work on is settled
+    /// ([`SCHEDULER_SETTLED_STATUSES`]): a worker that has not started, is winding down, has
+    /// stopped, has dropped out of contact or was found unable to run the work carries the
+    /// status its agent or its fleet put it in, and no poll moves that.
+    ///
+    /// This re-dates nothing. It is the scheduler's own account of what it holds the worker
+    /// on rather than an update of the worker itself, so `updatedAt`/`updatedBy` keep
+    /// reporting the last call that changed the worker's own properties.
+    fn settle_worker_status(&mut self, farm_id: &str, fleet_id: &str, worker_id: &str) {
+        let holds_work = self
+            .worker_sessions(farm_id, worker_id)
+            .into_iter()
+            .any(|(queue_id, job_id, session_id)| {
+                self.queue(farm_id, &queue_id)
+                    .and_then(|queue| queue.jobs.get(&job_id))
+                    .and_then(|job| job.sessions.get(&session_id))
+                    .is_some_and(|session| session.open() && session.working())
+            });
+        let Some(worker) = self
+            .fleet_mut(farm_id, fleet_id)
+            .and_then(|fleet| fleet.workers.get_mut(worker_id))
+        else {
+            return;
+        };
+        if !SCHEDULER_SETTLED_STATUSES.contains(&worker.status.as_str()) {
+            return;
+        }
+        worker.status = if holds_work {
+            WORKER_STATUS_RUNNING.to_string()
+        } else {
+            WORKER_STATUS_IDLE.to_string()
         }
     }
 

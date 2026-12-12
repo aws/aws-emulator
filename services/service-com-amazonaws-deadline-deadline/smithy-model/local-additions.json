@@ -1,0 +1,64 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.deadline#ConflictException": {
+      "type": "structure",
+      "members": {
+        "message": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "reason": {
+          "target": "com.amazonaws.deadline#ConflictExceptionReason",
+          "traits": { "smithy.api#required": {} }
+        },
+        "resourceId": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "resourceType": {
+          "target": "com.amazonaws.deadline#String",
+          "traits": { "smithy.api#required": {} }
+        },
+        "context": { "target": "com.amazonaws.deadline#ExceptionContext" }
+      },
+      "traits": {
+        "smithy.api#error": "client",
+        "smithy.api#httpError": 409
+      }
+    },
+    "com.amazonaws.deadline#ExceptionContext": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.deadline#String" },
+      "value": { "target": "smithy.api#Document" }
+    },
+    "com.amazonaws.deadline#ConflictExceptionReason": {
+      "type": "enum",
+      "members": {
+        "CONFLICT_EXCEPTION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CONFLICT_EXCEPTION" }
+        },
+        "CONCURRENT_MODIFICATION": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CONCURRENT_MODIFICATION" }
+        },
+        "RESOURCE_ALREADY_EXISTS": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RESOURCE_ALREADY_EXISTS" }
+        },
+        "RESOURCE_IN_USE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RESOURCE_IN_USE" }
+        },
+        "STATUS_CONFLICT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "STATUS_CONFLICT" }
+        }
+      }
+    },
+    "com.amazonaws.deadline#String": {
+      "type": "string"
+    }
+  }
+}

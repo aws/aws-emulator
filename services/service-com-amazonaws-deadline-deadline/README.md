@@ -14,7 +14,9 @@ cargo test  -p service-com-amazonaws-deadline-deadline
 service-com-amazonaws-deadline-deadline/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-deadline-deadline.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-deadline-deadline.json      # the Smithy model — drives routing + wire shapes
+│   ├── local-additions.json  # overlay model for the one `context` entry AWS answers with as a list
+│   └── LOCAL-ADDITIONS.md    # what that overlay restates, and why
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
 │   └── state_roundtrip.rs  # compiled example of the state API

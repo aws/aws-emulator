@@ -76,8 +76,9 @@ const REPORTED_WALKS: &[(&str, &[&str])] = &[
 
 /// Every value of `UpdatedWorkerStatus` — the statuses a worker's own agent reports through
 /// `UpdateWorker` (`smithy_query(query="shape", shape="UpdatedWorkerStatus")`). The
-/// remaining `WorkerStatus` values are the scheduler's own, so no operation of this service
-/// reports them.
+/// remaining `WorkerStatus` values are the scheduler's own: `IDLE` and `RUNNING` are what a
+/// poll of the schedule settles a serving worker to
+/// (`crate::worker_scheduler_lifecycle`), and the rest no call of this service reports.
 const REPORTED_STATUSES: &[&str] = &["STARTED", "STOPPING", "STOPPED"];
 
 /// Register a worker with `fleet_id` and leave it in `status`, returning its id.
@@ -85,8 +86,8 @@ const REPORTED_STATUSES: &[&str] = &["STARTED", "STOPPING", "STOPPED"];
 /// A registration leaves the worker `CREATED` and `UpdateWorker` reports each status of
 /// [`REPORTED_STATUSES`] onward, so those statuses are reached the way a worker agent reaches
 /// them — through the walk [`REPORTED_WALKS`] names, because the service accepts a stop report
-/// only from a worker that has started. The rest are the scheduler's own, which nothing in
-/// this emulator schedules, so they are arranged in the very store the handlers read. Either
+/// only from a worker that has started. The rest are the scheduler's own, reached by no
+/// report, so they are arranged in the very store the handlers read. Either
 /// way the arrangement is read back through `GetWorker` before anything is asserted about the
 /// delete, and the call under test goes over the wire.
 ///

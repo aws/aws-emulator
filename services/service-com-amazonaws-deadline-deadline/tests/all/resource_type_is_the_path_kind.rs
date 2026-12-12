@@ -29,9 +29,12 @@
 //! a divergence was seen on:
 //! single-word kinds, the two-word `storage-profile`, the nested `session`,
 //! and the two composite association kinds the model mints no id for (named, as this service
-//! names a composite, by the ids of their path). The one kind this service does NOT name after
-//! its segment — a queue environment, which it names `queue-env` and identifies by the two ids
-//! of its path — has its own suite, `crate::queue_environment_not_found_wording`. Every path is
+//! names a composite, by the ids of their path). The kinds this service does NOT name after
+//! their segment have suites of their own: a queue environment, which it names `queue-env`
+//! and identifies by the two ids of its path
+//! (`crate::queue_environment_not_found_wording`), and a session action, whose type token is
+//! the one word its `SessionActionId` pattern spells (`crate::get_session_action`). Every
+//! path is
 //! the modelled one
 //! (`smithy_query(query="operation", operation="GetFarm,GetQueue,GetFleet,GetJob,GetWorker,\
 //! GetBudget,GetLimit,GetStorageProfile,GetSession,\

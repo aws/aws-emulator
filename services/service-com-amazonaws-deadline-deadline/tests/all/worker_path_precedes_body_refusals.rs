@@ -368,6 +368,11 @@ async fn the_same_worker_call_on_a_held_path_is_judged_on_its_own_members() {
     let worker_id = string_at(&created, "workerId");
 
     for (case, body, refusal) in report_bodies() {
+        // Whether this report is the one that brings the worker UP: only that report is
+        // answered with the destination the worker is to write its logs to — every other
+        // accepted report changes the worker's own properties and is answered with an empty
+        // body (`crate::update_worker`).
+        let brings_the_worker_up = body.get("status").and_then(Value::as_str) == Some("STARTED");
         let (status, answered) = update_worker(&emulator, &farm_id, &fleet_id, &worker_id, body).await;
         match refusal.as_deref() {
             None => {
@@ -376,11 +381,13 @@ async fn the_same_worker_call_on_a_held_path_is_judged_on_its_own_members() {
                     "UpdateWorker with {case:?}: expected the accepted report to be applied, \
                      got {status} with {answered}"
                 );
+                let wanted = brings_the_worker_up
+                    .then(|| expected_worker_log(&farm_id, &fleet_id, &worker_id));
                 assert_eq!(
                     answered.get("log"),
-                    Some(&expected_worker_log(&farm_id, &fleet_id, &worker_id)),
-                    "UpdateWorker with {case:?}: expected the answer to tell the worker where \
-                     to write its logs, got {answered}"
+                    wanted.as_ref(),
+                    "UpdateWorker with {case:?}: expected the log destination only on the \
+                     report that brings the worker up, got {answered}"
                 );
                 assert!(
                     answered

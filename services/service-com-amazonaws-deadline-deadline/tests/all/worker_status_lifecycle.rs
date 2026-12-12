@@ -114,6 +114,12 @@ fn startable_statuses() -> Vec<&'static str> {
     deadline_state::WORKER_STARTABLE_STATUSES.to_vec()
 }
 
+/// The statuses in which a poll of the schedule settles the worker to what the SCHEDULER
+/// holds it on, as the store decides on them.
+fn settled_statuses() -> Vec<&'static str> {
+    deadline_state::SCHEDULER_SETTLED_STATUSES.to_vec()
+}
+
 #[tokio::test]
 async fn a_report_is_accepted_only_from_a_status_that_permits_it() {
     let emulator = Emulator::new();
@@ -261,6 +267,12 @@ async fn the_worker_data_plane_answers_only_a_worker_serving_its_fleet() {
     let unknown_job = format!("job-{}", "0".repeat(32));
     for (current, _deletable) in WORKER_STATUSES {
         let worker_id = worker_in_status(&emulator, &farm_id, &fleet_id, current).await;
+        // The status the worker is in as the rows run: a POLL of the schedule is the
+        // scheduler looking at the worker, so it settles a worker whose status is the
+        // scheduler's own ([`deadline_state::SCHEDULER_SETTLED_STATUSES`]) to what it holds
+        // that worker on — and no queue's work reaches this fleet, so that is IDLE. Every
+        // other call, and every refused one, leaves the status exactly as it was.
+        let mut expected = (*current).to_string();
         let calls: Vec<(&str, String, Option<Value>)> = vec![
             (
                 "UpdateWorkerSchedule",
@@ -283,22 +295,27 @@ async fn the_worker_data_plane_answers_only_a_worker_serving_its_fleet() {
                 "POST"
             };
             let (status, answer) = emulator.call(method, &path, body, None).await;
-            if serving.contains(current) {
+            if serving.contains(&expected.as_str()) {
                 assert_eq!(
                     status, 200,
                     "case {case:?}: expected the call to be served, got {status} with {answer}"
                 );
+                if operation == "UpdateWorkerSchedule"
+                    && settled_statuses().contains(&expected.as_str())
+                {
+                    expected = "IDLE".to_string();
+                }
             } else {
                 assert_eq!(
                     status, 409,
                     "case {case:?}: expected the call to be refused, got {status} with {answer}"
                 );
-                assert_status_conflict(&case, &answer, &worker_id, current, &serving);
+                assert_status_conflict(&case, &answer, &worker_id, &expected, &serving);
             }
             assert_eq!(
                 worker_status(&emulator, &farm_id, &fleet_id, &worker_id).await,
-                *current,
-                "case {case:?}: expected the call to leave the worker's status alone"
+                expected,
+                "case {case:?}: expected the status the call leaves the worker in"
             );
         }
     }

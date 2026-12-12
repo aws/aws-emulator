@@ -174,6 +174,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
         let updated_by = crate::state::caller_principal(&*self.engine, ctx);
+        // Whether this is the report that brings the worker UP: the agent telling the service
+        // it has started is the one update the service answers with what the worker needs to
+        // run — see the response assembled at the end of this handler.
+        let bringing_the_worker_up =
+            input.status.as_deref() == Some(crate::state::WORKER_STATUS_STARTED);
         let Some(fleet) = store.fleet_mut(&input.farm_id, &input.fleet_id) else {
             return Err(UpdateWorkerErrorModeled::ResourceNotFoundException(
                 crate::state::not_found(crate::state::RESOURCE_TYPE_FLEET, &input.fleet_id),
@@ -266,14 +271,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         worker.updated_at = Some(::std::time::SystemTime::now());
         worker.updated_by = Some(updated_by);
-        // Where this worker's agent is to write its logs: the group of its own fleet and a
-        // stream of its own, derived from the stored ids
-        // (`crate::state::Worker::log_configuration`) — the same destination `GetWorker`
-        // and `ListWorkers` report for it.
-        let log = worker.log_configuration();
+
+        // The response is what the service hands a worker that is COMING UP: the destination
+        // its agent is to write its logs to — the group of its own fleet and a stream of its
+        // own, derived from the stored ids (`crate::state::Worker::log_configuration`), the
+        // same destination `GetWorker` reports for it — and the startup script its fleet
+        // configures. An update that only carries the worker's own properties (its host
+        // properties, what its host can run) or that reports it winding down establishes
+        // neither, so it is answered with an EMPTY body: both members of
+        // `UpdateWorkerResponse` are optional (`smithy_query(query="shape",
+        // shape="UpdateWorkerResponse")`), and an agent that took its log destination out of
+        // every heartbeat would otherwise re-point its logging on each one.
+        if !bringing_the_worker_up {
+            return Ok(UpdateWorkerOutput::default());
+        }
 
         Ok(UpdateWorkerOutput {
-            log: Some(log),
+            log: Some(worker.log_configuration()),
             host_configuration,
         })
     }
