@@ -28,14 +28,22 @@
 //!   by the operations that read or write a migration, at the instant they were
 //!   owed, so two reads of a migration nobody updated answer the same.
 //!
-//! What a migration MOVES is deliberately not claimed here. The emulator holds no
-//! source objects to migrate, so a migration reports no planning or migration
-//! statistics and no report objects: those members of `GetTableMigration` are
-//! optional precisely because they are "returned after the migration writes the
-//! report", and reporting counts for work nothing ran would be inventing them.
-//! What is reported is the control plane — the migration's identity, its source,
-//! its settings, where its reports are configured to go, and its state — all of
-//! it read from this record.
+//! What a migration MOVES is counted at the SOURCE, never claimed here: the
+//! objects under the source table's location are scanned where they live
+//! ([`super::migration_source`]) when the migration is accepted, and the record
+//! below carries what that scan found ([`Migration::source_objects`]). The counts
+//! a read reports are derived from it and from the state the migration has
+//! reached — they "are set when planning finishes and updated when the migration
+//! ends" (`GetTableMigrationResponse$migrationStats`), so a migration whose
+//! planning has not finished reports none, and a source neither the Data Catalog
+//! nor the object store answers for reports none either rather than counts
+//! nothing scanned.
+//!
+//! A migration's report OBJECTS are still not claimed: this emulator writes no
+//! report, so those members are left out, as they are "returned after the
+//! migration writes the report". Everything else is the control plane — the
+//! migration's identity, its source, its settings, where its reports are
+//! configured to go, and its state — all of it read from this record.
 
 use std::time::{Duration, SystemTime};
 
@@ -430,6 +438,32 @@ pub struct Migration {
     /// The order this store recorded the migration in, counting up, so the
     /// listing can hand them back newest first whatever the clock did.
     pub sequence: u64,
+    /// What a scan of the migration's SOURCE found there
+    /// ([`super::scanned_source_objects`]), and `None` when the source could not
+    /// be read at all — which is a migration whose planning produced no counts to
+    /// report rather than one whose source holds nothing.
+    pub source_objects: Option<SourceObjects>,
+}
+
+/// How far a migration got through the objects its plan covers.
+///
+/// What `MigrationStats` reports, derived from the source scan and from the state
+/// the migration has reached rather than stored a second time: the three counts
+/// are facts about one migration at one instant, and that instant's state is
+/// already in the record.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MigratedObjects {
+    /// "The number of source objects whose data the migration wrote to the
+    /// destination table" (`MigrationStats$objectsMigrated`).
+    pub migrated: u64,
+    /// "The number of source objects that didn't migrate, because they failed or
+    /// because another object ... failed"
+    /// (`MigrationStats$objectsFailedMigration`).
+    pub failed: u64,
+    /// "The number of source objects that haven't migrated or failed yet. When a
+    /// migration fails or is cancelled, these are the objects that it didn't
+    /// migrate" (`MigrationStats$objectsPendingMigration`).
+    pub pending: u64,
 }
 
 impl Migration {
@@ -512,6 +546,48 @@ impl Migration {
             }
             self.enter(next, due);
         }
+    }
+
+    /// What the scan of this migration's source found, ONCE PLANNING HAS
+    /// FINISHED: "these counts are set when planning finishes"
+    /// (`GetTableMigrationResponse$migrationStats`, and `planningStats` "is
+    /// returned after planning finishes"), so a migration still at a state before
+    /// that reports none of them — the same instant [`Self::has_valid_plan`]
+    /// becomes answerable.
+    ///
+    /// `None` also for a migration whose source could not be read at all: there
+    /// is nothing planning found to report.
+    pub fn planned_source_objects(&self) -> Option<SourceObjects> {
+        self.has_valid_plan.and(self.source_objects)
+    }
+
+    /// How far this migration got through the objects its plan covers, or `None`
+    /// while there are no counts to report ([`Self::planned_source_objects`]).
+    ///
+    /// The counts are "updated when the migration ends": a migration that ended
+    /// in `succeeded` migrated every object its plan covers ("succeeded - Every
+    /// planned object migrated", `GetTableMigrationResponse$state`), and one that
+    /// has not reached that state has written none of them to the destination
+    /// table yet — so they are the objects it has not migrated, which is what
+    /// pending counts, for a migration still running and for one that failed or
+    /// was cancelled alike. No object of a migration of this store fails on its
+    /// own: the one failure a migration here reaches is a plan nobody reviewed
+    /// inside the documented window, which is the whole migration failing before
+    /// any object was read.
+    pub fn migrated_objects(&self) -> Option<MigratedObjects> {
+        let found = self.planned_source_objects()?;
+        Some(match self.state {
+            MigrationState::Succeeded => MigratedObjects {
+                migrated: found.planned,
+                failed: 0,
+                pending: 0,
+            },
+            _ => MigratedObjects {
+                migrated: 0,
+                failed: 0,
+                pending: found.planned,
+            },
+        })
     }
 
     /// The key this migration is listed under: the order the listing pages over.

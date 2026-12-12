@@ -234,6 +234,41 @@ fn reported_output(stored: &crate::state::MigrationReports) -> MigrationOutputOv
     }
 }
 
+/// The statistics of the SOURCE, as a read reports them once planning has
+/// finished: "this value is returned after planning finishes"
+/// (`GetTableMigrationResponse$planningStats`), so a migration whose planning has
+/// not finished — and one whose source could not be read at all — reports none
+/// ([`crate::state::Migration::planned_source_objects`]).
+fn reported_planning_stats(migration: &crate::state::Migration) -> Option<PlanningStats> {
+    let found = migration.planned_source_objects()?;
+    Some(PlanningStats {
+        objects_scanned: Some(counted(found.scanned)),
+        objects_planned: Some(counted(found.planned)),
+        partition_count: Some(counted(found.partitions)),
+    })
+}
+
+/// What became of those objects, as a read reports it: "these counts are set when
+/// planning finishes and updated when the migration ends"
+/// (`GetTableMigrationResponse$migrationStats`), which is what
+/// [`crate::state::Migration::migrated_objects`] answers from the scan and the
+/// state the migration has reached.
+fn reported_migration_stats(migration: &crate::state::Migration) -> Option<MigrationStats> {
+    let progress = migration.migrated_objects()?;
+    Some(MigrationStats {
+        objects_migrated: Some(counted(progress.migrated)),
+        objects_failed_migration: Some(counted(progress.failed)),
+        objects_pending_migration: Some(counted(progress.pending)),
+    })
+}
+
+/// One count, as the model carries it: every statistic member targets `Long`, and
+/// a scan is bounded far below that ceiling
+/// ([`crate::state::MAX_SOURCE_OBJECTS`]), so the conversion cannot lose a count.
+fn counted(objects: u64) -> i64 {
+    i64::try_from(objects).unwrap_or(i64::MAX)
+}
+
 /// The whole migration, as a read reports it — every member read out of the
 /// stored record.
 fn reported_migration(migration: &crate::state::Migration) -> GetTableMigrationOutput {
@@ -256,12 +291,12 @@ fn reported_migration(migration: &crate::state::Migration) -> GetTableMigrationO
         // model declares, so there is no reason to state rather than one invented
         // for it.
         failure_reason: None,
-        // The statistics of the source and of the objects migrated are "set when
-        // planning finishes" by the work that scans the source. This emulator
-        // holds no source objects, so there are no counts to report rather than
-        // counts nothing computed.
-        planning_stats: None,
-        migration_stats: None,
+        // The statistics of the source and of what became of its objects: both
+        // are counted at the SOURCE when the migration is accepted and reported
+        // from the instant planning finished
+        // ([`crate::state::scanned_source_objects`]).
+        planning_stats: reported_planning_stats(migration),
+        migration_stats: reported_migration_stats(migration),
         source_type: migration.source.source_type().as_wire().to_string(),
         source: reported_source(&migration.source),
         data_migration: reported_data_migration(migration.data_migration),

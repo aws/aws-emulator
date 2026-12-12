@@ -323,15 +323,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let destination = input.destination_table;
+        // The region this request is for, which is the region the resources it
+        // reaches are addressed in.
+        let region = crate::state::request_region(ctx.parts());
         // The table bucket the destination table is created in is named by an ARN
         // the request NESTS, which the decision taken in front of every handler
         // reads nothing of (it reads the input's own ARN members), so the same
         // rule is applied here and with the same sentence: an ARN of another
         // Region addresses no table bucket this endpoint serves.
-        if crate::state::arn_names_another_region(
-            &destination.table_bucket_arn,
-            &crate::state::request_region(ctx.parts()),
-        ) {
+        if crate::state::arn_names_another_region(&destination.table_bucket_arn, &region) {
             return Err(bad_request(
                 crate::state::REGION_MISMATCH_MESSAGE.to_string(),
             ));
@@ -373,6 +373,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(bad_request(message));
         }
+
+        // What the SOURCE holds, counted where those objects live — the Data
+        // Catalog table the migration reads and the object store that holds its
+        // data — before this service's store is taken, since the scan asks two
+        // other services. It is what the statistics a read reports are derived
+        // from, from the instant planning finishes.
+        let source_objects = crate::state::scanned_source_objects(ctx, &region, &source).await;
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -471,6 +478,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Written by the store, which is what counts the order migrations are
             // recorded in.
             sequence: 0,
+            // What the scan of the source found, which is what the statistics of
+            // this migration are reported from once planning finishes.
+            source_objects,
         });
         // The answer is read back out of the record that was just stored, so a
         // response a caller sees is one the store can serve again.

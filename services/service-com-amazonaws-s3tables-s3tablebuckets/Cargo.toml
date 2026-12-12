@@ -50,6 +50,15 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 # The KMS store, for the customer managed key an SSE-KMS encryption configuration names:
 # whether KMS resolves it for the caller is what decides a put of that configuration.
 service-com-amazonaws-kms-trentservice = { workspace = true }
+# Amazon S3 client a migration counts the objects of its source table through
+# (src/state/migration_source.rs). The client itself is built by `service-common`, over
+# the in-process callback into this same emulator; this declaration is for the listing
+# request's own types. No network client feature is enabled: the transport is the
+# emulator's own.
+aws-sdk-s3 = { version = "1", default-features = false, features = [
+    "rt-tokio",
+    "behavior-version-latest",
+] }
 
 [dev-dependencies]
 # Writes the Apache Avro Object Container File a `PutRows` case streams, with the

@@ -66,6 +66,11 @@ pub use tagging::*;
 mod migrations;
 pub use migrations::*;
 
+/// What the SOURCE of a migration holds: the Data Catalog table it reads and the
+/// objects standing under that table's location, counted where they live.
+mod migration_source;
+pub use migration_source::*;
+
 /// The channel a table streams rows through: what it buffers, when the buffer
 /// commits to the table, and what blocks a commit.
 mod channels;

@@ -213,6 +213,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // The region this request is for, which is the region the resources it
+        // reaches are addressed in.
+        let region = crate::state::request_region(ctx.parts());
+
         // Where this sync's reports are configured to go, as the request named
         // it: the sync writes its own reports ("plans the work and writes its
         // reports in the same way as StartTableMigration"), so this is the one
@@ -228,6 +232,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .and_then(|prefixes| prefixes.object_migration_report.clone()),
         };
 
+        let before_scan = ::std::time::SystemTime::now();
+        // What the SOURCE of this sync holds, counted where those objects live
+        // before this service's store is taken, since the scan asks two other
+        // services. "A sync uses the source ... settings of the table's
+        // migration", so the source is read off the record the table's most
+        // recent migration left behind and the objects under it are counted from
+        // there.
+        let scanned_source = {
+            let mut store = state.lock();
+            // The states the CLOCK has already made due, materialised before
+            // anything is read: owed at this instant whether or not anybody
+            // asked.
+            store.advance_migrations_due(before_scan);
+            store
+                .latest_migration_of_table(&input.table_arn)
+                .map(|migration| migration.source.clone())
+        };
+        let scanned = match scanned_source {
+            Some(source) => {
+                let found = crate::state::scanned_source_objects(ctx, &region, &source).await;
+                Some((source, found))
+            }
+            None => None,
+        };
+
+        // The clock is read AGAIN here, after the scan: the sync is accepted at
+        // this instant, not at the one before the scan, so the record it writes
+        // and the states the clock owes are both settled against the instant this
+        // request is actually served.
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The states the CLOCK has already made due, materialised FIRST: whether a
@@ -278,6 +311,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carries none of them — so a sync migrates the same source into the same
         // table under the same settings.
         let latest = latest.clone();
+        // The counts this sync reports are the ones read off the source it
+        // migrates: a scan of another source states nothing about this one, so a
+        // table whose most recent migration changed while the scan was in flight
+        // reports no statistics rather than another migration's.
+        let source_objects = scanned
+            .filter(|(scanned_source, _)| *scanned_source == latest.source)
+            .and_then(|(_, found)| found);
         let migration_id = store.mint_migration_id();
         let migration_id = store.record_migration(crate::state::Migration {
             id: migration_id,
@@ -300,6 +340,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Written by the store, which counts the order migrations are
             // recorded in.
             sequence: 0,
+            // What the scan of the source found, which is what the statistics of
+            // this sync are reported from once its planning finishes. "For a
+            // sync, the counts can include objects that earlier migrations
+            // migrated" (`MigrationStats`), which is what counting the objects
+            // the source holds NOW answers.
+            source_objects,
         });
         // The answer is read back out of the record that was just stored.
         let reported = store
