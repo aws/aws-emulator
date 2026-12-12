@@ -57,7 +57,7 @@ const ROUTE53_XMLNS: &str = "https://route53.amazonaws.com/doc/2013-04-01/";
 /// below to this account in the public DNS, and the one label inside it the certificate covers
 /// and the client asks for.
 const APEX: &str = "started-listener-probe.net";
-const CUSTOM_NAME: &str = "secure.started-listener-probe.net";
+pub(crate) const CUSTOM_NAME: &str = "secure.started-listener-probe.net";
 
 /// The name the load balancer, its security group and its network are created under.
 const LOAD_BALANCER: &str = "started-https-listener";
@@ -173,7 +173,7 @@ fn route53(started: &Started, method: &str, path: &str, document: &str, expected
 /// automatically updates your domain registration with the names of these name servers"
 /// (`RegisterDomain`), which is what makes a record published in the zone below resolvable from
 /// the root — the only thing a certificate's DNS challenge is proved by.
-fn register_the_name(started: &Started) {
+pub(crate) fn register_the_name(started: &Started) {
     let contact = json!({
         "FirstName": "Listener",
         "LastName": "Prober",
@@ -206,7 +206,7 @@ fn register_the_name(started: &Started) {
 }
 
 /// Create the public hosted zone for [`APEX`] and answer the bare (`Z…`) id Route 53 minted.
-fn create_zone(started: &Started) -> String {
+pub(crate) fn create_zone(started: &Started) -> String {
     let created = route53(
         started,
         "POST",
@@ -271,7 +271,7 @@ fn described(started: &Started, arn: &str) -> Value {
 /// Request one public certificate for [`CUSTOM_NAME`] validated by DNS, publish the record its
 /// validation asks for, and answer `(the ARN, the leaf PEM, the chain PEM)` once Certificate
 /// Manager reports it `ISSUED` — the status a listener can present a certificate from.
-fn issued_certificate(started: &Started, zone: &str) -> (String, String, String) {
+pub(crate) fn issued_certificate(started: &Started, zone: &str) -> (String, String, String) {
     let requested = acm(
         started,
         "RequestCertificate",
@@ -504,7 +504,7 @@ fn load_balancer(
 /// A real verification rather than an accept-everything verifier, because that is the rule: the
 /// listener has to present the certificate the owning service issued, for the name the client
 /// asked for.
-fn trusting(chain_pem: &str) -> Arc<rustls::ClientConfig> {
+pub(crate) fn trusting(chain_pem: &str) -> Arc<rustls::ClientConfig> {
     use rustls::pki_types::pem::PemObject as _;
 
     let anchor = rustls::pki_types::CertificateDer::from_pem_slice(chain_pem.as_bytes())
@@ -525,15 +525,15 @@ fn trusting(chain_pem: &str) -> Arc<rustls::ClientConfig> {
 
 /// What one exchange on the published address observed: the leaf the listener presented and the
 /// whole answer it sent.
-struct Served {
-    leaf: Vec<u8>,
-    answer: String,
+pub(crate) struct Served {
+    pub(crate) leaf: Vec<u8>,
+    pub(crate) answer: String,
 }
 
 /// Dial the published address, complete a TLS handshake asking for `server_name`, send `request`
 /// and read the answer. `Err` carries the transport's own diagnosis, so an address that answers
 /// nothing is a case this suite reports rather than a hang.
-fn exchange(
+pub(crate) fn exchange(
     port: u16,
     server_name: rustls::pki_types::ServerName<'static>,
     trust: Arc<rustls::ClientConfig>,
