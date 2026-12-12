@@ -66,9 +66,9 @@ pub struct RemoteSourceActionRecord {
 }
 
 impl RemoteSourceActionRecord {
-    /// The `tags` member: the stored tags, or absent when the action carries none.
+    /// The `tags` member: the action's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        map_shape(&self.tags)
+        tags_map_shape(&self.tags)
     }
 
     /// The `operatingSystem` member: the stored value, or absent when the action runs on

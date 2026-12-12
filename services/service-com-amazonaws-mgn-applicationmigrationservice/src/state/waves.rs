@@ -61,18 +61,9 @@ pub struct Wave {
 }
 
 impl Wave {
-    /// The `tags` member: the stored tags, or absent when the wave carries none.
+    /// The `tags` member: the wave's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            None
-        } else {
-            Some(
-                self.tags
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            )
-        }
+        tags_map_shape(&self.tags)
     }
 
     /// This wave as the model's `Wave` structure — the output shape `CreateWave` returns
@@ -91,7 +82,7 @@ impl Wave {
             wave_aggregated_status: Some(WaveAggregatedStatus {
                 last_update_date_time: Some(self.aggregated_status.last_update_date_time.clone()),
                 replication_started_date_time: self.replication_started_date_time.clone(),
-                health_status: self.aggregated_status.health_status.clone(),
+                health_status: self.aggregated_status.health_status_shape(),
                 progress_status: self.aggregated_status.progress_status.clone(),
                 total_applications: total_applications as i64,
             }),

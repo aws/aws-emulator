@@ -304,7 +304,7 @@ impl ImportRecord {
                 PROGRESS_SETTLED
             }),
             summary: Some(self.counts.to_shape()),
-            tags: map_shape(&self.tags),
+            tags: tags_map_shape(&self.tags),
         }
     }
 

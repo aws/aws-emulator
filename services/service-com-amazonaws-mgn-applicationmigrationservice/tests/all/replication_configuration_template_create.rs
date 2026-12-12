@@ -147,7 +147,8 @@ fn creation_cases() -> Vec<(&'static str, Value)> {
 
 /// The record the service owes for `request`, once it has minted `template_id`: every
 /// member the request supplied, plus the id and the ARN. An empty collection is reported
-/// absent, the way every other record of this store reports one.
+/// absent, the way every other record of this store reports one — except the `tags`
+/// container, which is reported whether or not it holds entries.
 fn expected_record(request: &Value, template_id: &str) -> Value {
     let supplied = request
         .as_object()
@@ -160,6 +161,10 @@ fn expected_record(request: &Value, template_id: &str) -> Value {
     owed.insert(
         "arn".to_string(),
         json!(replication_configuration_template_arn(REGION, template_id)),
+    );
+    owed.insert(
+        "tags".to_string(),
+        request.get("tags").cloned().unwrap_or_else(|| json!({})),
     );
     for (member, value) in supplied {
         let empty = match value {

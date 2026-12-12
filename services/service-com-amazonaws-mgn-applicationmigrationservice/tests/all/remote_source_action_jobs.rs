@@ -227,9 +227,11 @@ async fn a_started_job_records_one_invocation_per_source_server() {
             ),
             "case {case:?}: the job reports the resources the start named, got {job:?}"
         );
+        // The `tags` container is always reported, as the empty map when the start
+        // named none.
         assert_eq!(
             job.get("tags").cloned(),
-            request.get("tags").cloned(),
+            Some(request.get("tags").cloned().unwrap_or_else(|| json!({}))),
             "case {case:?}: tags must be the stored tags, got {:?}",
             job["tags"]
         );

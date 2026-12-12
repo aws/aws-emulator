@@ -1103,9 +1103,9 @@ impl NetworkMigrationExecution {
         self.updated_at = Some(at);
     }
 
-    /// The `tags` member: the stored tags, or absent when the execution carries none.
+    /// The `tags` member: the execution's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        map_shape(&self.tags)
+        tags_map_shape(&self.tags)
     }
 
     /// This execution as the model's `NetworkMigrationExecution` structure — the shape
@@ -1170,13 +1170,9 @@ impl SourceServer {
             .and_then(|life_cycle| life_cycle.state.as_deref())
     }
 
-    /// The `tags` member: the stored tags, or absent when the server carries none.
+    /// The `tags` member: the server's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            None
-        } else {
-            Some(self.tags.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        }
+        tags_map_shape(&self.tags)
     }
 
     /// This server as the model's `SourceServer` structure — the shape
@@ -1232,24 +1228,15 @@ impl Application {
     pub fn aggregated_status_shape(&self) -> ApplicationAggregatedStatus {
         ApplicationAggregatedStatus {
             last_update_date_time: Some(self.aggregated_status.last_update_date_time.clone()),
-            health_status: self.aggregated_status.health_status.clone(),
+            health_status: self.aggregated_status.health_status_shape(),
             progress_status: self.aggregated_status.progress_status.clone(),
             total_source_servers: self.source_server_ids.len() as i64,
         }
     }
 
-    /// The `tags` member: the stored tags, or absent when the application carries none.
+    /// The `tags` member: the application's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            None
-        } else {
-            Some(
-                self.tags
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-            )
-        }
+        tags_map_shape(&self.tags)
     }
 
     /// This application as the model's `Application` structure — the output shape
@@ -1275,13 +1262,37 @@ impl Application {
 #[derive(Debug, Clone, Default)]
 pub struct AggregatedStatus {
     pub last_update_date_time: String,
-    /// One of the model's `ApplicationHealthStatus` values (`HEALTHY`, `LAGGING`,
-    /// `ERROR`), or absent while the application has no source server to report on.
+    /// The health something reported for the source servers this status aggregates: one
+    /// of the model's `ApplicationHealthStatus` / `WaveHealthStatus` values (`HEALTHY`,
+    /// `LAGGING`, `ERROR`), or absent while nothing has reported a problem — which
+    /// [`AggregatedStatus::health_status_shape`] reports as `HEALTHY`.
     pub health_status: Option<String>,
     /// One of the model's `ApplicationProgressStatus` values (`NOT_STARTED`,
     /// `IN_PROGRESS`, `COMPLETED`).
     pub progress_status: Option<String>,
 }
+
+impl AggregatedStatus {
+    /// The `healthStatus` member of the aggregated status, always present: the stored
+    /// health, and [`HEALTH_HEALTHY`] while nothing has reported a replication problem
+    /// for the source servers this status aggregates.
+    ///
+    /// A resource aggregating no unhealthy source server is healthy rather than of
+    /// unknown health, so the member is reported on every read of the resource instead
+    /// of being left for the caller to guess.
+    pub fn health_status_shape(&self) -> Option<String> {
+        Some(
+            self.health_status
+                .clone()
+                .unwrap_or_else(|| HEALTH_HEALTHY.to_string()),
+        )
+    }
+}
+
+/// The health of a resource none of whose source servers reports a replication problem.
+/// The model's `ApplicationHealthStatus` and `WaveHealthStatus` both declare `HEALTHY`,
+/// `LAGGING` and `ERROR`, so the same value serves an application and a wave.
+pub const HEALTH_HEALTHY: &str = "HEALTHY";
 
 /// The `ApplicationProgressStatus` of an application nothing has started migrating —
 /// the state every application is created in.
@@ -1424,13 +1435,7 @@ impl NetworkMigrationDefinition {
     /// `scopeTags` is a setting rather than that container, so it follows the rule every
     /// other optional collection on the record does and stays absent while it is empty.
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        Some(
-            self.configuration
-                .tags
-                .iter()
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .collect(),
-        )
+        tags_map_shape(&self.configuration.tags)
     }
 
     /// The `scopeTags` member: the stored scope tags, or absent when it carries none.
@@ -1460,6 +1465,25 @@ impl NetworkMigrationDefinition {
             scope_tags: self.scope_tags_shape(),
         }
     }
+}
+
+/// A record's `tags` member: its tag container, always present — the entries it holds,
+/// and the empty map when it holds none.
+///
+/// A `tags` map is the resource's tag container rather than one more optional setting:
+/// it exists for every record that carries one, so a reader never has to tell "no tags"
+/// from "no tag container". A collection that IS a setting (`scopeTags`,
+/// `stagingAreaTags`) keeps the rule every other optional collection follows and stays
+/// absent while it is empty — see [`map_shape`].
+fn tags_map_shape(
+    stored: &BTreeMap<String, String>,
+) -> Option<std::collections::HashMap<String, String>> {
+    Some(
+        stored
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect(),
+    )
 }
 
 /// A stored map as its wire member: the entries, or absent when there are none.

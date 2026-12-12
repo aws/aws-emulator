@@ -87,6 +87,8 @@ fn template_cases() -> Vec<(&'static str, ReplicationConfigurationTemplate, Valu
                 "replicationConfigurationTemplateID": minimal_id,
                 "arn": template_arn(EMULATOR_ACCOUNT, minimal_id),
                 "bandwidthThrottling": 0,
+                // The tag container is reported whether or not it holds entries.
+                "tags": {},
             }),
         ),
         (
@@ -128,6 +130,7 @@ fn template_cases() -> Vec<(&'static str, ReplicationConfigurationTemplate, Valu
                 "dataPlaneRouting": "PRIVATE_IP",
                 "createPublicIP": false,
                 "internetProtocol": "IPV4",
+                "tags": {},
             }),
         ),
         (
@@ -221,6 +224,7 @@ fn template_cases() -> Vec<(&'static str, ReplicationConfigurationTemplate, Valu
                 "defaultLargeStagingDiskType": "ST1",
                 "bandwidthThrottling": 1_500,
                 "stagingAreaTags": {"owner": "migration", "wave": "1"},
+                "tags": {},
             }),
         ),
     ]

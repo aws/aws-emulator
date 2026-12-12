@@ -43,18 +43,25 @@ pub struct Connector {
 }
 
 impl Connector {
-    /// The `tags` member: the stored tags, or absent when the connector carries none.
+    /// The `tags` member: the connector's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        if self.tags.is_empty() {
-            None
-        } else {
-            Some(
-                self.tags
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect(),
-            )
-        }
+        tags_map_shape(&self.tags)
+    }
+
+    /// The `ssmCommandConfig` member, always present: the configuration the create
+    /// stored, and the defaulted one ([`default_ssm_command_config`]) when it named
+    /// none.
+    ///
+    /// The structure's `s3OutputEnabled` and `cloudWatchOutputEnabled` are both
+    /// `@required`, so a connector always HAS an effective SSM output configuration — a
+    /// create that named none left it with both outputs off, which is a configuration
+    /// rather than the absence of one.
+    pub fn ssm_command_config_shape(&self) -> Option<ConnectorSsmCommandConfig> {
+        Some(
+            self.ssm_command_config
+                .clone()
+                .unwrap_or_else(default_ssm_command_config),
+        )
     }
 
     /// This connector as the model's `Connector` structure — the output shape
@@ -66,7 +73,7 @@ impl Connector {
             ssm_instance_id: Some(self.ssm_instance_id.clone()),
             arn: Some(self.arn.clone()),
             tags: self.tags_shape(),
-            ssm_command_config: self.ssm_command_config.clone(),
+            ssm_command_config: self.ssm_command_config_shape(),
         }
     }
 
@@ -85,6 +92,17 @@ impl Connector {
             && self.ssm_instance_id == ssm_instance_id
             && self.tags == *tags
             && same_ssm_command_config(self.ssm_command_config.as_ref(), ssm_command_config)
+    }
+}
+
+/// The SSM command configuration of a connector whose create named none: both
+/// `@required` flags off, and neither optional destination named.
+pub fn default_ssm_command_config() -> ConnectorSsmCommandConfig {
+    ConnectorSsmCommandConfig {
+        s3_output_enabled: false,
+        output_s3_bucket_name: None,
+        cloud_watch_output_enabled: false,
+        cloud_watch_log_group_name: None,
     }
 }
 

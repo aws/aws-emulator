@@ -232,9 +232,9 @@ impl RemoteSourceActionJobRecord {
             .max()
     }
 
-    /// The `tags` member: the stored tags, or absent when the job carries none.
+    /// The `tags` member: the job's tag container — see [`tags_map_shape`].
     pub fn tags_shape(&self) -> Option<std::collections::HashMap<String, String>> {
-        map_shape(&self.tags)
+        tags_map_shape(&self.tags)
     }
 
     /// This job as the model's `RemoteSourceActionJob` structure — the shape

@@ -58,6 +58,11 @@ fn is_iso8601_z(value: &str) -> bool {
         })
 }
 
+/// The `WaveHealthStatus` of a wave none of whose source servers reports a replication
+/// problem. Source: `smithy_query(query="shape",shape="WaveHealthStatus")` → values
+/// `HEALTHY`, `LAGGING`, `ERROR`.
+const HEALTH_HEALTHY: &str = "HEALTHY";
+
 /// The `WaveProgressStatus` a wave nothing has started migrating carries. Source:
 /// `smithy_query(query="shape",shape="WaveProgressStatus")` → values `NOT_STARTED`,
 /// `IN_PROGRESS`, `COMPLETED`.
@@ -147,13 +152,12 @@ async fn a_wave_is_created_and_listed_through_state() {
             "case {case:?}: a new wave is not archived, got {:?}",
             created["isArchived"]
         );
-        let expected_tags = request
-            .get("tags")
-            .cloned()
-            .filter(|tags| !tags.as_object().map(serde_json::Map::is_empty).unwrap_or(true));
+        // The `tags` container is always reported, as the empty map when the create
+        // named none.
+        let expected_tags = request.get("tags").cloned().unwrap_or_else(|| json!({}));
         assert_eq!(
             created.get("tags").cloned(),
-            expected_tags,
+            Some(expected_tags),
             "case {case:?}: tags must be the stored tags, got {:?}",
             created["tags"]
         );
@@ -175,6 +179,12 @@ async fn a_wave_is_created_and_listed_through_state() {
             status_member["progressStatus"].as_str(),
             Some(PROGRESS_NOT_STARTED),
             "case {case:?}: a new wave has started nothing, got {status_member:?}"
+        );
+        assert_eq!(
+            status_member["healthStatus"].as_str(),
+            Some(HEALTH_HEALTHY),
+            "case {case:?}: a wave with no unhealthy source server is HEALTHY, got \
+             {status_member:?}"
         );
         assert_eq!(
             status_member["totalApplications"],
@@ -414,7 +424,7 @@ async fn a_connector_is_created_and_listed_through_state() {
              got {:?}",
             created["arn"]
         );
-        for echoed in ["name", "ssmInstanceID", "ssmCommandConfig"] {
+        for echoed in ["name", "ssmInstanceID"] {
             assert_eq!(
                 created.get(echoed).cloned(),
                 request.get(echoed).cloned(),
@@ -422,9 +432,24 @@ async fn a_connector_is_created_and_listed_through_state() {
                 created[echoed]
             );
         }
+        // `ssmCommandConfig` is always reported: the configuration the create named, or
+        // the defaulted one (both @required flags false) when it named none.
+        let expected_config = request
+            .get("ssmCommandConfig")
+            .cloned()
+            .unwrap_or_else(|| json!({"s3OutputEnabled": false, "cloudWatchOutputEnabled": false}));
+        assert_eq!(
+            created.get("ssmCommandConfig").cloned(),
+            Some(expected_config),
+            "case {case:?}: ssmCommandConfig must be the effective configuration, got {:?}",
+            created["ssmCommandConfig"]
+        );
+        // The `tags` container is always reported, as the empty map when the create
+        // named none.
+        let expected_tags = request.get("tags").cloned().unwrap_or_else(|| json!({}));
         assert_eq!(
             created.get("tags").cloned(),
-            request.get("tags").cloned(),
+            Some(expected_tags),
             "case {case:?}: tags must be the stored tags, got {:?}",
             created["tags"]
         );

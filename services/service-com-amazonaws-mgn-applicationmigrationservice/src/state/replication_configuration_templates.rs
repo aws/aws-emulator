@@ -109,7 +109,7 @@ impl ReplicationConfigurationTemplate {
             create_public_ip: self.create_public_ip,
             staging_area_tags: map_shape(&self.staging_area_tags),
             use_fips_endpoint: self.use_fips_endpoint,
-            tags: map_shape(&self.tags),
+            tags: tags_map_shape(&self.tags),
             internet_protocol: self.internet_protocol.clone(),
             store_snapshot_on_local_zone: self.store_snapshot_on_local_zone,
             outpost_snapshot_location: self.outpost_snapshot_location.clone(),

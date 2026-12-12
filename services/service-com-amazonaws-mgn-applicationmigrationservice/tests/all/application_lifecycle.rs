@@ -362,17 +362,25 @@ async fn an_application_is_created_listed_updated_and_deleted_through_state() {
             "case {case:?}: a new application is not archived, got {:?}",
             created["isArchived"]
         );
+        // The `tags` container is always reported, as the empty map when the create
+        // named none.
         let expected_tags = request
             .get("tags")
             .cloned()
-            .filter(|tags| !tags.as_object().expect("tags is an object").is_empty());
+            .unwrap_or_else(|| json!({}));
         assert_eq!(
             created.get("tags").cloned(),
-            expected_tags,
+            Some(expected_tags),
             "case {case:?}: tags must round-trip, got {:?}",
             created.get("tags")
         );
         let status = &created["applicationAggregatedStatus"];
+        assert_eq!(
+            status["healthStatus"],
+            json!("HEALTHY"),
+            "case {case:?}: an application with no unhealthy source server is HEALTHY, got \
+             {status:?}"
+        );
         assert_eq!(
             status["totalSourceServers"],
             json!(0),

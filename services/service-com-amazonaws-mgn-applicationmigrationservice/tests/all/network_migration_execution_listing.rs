@@ -247,14 +247,14 @@ fn seed_execution(
             item[member] = json!(value);
         }
     }
-    if !seed.tags.is_empty() {
-        item["tags"] = seed
-            .tags
-            .iter()
-            .map(|(key, value)| ((*key).to_string(), json!(value)))
-            .collect::<serde_json::Map<String, Value>>()
-            .into();
-    }
+    // The `tags` container is always reported, as the empty map when the record holds
+    // no tags.
+    item["tags"] = seed
+        .tags
+        .iter()
+        .map(|(key, value)| ((*key).to_string(), json!(value)))
+        .collect::<serde_json::Map<String, Value>>()
+        .into();
     item
 }
 

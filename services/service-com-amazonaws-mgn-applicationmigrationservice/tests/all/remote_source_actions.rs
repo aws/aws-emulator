@@ -149,7 +149,7 @@ async fn a_remote_source_action_is_created_and_listed_through_state() {
              got {:?}",
             created["arn"]
         );
-        for echoed in ["name", "description", "ssmParameterName", "timeoutSeconds", "tags"] {
+        for echoed in ["name", "description", "ssmParameterName", "timeoutSeconds"] {
             assert_eq!(
                 created.get(echoed).cloned(),
                 request.get(echoed).cloned(),
@@ -157,6 +157,14 @@ async fn a_remote_source_action_is_created_and_listed_through_state() {
                 created[echoed]
             );
         }
+        // The `tags` container is always reported, as the empty map when the create
+        // named none.
+        assert_eq!(
+            created.get("tags").cloned(),
+            Some(request.get("tags").cloned().unwrap_or_else(|| json!({}))),
+            "case {case:?}: tags must be the stored tags, got {:?}",
+            created["tags"]
+        );
         assert_eq!(
             created.get("operatingSystem").cloned(),
             reported_operating_system(&request),
