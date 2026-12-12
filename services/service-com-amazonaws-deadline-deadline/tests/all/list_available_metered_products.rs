@@ -41,28 +41,38 @@ const MIN_PORT: i64 = 1024;
 const MAX_PORT: i64 = 65535;
 const MAX_BOUNDED_STRING: usize = 64;
 
-/// Every row this service publishes for metering, as the AWS Deadline Cloud usage-based
-/// licensing documentation lists them: the application, the vendor that publishes it, and
-/// the licence-server port its licence client dials. Stated here BY VALUE rather than read
-/// out of the crate's own catalog, so this suite disagrees with a wrong row instead of
+/// The prefix every published `family` carries: a family is the application name under it,
+/// not the bare application name.
+const FAMILY_PREFIX: &str = "product-";
+
+/// Every row this service publishes for metering, in the order it publishes them: the
+/// product id, the family it reports, the vendor that publishes the application, and the
+/// licence-server port its licence client dials. Stated here BY VALUE rather than read out
+/// of the crate's own catalog, so this suite disagrees with a wrong row instead of
 /// repeating it, and spans what the catalog generalises over: six vendors, a release
 /// written plainly and one written with a dot, families offered for one release and for
-/// several, and six ports.
+/// several, six ports, and a publication order that is not the alphabetical order of the
+/// product ids.
 const PUBLISHED: &[(&str, &str, &str, i64)] = &[
-    ("3dsmax-2024", "3dsmax", "autodesk", 2702),
-    ("3dsmax-2025", "3dsmax", "autodesk", 2702),
-    ("arnold-7", "arnold", "autodesk", 5056),
-    ("cinema4d-2024", "cinema4d", "maxon", 5057),
-    ("cinema4d-2025", "cinema4d", "maxon", 5057),
-    ("houdini-19.5", "houdini", "sidefx", 1715),
-    ("houdini-20", "houdini", "sidefx", 1715),
-    ("katana-7", "katana", "foundry", 6101),
-    ("maya-2024", "maya", "autodesk", 2702),
-    ("maya-2025", "maya", "autodesk", 2702),
-    ("nuke-15", "nuke", "foundry", 6101),
-    ("nuke-16", "nuke", "foundry", 6101),
-    ("redshift-3.5", "redshift", "maxon", 5054),
-    ("vray-6", "vray", "chaos", 30304),
+    ("nuke-13", "product-nuke", "foundry", 6101),
+    ("nuke-14", "product-nuke", "foundry", 6101),
+    ("nuke-15", "product-nuke", "foundry", 6101),
+    ("nuke-16", "product-nuke", "foundry", 6101),
+    ("nuke-17", "product-nuke", "foundry", 6101),
+    ("maya-2023", "product-maya", "autodesk", 2702),
+    ("maya-2024", "product-maya", "autodesk", 2702),
+    ("maya-2025", "product-maya", "autodesk", 2702),
+    ("maya-2026", "product-maya", "autodesk", 2702),
+    ("3dsmax-2024", "product-3dsmax", "autodesk", 2702),
+    ("3dsmax-2025", "product-3dsmax", "autodesk", 2702),
+    ("arnold-7", "product-arnold", "autodesk", 5056),
+    ("cinema4d-2024", "product-cinema4d", "maxon", 5057),
+    ("cinema4d-2025", "product-cinema4d", "maxon", 5057),
+    ("houdini-19.5", "product-houdini", "sidefx", 1715),
+    ("houdini-20", "product-houdini", "sidefx", 1715),
+    ("katana-7", "product-katana", "foundry", 6101),
+    ("redshift-3.5", "product-redshift", "maxon", 5054),
+    ("vray-6", "product-vray", "chaos", 30304),
 ];
 
 /// The `meteredProducts` array of a successful answer.
@@ -185,9 +195,13 @@ async fn the_listing_reports_every_published_product_with_its_published_members(
                 "case {case:?}: expected {member} within 1..{MAX_BOUNDED_STRING} characters, got {value:?}"
             );
         }
+        // The family is the application the id names, under the published prefix.
+        let application = family.strip_prefix(FAMILY_PREFIX).unwrap_or_else(|| {
+            panic!("case {case:?}: expected a family under the published prefix, got {family:?}")
+        });
         assert!(
-            case.starts_with(&format!("{family}-")),
-            "case {case:?}: expected the id to name its family {family:?}, got {item}"
+            case.starts_with(&format!("{application}-")),
+            "case {case:?}: expected the id to name its application {application:?}, got {item}"
         );
         let port = item.get("port").and_then(Value::as_i64);
         assert!(
