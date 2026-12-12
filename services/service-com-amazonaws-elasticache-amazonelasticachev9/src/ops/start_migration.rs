@@ -393,9 +393,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(
                         StartMigrationErrorModeled::ServerlessCacheNotUnderMigrationFault(
                             ServerlessCacheNotUnderMigrationFault {
-                                message: Some(format!(
-                                    "Serverless cache {name} is not currently under migration."
-                                )),
+                                message: Some(
+                                    crate::state::SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE
+                                        .to_string(),
+                                ),
                             },
                         )
                         .into(),

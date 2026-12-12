@@ -139,8 +139,12 @@ const ERROR_CASES: &[ErrorCase] = &[
     },
     ErrorCase {
         case: "a scaffolded operation, which answers the 501 channel",
-        action: "StopMigration",
-        params: &[("ServerlessCacheName", "no-such-serverless-cache")],
+        action: "PrepareMigration",
+        params: &[
+            ("ServerlessCacheName", "no-such-serverless-cache"),
+            ("CustomerNodeEndpointList.member.1.Address", "10.0.0.9"),
+            ("CustomerNodeEndpointList.member.1.Port", "6379"),
+        ],
         status: 501,
         code: "NotImplemented",
     },

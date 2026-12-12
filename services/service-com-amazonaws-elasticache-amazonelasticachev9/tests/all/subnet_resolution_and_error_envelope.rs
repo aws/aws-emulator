@@ -184,8 +184,12 @@ async fn every_error_envelope_names_the_request_it_answers() {
         (
             // A scaffolded operation: the 501 is an error too.
             "an operation nobody has written yet",
-            "StopMigration",
-            params(&[("ServerlessCacheName", "envelope-serverless")]),
+            "PrepareMigration",
+            params(&[
+                ("ServerlessCacheName", "envelope-serverless"),
+                ("CustomerNodeEndpointList.member.1.Address", "10.0.0.9"),
+                ("CustomerNodeEndpointList.member.1.Port", "6379"),
+            ]),
             501,
             "NotImplemented",
         ),

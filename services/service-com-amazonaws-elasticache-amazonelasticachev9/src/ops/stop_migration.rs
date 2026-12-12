@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopMigration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopMigration`'s real behaviour. Implement it here — this is
+//! IMPLEMENTED: stops the data sync of the ONE open migration the serverless cache the
+//! request names carries (`crate::state::MigrationRecord`) — the same single copy
+//! `PrepareMigration` opens, `StartMigration` syncs and `CompleteMigration` cuts over —
+//! leaving that migration OPEN so its data sync can be restarted. This is
 //! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopMigration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! A cache carrying no migration has no data sync to stop, and one whose migration is not
+//! syncing has none running: that is what the two refusals below state the converse of.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +146,109 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopMigration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopMigrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopMigration"))
+        // A mutation: "stops an ongoing data sync between the source and the
+        // serverless cache". The sync it stops is the one recorded on the stored
+        // cache, so the answer, a later read of that cache, the refusal a second
+        // stop gets and the restart a later `StartMigration` performs all come from
+        // the same record. `ctx` carries nothing this operation needs: the cache is
+        // named by its own identity and the ARNs the answer reports were minted when
+        // it was created.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::STORE_UNAVAILABLE,
+            ));
+        };
+        let now = ::std::time::SystemTime::now();
+
+        // `ServerlessCacheName` is `required` but `clientOptional`, so a request
+        // that carried no value for it reaches this handler with none: it names no
+        // cache at all, and is refused as the bad parameter value it is — in the
+        // sentence this service words for a required member that arrived empty —
+        // rather than as a cache that does not exist.
+        if input.serverless_cache_name.trim().is_empty() {
+            return Err(invalid_value(
+                "The parameter ServerlessCacheName must be provided and must not be blank.",
+            ));
+        }
+        // A serverless cache's name "is stored as a lowercase string", so the cache
+        // this request resolves is the one held under the lowercased name.
+        let name = input.serverless_cache_name.to_ascii_lowercase();
+        let mut store = state.lock();
+        // A cache whose removal the clock has carried through is gone, and one owed
+        // `available` is available now: the record read here is the one this instant
+        // owes.
+        let Some(cache) = store.settled_serverless_cache_mut(&name, now) else {
+            return Err(StopMigrationErrorModeled::ServerlessCacheNotFoundFault(
+                ServerlessCacheNotFoundFault {
+                    message: Some(format!(
+                        "Serverless cache with name {} not found.",
+                        input.serverless_cache_name
+                    )),
+                },
+            )
+            .into());
+        };
+        // A data sync only ever runs inside a migration `PrepareMigration` opened,
+        // so a cache carrying none has nothing to stop — the cache's own modelled
+        // fault for exactly that, worded as the model states that error class.
+        let Some(migration) = cache.migration.as_mut() else {
+            return Err(
+                StopMigrationErrorModeled::ServerlessCacheNotUnderMigrationFault(
+                    ServerlessCacheNotUnderMigrationFault {
+                        message: Some(
+                            crate::state::SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // "This operation is valid only while the migration is syncing; during
+        // cutover it returns `InvalidServerlessCacheStateFault`": a migration that
+        // has only been prepared, one an earlier stop already left stopped, and one
+        // whose cutover is under way all have no data sync running, so each is
+        // refused with that fault, reporting the phase the migration IS in.
+        if migration.status != crate::state::MIGRATION_STATUS_SYNCING {
+            let migration_status = migration.status.clone();
+            return Err(StopMigrationErrorModeled::InvalidServerlessCacheStateFault(
+                InvalidServerlessCacheStateFault {
+                    message: Some(format!(
+                        "The migration of serverless cache {name} is in {migration_status} \
+                         status, so its data sync cannot be stopped."
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // Nothing below refuses anything. "The migration remains open and the data
+        // sync can be restarted": the record STAYS on the cache and only its phase
+        // changes, which is what a later `StartMigration` restarts from — and what
+        // makes a second stop, and a cutover of a sync that is no longer running,
+        // refusals. The cache itself stays available: clients read and write
+        // through its endpoint either way, so no status change is owed on it.
+        migration.stop_sync();
+        let serverless_cache = cache.to_modeled();
+        store.record_event(
+            crate::state::SOURCE_TYPE_SERVERLESS_CACHE,
+            &name,
+            "Migration data sync to the serverless cache stopped",
+            now,
+        );
+
+        Ok(StopMigrationOutput {
+            serverless_cache: Some(serverless_cache),
+        })
     }
+}
+
+/// The modelled refusal for a parameter value this operation cannot accept:
+/// `InvalidParameterValueException` ("The value for a parameter is invalid"),
+/// HTTP 400.
+fn invalid_value(message: impl Into<String>) -> StopMigrationError {
+    StopMigrationErrorModeled::InvalidParameterValueException(InvalidParameterValueException {
+        message: Some(message.into()),
+    })
+    .into()
 }

@@ -23,6 +23,18 @@ pub const MIGRATION_STATUS_STOPPED: &str = "stopped";
 /// `InvalidServerlessCacheStateFault`").
 pub const MIGRATION_STATUS_CUTOVER: &str = "cutover";
 
+/// How ElastiCache refuses an operation on a serverless cache that carries no
+/// open data migration: the sentence the model states for
+/// `ServerlessCacheNotUnderMigrationFault`, the fault it declares for exactly
+/// that condition.
+///
+/// Wholly fixed text, with nothing of the request in it — the model states the
+/// sentence and states no variable part for it — and stated once so every
+/// operation of this service that answers that fault for a serverless cache
+/// words it the same way.
+pub const SERVERLESS_NOT_UNDER_MIGRATION_MESSAGE: &str =
+    "The serverless cache is not currently under migration.";
+
 /// How ElastiCache refuses a `CompleteMigration` on a target whose data
 /// migration is not in flight: the cutover it asks for only exists while data is
 /// being migrated, and the work that gets a target there is work the service
@@ -183,6 +195,18 @@ impl MigrationRecord {
     pub fn begin_sync_over(&mut self, cutover_mode: &str, now: SystemTime, span: Duration) {
         self.begin_sync(cutover_mode, now);
         self.established_due = Some(now + span);
+    }
+
+    /// Stop the data sync, leaving the migration OPEN: "the migration remains
+    /// open and the data sync can be restarted", which is what
+    /// [`Self::can_begin_sync`] admits from this phase. What the stopped sync
+    /// already wrote into the target is why the restart has to say that data
+    /// may go.
+    pub fn stop_sync(&mut self) {
+        self.status = MIGRATION_STATUS_STOPPED.to_string();
+        // Nothing is owed on a sync that is not running: the instant the next
+        // start schedules is that start's own.
+        self.established_due = None;
     }
 
     /// Whether a data sync can be started from this phase: a prepared migration
