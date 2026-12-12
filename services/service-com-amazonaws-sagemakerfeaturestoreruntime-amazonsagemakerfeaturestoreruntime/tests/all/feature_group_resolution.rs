@@ -31,7 +31,7 @@
 use std::sync::Arc;
 
 use serde_json::{json, Value};
-use service_common::feature_store_groups::{FeatureGroupDirectory, FeatureGroupRecord};
+use service_common::feature_store_groups::{group_name, FeatureGroupDirectory, FeatureGroupRecord};
 use smithy_server_runtime::{http, MultiServiceRouter};
 
 use service_com_amazonaws_sagemakerfeaturestoreruntime_amazonsagemakerfeaturestoreruntime::EmulatedService;
@@ -755,7 +755,9 @@ fn create_resolution_groups(emulator: &Emulator) {
 
 /// The class the resolution rule spans: how an element's name resolves, crossed with the
 /// spelling it arrives in — including two elements naming the SAME feature group in its
-/// two spellings, so an answer paired with the wrong element cannot pass unnoticed.
+/// two spellings, so an answer paired with the wrong element cannot pass unnoticed. (A
+/// `BatchGetRecord` list names one feature group at most once, so those two elements are
+/// read in successive batches; a `BatchWriteRecord` list holds them both at once.)
 fn resolution_elements() -> Vec<Element> {
     vec![
         Element {
@@ -871,15 +873,65 @@ async fn one_batch_pairs_every_elements_answer_with_the_feature_group_that_eleme
          {body:?}"
     );
 
-    // Then ONE BatchGetRecord carrying every row, read back from the same batch: each
-    // identifier is read from the group ITS element named, and reported under the
-    // spelling that element used.
-    let (status, body) = emulator
+    // Then the rows are read back through BatchGetRecord, in batches that each name a
+    // feature group at most once (the READ refuses a list naming one group twice, however
+    // the entries spell it): each identifier is read from the group ITS element named, and
+    // reported under the spelling that element used.
+    for (round, batch) in batches_naming_each_group_once(&elements)
+        .iter()
+        .enumerate()
+    {
+        let cases: Vec<&str> = batch.iter().map(|element| element.case).collect();
+        let (status, body) = read_the_batch(&emulator, batch).await;
+        let served = named_pairs(&body, "Records");
+        let expected_served: Vec<(String, String)> = batch
+            .iter()
+            .filter(|element| !element.read_refused)
+            .map(|element| (element.name.clone(), element.identifier.to_owned()))
+            .collect();
+        assert_eq!(
+            (status, served.clone()),
+            (200, expected_served.clone()),
+            "batch {round}, cases {cases:?}: expected the records {expected_served:?} to \
+             come back, got {status} with {served:?} in {body:?}"
+        );
+        let reported = named_pairs(&body, "Errors");
+        let expected_reported: Vec<(String, String)> = batch
+            .iter()
+            .filter(|element| element.read_refused)
+            .map(|element| (element.name.clone(), element.identifier.to_owned()))
+            .collect();
+        assert_eq!(
+            reported.clone(),
+            expected_reported.clone(),
+            "batch {round}, cases {cases:?}: expected the identifiers {expected_reported:?} \
+             to be reported in Errors, got {reported:?} in {body:?}"
+        );
+        assert_eq!(
+            batch_error_codes(&body),
+            vec!["ValidationError".to_owned(); expected_reported.len()],
+            "batch {round}, cases {cases:?}: expected every reported identifier to carry \
+             the ValidationError code, got {body:?}"
+        );
+        let unprocessed = body["UnprocessedIdentifiers"].as_array().map(Vec::len);
+        assert_eq!(
+            unprocessed,
+            Some(0),
+            "batch {round}, cases {cases:?}: expected no identifier to be left unprocessed, \
+             got {unprocessed:?} in {body:?}"
+        );
+    }
+}
+
+/// ONE `BatchGetRecord` carrying every row of `batch`: each entry reads the row's own
+/// record identifier from the feature group that row names.
+async fn read_the_batch(emulator: &Emulator, batch: &[&Element]) -> (u16, Value) {
+    emulator
         .send(
             "POST",
             "/BatchGetRecord",
             Some(json!({
-                "Identifiers": elements
+                "Identifiers": batch
                     .iter()
                     .map(|element| json!({
                         "FeatureGroupName": element.name,
@@ -888,44 +940,30 @@ async fn one_batch_pairs_every_elements_answer_with_the_feature_group_that_eleme
                     .collect::<Vec<Value>>()
             })),
         )
-        .await;
-    let served = named_pairs(&body, "Records");
-    let expected_served: Vec<(String, String)> = elements
-        .iter()
-        .filter(|element| !element.read_refused)
-        .map(|element| (element.name.clone(), element.identifier.to_owned()))
-        .collect();
-    assert_eq!(
-        (status, served.clone()),
-        (200, expected_served.clone()),
-        "cases {cases:?}: expected the records {expected_served:?} to come back, got \
-         {status} with {served:?} in {body:?}"
-    );
-    let reported = named_pairs(&body, "Errors");
-    let expected_reported: Vec<(String, String)> = elements
-        .iter()
-        .filter(|element| element.read_refused)
-        .map(|element| (element.name.clone(), element.identifier.to_owned()))
-        .collect();
-    assert_eq!(
-        reported.clone(),
-        expected_reported.clone(),
-        "cases {cases:?}: expected the identifiers {expected_reported:?} to be reported in \
-         Errors, got {reported:?} in {body:?}"
-    );
-    assert_eq!(
-        batch_error_codes(&body),
-        vec!["ValidationError".to_owned(); expected_reported.len()],
-        "cases {cases:?}: expected every reported identifier to carry the ValidationError \
-         code, got {body:?}"
-    );
-    let unprocessed = body["UnprocessedIdentifiers"].as_array().map(Vec::len);
-    assert_eq!(
-        unprocessed,
-        Some(0),
-        "cases {cases:?}: expected no identifier to be left unprocessed, got \
-         {unprocessed:?} in {body:?}"
-    );
+        .await
+}
+
+/// The rows of `elements`, in order, split into as few `BatchGetRecord` lists as name each
+/// feature group at most once.
+///
+/// `BatchGetRecord` refuses an `Identifiers` list naming ONE feature group in more than one
+/// element, and the two spellings the modelled `FeatureGroupNameOrArn` admits name the one
+/// group, so the rows spelling one group both ways are read in successive batches. The
+/// grouping is by the name an element's spelling denotes — the data plane's own reading of
+/// it, [`service_common::feature_store_groups::group_name`].
+fn batches_naming_each_group_once(elements: &[Element]) -> Vec<Vec<&Element>> {
+    let mut batches: Vec<Vec<&Element>> = Vec::new();
+    for element in elements {
+        let group = group_name(&element.name);
+        let free = batches
+            .iter_mut()
+            .find(|batch| batch.iter().all(|held| group_name(&held.name) != group));
+        match free {
+            Some(batch) => batch.push(element),
+            None => batches.push(vec![element]),
+        }
+    }
+    batches
 }
 
 /// The name as an `@httpLabel` carries it: `GetRecord$FeatureGroupName` IS a label, so an

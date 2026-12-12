@@ -9,7 +9,10 @@
 //!   values as strings", `BatchGetRecord$Identifiers`), so an `Identifiers` list naming one
 //!   feature group in more than one element is refused WHOLE — HTTP 400 `ValidationError`,
 //!   nothing read — while the legal neighbour, the same record identifiers under ONE entry,
-//!   is served.
+//!   is served. Two entries name one feature group when they name the same GROUP, not when
+//!   they spell it the same way: the bare name and the ARN the modelled
+//!   `FeatureGroupNameOrArn` admits denote one group everywhere in this crate, so a group
+//!   named once bare and once by its ARN is the duplicate the refusal is about.
 //! * The PROJECTION: a feature group serves only the features its `FeatureDefinitions`
 //!   declare, so a `FeatureNames` entry outside them names no column of that group and is
 //!   refused rather than dropped. The batch read reports it per record identifier of the
@@ -443,9 +446,19 @@ type SingleReadRefusal<'a> = (&'a str, &'a str, &'a str, Vec<&'a str>);
 async fn batch_get_record_refuses_an_identifier_list_naming_one_feature_group_twice() {
     let emulator = Emulator::new().await;
 
+    let arn = group_arn(GROUP);
+    let other_arn = group_arn(OTHER_GROUP);
+    let missing_arn = group_arn(MISSING_GROUP);
+    // The same feature group, named by an ARN of ANOTHER Region and account: the modelled
+    // pattern admits any Region and any 12-digit account, and the group an ARN names is its
+    // `feature-group/<name>` id, so this is the one group `GROUP` is.
+    let foreign_arn = format!("arn:aws:sagemaker:eu-west-1:000000000001:feature-group/{GROUP}");
+
     // Rows differ along what the rule generalises over: how many entries name the one
-    // group, where in the list they sit, whether their record identifiers differ, and which
-    // group is duplicated.
+    // group, where in the list they sit, whether their record identifiers differ, which
+    // group is duplicated, and — since the two spellings the modelled
+    // `FeatureGroupNameOrArn` admits denote ONE feature group — how each of the entries
+    // naming it spells it.
     let cases: Vec<(&str, Value)> = vec![
         (
             "two entries, one group, one identifier each",
@@ -496,6 +509,70 @@ async fn batch_get_record_refuses_an_identifier_list_naming_one_feature_group_tw
             json!([
                 entry(MISSING_GROUP, &["a"], None),
                 entry(MISSING_GROUP, &["b"], None)
+            ]),
+        ),
+        (
+            "one group named bare, then by its ARN",
+            json!([
+                entry(GROUP, &[NORTH], None),
+                entry(&arn, &[SOUTH], None)
+            ]),
+        ),
+        (
+            "one group named by its ARN, then bare",
+            json!([
+                entry(&arn, &[NORTH], None),
+                entry(GROUP, &[SOUTH], None)
+            ]),
+        ),
+        (
+            "one group named by its ARN in both entries",
+            json!([
+                entry(&arn, &[NORTH], None),
+                entry(&arn, &[SOUTH], None)
+            ]),
+        ),
+        (
+            "one group named bare and by its ARN, with the same record identifier",
+            json!([
+                entry(GROUP, &[NORTH], None),
+                entry(&arn, &[NORTH], None)
+            ]),
+        ),
+        (
+            "one group named bare and by its ARN, each with its own projection",
+            json!([
+                entry(GROUP, &[NORTH], Some(&["label"])),
+                entry(&arn, &[SOUTH], Some(&["units"]))
+            ]),
+        ),
+        (
+            "one group named bare and by an ARN of another Region and account",
+            json!([
+                entry(GROUP, &[NORTH], None),
+                entry(&foreign_arn, &[SOUTH], None)
+            ]),
+        ),
+        (
+            "the ARN/name pair separated by an entry naming another group",
+            json!([
+                entry(&arn, &[NORTH], None),
+                entry(OTHER_GROUP, &[SIGHTING], None),
+                entry(GROUP, &[SOUTH], None)
+            ]),
+        ),
+        (
+            "another group named bare and by its ARN",
+            json!([
+                entry(&other_arn, &[SIGHTING], None),
+                entry(OTHER_GROUP, &[SIGHTING], None)
+            ]),
+        ),
+        (
+            "a group that does not exist, named bare and by its ARN",
+            json!([
+                entry(MISSING_GROUP, &["a"], None),
+                entry(&missing_arn, &["b"], None)
             ]),
         ),
     ];
@@ -554,17 +631,6 @@ async fn batch_get_record_serves_the_identifiers_one_entry_per_feature_group_nam
             ]),
             // The response names each feature group the way the CALLER named it.
             vec![(arn.as_str(), NORTH), (OTHER_GROUP, SIGHTING)],
-        ),
-        (
-            // The refusal above is about the `FeatureGroupName` a request STATES, so two
-            // entries stating two different names are two entries whatever the names
-            // resolve to: each is answered against the group it named.
-            "one feature group in both the spellings the model admits",
-            json!([
-                entry(&arn, &[NORTH], None),
-                entry(GROUP, &[SOUTH], None)
-            ]),
-            vec![(arn.as_str(), NORTH), (GROUP, SOUTH)],
         ),
         (
             "one entry",

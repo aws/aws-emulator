@@ -1338,8 +1338,10 @@ pub fn projection_refusal(
 /// group it names ("the list of names of Features to be retrieved, and the corresponding
 /// RecordIdentifier values as strings", `BatchGetRecord$Identifiers`), so a group fanned out
 /// across several entries is a request-building defect rather than a second read: the same
-/// identifiers under ONE entry are served. It is the `FeatureGroupName` the request STATES
-/// that the refusal speaks of, so the list is held to it before any name is resolved.
+/// identifiers under ONE entry are served. Whether two entries name one feature group is
+/// decided by [`group_key`], the one reading of a stated spelling, so the ARN and the bare
+/// name of one group are one name here as they are everywhere else in this crate; the
+/// reading resolves nothing, so the list is still held before any name is looked up.
 pub const DUPLICATE_FEATURE_GROUP_IDENTIFIERS: &str =
     "Validation Error: identifier list contains at least two identifiers having same \
      feature group name. Remove duplicates and try again.";

@@ -172,14 +172,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every record identifier wanted from one feature group belongs to that group's
         // OWN entry, so an `Identifiers` list naming one feature group more than once is a
         // defect of the request itself: the whole call is refused before any record is
-        // read. The check is on the `FeatureGroupName` the request STATES — the name the
-        // refusal is worded about — and so it is read before any name is resolved, which is
-        // why an entry naming a group that does not exist is refused here too.
+        // read. Two entries name ONE feature group when they name the same group, not when
+        // they spell it the same way: `FeatureGroupNameOrArn` admits the bare name and the
+        // ARN for the one group, so the set holds this crate's single reading of a stated
+        // spelling ([`crate::state::group_key`]), which is also the key the store and the
+        // shared directory hold that group under. That reading is a pure function of the
+        // string — it takes no lock and resolves nothing — so the list is still held to the
+        // names the request STATES, before any of them is looked up, which is why an entry
+        // naming a group that does not exist is refused here too.
         let mut named_groups: std::collections::HashSet<&str> = std::collections::HashSet::new();
         if input
             .identifiers
             .iter()
-            .any(|wanted| !named_groups.insert(wanted.feature_group_name.as_str()))
+            .any(|wanted| !named_groups.insert(crate::state::group_key(&wanted.feature_group_name)))
         {
             return Err(validation(crate::state::DUPLICATE_FEATURE_GROUP_IDENTIFIERS));
         }
