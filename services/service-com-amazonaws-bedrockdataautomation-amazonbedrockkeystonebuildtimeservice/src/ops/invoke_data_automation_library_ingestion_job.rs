@@ -10,7 +10,10 @@
 //!
 //! The library it ingests into, and the S3 locations it reads from and writes to, are
 //! resolved before the job is minted (`crate::state::ingestion_locations`): a submission
-//! naming one that is not there is refused instead.
+//! naming one that is not there is refused instead. What the job INGESTS is resolved there
+//! too (`crate::state::ingested_payload`) — the inline payload, or the payload the object the
+//! submission named carries — and stored on the job, so the entities the library holds after
+//! it completes are what its source described.
 //!
 //! ## Shape of an operation
 //!
@@ -247,14 +250,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every Amazon S3 location the submission names has to be a location of this
-        // account's object store: the object store is what holds a bucket, so whether a
-        // submitted `s3://` value addresses anything at all is a question only it can
-        // answer, and the modelled `S3Uri` pattern (which is all the constraint walk ahead
-        // of this handler can check) says nothing about it. Asked BEFORE anything is
-        // minted, with no lock of this service's state held for the duration of the
-        // question, so a refused submission leaves no job behind.
+        // account's object store: the object store is what holds a bucket and the objects
+        // under it, so whether a submitted `s3://` value addresses anything at all is a
+        // question only it can answer, and the modelled `S3Uri` pattern (which is all the
+        // constraint walk ahead of this handler can check) says nothing about it. WHICH
+        // question each location asks follows from what the job does with it: the object it
+        // reads its entities out of has to be there, the bucket it writes its results into
+        // has to be (`crate::state::ingestion_locations`). Asked BEFORE anything is minted,
+        // with no lock of this service's state held for the duration of the question, so a
+        // refused submission leaves no job behind.
         let region = crate::state::request_region(ctx);
-        if let Some(unheld) = crate::state::ingestion_locations::location_of_no_bucket(
+        if let Some(unheld) = crate::state::ingestion_locations::unusable_location(
             ctx.callback(),
             &region,
             crate::state::ingestion_locations::submitted_locations(
@@ -267,7 +273,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ::tracing::debug!(
                 location = ?unheld,
                 "an ingestion submission names an Amazon S3 location this account's object \
-                 store holds no bucket for"
+                 store does not hold"
             );
             return Err(
                 InvokeDataAutomationLibraryIngestionJobErrorModeled::ValidationException(
@@ -286,6 +292,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+
+        // WHAT this submission ingests is resolved here, once, and stored on the job: the
+        // inline payload the request carried, or the payload the object it named carries,
+        // read out of that object over the same in-process hop the locations were resolved
+        // over (`crate::state::ingested_payload`). Resolved with no lock of this service's
+        // state held, for the same reason, and BEFORE the job is minted, so every later read
+        // of the job — its status, its entities, its error — is a pure function of the
+        // record this stores.
+        let payload = crate::state::ingested_payload::resolve(
+            ctx.callback(),
+            &region,
+            &input.input_configuration,
+            &input.operation_type,
+        )
+        .await;
+
         let mut store = state.lock();
 
         // An `@idempotencyToken` replay answers about the job the first call accepted
@@ -338,6 +360,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             entity_type: input.entity_type,
             operation_type: input.operation_type,
             input_configuration: input.input_configuration,
+            payload,
             output_configuration: input.output_configuration,
             notification_configuration: input.notification_configuration,
             creation_time: submitted_at_timestamp,
@@ -349,14 +372,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             store.ingestion_job_idempotency.insert(token, job_arn.clone());
         }
         let (ingested_library, ingested_type) = (record.library_arn.clone(), record.entity_type.clone());
-        let populates = record.operation_type == crate::state::library_entity_types::UPSERT_OPERATION;
+        let populates = record.operation_type == crate::state::library_entity_types::UPSERT_OPERATION
+            && record.ingests_a_payload();
         store.ingestion_jobs.insert(job_arn.clone(), record);
 
-        // An accepted UPSERT submission gives the LIBRARY the entity type it names: from
-        // here on `GetDataAutomationLibrary` reports that type among the library's
-        // `entityTypes`, with the metadata derived from the jobs this store holds for the
-        // pair (`crate::state::library_entity_types`). Recorded after the job is stored, so
-        // the submission being accepted is one of the jobs that metadata counts.
+        // An accepted UPSERT submission THAT HAS A PAYLOAD TO APPLY gives the LIBRARY the
+        // entity type it names: from here on `GetDataAutomationLibrary` reports that type
+        // among the library's `entityTypes`, with the metadata derived from the jobs this
+        // store holds for the pair (`crate::state::library_entity_types`). A submission whose
+        // source this service could not read as a payload gives the library nothing — it will
+        // ingest no entity of that type, so there is nowhere to resolve one — and a type is
+        // recorded after the job is stored, so the submission being accepted is one of the
+        // jobs that metadata counts.
         if populates {
             store.record_library_entity_type(&ingested_library, &ingested_type);
         }

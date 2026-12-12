@@ -9,16 +9,20 @@
 //! against that library have made of it: a job's payload applies when the clock has made
 //! that job's completion due — the submission is asynchronous, so nothing it carries is in
 //! the library before it finishes — and the jobs apply in the order they were submitted
-//! ([`super::in_listing_order`]). An `UPSERT` entry stands the entity its `entityId` names
+//! ([`super::in_listing_order`]). That payload is the one the job's `inputConfiguration`
+//! described, whichever of its two arms carried it ([`super::ingested_payload`]): the inline
+//! payload, or the Amazon S3 object the submission named. An `UPSERT` entry stands the entity
+//! its `entityId` names
 //! up, or replaces the entity already stored under it with what that entry carries; a
 //! `DELETE` entry takes the entities its `entityIds` name out. An entity is therefore
 //! resolvable from the instant the job that upserted it completed until a job that deletes
 //! it completes, and reports the description, language and phrases of the LATEST entry that
 //! upserted it.
 //!
-//! An entry's own `entityId`, `language` and `phrases` reached the store through the modelled
-//! constraint walk the submission ran before its handler, so what is folded here already
-//! satisfies the constraints those members carry.
+//! An entry's own `entityId`, `language` and `phrases` satisfy the constraints their modelled
+//! members carry: an inline payload ran the request boundary's constraint walk before its
+//! handler, and one read out of an object was held to those same constraints when it was read
+//! ([`super::ingested_payload`]).
 //!
 //! DERIVED from the jobs this store already holds rather than stored a second time: the
 //! payload a submission persisted is the whole record of what was ingested, so a read folds
@@ -196,17 +200,20 @@ const MINTED_ENTITY_ID_STEM: &str = "entity";
 /// minted id is kept inside however long the ARN it is built from is.
 const MINTED_ENTITY_ID_LIMIT: usize = 128;
 
-/// Apply one COMPLETED job's inline payload to the entities `held` so far.
+/// Apply one COMPLETED job's payload to the entities `held` so far.
 ///
-/// A job whose source is an `s3Object` applies nothing here: its entities live in an object
-/// whose content schema the model does not state, so this store has no reading of it to fold.
-/// Neither does a job whose payload arm is not the one its `operationType` performs — an
+/// The payload is the one resolved when the submission was accepted
+/// ([`super::ingested_payload`]), so a job reading its entities from an `s3Object` applies
+/// exactly what that object carried, as an inline one applies what the request carried: both
+/// arms of the modelled input describe the same payload. A job whose source could not be read
+/// as a payload applies nothing — and never reaches the completed status this fold selects on
+/// either. Neither does a payload arm that is not the one its `operationType` performs — an
 /// upsert job carrying a delete payload describes no upsert.
 fn apply_to_entities(
     held: &mut BTreeMap<String, LibraryEntityRecord>,
     job: &DataAutomationLibraryIngestionJobRecord,
 ) {
-    let Some(payload) = job.input_configuration.inline_payload.as_ref() else {
+    let Some(payload) = job.payload.applied() else {
         return;
     };
     match (job.operation_type.as_str(), payload) {
@@ -330,7 +337,16 @@ mod tests {
             operation_type: operation_type.to_string(),
             input_configuration: InputConfiguration {
                 s3_object: None,
-                inline_payload: payload,
+                inline_payload: payload.clone(),
+            },
+            payload: match payload {
+                Some(payload) => {
+                    super::super::ingested_payload::IngestedPayload::Applied(payload)
+                }
+                None => super::super::ingested_payload::IngestedPayload::Unreadable {
+                    error_type: "ValidationException".to_string(),
+                    error_message: "nothing to ingest".to_string(),
+                },
             },
             output_configuration: OutputConfiguration {
                 s3_uri: "s3://bucket/out/".to_string(),

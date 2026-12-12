@@ -6,10 +6,12 @@
 //! RULE. A library holds an entity type from the moment the service has somewhere to resolve
 //! entities of that type in it: the type [`PROVISIONED_ENTITY_TYPE`] the create stands every
 //! library up with, plus every type an accepted `UPSERT` ingestion job has populated
-//! ([`UPSERT_OPERATION`]). Each type is reported ONCE however many jobs have populated it,
-//! and carries the `entityMetadata` derived from the jobs this store holds for that (library,
-//! type) pair — so the list and its contents are state-derived: they grow as the library is
-//! ingested into and go with the library when it is released.
+//! ([`UPSERT_OPERATION`]) — one that has a payload to apply, since a job whose source this
+//! service could not read as a payload ingests no entity and so gives the library nowhere to
+//! resolve one ([`super::ingested_payload`]). Each type is reported ONCE however many jobs
+//! have populated it, and carries the `entityMetadata` derived from the jobs this store holds
+//! for that (library, type) pair — so the list and its contents are state-derived: they grow
+//! as the library is ingested into and go with the library when it is released.
 //!
 //! RECORDED for the provisioned type: the read-back of a freshly created library reports one
 //! `entityTypes` element, `VOCABULARY`, carrying an `entityMetadata` value — so a library
@@ -95,6 +97,9 @@ impl ServiceState {
                 job.library_arn == library_arn
                     && job.entity_type == entity_type
                     && job.operation_type == UPSERT_OPERATION
+                    // A job with no payload to apply populates nothing, so it is none of the
+                    // ingestion this metadata counts.
+                    && job.ingests_a_payload()
             })
             .map(|job| job.creation_time)
             .collect();

@@ -9,20 +9,23 @@
 //! from an object rather than from an inline payload, that object
 //! (`inputConfiguration.s3Object.s3Uri`). The modelled `S3Uri`
 //! (`smithy_query(query="shape",shape="S3Uri")`) constrains only the FORM of such a value,
-//! so whether it addresses anything is a question the object store answers: a submission
-//! naming a bucket the account's object store holds is accepted and mints its job, and one
-//! naming a bucket that store reports it does not hold is refused `400`
-//! `ValidationException` with this service's fixed sentence for an invalid input parameter,
-//! before anything is minted — so it leaves no job behind and no idempotency token either.
-//! The refusal has to be GROUNDED in that answer: an emulator with no object store to ask
-//! establishes nothing about the bucket, so the submission is admitted.
+//! so whether it addresses anything is a question the object store answers — and WHICH
+//! question follows from what the job does with the location: the object it READS its
+//! entities out of has to be one the store holds, while for the prefix it WRITES into the
+//! BUCKET has to be, the object under it not being there yet. A submission every location of
+//! which resolves is accepted and mints its job; one naming a location that store reports it
+//! does not hold is refused `400` `ValidationException` with this service's fixed sentence
+//! for an invalid input parameter, before anything is minted — so it leaves no job behind
+//! and no idempotency token either. The refusal has to be GROUNDED in that answer: an
+//! emulator with no object store to ask establishes nothing about the location, so the
+//! submission is admitted.
 //!
 //! So this suite mounts the object store beside this service on ONE engine — what the
-//! assembled emulator does — and creates its buckets through S3's own front door, so what
-//! the refusal is grounded in is S3's answer rather than anything this test seeded. Its
-//! tables' rows differ along WHICH location names the absent bucket, the form of the
-//! location (a bucket root, a prefix, an object key), the bucket names themselves and the
-//! input source the submission reads from.
+//! assembled emulator does — and creates its buckets and stages its objects through S3's own
+//! front door, so what the refusal is grounded in is S3's answer rather than anything this
+//! test seeded. Its tables' rows differ along WHICH location is the unheld one, the form of
+//! the location (a bucket root, a prefix, an object key, a key nothing holds), the bucket
+//! names themselves and the input source the submission reads from.
 
 use std::sync::Arc;
 
@@ -135,6 +138,32 @@ impl Emulator {
         bucket.to_string()
     }
 
+    /// `PUT /<bucket>/<key>` against the emulator's S3 front door — `PutObject`, staging the
+    /// object a submission reads its entities out of the way a caller would have uploaded it.
+    async fn object(&self, bucket: &str, key: &str, body: &Value) -> String {
+        let request = http::Request::builder()
+            .method("PUT")
+            .uri(format!("https://s3.{REGION}.amazonaws.com/{bucket}/{key}"))
+            .header("host", format!("s3.{REGION}.amazonaws.com"))
+            .header(
+                "authorization",
+                format!(
+                    "AWS4-HMAC-SHA256 Credential=AKIDTESTKEY/20240101/{REGION}/s3/\
+                     aws4_request, SignedHeaders=host, Signature=0123456789abcdef"
+                ),
+            )
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("serializable object"),
+            ))
+            .expect("a valid S3 request");
+        let status = self.router.dispatch(request).await.status().as_u16();
+        assert_eq!(
+            status, 200,
+            "object {key:?} in {bucket:?}: expected PutObject 200, got {status}"
+        );
+        format!("s3://{bucket}/{key}")
+    }
+
     /// `CreateDataAutomationLibrary`; returns the `libraryArn` it minted.
     async fn library(&self, name: &str) -> String {
         let reply = self
@@ -219,6 +248,20 @@ fn object_input(s3_uri: &str) -> Value {
     json!({ "s3Object": { "s3Uri": s3_uri } })
 }
 
+/// The document a staged ingestion source object carries: the modelled `InlinePayload` as a
+/// request's `inlinePayload` spells it, which is what a job reads out of its source object.
+fn source_document() -> Value {
+    json!({
+        "upsertEntitiesInfo": [{
+            "vocabulary": {
+                "entityId": "acme-term",
+                "language": "EN",
+                "phrases": [{ "text": "acme" }],
+            },
+        }],
+    })
+}
+
 /// A submission body: the four required members, with the input source and the output
 /// location the case names.
 fn submission(input: Value, output_s3_uri: &str) -> Value {
@@ -263,13 +306,15 @@ fn assert_invalid_input(case: &str, reply: &Reply) {
     );
 }
 
-/// RULE: a submission is accepted only when every Amazon S3 location it names is a location
-/// of a bucket the object store holds; one naming a bucket that store does not hold is
-/// refused as an invalid input parameter and mints nothing.
+/// RULE: a submission is accepted only when every Amazon S3 location it names is one the
+/// object store holds — an object for the location the job reads, a bucket for the one it
+/// writes; one naming a location that store does not hold is refused as an invalid input
+/// parameter and mints nothing.
 ///
-/// The rows differ along WHICH location names the absent bucket (the output prefix, the
-/// input object, or neither), the FORM of the location (a bucket root, a prefix, an object
-/// key), the input source read from and the bucket names themselves.
+/// The rows differ along WHICH location is the unheld one (the output prefix, the input
+/// object's bucket, the input object's key, or neither), the FORM of the location (a bucket
+/// root, a prefix, an object key), the input source read from and the bucket names
+/// themselves.
 #[tokio::test]
 async fn a_submission_is_accepted_only_for_locations_the_object_store_holds() {
     let emulator = Emulator::with_object_store();
@@ -278,10 +323,18 @@ async fn a_submission_is_accepted_only_for_locations_the_object_store_holds() {
     // service's answer is grounded in S3 holding it.
     let output = emulator.bucket("bda-ingestion-output").await;
     let assets = emulator.bucket("bda.assets-01").await;
+    // The objects a submission can read its entities out of, staged through S3's front door:
+    // one under a prefix, one at the bucket's root.
+    let nested = emulator
+        .object(&assets, "entities/vocabulary.json", &source_document())
+        .await;
+    let at_root = emulator
+        .object(&assets, "vocabulary.json", &source_document())
+        .await;
     let library = emulator.library("ingestion-location-library").await;
 
     // (case, the inputConfiguration, the outputConfiguration's s3Uri, accepted?)
-    let rows: [(&str, Value, String, bool); 8] = [
+    let rows: [(&str, Value, String, bool); 10] = [
         (
             "an inline upsert with its output under a held bucket's prefix",
             inline_upsert_input(),
@@ -307,8 +360,8 @@ async fn a_submission_is_accepted_only_for_locations_the_object_store_holds() {
             false,
         ),
         (
-            "an object read from a held bucket, with its output under a held bucket",
-            object_input(&format!("s3://{assets}/entities/vocabulary.json")),
+            "an object the store holds, with its output under a held bucket",
+            object_input(&nested),
             format!("s3://{output}/library/output/"),
             true,
         ),
@@ -319,15 +372,26 @@ async fn a_submission_is_accepted_only_for_locations_the_object_store_holds() {
             false,
         ),
         (
-            "an object read from a held bucket, with its output under one the store does not \
-             hold",
-            object_input(&format!("s3://{assets}/entities/vocabulary.json")),
+            "a key the held bucket holds no object at",
+            object_input(&format!("s3://{assets}/entities/never-staged.json")),
+            format!("s3://{output}/library/output/"),
+            false,
+        ),
+        (
+            "a location naming the held bucket and no object at all",
+            object_input(&format!("s3://{assets}")),
+            format!("s3://{output}/library/output/"),
+            false,
+        ),
+        (
+            "an object the store holds, with its output under one the store does not hold",
+            object_input(&nested),
             "s3://bda-ingestion-output-absent/library/output/".to_string(),
             false,
         ),
         (
-            "an object read from a held bucket's root-level key",
-            object_input(&format!("s3://{assets}/vocabulary.json")),
+            "an object the store holds at the bucket's root-level key",
+            object_input(&at_root),
             format!("s3://{output}/other-output"),
             true,
         ),
@@ -362,10 +426,10 @@ async fn a_submission_is_accepted_only_for_locations_the_object_store_holds() {
 }
 
 /// RULE: the refusal is grounded in what the object store ANSWERED, so an emulator with no
-/// object store to ask establishes nothing about a bucket and the submission is admitted.
+/// object store to ask establishes nothing about a location and the submission is admitted.
 ///
 /// The rows differ along the location that cannot be resolved (the output prefix, the input
-/// object) and the bucket names named.
+/// object) and the locations named.
 #[tokio::test]
 async fn nothing_is_refused_when_no_object_store_answers() {
     let emulator = Emulator::without_object_store();

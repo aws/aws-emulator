@@ -60,6 +60,12 @@ pub mod library_ingestion;
 /// account's object store holds. Used by `InvokeDataAutomationLibraryIngestionJob`.
 pub mod ingestion_locations;
 
+/// What one ingestion job INGESTS: the payload resolved from its `inputConfiguration` — the
+/// inline arm, or the Amazon S3 object the submission named, read and held to the modelled
+/// payload. Used by `InvokeDataAutomationLibraryIngestionJob` and by the entity fold the two
+/// entity reads serve.
+pub mod ingested_payload;
+
 /// The entity types a DataAutomationLibrary holds — the one its create provisions and the
 /// ones ingestion populates — and the metadata a read reports for each. Used by
 /// `CreateDataAutomationLibrary`, `InvokeDataAutomationLibraryIngestionJob` and

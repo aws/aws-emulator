@@ -389,6 +389,10 @@ mod tests {
                         s3_object: None,
                         inline_payload: None,
                     },
+                    payload: crate::state::ingested_payload::IngestedPayload::Unreadable {
+                        error_type: "ValidationException".to_string(),
+                        error_message: "nothing to ingest".to_string(),
+                    },
                     output_configuration: crate::ops::types::OutputConfiguration {
                         s3_uri: "s3://bucket/prefix".to_string(),
                     },

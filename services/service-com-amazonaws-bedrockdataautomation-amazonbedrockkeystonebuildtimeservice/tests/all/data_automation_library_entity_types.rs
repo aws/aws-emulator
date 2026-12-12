@@ -3,17 +3,21 @@
 //! What a DataAutomationLibrary REPORTS as the entity types it holds.
 //!
 //! THE RULE under test: a library holds the entity type its create provisions, and acquires
-//! another when an `UPSERT` ingestion job naming that type is accepted against it;
-//! `GetDataAutomationLibrary` reports every type the library holds in `entityTypes` — each
-//! type ONCE however many jobs have populated it, each carrying the `entityMetadata` derived
-//! from the jobs this store holds for the pair. A job that takes entities OUT
-//! (`operationType` `DELETE`) gives the library no type.
+//! another when an `UPSERT` ingestion job naming that type is accepted against it with a
+//! payload to apply; `GetDataAutomationLibrary` reports every type the library holds in
+//! `entityTypes` — each type ONCE however many jobs have populated it, each carrying the
+//! `entityMetadata` derived from the jobs this store holds for the pair. A job that takes
+//! entities OUT (`operationType` `DELETE`) gives the library no type, and neither does one
+//! whose source this service could not read as a payload: there is then nowhere to resolve an
+//! entity of that type.
 //!
 //! The suites are TABLE-driven along what the rule generalises over: the entity type (the set
 //! this service admits, `crate::ops::types::ENTITY_TYPE_VALUES`), the
 //! `operationType` (`smithy_query(shape="LibraryIngestionJobOperationType")` -> `["DELETE",
 //! "UPSERT"]`), the input source the submission names (the modelled `InputConfiguration`'s
-//! `s3Object` and `inlinePayload`), and the number of submissions per type.
+//! `s3Object` and `inlinePayload`), and the number of submissions per type. The object store
+//! is mounted beside this service on ONE engine — what the assembled emulator does — so a
+//! submission reading an object reads one that is really there.
 
 use std::sync::Arc;
 
@@ -35,6 +39,12 @@ const REGION: &str = "us-east-1";
 /// `crate::ops::types::ENTITY_TYPE_VALUES` restates.
 const ENTITY_TYPES: [&str; 2] = ["VOCABULARY", "RECOGNIZED_PERSON"];
 
+/// The bucket every case's locations live in, created through S3's own front door.
+const INGESTION_BUCKET: &str = "bda-ingestion";
+
+/// The key the ingestion source object every S3-sourced row reads is staged under.
+const SOURCE_KEY: &str = "entity-type-source.json";
+
 fn authorization() -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential=AKIDTESTKEY/20240101/{REGION}/bedrock/aws4_request, \
@@ -42,12 +52,73 @@ fn authorization() -> String {
     )
 }
 
-fn emulator() -> MultiServiceRouter {
+/// This service AND the object store over one shared engine, with the bucket the submissions
+/// name created and the source object staged — both through S3's own front door, so what this
+/// service resolves is what the object store really holds.
+async fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
-    router.register_service(EmulatedService::new(engine));
+    router.register_service(EmulatedService::new(Arc::clone(&engine)));
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+        Arc::clone(&engine),
+    ));
+    create_bucket(&router).await;
+    put_source_object(&router).await;
     router
+}
+
+/// `PUT /<bucket>` against the emulator's S3 front door — `CreateBucket` in the Region every
+/// case signs for, which takes no location constraint.
+async fn create_bucket(router: &MultiServiceRouter) {
+    let status = s3_write(router, INGESTION_BUCKET.to_string(), Bytes::new()).await;
+    assert_eq!(
+        status, 200,
+        "creating {INGESTION_BUCKET:?}: expected 200, got {status}"
+    );
+}
+
+/// `PUT /<bucket>/<key>` — `PutObject`, staging the ingestion source object the S3-sourced
+/// rows read: the modelled `InlinePayload` as a request's `inlinePayload` spells it, which is
+/// what a job reads out of its source object.
+async fn put_source_object(router: &MultiServiceRouter) {
+    let document = json!({
+        "upsertEntitiesInfo": [{
+            "vocabulary": {
+                "entityId": "source-entity",
+                "language": "EN",
+                "phrases": [{ "text": "mockingbird" }],
+            },
+        }],
+    });
+    let status = s3_write(
+        router,
+        format!("{INGESTION_BUCKET}/{SOURCE_KEY}"),
+        Bytes::from(serde_json::to_vec(&document).expect("a serializable source document")),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "staging {SOURCE_KEY:?} in {INGESTION_BUCKET:?}: expected 200, got {status}"
+    );
+}
+
+/// One `PUT` against the emulator's S3 front door, at the path `path` addresses.
+async fn s3_write(router: &MultiServiceRouter, path: String, body: Bytes) -> u16 {
+    let request = http::Request::builder()
+        .method("PUT")
+        .uri(format!("https://s3.{REGION}.amazonaws.com/{path}"))
+        .header("host", format!("s3.{REGION}.amazonaws.com"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTKEY/20240101/{REGION}/s3/aws4_request, \
+                 SignedHeaders=host, Signature=0123456789abcdef"
+            ),
+        )
+        .body(body)
+        .expect("a valid S3 request");
+    router.dispatch(request).await.status().as_u16()
 }
 
 async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: &Value) -> (u16, Value) {
@@ -117,9 +188,10 @@ fn inline_input(entity_id: &str) -> Value {
     })
 }
 
-/// An `inputConfiguration` naming the S3 object a submission reads from instead.
-fn s3_input(key: &str) -> Value {
-    json!({ "s3Object": { "s3Uri": format!("s3://bda-ingestion/{key}.json") } })
+/// An `inputConfiguration` naming the S3 object a submission reads from instead — the source
+/// object staged in the bucket every case's locations live in.
+fn s3_input() -> Value {
+    json!({ "s3Object": { "s3Uri": format!("s3://{INGESTION_BUCKET}/{SOURCE_KEY}") } })
 }
 
 /// `InvokeDataAutomationLibraryIngestionJob` for one (entity type, operation type, input)
@@ -140,7 +212,7 @@ async fn submit(
         "entityType": entity_type,
         "operationType": operation_type,
         "inputConfiguration": input,
-        "outputConfiguration": { "s3Uri": "s3://bda-ingestion/output/entity-types" },
+        "outputConfiguration": { "s3Uri": format!("s3://{INGESTION_BUCKET}/output/entity-types") },
     });
     let (status, payload) = call(router, "PUT", &uri, &body).await;
     assert_eq!(
@@ -206,7 +278,7 @@ fn assert_metadata(metadata: Option<&String>, expected_jobs: u64, case: &str) {
 /// beyond it — the metadata says nothing has been ingested into that type yet.
 #[tokio::test]
 async fn a_created_library_holds_the_provisioned_entity_type() {
-    let router = emulator();
+    let router = emulator().await;
     let arn = create_library(&router, "provisioned_library").await;
     let library = read_library(&router, &arn, "a fresh library").await;
     let reported = reported_types(&library, "a fresh library");
@@ -224,7 +296,7 @@ async fn a_created_library_holds_the_provisioned_entity_type() {
 /// it with the metadata derived from the jobs this store holds for the pair.
 #[tokio::test]
 async fn an_upsert_submission_gives_the_library_the_type_it_names() {
-    let router = emulator();
+    let router = emulator().await;
 
     // (case, the entity type, the input source the submission names)
     let rows: Vec<(String, &str, Value)> = ENTITY_TYPES
@@ -239,7 +311,7 @@ async fn an_upsert_submission_gives_the_library_the_type_it_names() {
                 (
                     format!("{entity_type} from an S3 object"),
                     *entity_type,
-                    s3_input("entity-type-source"),
+                    s3_input(),
                 ),
             ]
         })
@@ -277,7 +349,7 @@ async fn an_upsert_submission_gives_the_library_the_type_it_names() {
 /// been ingested into.
 #[tokio::test]
 async fn a_type_is_reported_once_however_many_jobs_populated_it() {
-    let router = emulator();
+    let router = emulator().await;
     let arn = create_library(&router, "repeatedly_ingested_library").await;
 
     // (case, how many UPSERT submissions of each type have been accepted)
@@ -328,7 +400,7 @@ async fn a_type_is_reported_once_however_many_jobs_populated_it() {
 /// library keeps reporting exactly the types it already held.
 #[tokio::test]
 async fn a_delete_submission_gives_the_library_no_type() {
-    let router = emulator();
+    let router = emulator().await;
 
     for entity_type in ENTITY_TYPES {
         let case = format!("a DELETE submission of {entity_type}");
@@ -362,7 +434,7 @@ async fn a_delete_submission_gives_the_library_no_type() {
 /// identically, and the second read reports what the first did.
 #[tokio::test]
 async fn reading_the_entity_types_changes_nothing() {
-    let router = emulator();
+    let router = emulator().await;
     let arn = create_library(&router, "stable_entity_types").await;
     submit(
         &router,

@@ -13,8 +13,10 @@
 //! one under that library, a read of the (library, job) pair reports it, and a listing of
 //! that library enumerates exactly the jobs minted under it — never a job of another
 //! library — in this service's listing order ([`super::in_listing_order`]), one page at a
-//! time. A job is accepted [`INGESTION_JOB_IN_PROGRESS`] and reaches
-//! [`INGESTION_JOB_COMPLETED`] once the clock has made that transition due, from which
+//! time. A job is accepted [`INGESTION_JOB_IN_PROGRESS`] and settles into the terminal
+//! status its own payload decides once the clock has made that transition due
+//! ([`INGESTION_JOB_COMPLETED`] for a job that ingests what its submission described,
+//! [`INGESTION_JOB_FAILED`] for one whose source could not be read as a payload), from which
 //! instant every read of it reports the same `completionTime`.
 //!
 //! Single-homed here because all three operations project the same record: three copies
@@ -37,14 +39,24 @@ use crate::ops::types::{
 /// returns is the in-flight one.
 pub const INGESTION_JOB_IN_PROGRESS: &str = "IN_PROGRESS";
 
-/// The terminal status of an ingestion job this store accepted. See
+/// The terminal status of an ingestion job that INGESTED what its submission described. See
 /// [`INGESTION_JOB_IN_PROGRESS`] for the source of the value.
 ///
-/// The two error statuses of that set (`COMPLETED_WITH_ERRORS`, `FAILED`) are reached by
-/// no path here: nothing in this emulator fails an ingestion job it has accepted, and a
-/// submission this service refuses is refused on the wire rather than recorded as a
-/// failed job.
+/// A job reaches it only if the payload it ingests is one this store resolved
+/// ([`super::ingested_payload`]); one whose source could not be read as a payload ingested
+/// nothing and reaches [`INGESTION_JOB_FAILED`] instead, so this status is never a success
+/// claimed for work that left the library unchanged.
 pub const INGESTION_JOB_COMPLETED: &str = "COMPLETED";
+
+/// The terminal status of an ingestion job whose source this service could not read as a
+/// payload: it ingested nothing, and reports the `errorType` and `errorMessage` saying why
+/// ([`super::ingested_payload`]). See [`INGESTION_JOB_IN_PROGRESS`] for the source of the
+/// value.
+///
+/// The remaining status of that set (`COMPLETED_WITH_ERRORS`) is reached by no path here: a
+/// payload is applied WHOLE — the document either describes the payload the job applies or
+/// describes none — so no job of this store half-succeeds.
+pub const INGESTION_JOB_FAILED: &str = "FAILED";
 
 /// How long after `InvokeDataAutomationLibraryIngestionJob` the clock owes a job its
 /// `IN_PROGRESS` -> `COMPLETED` transition.
@@ -162,6 +174,13 @@ pub struct DataAutomationLibraryIngestionJobRecord {
     pub operation_type: String,
     /// The submission's input, as submitted: what the job reads.
     pub input_configuration: InputConfiguration,
+    /// What this job INGESTS, resolved from [`Self::input_configuration`] at the instant the
+    /// submission was accepted: the payload the entity fold applies when the job's completion
+    /// falls due, or why the job's source could not be read as one
+    /// ([`super::ingested_payload`]). Stored, because an Amazon S3 source is read over a call
+    /// into another emulated service and a read of this job may make no such call: every
+    /// projection below is a pure function of the record.
+    pub payload: super::ingested_payload::IngestedPayload,
     pub output_configuration: OutputConfiguration,
     pub notification_configuration: Option<NotificationConfiguration>,
     pub creation_time: ::aws_smithy_types::DateTime,
@@ -177,23 +196,36 @@ pub struct DataAutomationLibraryIngestionJobRecord {
 
 impl DataAutomationLibraryIngestionJobRecord {
     /// This job's modeled `jobStatus` as of `now`: in flight until the transition the
-    /// submission owed falls due, completed from then on.
+    /// submission owed falls due, and from then on the terminal status its own payload
+    /// decides — completed for a job that ingests what its submission described, failed for
+    /// one whose source could not be read as a payload.
     ///
-    /// A pure function of the stored due instant, so reporting it writes nothing and two
-    /// readers at the same instant agree.
+    /// A pure function of the stored due instant and the stored payload, so reporting it
+    /// writes nothing and two readers at the same instant agree.
     #[must_use]
     pub fn status_at(&self, now: SystemTime) -> &'static str {
-        if now >= self.completes_at {
+        if now < self.completes_at {
+            INGESTION_JOB_IN_PROGRESS
+        } else if self.ingests_a_payload() {
             INGESTION_JOB_COMPLETED
         } else {
-            INGESTION_JOB_IN_PROGRESS
+            INGESTION_JOB_FAILED
         }
     }
 
-    /// The `completionTime` this job reports as of `now`: the instant it completed on once
-    /// it has, and nothing while it is still in flight — a job that has not finished has
+    /// Whether this job has a payload to apply at all — what decides both its terminal status
+    /// and whether its library has somewhere to resolve entities of the type it names
+    /// ([`super::library_entity_types`]).
+    #[must_use]
+    pub fn ingests_a_payload(&self) -> bool {
+        self.payload.applied().is_some()
+    }
+
+    /// The `completionTime` this job reports as of `now`: the instant it settled on once it
+    /// has, and nothing while it is still in flight — a job that has not finished has
     /// no completion instant to report, which is why the modelled member is optional where
-    /// `creationTime` is required.
+    /// `creationTime` is required. A job that failed has finished, so it reports its instant
+    /// exactly as a completed one does.
     #[must_use]
     pub fn completion_time_at(&self, now: SystemTime) -> Option<::aws_smithy_types::DateTime> {
         (now >= self.completes_at).then_some(self.completion_time)
@@ -214,11 +246,23 @@ impl DataAutomationLibraryIngestionJobRecord {
             job_status: self.status_at(now).to_string(),
             output_configuration: self.output_configuration.clone(),
             completion_time: self.completion_time_at(now),
-            // Nothing here fails a job it accepted, so a job carries no error to report;
-            // the two error members stay absent rather than carrying an invented reason.
-            error_message: None,
-            error_type: None,
+            // The two error members are what a job whose source could not be read reports,
+            // and only once it has settled: a job still in flight has reached no failure
+            // yet, and one that ingests its payload has none to report.
+            error_type: self.failure_at(now).map(|(error_type, _)| error_type.to_string()),
+            error_message: self
+                .failure_at(now)
+                .map(|(_, message)| message.to_string()),
         }
+    }
+
+    /// The `errorType` and `errorMessage` this job reports as of `now`: the pair its stored
+    /// payload carries once the clock has settled the job, and nothing before that.
+    #[must_use]
+    pub fn failure_at(&self, now: SystemTime) -> Option<(&str, &str)> {
+        (now >= self.completes_at)
+            .then(|| self.payload.failure())
+            .flatten()
     }
 
     /// Project the record onto the NARROW `DataAutomationLibraryIngestionJobSummary` item
