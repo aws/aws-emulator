@@ -1000,6 +1000,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // those members' own documentation states ("the change is asynchronously applied
         // as soon as possible").
         let apply_immediately = input.apply_immediately == Some(true);
+        // The instant this modification was accepted, from which every change it owes runs:
+        // the staged settings an immediate modification asked for "as soon as possible", and
+        // the log-export delta, which is owed from here whatever `ApplyImmediately` said.
+        let accepted_at = ::std::time::Instant::now();
         // `BackupRetentionPeriod` states a rule of its own inside that split: the change
         // "applied during the next maintenance window unless the ApplyImmediately
         // parameter is enabled" is the one that ENABLES or DISABLES automated backups
@@ -1051,10 +1055,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // change is staged and reported as pending exactly as the settings above are,
             // and the instance's `EnabledCloudwatchLogsExports` lists the types it is
             // exporting NOW until the change is applied.
+            //
+            // WHEN it is applied is this member's own rule rather than the structure's: "a
+            // change to the CloudwatchLogsExportConfiguration parameter is always applied to
+            // the DB instance immediately. Therefore, the ApplyImmediately parameter has no
+            // effect." So the delta carries the instant it is owed at — the span every
+            // change this service owes takes, counted from this call — and it lands then even
+            // where the rest of the staged record waits for the maintenance window.
             cloudwatch_logs_exports: input.cloudwatch_logs_export_configuration.map(
                 |exports| crate::state::PendingLogExports {
                     enable: exports.enable_log_types.unwrap_or_default(),
                     disable: exports.disable_log_types.unwrap_or_default(),
+                    apply_at: accepted_at + crate::state::STATUS_TRANSITION_DELAY,
                 },
             ),
             // Filled in below for a modification the caller asked to apply as soon as
@@ -1094,7 +1106,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // takes. The two are owed from the SAME instant, so a caller never reads an instance
         // that is `available` with the change still pending or one that has applied it while
         // still `modifying`.
-        let accepted_at = ::std::time::Instant::now();
         if !staged.is_empty() || apply_immediately {
             let pending = record
                 .deferred_modification

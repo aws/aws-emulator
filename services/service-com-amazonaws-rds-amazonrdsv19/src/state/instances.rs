@@ -551,20 +551,46 @@ impl DbInstanceRecord {
     /// after which the instance runs under the staged settings and has nothing pending.
     ///
     /// Nothing is applied before then: a modification staged for a window that has not come
-    /// round stays pending however often the instance is read.
+    /// round stays pending however often the instance is read — except the log-export delta,
+    /// whose own documented instant is read here too.
     fn settle_deferred_modification(&mut self) {
+        let now = Instant::now();
         let due = self
             .deferred_modification
             .as_ref()
             .is_some_and(|staged| {
-                staged.is_due(self.preferred_maintenance_window.as_deref(), Instant::now())
+                staged.is_due(self.preferred_maintenance_window.as_deref(), now)
             });
-        if !due {
+        if due {
+            if let Some(staged) = self.deferred_modification.take() {
+                self.engine_log.record("applying pending modified values");
+                staged.apply(self);
+            }
             return;
         }
-        if let Some(staged) = self.deferred_modification.take() {
-            self.engine_log.record("applying pending modified values");
-            staged.apply(self);
+        // The log-export delta is the one staged setting that does not wait for that window:
+        // `CloudwatchLogsExportConfiguration` is "always applied to the DB instance
+        // immediately. Therefore, the ApplyImmediately parameter has no effect." So it is
+        // owed at an instant of its own and lands when that instant has passed, while
+        // everything staged beside it goes on waiting
+        // ([`DeferredModification::take_due_log_exports`]).
+        let Some(exports) = self
+            .deferred_modification
+            .as_mut()
+            .and_then(|staged| staged.take_due_log_exports(now))
+        else {
+            return;
+        };
+        self.engine_log.record("applying pending modified values");
+        exports.apply(self);
+        // An instance left with nothing staged keeps no record at all: `PendingModifiedValues`
+        // "is returned only when there are pending changes".
+        if self
+            .deferred_modification
+            .as_ref()
+            .is_some_and(DeferredModification::is_empty)
+        {
+            self.deferred_modification = None;
         }
     }
 

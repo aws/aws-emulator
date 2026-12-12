@@ -12,6 +12,13 @@
 //! can report is one the service defers to the window, and one it cannot is applied as soon
 //! as possible whatever `ApplyImmediately` says. That is why this record's fields are that
 //! structure's members and not every member `ModifyDBInstance` takes.
+//!
+//! One member states its own exception, and it is read from that member's documentation
+//! rather than from the structure: `CloudwatchLogsExportConfiguration` is "always applied to
+//! the DB instance immediately. Therefore, the ApplyImmediately parameter has no effect". So
+//! the log-export delta is staged and reported as pending like the rest, and it is owed at an
+//! instant of its own instead of waiting for the window ([`PendingLogExports::apply_at`],
+//! [`DeferredModification::take_due_log_exports`]).
 
 use super::*;
 
@@ -50,6 +57,10 @@ pub struct DeferredModification {
     /// `PendingCloudwatchLogsExports`: the log types a staged modification turns ON and OFF
     /// for export to CloudWatch Logs ([`PendingLogExports`]). `None` for a modification that
     /// named no `CloudwatchLogsExportConfiguration`.
+    ///
+    /// It is reported as pending like every other staged setting, and it is the one that does
+    /// NOT wait for the maintenance window: it carries the instant it is owed at itself
+    /// ([`PendingLogExports::apply_at`]).
     pub cloudwatch_logs_exports: Option<PendingLogExports>,
     /// The instant this service OWES these settings, for a modification the caller asked to
     /// apply as soon as possible: `ApplyImmediately` "specifies whether the modifications in
@@ -66,12 +77,42 @@ pub struct DeferredModification {
 /// The log types a staged modification turns on and off for export to CloudWatch Logs:
 /// `CloudwatchLogsExportConfiguration`'s `EnableLogTypes` and `DisableLogTypes`, which is
 /// what `PendingCloudwatchLogsExports` reports while the change is pending.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct PendingLogExports {
     /// `LogTypesToEnable`: "the log types that are being enabled".
     pub enable: Vec<String>,
     /// `LogTypesToDisable`: "the log types that are being disabled".
     pub disable: Vec<String>,
+    /// The instant this service owes THIS change, which is an instant of its own rather
+    /// than the one the rest of the staged settings wait for:
+    /// `CloudwatchLogsExportConfiguration` is "always applied to the DB instance
+    /// immediately. Therefore, the ApplyImmediately parameter has no effect", so the delta
+    /// is applied as soon as possible whatever that parameter said and never waits for a
+    /// maintenance window. Asynchronously, as every change this service owes is, so the
+    /// instance reports the delta as pending until this instant and the types it is
+    /// exporting NOW until then.
+    pub apply_at: Instant,
+}
+
+impl PendingLogExports {
+    /// Write this delta onto `record`: "the log types that are being enabled" and "being
+    /// disabled", so the enabled set the instance reports is the stored one plus what the
+    /// modification enables, less what it disables.
+    pub fn apply(self, record: &mut DbInstanceRecord) {
+        for log_type in self.enable {
+            if !record.enabled_cloudwatch_logs_exports.contains(&log_type) {
+                record.enabled_cloudwatch_logs_exports.push(log_type);
+            }
+        }
+        for log_type in self.disable {
+            record
+                .enabled_cloudwatch_logs_exports
+                .retain(|enabled| *enabled != log_type);
+        }
+        record
+            .enabled_cloudwatch_logs_exports
+            .truncate(MAX_CLUSTER_LIST_ENTRIES);
+    }
 }
 
 impl DeferredModification {
@@ -173,9 +214,18 @@ impl DeferredModification {
         // each type the later request enables is one it enables, whichever list an earlier
         // request put it in.
         if let Some(staged) = cloudwatch_logs_exports {
+            // The delta is owed at the LAST request's instant, the one that named it: each
+            // request's log-export change is applied immediately from when that request was
+            // accepted.
+            let owed_at = staged.apply_at;
             let held = self
                 .cloudwatch_logs_exports
-                .get_or_insert_with(PendingLogExports::default);
+                .get_or_insert_with(|| PendingLogExports {
+                    enable: Vec::new(),
+                    disable: Vec::new(),
+                    apply_at: owed_at,
+                });
+            held.apply_at = owed_at;
             held.enable.retain(|held| !staged.disable.contains(held));
             held.disable.retain(|held| !staged.enable.contains(held));
             for log_type in staged.enable {
@@ -268,24 +318,33 @@ impl DeferredModification {
         if let Some(value) = self.master_user_password {
             record.master_user_password = Some(value);
         }
-        // "The log types that are being enabled" and "being disabled": the enabled set the
-        // instance reports is the stored one plus what the modification enables, less what it
-        // disables.
+        // The log-export delta goes on with the rest where the whole staged record is
+        // applied together — a window that came round, an immediate modification's instant,
+        // or the reboot that puts the staged settings into force
+        // ([`PendingLogExports::apply`] is the one place that writes it).
         if let Some(exports) = self.cloudwatch_logs_exports {
-            for log_type in exports.enable {
-                if !record.enabled_cloudwatch_logs_exports.contains(&log_type) {
-                    record.enabled_cloudwatch_logs_exports.push(log_type);
-                }
-            }
-            for log_type in exports.disable {
-                record
-                    .enabled_cloudwatch_logs_exports
-                    .retain(|enabled| *enabled != log_type);
-            }
-            record
-                .enabled_cloudwatch_logs_exports
-                .truncate(MAX_CLUSTER_LIST_ENTRIES);
+            exports.apply(record);
         }
+    }
+
+    /// Take out the log-export delta whose own instant has PASSED, leaving the settings that
+    /// still wait for the maintenance window staged.
+    ///
+    /// `CloudwatchLogsExportConfiguration` is the one staged setting that does not wait for
+    /// that window — "a change to the CloudwatchLogsExportConfiguration parameter is always
+    /// applied to the DB instance immediately. Therefore, the ApplyImmediately parameter has
+    /// no effect" — so it is owed at an instant of its own
+    /// ([`PendingLogExports::apply_at`]) and is applied when that instant has come round
+    /// however long the rest of the record stays pending.
+    pub fn take_due_log_exports(&mut self, now: Instant) -> Option<PendingLogExports> {
+        if self
+            .cloudwatch_logs_exports
+            .as_ref()
+            .is_some_and(|exports| now >= exports.apply_at)
+        {
+            return self.cloudwatch_logs_exports.take();
+        }
+        None
     }
 
     /// Take out of this record the settings the RESTART of the instance's engine does not put

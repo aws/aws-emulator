@@ -811,7 +811,10 @@ async fn a_log_export_configuration_is_pending_and_then_lists_the_types_it_enabl
 }
 
 /// The values of every `<member>` of the list element `named` of `xml`, in order.
-fn texts_in(xml: &str, named: &str) -> Vec<String> {
+///
+/// `pub(crate)` for the same reason [`an_instance`] is: a sibling suite of this one test
+/// target reads a list element through this helper rather than keeping a second copy of it.
+pub(crate) fn texts_in(xml: &str, named: &str) -> Vec<String> {
     subtrees(xml, named)
         .into_iter()
         .flat_map(|list| texts(&list, "member"))
