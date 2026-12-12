@@ -139,7 +139,32 @@ impl Emulator {
     /// Call `operation` with `body`, signed for `region` so the service resolves the
     /// request's region the way it does in production (the SigV4 credential scope).
     pub(crate) async fn call_in(&self, region: &str, operation: &str, body: &Value) -> (u16, Value) {
-        let request = http::Request::builder()
+        self.dispatch(region, operation, body, None).await
+    }
+
+    /// Call `operation` the way ANOTHER SERVICE OF THIS PROCESS calls it: the same request a
+    /// client makes, carrying the chain-depth extension the framework's callback transport
+    /// stamps on every in-process call (`smithy_server_runtime::CallbackRecursionDepth`),
+    /// which is a request EXTENSION and so the one thing about a request a caller outside
+    /// this process cannot state for itself.
+    pub(crate) async fn call_as_another_service(
+        &self,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
+        self.dispatch(REGION, operation, body, Some(1)).await
+    }
+
+    /// Dispatch one request, from a client (`depth` `None`) or from another service of this
+    /// process (`depth` the chain depth its callback transport stamps).
+    async fn dispatch(
+        &self,
+        region: &str,
+        operation: &str,
+        body: &Value,
+        depth: Option<u8>,
+    ) -> (u16, Value) {
+        let mut builder = http::Request::builder()
             .method("POST")
             .uri("/")
             .header("content-type", "application/x-amz-json-1.1")
@@ -150,7 +175,11 @@ impl Emulator {
                     "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/kinesis/\
                      aws4_request, SignedHeaders=host;x-amz-target, Signature=deadbeef"
                 ),
-            )
+            );
+        if let Some(depth) = depth {
+            builder = builder.extension(smithy_server_runtime::CallbackRecursionDepth(depth));
+        }
+        let request = builder
             .body(Bytes::from(body.to_string()))
             .expect("build the request");
         let response = self.router.dispatch(request).await;

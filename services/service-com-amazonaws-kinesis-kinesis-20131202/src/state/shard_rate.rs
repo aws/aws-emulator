@@ -6,10 +6,15 @@
 //! "GetShardIterator has a limit of five transactions per second per account per open shard"
 //! (`GetShardIterator`) — a rate PER SHARD, like the write rate a producer is metered by
 //! ([`super::WriteQuota`]), so it is accounted on the shard the request addresses rather than
-//! on the stream or on the caller. A request past it is refused with the error the model
+//! on the stream. A request past it is refused with the error the model
 //! declares for "the request rate for the stream is too high"
 //! (`ProvisionedThroughputExceededException`), and the identical request is served again once
 //! the rate has refilled — nothing here sleeps or polls.
+//!
+//! What the rate meters is the TRANSACTIONS AN ACCOUNT'S CLIENTS make against the shard; a
+//! read another service of this process performs through a reader of its own, while consuming
+//! the shard for a client it has already served elsewhere, spends none of it
+//! ([`charges_shard_iterator_rate`]).
 //!
 //! The accounting is the tree's one token bucket ([`::service_common::token_bucket`]), read
 //! on the MONOTONIC clock a rate has to be read on, and a request the shard does not admit
@@ -53,6 +58,21 @@ impl IteratorRateQuota {
     pub fn admits(&mut self, at: Instant) -> bool {
         self.requests.admits(ITERATOR_LIMITS, at)
     }
+}
+
+/// Whether the transaction this request makes is CHARGED to the account's per-shard
+/// `GetShardIterator` allowance.
+///
+/// The published rate meters the transactions an account's CLIENTS make against one open
+/// shard. A call another service of this process makes into this one is no such transaction:
+/// that service reads the shard through a reader of its own, while consuming the stream for a
+/// client it has already served elsewhere, so it spends nothing of the allowance a client is
+/// refused past — and a client reading the same shard directly is served whatever that service
+/// is doing to it. Such a call is told apart by the stamp only this process can put on a
+/// request ([`super::is_in_process_call`]), which no caller outside it can state for itself.
+#[must_use]
+pub fn charges_shard_iterator_rate(ctx: &::smithy_server_runtime::OperationContext<'_>) -> bool {
+    !super::is_in_process_call(ctx)
 }
 
 /// How a data-plane call states that the shard it addressed is past a rate it is metered at:

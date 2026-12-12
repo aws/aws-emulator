@@ -10,10 +10,13 @@
 //! refused with the modelled `ProvisionedThroughputExceededException` and the sentence this
 //! service refuses a per-shard rate with ([`crate::state::rate_exceeded_message`]), and the
 //! identical request is served again once the rate has refilled
-//! ([`crate::state::IteratorRateQuota`]). A `StartingSequenceNumber` no shard of the stream
-//! ever minted — one of a deleted stream, or of an earlier incarnation of a reused stream
-//! name — is refused as the value it is, naming this operation, the shard, the stream and
-//! the account ([`crate::state::foreign_stream_message`]).
+//! ([`crate::state::IteratorRateQuota`]). What the rate meters is a CLIENT's transaction: a
+//! read another service of this process makes while consuming the stream for a client it has
+//! already served elsewhere is charged nothing
+//! ([`crate::state::charges_shard_iterator_rate`]). A `StartingSequenceNumber` no shard of the
+//! stream ever minted — one of a deleted stream, or of an earlier incarnation of a reused
+//! stream name — is refused as the value it is, naming this operation, the shard, the stream
+//! and the account ([`crate::state::foreign_stream_message`]).
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`GetShardIterator::handle`] with real behaviour and
@@ -406,12 +409,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not admit is refused with the modelled throttling error — and the identical request
         // is served again once the rate has refilled. A request the shard does not admit
         // spends nothing.
+        //
+        // What the rate counts is a CLIENT's transaction: a read another service of this
+        // process makes while consuming the stream for a client it already served elsewhere
+        // reads through its own reader and is charged nothing
+        // ([`crate::state::charges_shard_iterator_rate`]), so a client reading the shard
+        // directly keeps its whole allowance however hard such a consumer polls.
         let stream_name = stream.name.clone();
         let shard_id = input.shard_id.clone();
-        let admitted = stream
-            .shards
-            .get_mut(index)
-            .is_some_and(|shard| shard.admits_iterator_request(asked_at));
+        let admitted = !crate::state::charges_shard_iterator_rate(ctx)
+            || stream
+                .shards
+                .get_mut(index)
+                .is_some_and(|shard| shard.admits_iterator_request(asked_at));
         if !admitted {
             return Err(rate_exceeded(&stream_name, &shard_id));
         }
