@@ -12,17 +12,20 @@
 //!    StackSet reports as the role it ran under. With service-managed permissions "StackSets
 //!    automatically creates the IAM roles required", so one that named none reports none.
 //! 2. **A deployment can only run as a role the administrator account holds**: when the
-//!    account's own IAM records show the role the request NAMED is not there, the deployment
-//!    of every target fails — the stack instance reports `OUTDATED` with the detailed status
-//!    `FAILED`, no stack, and the `StatusReason` CloudFormation gives that failure — and the
-//!    operation concludes `FAILED` counting those targets. A role that account DOES hold
-//!    deploys as normal, and so does a role of another account, which this emulator holds no
-//!    records for.
+//!    account's own IAM records show a role the request NAMED — and thereby asserted exists —
+//!    is not there, the deployment of every target fails — the stack instance reports
+//!    `OUTDATED` with the detailed status `FAILED`, no stack, and the `StatusReason`
+//!    CloudFormation gives that failure — and the operation concludes `FAILED` counting those
+//!    targets. A role that account DOES hold deploys as normal, and so do the roles this
+//!    emulator holds no records about: a role of another account, and the CONVENTIONAL
+//!    administration role, which an account establishes outside the surface this emulator
+//!    serves whether a request spells it out or leaves it to the convention.
 //!
-//! The rows span the class the rules generalise over: the default role and a role of the
-//! caller's own, a role IAM holds and one it does not, one target and four (two accounts in
-//! two Regions), an ARN naming another account, and both calls that deploy a StackSet's
-//! instances (`CreateStackInstances` and `UpdateStackSet`).
+//! The rows span the class the rules generalise over: the conventional role left to the
+//! convention, that same role spelled out by the request, and a role of the caller's own; a
+//! role IAM holds and one it does not; one target and four (two accounts in two Regions); an
+//! ARN naming another account; and both calls that deploy a StackSet's instances
+//! (`CreateStackInstances` and `UpdateStackSet`).
 //!
 //! Every call goes through the real request path (form-encoded body in, XML envelope out) on
 //! a router carrying IAM beside CloudFormation on one engine, so the roles these rows create
@@ -267,6 +270,22 @@ fn rows() -> Vec<Row> {
             case: "the default administration role, which nothing told this emulator about",
             stack_set: "admin-role-default",
             names_role: None,
+            role_account: ACCOUNT_ID,
+            iam_holds_the_role: false,
+            accounts: &[ACCOUNT_ID],
+            regions: &[REGION],
+            deploys_as: DEFAULT_ADMIN_ROLE,
+            fails: false,
+        },
+        Row {
+            // The same conventional role, SPELLED OUT by the request instead of left to the
+            // convention: an account establishes that role outside the surface this emulator
+            // serves — a deployment made through another service of this emulator names it
+            // for exactly that reason — so naming it asserts no more about its existence than
+            // naming none does, and the deployment runs.
+            case: "the conventional administration role, named by the request",
+            stack_set: "admin-role-default-named",
+            names_role: Some(DEFAULT_ADMIN_ROLE),
             role_account: ACCOUNT_ID,
             iam_holds_the_role: false,
             accounts: &[ACCOUNT_ID],
