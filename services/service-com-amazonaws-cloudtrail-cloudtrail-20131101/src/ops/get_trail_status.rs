@@ -263,8 +263,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(GetTrailStatusOutput {
             is_logging: Some(status.is_logging),
-            start_logging_time: status.start_logging_time.map(::aws_smithy_types::DateTime::from),
-            stop_logging_time: status.stop_logging_time.map(::aws_smithy_types::DateTime::from),
+            // Both halves of the report state the same instants, at the whole-second
+            // resolution CloudTrail reports them in
+            // (`crate::state::reported_instant`).
+            start_logging_time: status.start_logging_time.map(crate::state::reported_instant),
+            stop_logging_time: status.stop_logging_time.map(crate::state::reported_instant),
             // The deprecated string forms of the two instants above: a member of that
             // half of the report is always present, empty while it has no instant to
             // carry (see [`reported`]).
@@ -273,7 +276,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "Specifies the date and time that CloudTrail last delivered log files to an
             // account's Amazon S3 bucket": the newest log file this trail's bucket holds,
             // and `None` for a trail none of whose calls has been delivered yet.
-            latest_delivery_time: latest_delivery.map(::aws_smithy_types::DateTime::from),
+            latest_delivery_time: latest_delivery.map(crate::state::reported_instant),
             // The deprecated string forms of that same instant: the attempt CloudTrail
             // made, and the one that succeeded — which, for a delivery whose object the
             // bucket holds, are the same attempt.

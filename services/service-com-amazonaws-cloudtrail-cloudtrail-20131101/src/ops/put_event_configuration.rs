@@ -16,7 +16,8 @@
 //!
 //! The configuration is persisted on the addressed record, so
 //! `GetEventConfiguration` — and every later read of the resource — reports what
-//! this call wrote.
+//! this call wrote; the echo reports it from the stored record too, with the list
+//! member of the addressed kind always present and empty when nothing is configured.
 //!
 //! ## Shape of an operation
 //!
@@ -416,12 +417,13 @@ fn configure_event_data_store(
     record.updated_at = Some(now);
 
     // Report the STORED configuration, so this answer and every later read of the
-    // store are the same values.
+    // store are the same values. The selectors are the store's whole share of this
+    // answer, so the member is always reported — an EMPTY list for a store
+    // configured with none, never an absent member.
     Ok(PutEventConfigurationOutput {
         event_data_store_arn: Some(record.arn()),
         max_event_size: Some(record.max_event_size.as_wire().to_string()),
-        context_key_selectors: (!record.context_key_selectors.is_empty())
-            .then(|| record.context_key_selectors.clone()),
+        context_key_selectors: Some(record.context_key_selectors.clone()),
         trail_arn: None,
         aggregation_configurations: None,
     })
@@ -530,11 +532,12 @@ fn configure_trail(
     record.aggregation_configurations = aggregation_configurations.to_vec();
 
     // Report the STORED configuration, so this answer and every later read of the
-    // trail are the same values.
+    // trail are the same values. The aggregation configurations are the trail's whole
+    // share of this answer, so the member is always reported — an EMPTY list for a
+    // trail configured with none, never an absent member.
     Ok(PutEventConfigurationOutput {
         trail_arn: Some(record.trail_arn.clone()),
-        aggregation_configurations: (!record.aggregation_configurations.is_empty())
-            .then(|| record.aggregation_configurations.clone()),
+        aggregation_configurations: Some(record.aggregation_configurations.clone()),
         event_data_store_arn: None,
         max_event_size: None,
         context_key_selectors: None,

@@ -826,13 +826,30 @@ pub const EVENT_DATA_STORE_SUBJECT: &str = "Event data store";
 /// parses them with — so the instant is TRUNCATED to the second rather than rounded, and a
 /// rendered time never names an instant later than the one it reports.
 pub fn iso8601(at: SystemTime) -> Option<String> {
-    let whole_seconds = at
-        .duration_since(::std::time::UNIX_EPOCH)
-        .map(|since| ::std::time::UNIX_EPOCH + Duration::from_secs(since.as_secs()))
-        .unwrap_or(at);
-    ::aws_smithy_types::DateTime::from(whole_seconds)
+    ::aws_smithy_types::DateTime::from(whole_second(at))
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .ok()
+}
+
+/// The whole second the instant `at` falls in.
+///
+/// TRUNCATED rather than rounded, so a reported time never names an instant later
+/// than the one it reports.
+pub fn whole_second(at: SystemTime) -> SystemTime {
+    at.duration_since(::std::time::UNIX_EPOCH)
+        .map(|since| ::std::time::UNIX_EPOCH + Duration::from_secs(since.as_secs()))
+        .unwrap_or(at)
+}
+
+/// Render an instant as one of the `Date` members a trail's status report carries.
+///
+/// The resolution is part of the form: the instants CloudTrail reports a trail's
+/// logging and delivery at are whole seconds since the epoch, and the report states
+/// each of them twice — once as a `Date` member and once as the deprecated String
+/// member [`iso8601`] renders — so both halves are built from the same
+/// [`whole_second`] and cannot name two different instants.
+pub fn reported_instant(at: SystemTime) -> ::aws_smithy_types::DateTime {
+    ::aws_smithy_types::DateTime::from(whole_second(at))
 }
 
 /// How many result rows one `GetQueryResults` page carries when the caller names no
@@ -2105,11 +2122,14 @@ pub const MISSING_EVENT_DATA_STORE_CONFIGURATION_MESSAGE: &str =
     "You must specify the maximum event size and context key selectors.";
 
 /// The refusal text for a `PutEventConfiguration` call that addresses a trail
-/// without stating the configuration to apply to it. `AggregationConfigurations`
+/// without stating the configuration to apply to it — `AggregationConfigurations`
 /// is the only trail-level setting this operation carries ("The list of
-/// aggregation configurations that you want to configure for the trail").
-pub const MISSING_TRAIL_CONFIGURATION_MESSAGE: &str =
-    "You must specify the aggregation configurations.";
+/// aggregation configurations that you want to configure for the trail") — as the
+/// recorded response of the real service words it.
+///
+/// The WHOLE sentence is fixed text: it names neither the member the request left
+/// out nor anything else of the request.
+pub const MISSING_TRAIL_CONFIGURATION_MESSAGE: &str = "Parameter is invalid";
 
 /// The CloudTrail Lake **channel** registry's own rules: how a channel identifier is
 /// read and how a channel operation refuses one. They live in their own module beside

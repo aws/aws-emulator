@@ -10,7 +10,9 @@
 //! rule `PutEventConfiguration` reads the pair by.
 //!
 //! It is a pure read: every member of the answer is the value
-//! `PutEventConfiguration` persisted, and nothing in either registry changes.
+//! `PutEventConfiguration` persisted, and nothing in either registry changes. The
+//! list member that carries the addressed resource's configured set is always
+//! reported, as an empty list when nothing is configured.
 //!
 //! ## Shape of an operation
 //!
@@ -246,13 +248,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 };
                 // Every store has a maximum event size, so it is always reported;
-                // selectors nobody has configured stay absent rather than
-                // becoming an empty list.
+                // the selectors are the store's whole share of this answer, so the
+                // member is always reported too — an EMPTY list for a store
+                // configured with none, never an absent member.
                 Ok(GetEventConfigurationOutput {
                     event_data_store_arn: Some(record.arn()),
                     max_event_size: Some(record.max_event_size.as_wire().to_string()),
-                    context_key_selectors: (!record.context_key_selectors.is_empty())
-                        .then(|| record.context_key_selectors.clone()),
+                    context_key_selectors: Some(record.context_key_selectors.clone()),
                     trail_arn: None,
                     aggregation_configurations: None,
                 })
@@ -293,10 +295,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::TRAIL_NOT_FOUND_STATUS,
                     ));
                 };
+                // The aggregation configurations are the trail's whole share of this
+                // answer, so the member is always reported — an EMPTY list for a
+                // trail configured with none, never an absent member.
                 Ok(GetEventConfigurationOutput {
                     trail_arn: Some(record.trail_arn.clone()),
-                    aggregation_configurations: (!record.aggregation_configurations.is_empty())
-                        .then(|| record.aggregation_configurations.clone()),
+                    aggregation_configurations: Some(record.aggregation_configurations.clone()),
                     event_data_store_arn: None,
                     max_event_size: None,
                     context_key_selectors: None,

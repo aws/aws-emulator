@@ -242,16 +242,14 @@ fn registries(emulator: &Emulator) -> BTreeMap<String, String> {
 }
 
 /// The configuration body a store call answers with: the ARN, the size, and the
-/// selectors when it carries any.
+/// selectors — the member is always reported, as an empty list for a store
+/// configured with none (see `tests/all/event_configuration_empty_lists.rs`).
 fn expected_store_answer(id: &str, region: &str, max_event_size: &str, selectors: &[Value]) -> Value {
-    let mut expected = json!({
+    json!({
         "EventDataStoreArn": event_data_store_arn(region, id),
         "MaxEventSize": max_event_size,
-    });
-    if !selectors.is_empty() {
-        expected["ContextKeySelectors"] = json!(selectors);
-    }
-    expected
+        "ContextKeySelectors": selectors,
+    })
 }
 
 #[tokio::test]
@@ -350,8 +348,8 @@ async fn a_trail_configuration_is_persisted_and_read_back() {
         );
     }
 
-    // A trail nobody configured aggregation for carries none, so the member stays
-    // absent rather than becoming an empty list.
+    // A trail nobody configured aggregation for reports the member as an EMPTY list
+    // rather than leaving it out (see `tests/all/event_configuration_empty_lists.rs`).
     create_trail(&emulator, HOME_REGION, "unconfigured-trail").await;
     let read = get_in(
         &emulator,
@@ -361,9 +359,12 @@ async fn a_trail_configuration_is_persisted_and_read_back() {
     .await;
     assert_eq!(
         read.expect_ok("unconfigured trail"),
-        &json!({ "TrailARN": trail_arn(HOME_REGION, "unconfigured-trail") }),
+        &json!({
+            "TrailARN": trail_arn(HOME_REGION, "unconfigured-trail"),
+            "AggregationConfigurations": [],
+        }),
         "case \"unconfigured trail\": a trail with no aggregation configuration must report \
-         only its ARN, got {:?}",
+         its ARN and an empty configuration list, got {:?}",
         read.body
     );
 }
