@@ -12,21 +12,20 @@
 //! this service invented. The PEM bodies themselves are stored beside those facts, so
 //! `GetCertificate` hands back the content the import carried.
 //!
-//! The certificate's own VALIDITY WINDOW is a FACT the import REPORTS rather than a gate the
-//! material is admitted by: the window its DER carries is stored and reported as `NotBefore`
-//! and `NotAfter` ([`imported_certificate`]), and it is the window — not the call — that
-//! decides the status the resource is reported in, since a certificate whose window has
-//! closed is one the service reports `EXPIRED`
-//! ([`crate::state::Certificate::materialize_due`]). The one placement that status cannot
-//! describe, a window that has NOT OPENED yet, keeps the documented guideline's refusal
-//! ([`not_valid_yet`]). What else refuses an import is a defect of the MATERIAL the request
-//! carries — an encoding this service cannot read, a private key that is encrypted or does
-//! not match the certificate, an empty issuer field.
+//! The certificate's own VALIDITY WINDOW is a GATE the material is admitted by, on BOTH sides:
+//! "the current time must be between the Not Before and Not After certificate fields"
+//! (`ImportCertificate` doc), so material the serving instant falls outside of is refused
+//! ([`expired`], [`not_valid_yet`]) and nothing is stored for it. The window of material that
+//! IS admitted is then a fact the record reports — stored as `NotBefore` and `NotAfter`
+//! ([`imported_certificate`]) — and the instant the clock later moves that record to `EXPIRED`
+//! at ([`crate::state::Certificate::materialize_due`]). What else refuses an import is a defect
+//! of the MATERIAL the request carries — an encoding this service cannot read, a private key
+//! that is encrypted or does not match the certificate, an empty issuer field.
 //!
 //! The `CertificateChain` body is the material the certificate is served with, so what it
-//! is held to is being a PEM encoding of certificates at all ([`certificate_chain`]). The
-//! path those certificates describe is no bound on the import, and neither is any member's
-//! own window: a chain that is not this certificate's own path is stored and handed back as
+//! is held to is being a PEM encoding of certificates the serving instant falls inside the
+//! window of ([`certificate_chain`]). The path those certificates describe is no bound on the
+//! import: a chain that is not this certificate's own path is stored and handed back as
 //! the request framed it. No fact the record reports is read out of the chain — the `Issuer`
 //! the record carries is the one the imported certificate's own DER names.
 //!
@@ -510,8 +509,9 @@ impl ImportedCertificate {
     ///
     /// The record is then handed the instant it is stored at
     /// ([`crate::state::Certificate::materialize_due`]), the one place the expiry its own
-    /// window owes is decided, so material whose window has already closed enters the
-    /// store `EXPIRED` by the very reading every later read applies to it.
+    /// window owes is decided, so the stored record is read by exactly the pass every later
+    /// read applies to it \u2014 which is what moves it to `EXPIRED` once the window it was
+    /// admitted inside has closed.
     fn record(
         self,
         arn: String,
@@ -597,15 +597,16 @@ impl ImportedCertificate {
 /// A key whose algorithm or size is outside the `KeyAlgorithm` enum is refused too:
 /// ACM has no `KeyAlgorithm` to report such a certificate under. Nothing here verifies a
 /// signature: no key of the issuing authority is reachable from this service, so a chain is
-/// held to its encoding alone ([`certificate_chain`]).
+/// held to its encoding and its own windows ([`certificate_chain`]) rather than to the path
+/// it describes.
 ///
-/// The certificate's own VALIDITY WINDOW is no such bound once it has CLOSED: it is a FACT
-/// of the material, read here and reported as the record's `NotBefore` and `NotAfter`, and
-/// the placement of the serving instant past it is what the certificate's own STATUS reports
-/// ([`crate::state::Certificate::materialize_due`]) rather than something that refuses the
-/// material. The other side of the window is the one placement no status describes, so
-/// material whose window has not opened yet keeps the documented guideline's refusal
-/// ([`not_valid_yet`]). No window of a certificate the CHAIN frames bounds the import at all.
+/// The certificate's own VALIDITY WINDOW is one of those bounds, on both sides: "the current
+/// time must be between the Not Before and Not After certificate fields", so material the
+/// serving instant falls PAST ([`expired`]) or BEFORE ([`not_valid_yet`]) is refused and
+/// nothing is stored for it. The window of material that is admitted is read here and
+/// reported as the record's `NotBefore` and `NotAfter`, and is the instant the clock later
+/// moves that record to `EXPIRED` at
+/// ([`crate::state::Certificate::materialize_due`]).
 ///
 /// Every refusal here is a defect of the MATERIAL the request carries rather than of a
 /// parameter naming what to operate on, so each is the modelled constraint failure for
@@ -617,12 +618,6 @@ fn imported_certificate(
     now: ::std::time::SystemTime,
 ) -> Result<ImportedCertificate, ImportCertificateError> {
     let certificate = one_certificate(&input.certificate)?;
-
-    let chain = input
-        .certificate_chain
-        .as_deref()
-        .map(certificate_chain)
-        .transpose()?;
 
     let tbs = &certificate.tbs_certificate;
 
@@ -637,21 +632,29 @@ fn imported_certificate(
     // left and what the certificate's status follows.
     let not_before = tbs.validity.not_before.to_system_time();
     let not_after = tbs.validity.not_after.to_system_time();
-    // The one placement of the serving instant no status of this service describes: material
-    // whose window has NOT OPENED yet is neither issued nor expired, so the documented
-    // guideline is what answers it ([`not_valid_yet`]). A window that has CLOSED is a
-    // placement the service DOES report — `EXPIRED` — so it refuses nothing.
+    // "The current time must be between the Not Before and Not After certificate fields"
+    // (`ImportCertificate` doc): an import is admitted "only during its validity period", so
+    // the serving instant falling on either side of the window the material states refuses
+    // it, under the sentence naming that side.
     if now < not_before {
         return Err(not_valid_yet());
     }
+    if now > not_after {
+        return Err(expired());
+    }
 
     // The chain, when the request carries one, is the material served back beside this
-    // certificate: it is read for its own encoding ([`certificate_chain`]) and stored as
-    // the request framed it. Which authority issued
+    // certificate: it is read for its own encoding and its members' own windows
+    // ([`certificate_chain`]) and stored as the request framed it. Which authority issued
     // this certificate is a fact of the certificate's OWN der (`Issuer` below), so a chain
     // that is not this certificate's path is material offered with it rather than a defect
     // of the import — which is what the recorded traffic shows, a certificate offered with
     // an unrelated authority's certificate being stored and served back verbatim.
+    let chain = input
+        .certificate_chain
+        .as_deref()
+        .map(|body| certificate_chain(body, now))
+        .transpose()?;
     let chain_pem = chain.map(|(text, _authorities)| text);
 
     // The name set the certificate covers: its subject common name first, then the DNS
@@ -710,18 +713,22 @@ const PEM_BEGIN: &str = "-----BEGIN ";
 /// * it has to be a PEM encoding (the operation's own guideline, "the certificate,
 ///   private key, and certificate chain must be PEM-encoded") of certificates, a
 ///   well-formed PEM of any other type being a different object rather than a damaged
-///   chain.
+///   chain;
+/// * every certificate it frames has to be one the serving instant falls inside the window
+///   of — "the current time must be between the Not Before and Not After certificate
+///   fields" holds of the material a certificate is served with as much as of the
+///   certificate itself ([`chain_outside_window`]).
 ///
-/// Neither whether those certificates are the path of the certificate being imported nor
-/// where any member's own validity window places the instant is part of the reading: the
-/// chain is the material the certificate is served with, stored and handed back as the
-/// request framed it, and the authority the record reports is the one the imported
-/// certificate's own DER names.
+/// Whether those certificates are the path of the certificate being imported is no part of
+/// the reading: the chain is the material the certificate is served with, stored and handed
+/// back as the request framed it, and the authority the record reports is the one the
+/// imported certificate's own DER names.
 ///
 /// The refusal is the modelled constraint failure for supplied input, under the sentence
 /// that names what the body is not.
 fn certificate_chain(
     body: &[u8],
+    now: ::std::time::SystemTime,
 ) -> Result<(String, Vec<X509Certificate>), ImportCertificateError> {
     let text = ::std::str::from_utf8(body).map_err(|_| chain_not_pem())?;
     // The message the body frames, without the whitespace padding the member carried
@@ -742,6 +749,16 @@ fn certificate_chain(
     let authorities =
         X509Certificate::load_pem_chain(document.as_bytes()).map_err(|_| chain_not_pem())?;
 
+    // Each member's own window, read the same way the imported certificate's is: the
+    // serving instant has to fall inside it.
+    for authority in &authorities {
+        let validity = &authority.tbs_certificate.validity;
+        if now < validity.not_before.to_system_time() || now > validity.not_after.to_system_time()
+        {
+            return Err(chain_outside_window());
+        }
+    }
+
     Ok((stored_pem(text), authorities))
 }
 
@@ -752,12 +769,35 @@ fn chain_not_pem() -> ImportCertificateError {
     validation_exception("The certificate chain is not PEM-encoded or is not valid.")
 }
 
+/// The refusal for a `CertificateChain` whose own window the serving instant falls outside
+/// of — the member being past its `NotAfter` or not yet at its `NotBefore` — which is the
+/// one sentence the recorded traffic answers a chain member outside its validity window
+/// with, on either side of it.
+///
+/// Fixed text, with nothing of the request or of the window interpolated: an import is
+/// admitted "only during its validity period".
+fn chain_outside_window() -> ImportCertificateError {
+    validation_exception(
+        "A certificate in the chain is expired. You can Import a certificate only during its \
+         validity period.",
+    )
+}
+
+/// The refusal for material whose own validity window has CLOSED at the instant the call is
+/// served — "the current time must be between the Not Before and Not After certificate
+/// fields" (`ImportCertificate` doc), read on the side the window has already passed.
+///
+/// Fixed text, with nothing of the request or of the window interpolated: an import is
+/// admitted "only during its validity period".
+fn expired() -> ImportCertificateError {
+    validation_exception(
+        "The certificate is expired. You can Import a certificate only during its validity \
+         period.",
+    )
+}
+
 /// The refusal for material whose own validity window has NOT OPENED at the instant the call
-/// is served — "the current time must be between the Not Before and Not After certificate
-/// fields" (`ImportCertificate` doc), read on the side of the window no status of this
-/// service reports material in: a certificate past its `NotAfter` is reported
-/// `crate::state::STATUS_EXPIRED`, while one whose `NotBefore` has not arrived is neither
-/// issued nor expired.
+/// is served — the same documented guideline read on the other side of the window.
 ///
 /// Fixed text, with nothing of the request or of the window interpolated: an import is
 /// admitted "only during its validity period".

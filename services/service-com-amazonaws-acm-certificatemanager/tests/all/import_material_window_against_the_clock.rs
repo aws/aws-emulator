@@ -4,18 +4,17 @@
 //! is placed AGAINST THE CLOCK — relative to the instant the suite runs at rather than in
 //! whole calendar years — and over RSA key material beside the elliptic curves.
 //!
-//! RULE under test: the window the material's own DER carries is what the record REPORTS
-//! and what the certificate's STATUS follows, not a gate the material is admitted by: an
-//! import is stored whichever side of a CLOSED window the serving instant falls on, reported
-//! as `NotBefore`/`NotAfter` for the caller to judge how much of it is left, and reported
-//! `EXPIRED` once that window has closed — the status the model carries for exactly that.
-//! Material whose window has NOT OPENED yet is the one placement no status of this service
-//! describes, so it keeps its documented refusal (`ValidationException`, HTTP 400, under the
-//! fixed sentence naming that side), storing nothing. What the `CertificateChain` body is
-//! held to is being a PEM encoding of certificates ("the certificate, private key, and
-//! certificate chain must be PEM-encoded") — each defect under its own fixed sentence —
-//! while neither the path those certificates describe nor any member's own window bounds the
-//! import.
+//! RULE under test: an import is admitted only while the serving instant falls INSIDE the
+//! validity window the material states — "the current time must be between the Not Before
+//! and Not After certificate fields" — for the certificate being imported and for every
+//! certificate the `CertificateChain` body frames alike; material outside its window on
+//! either side is refused with `ValidationException` (HTTP 400) under the fixed sentence
+//! naming the defect, storing nothing. Admitted material reports the window its own DER
+//! carries as `NotBefore`/`NotAfter` and is stored `ISSUED`. What the `CertificateChain`
+//! body is held to beside those windows is being a PEM encoding of certificates ("the
+//! certificate, private key, and certificate chain must be PEM-encoded") — each defect under
+//! its own fixed sentence — while the path its members describe bounds nothing: a chain that
+//! is not the certificate's own path is material stored and served back as it was sent.
 //!
 //! What this suite adds to [`crate::imported_certificate_validity_window`], which places its
 //! windows in whole calendar years and mints only elliptic-curve material: a window is placed
@@ -47,11 +46,20 @@ pub(crate) const CHAIN_NOT_PEM: &str = "The certificate chain is not PEM-encoded
 /// The sentence for a well-formed PEM of another type handed in as the chain.
 pub(crate) const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.";
 
-/// The sentence for a certificate being imported whose own window has NOT OPENED yet — the
-/// one placement of the serving instant this service has no status to report material in.
+/// The sentence for a certificate being imported whose own window has NOT OPENED yet.
 pub(crate) const CERTIFICATE_NOT_YET_VALID: &str = "The certificate is not valid yet. You can \
                                                     Import a certificate only during its \
                                                     validity period.";
+
+/// The sentence for a certificate being imported whose own window has already CLOSED.
+pub(crate) const CERTIFICATE_EXPIRED: &str = "The certificate is expired. You can Import a \
+                                              certificate only during its validity period.";
+
+/// The sentence for a certificate the CHAIN frames that the serving instant falls outside the
+/// window of, on either side of it.
+pub(crate) const CHAIN_OUTSIDE_WINDOW: &str = "A certificate in the chain is expired. You can \
+                                               Import a certificate only during its validity \
+                                               period.";
 
 /// `CertificateStatus` of a stored certificate whose own window is still open.
 pub(crate) const STORED_ISSUED: &str = "ISSUED";
@@ -322,25 +330,25 @@ fn window_rows() -> Vec<WindowRow> {
             "an RSA-2048 certificate whose window closed a month ago",
             Key::Rsa2048,
             (-400 * DAY, -30 * DAY),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a certificate whose window closed yesterday",
             Key::Rsa2048,
             (-3 * DAY, -DAY),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a certificate whose window closed an hour ago",
             Key::EcP384,
             (-30 * DAY, -HOUR),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a P-256 certificate whose window closed a decade ago",
             Key::EcP256,
             (-4_000 * DAY, -3_650 * DAY),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "an RSA-2048 certificate whose window opens in a month",
@@ -382,12 +390,12 @@ fn window_rows() -> Vec<WindowRow> {
 }
 
 /// RULE: where the serving instant falls relative to the certificate's own window decides
-/// what the record REPORTS, not whether it exists — material inside the window is stored
-/// `ISSUED` and material past it `EXPIRED`, whatever key family carries it, and both report
-/// the window their DER carries; only material whose window has not opened is refused, under
-/// the sentence naming that side, storing nothing.
+/// whether the material is admitted at all — material inside the window is stored `ISSUED`
+/// and reports the window its DER carries, whatever key family carries it, while material
+/// past its `NotAfter` or before its `NotBefore` is refused under the sentence naming that
+/// side, storing nothing.
 #[tokio::test]
-async fn a_window_placed_against_the_clock_decides_what_the_record_reports() {
+async fn a_window_placed_against_the_clock_decides_whether_the_material_is_admitted() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
@@ -462,12 +470,13 @@ async fn a_window_placed_against_the_clock_decides_what_the_record_reports() {
     );
 }
 
-/// RULE: the CHAIN is held to being a PEM encoding of certificates — each defect refused
-/// under its own sentence with nothing stored — while neither the path its members describe
-/// nor any member's own validity window bounds the import: both are material stored and
-/// served back as it was sent, deciding no fact the record reports.
+/// RULE: the CHAIN is held to being a PEM encoding of certificates the serving instant falls
+/// inside the window of — each defect refused under its own sentence with nothing stored —
+/// while the path its members describe bounds nothing: a chain that is not the certificate's
+/// own path is material stored and served back as it was sent, deciding no fact the record
+/// reports.
 #[tokio::test]
-async fn a_chain_is_held_to_its_encoding_and_not_to_its_path() {
+async fn a_chain_is_held_to_its_encoding_and_windows_and_not_to_its_path() {
     let router = router();
 
     // The subject common names of the authorities below, which are therefore the `Issuer`
@@ -550,6 +559,27 @@ async fn a_chain_is_held_to_its_encoding_and_not_to_its_path() {
             CLOSED_AUTHORITY,
         ),
         (
+            "an issuing authority whose own window closed",
+            &leaf_of_closed,
+            closed_authority.certificate.clone(),
+            Some(CHAIN_OUTSIDE_WINDOW.to_string()),
+            CLOSED_AUTHORITY,
+        ),
+        (
+            "an issuing authority whose window has not opened",
+            &leaf_of_future,
+            future_authority.certificate.clone(),
+            Some(CHAIN_OUTSIDE_WINDOW.to_string()),
+            FUTURE_AUTHORITY,
+        ),
+        (
+            "an open path whose second member's window closed",
+            &leaf_of_intermediate,
+            format!("{}{}", intermediate.certificate, closed_authority.certificate),
+            Some(CHAIN_OUTSIDE_WINDOW.to_string()),
+            INTERMEDIATE_AUTHORITY,
+        ),
+        (
             "an authority that issued the leaf nothing",
             &leaf_of_intermediate,
             stranger.certificate.clone(),
@@ -569,20 +599,6 @@ async fn a_chain_is_held_to_its_encoding_and_not_to_its_path() {
             format!("{}{}", intermediate.certificate, stranger.certificate),
             None,
             INTERMEDIATE_AUTHORITY,
-        ),
-        (
-            "an issuing authority whose own window closed",
-            &leaf_of_closed,
-            closed_authority.certificate.clone(),
-            None,
-            CLOSED_AUTHORITY,
-        ),
-        (
-            "an issuing authority whose window has not opened",
-            &leaf_of_future,
-            future_authority.certificate.clone(),
-            None,
-            FUTURE_AUTHORITY,
         ),
         (
             "a path two links deep, immediate issuer first",

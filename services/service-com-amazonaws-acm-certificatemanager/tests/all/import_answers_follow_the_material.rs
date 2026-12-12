@@ -4,13 +4,12 @@
 //! call, driven end to end over the wire.
 //!
 //! RULE under test: `ImportCertificate` judges the bodies the request carries — their encoding,
-//! the key pair they state, the names and the facts the certificate's own DER asserts — so two
-//! calls carrying the same bodies get the same answer: material is stored both times and
-//! reports the window its DER carries, beside the status that window places it in (`ISSUED`
-//! while it is open, `EXPIRED` once it has closed), and material whose window has not opened
-//! yet — the one placement no status describes — is refused both times with
+//! the key pair they state, the names and the facts the certificate's own DER asserts, and the
+//! validity window the material states against the serving instant — so two calls carrying the
+//! same bodies get the same answer: material inside its window is stored both times and reports
+//! that window beside the status it places it in (`ISSUED`), and material outside its window on
+//! either side — its own or that of a certificate the chain frames — is refused both times with
 //! `ValidationException` (HTTP 400) under the documented sentence, storing nothing either time.
-//! No member of the chain offered with a certificate is held to a window.
 //!
 //! What this suite pins, beside the window tables of
 //! [`crate::imported_certificate_validity_window`],
@@ -24,8 +23,7 @@
 //! the suite runs at (closed decades ago, closed recently, open, not yet open), how long the
 //! window is, whether the material is offered with a CHAIN whose own window has closed, and
 //! whether the second call is a fresh import or a REIMPORT onto the ARN the first one minted
-//! ("include this argument only when you want to replace a previously imported certificate").
-//!
+//! ("include this argument only when you want to replace a previously imported certificate").//!
 //! Every certificate here is built by `rcgen` — something other than the code under test — and
 //! every call goes through the same router the emulator serves production traffic on, with each
 //! import read back through `DescribeCertificate` and `GetCertificate`.
@@ -35,7 +33,7 @@ use serde_json::{json, Value};
 use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
 use crate::certificate_lifecycle::{call, describe, error_code, error_message, router};
 use crate::import_material_window_against_the_clock::{
-    Answer, CERTIFICATE_NOT_YET_VALID, STORED_EXPIRED, STORED_ISSUED,
+    Answer, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, STORED_ISSUED,
 };
 
 /// One row: what it exercises, the `(not_before, not_after)` years to generate the certificate
@@ -50,12 +48,12 @@ fn rows() -> Vec<Row<'static>> {
         (
             "a window that closed decades ago",
             (1998, 1999),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a window that closed recently",
             (2015, 2016),
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a window open across any instant this runs at",
@@ -202,27 +200,45 @@ async fn one_body_gets_one_answer_both_times() {
     }
 }
 
-/// RULE: the chain offered with a certificate is material, not a bound: an authority whose
-/// window closed decades ago carries the leaf it issued into the store exactly as an open one
-/// does — however often the call is repeated, and whichever position in the path that authority
-/// holds — and the facts the record reports stay the leaf's own.
+/// RULE: the chain offered with a certificate is material held to its own window: an authority
+/// whose window closed decades ago earns the same refusal however often the call is repeated
+/// and whichever position in the path it holds, while an authority whose window is open carries
+/// the leaf it issued into the store both times with the facts the record reports staying the
+/// leaf's own.
 #[tokio::test]
-async fn a_closed_authority_still_carries_its_leaf_into_the_store() {
+async fn a_closed_authority_earns_the_same_refusal_every_time() {
     let router = router();
 
     let closed_root = Authority::root("closed.material.import.example.com", (1998, 1999));
-    let intermediate = closed_root.subordinate("mid.material.import.example.com", (2000, 2001));
+    let closed_intermediate =
+        closed_root.subordinate("mid.material.import.example.com", (2000, 2001));
+    let open_root = Authority::root("open.material.import.example.com", (2020, 2100));
+    let open_intermediate = open_root.subordinate("live.material.import.example.com", (2024, 2099));
 
-    for (case, issuer, path) in [
+    for (case, issuer, path, refusal) in [
         (
             "a root whose window closed decades ago",
             &closed_root,
             vec![&closed_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
         ),
         (
             "an intermediate whose window closed, above a closed root",
-            &intermediate,
-            vec![&intermediate, &closed_root],
+            &closed_intermediate,
+            vec![&closed_intermediate, &closed_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
+        ),
+        (
+            "an open intermediate above a closed root",
+            &open_intermediate,
+            vec![&open_intermediate, &closed_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
+        ),
+        (
+            "a path open throughout",
+            &open_intermediate,
+            vec![&open_intermediate, &open_root],
+            None,
         ),
     ] {
         let leaf = issuer.issues(&Blueprint {
@@ -236,6 +252,11 @@ async fn a_closed_authority_still_carries_its_leaf_into_the_store() {
         body["CertificateChain"] = blob(&chain);
 
         for attempt in [case.to_string(), format!("{case}, submitted again")] {
+            if let Some(message) = refusal {
+                refused(&router, &attempt, &body, message).await;
+                continue;
+            }
+
             let arn = import(&router, &attempt, &body).await;
             let detail = describe(&router, &arn).await;
             assert_eq!(

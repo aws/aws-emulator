@@ -5,17 +5,19 @@
 //! verified against — and for the sentence each refusal of imported MATERIAL carries.
 //!
 //! RULE under test: the guidelines `ImportCertificate` documents hold the material to its
-//! encoding and its key — "the certificate, private key, and certificate chain must be
-//! PEM-encoded", "you must enter the private key that matches the certificate you are
-//! importing" — and say nothing about the chain issuing the certificate, so whichever
-//! authorities a `CertificateChain` names, in whatever count and order, and wherever their
-//! own validity windows place them, the import is ADMITTED, the body is stored and handed
-//! back verbatim, and every fact the record reports — `Issuer` above all — stays the one the
-//! imported certificate's OWN DER carries. What the rule does refuse — a chain that is not a
-//! PEM encoding of certificates, a well-formed PEM of another type, and a certificate whose
-//! own window has not opened yet — is refused with `ValidationException` (HTTP 400) under
-//! that defect's own fixed sentence, carrying nothing of the request, and leaves every record
-//! already stored exactly as it was.
+//! encoding, its key and the validity windows it states — "the certificate, private key, and
+//! certificate chain must be PEM-encoded", "you must enter the private key that matches the
+//! certificate you are importing", "the current time must be between the Not Before and Not
+//! After certificate fields" — and say nothing about the chain ISSUING the certificate, so
+//! whichever authorities a `CertificateChain` names, in whatever count and order, the import
+//! is ADMITTED as long as the serving instant falls inside every window the material states,
+//! the body is stored and handed back verbatim, and every fact the record reports — `Issuer`
+//! above all — stays the one the imported certificate's OWN DER carries. What the rule does
+//! refuse — a chain that is not a PEM encoding of certificates, a well-formed PEM of another
+//! type, a chain member outside its own window, and a certificate whose own window has not
+//! opened yet — is refused with `ValidationException` (HTTP 400) under that defect's own fixed
+//! sentence, carrying nothing of the request, and leaves every record already stored exactly
+//! as it was.
 //!
 //! What this suite adds to the chain and window tables of
 //! [`crate::import_material_window_against_the_clock`] and
@@ -45,7 +47,7 @@ use crate::certificate_import::{blob, import};
 use crate::certificate_lifecycle::{call, describe, router};
 use crate::import_material_window_against_the_clock::{
     import_body, mint, mint_issued_by, refused, stored_arns, Key, Minted,
-    CERTIFICATE_NOT_YET_VALID, CHAIN_NOT_PEM, CHAIN_WRONG_PEM, DAY, HOUR,
+    CERTIFICATE_NOT_YET_VALID, CHAIN_NOT_PEM, CHAIN_OUTSIDE_WINDOW, CHAIN_WRONG_PEM, DAY, HOUR,
 };
 
 /// A window the serving instant falls well inside, whenever the suite runs.
@@ -149,18 +151,12 @@ async fn a_chain_of_any_form_is_admitted_and_served_back_as_sent() {
     // A certificate that asserts it is no authority at all: still a certificate, so still
     // material a chain may carry.
     let not_an_authority = mint("no-ca.form.import.example.com", Key::EcP256, OPEN, false);
-    // An authority whose OWN window has closed: a member's window bounds nothing either, so
-    // it is material a chain may carry like any other certificate.
-    let closed_authority = mint(
-        "closed-ca.form.import.example.com",
-        Key::EcP384,
-        CLOSED,
-        true,
-    );
 
     // Rows differ along the FORM of the chain: how many members it carries, whether any of
-    // them issued the leaf, in which order, whether a member is an authority at all, and
-    // where a member's own validity window places it.
+    // them issued the leaf, in which order, and whether a member is an authority at all —
+    // none of which bounds the import. Every member's own window is open, which is the one
+    // thing the chain IS held to ([`a_material_refusal_leaves_a_stored_record_byte_identical`]
+    // carries the rows outside it).
     let rows: Vec<(&str, Vec<&Minted>)> = vec![
         (
             "one self-signed stranger that issued the leaf nothing",
@@ -189,14 +185,6 @@ async fn a_chain_of_any_form_is_admitted_and_served_back_as_sent() {
         (
             "a certificate that is no authority at all",
             vec![&not_an_authority],
-        ),
-        (
-            "an authority whose own window has closed",
-            vec![&closed_authority],
-        ),
-        (
-            "a closed authority beside the real issuer",
-            vec![&real_issuer, &closed_authority],
         ),
     ];
 
@@ -313,9 +301,7 @@ async fn a_material_refusal_leaves_a_stored_record_byte_identical() {
 
     // The material each refusal row carries: a leaf whose own window has not opened yet, and
     // an open leaf offered with a chain the rule refuses — one per defect class, each row's
-    // leaf carrying a domain of its own so anything stored for it would show. A chain member
-    // whose own window has closed is no defect at all, so it is a row of the admitted table
-    // above rather than one here.
+    // leaf carrying a domain of its own so anything stored for it would show.
     let future_leaf = mint(
         "future.untouched.import.example.com",
         Key::EcP384,
@@ -323,6 +309,20 @@ async fn a_material_refusal_leaves_a_stored_record_byte_identical() {
         false,
     );
     let open_leaf = mint("open.untouched.import.example.com", Key::EcP256, OPEN, false);
+    // An authority whose own window has closed, and one whose window has not opened: a chain
+    // member outside its own window is the one window defect the chain itself can carry.
+    let closed_authority = mint(
+        "closed-ca.untouched.import.example.com",
+        Key::EcP384,
+        CLOSED,
+        true,
+    );
+    let future_authority = mint(
+        "future-ca.untouched.import.example.com",
+        Key::EcP256,
+        NOT_YET_OPEN,
+        true,
+    );
 
     let with_chain = |leaf: &Minted, chain: &str| {
         let mut body = import_body(leaf);
@@ -352,6 +352,24 @@ async fn a_material_refusal_leaves_a_stored_record_byte_identical() {
             "a private key handed in as the chain",
             with_chain(&open_leaf, &open_leaf.private_key),
             CHAIN_WRONG_PEM,
+        ),
+        (
+            "a chain whose single member's window has closed",
+            with_chain(&open_leaf, &closed_authority.certificate),
+            CHAIN_OUTSIDE_WINDOW,
+        ),
+        (
+            "a chain whose single member's window has not opened",
+            with_chain(&open_leaf, &future_authority.certificate),
+            CHAIN_OUTSIDE_WINDOW,
+        ),
+        (
+            "a chain whose second member's window has closed",
+            with_chain(
+                &open_leaf,
+                &format!("{}{}", issuer.certificate, closed_authority.certificate),
+            ),
+            CHAIN_OUTSIDE_WINDOW,
         ),
     ];
 

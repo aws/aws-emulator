@@ -1,23 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for the EXPIRY of a stored ACM certificate: that the validity window a
-//! certificate's own material carries is reported rather than enforced at the door, and that
-//! the status it places the resource in is owed by the CLOCK.
+//! End-to-end tests for the EXPIRY of an ACM certificate: that the validity window a
+//! certificate's own material carries is what ADMITS an import, and that the status it later
+//! places a stored resource in is owed by the CLOCK.
 //!
 //! Two rules under test, each over a table spanning what it generalises over:
 //!
-//! 1. An import is held to the material it carries — its encoding, its key, its issuer — and
-//!    not to where the serving instant falls in the window that material states: material
-//!    whose window has CLOSED is stored, answers the ARN its record is kept under, serves its
-//!    own bodies back, and is reported `EXPIRED`, the `CertificateStatus` the model carries
-//!    for exactly that (`smithy_query(query="shape",
-//!    shape="com.amazonaws.acm#CertificateStatus")`). Nothing about the window is invented:
-//!    `NotBefore` and `NotAfter` are the bounds the certificate's own DER asserts.
-//! 2. The move into that status is a transition the CLOCK owes, due at the certificate's own
-//!    `NotAfter`: a record stored while its window was open is reported `EXPIRED` by the next
-//!    read once that instant has passed, with nothing sleeping for it — and no certificate in
-//!    a status the request's own outcome or a permanent act fixed (a request still waiting on
-//!    domain validation, a revoked certificate) is moved by it.
+//! 1. An import is held to the window the material states as much as to its encoding, its
+//!    key and its issuer: "the current time must be between the Not Before and Not After
+//!    certificate fields", so material whose window has CLOSED is refused with
+//!    `ValidationException` (HTTP 400) under the fixed sentence naming that side, mints no
+//!    ARN and leaves nothing in the store for the caller to find.
+//! 2. The move into `EXPIRED` — the `CertificateStatus` the model carries for exactly that
+//!    (`smithy_query(query="shape", shape="com.amazonaws.acm#CertificateStatus")`) — is a
+//!    transition the CLOCK owes, due at the certificate's own `NotAfter`: a record stored
+//!    while its window was open is reported `EXPIRED` by the next read once that instant has
+//!    passed, with nothing sleeping for it — and no certificate in a status the request's own
+//!    outcome or a permanent act fixed (a request still waiting on domain validation, a
+//!    revoked certificate) is moved by it.
+//!
+//! The due instant is moved by writing the one the emulator itself stores — the record's own
+//! `NotAfter` — exactly as this crate's sibling suites move a pending validation's, so no
+//! assertion waits on the wall clock.
+//!
+//! Every certificate here is minted by `rcgen` and `aws-lc-rs` — something other than the
+//! code under test — and every call goes through the same router the emulator serves
+//! production traffic on, each import read back through `DescribeCertificate`,
+//! `GetCertificate` and `ListCertificates`.
 //!
 //! The due instant is moved by writing the one the emulator itself stores — the record's own
 //! `NotAfter` — exactly as this crate's sibling suites move a pending validation's, so no
@@ -39,7 +48,8 @@ use crate::certificate_lifecycle::{
     call, describe, error_code, error_message, request_certificate, router_with_engine,
 };
 use crate::import_material_window_against_the_clock::{
-    import_body, mint, stored_arns, Key, DAY, HOUR, STORED_EXPIRED, STORED_ISSUED,
+    import_body, mint, refused, stored_arns, Key, CERTIFICATE_EXPIRED, DAY, HOUR, STORED_EXPIRED,
+    STORED_ISSUED,
 };
 
 /// One row of the closed-window table: what it exercises, the key family the material
@@ -61,72 +71,27 @@ const CLOSED_WINDOWS: &[(&str, Key, (i64, i64))] = &[
     ),
 ];
 
-/// RULE 1: material whose validity window has closed is STORED and reported `EXPIRED`, with
-/// the window its own DER carries, rather than refused.
+/// RULE 1: material whose validity window has closed is REFUSED, under the sentence naming
+/// that side of the window, and nothing is stored for it.
 #[tokio::test]
-async fn material_whose_window_has_closed_is_stored_and_reported_expired() {
+async fn material_whose_window_has_closed_is_refused() {
     let (router, _engine) = router_with_engine();
-    let mut admitted: Vec<String> = Vec::new();
 
     for (index, (case, key, window)) in CLOSED_WINDOWS.iter().enumerate() {
         let common_name = format!("closed-{index}.expiry.import.example.com");
         let minted = mint(&common_name, *key, *window, false);
         let body = import_body(&minted);
 
-        let arn = import(&router, case, &body).await;
-        let detail = describe(&router, &arn).await;
-        assert_eq!(
-            detail["Status"].as_str(),
-            Some(STORED_EXPIRED),
-            "case {case:?}: a certificate past its own NotAfter is reported expired, got {detail}"
-        );
-        assert_eq!(
-            detail["Type"].as_str(),
-            Some("IMPORTED"),
-            "case {case:?}: an imported certificate is typed IMPORTED, got {detail}"
-        );
-        assert_eq!(
-            (detail["NotBefore"].as_f64(), detail["NotAfter"].as_f64()),
-            (Some(minted.not_before), Some(minted.not_after)),
-            "case {case:?}: expected the window {:?} the certificate's own DER carries, got \
-             {detail}",
-            (minted.not_before, minted.not_after)
-        );
-        assert_eq!(
-            detail["DomainName"].as_str(),
-            Some(common_name.as_str()),
-            "case {case:?}: expected the certificate's own subject name, got {detail}"
-        );
+        refused(&router, case, &body, CERTIFICATE_EXPIRED).await;
 
-        // The material itself is held: an expired certificate is one the service still serves
-        // the bodies of, which is what a client inspecting it reads.
-        let (status, served) = call(
-            &router,
-            "GetCertificate",
-            &json!({ "CertificateArn": arn }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: GetCertificate must answer 200, got {status} {served}"
+        // Nothing of the refused material is in the store: no record to describe, and
+        // nothing in the inventory a client reads.
+        let stored = stored_arns(&router).await;
+        assert!(
+            stored.is_empty(),
+            "case {case:?}: a refused import stores nothing, got {stored:?}"
         );
-        assert_eq!(
-            served["Certificate"].as_str(),
-            Some(minted.certificate.as_str()),
-            "case {case:?}: expected the imported body back byte for byte, got {served}"
-        );
-
-        admitted.push(arn);
     }
-
-    // Every row is stored, one record each — a listing a client reads its inventory through.
-    admitted.sort();
-    let stored = stored_arns(&router).await;
-    assert_eq!(
-        stored, admitted,
-        "case {:?}: every row above must be stored, got {stored:?}",
-        "every closed-window row"
-    );
 }
 
 /// RULE 2: the move to `EXPIRED` is owed by the clock at the certificate's own `NotAfter`, so

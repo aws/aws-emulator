@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: the pair the
-//! record REPORTS, read out of the certificate's own DER, and the STATUS that window places
-//! the stored resource in.
+//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: whether the
+//! material is ADMITTED at all, and — for material that is — the pair the record REPORTS,
+//! read out of the certificate's own DER.
 //!
-//! RULE under test: the window is a FACT the service reports rather than a gate the material
-//! is admitted by — material whose window has CLOSED is stored and reported `EXPIRED` (the
-//! status the model carries for exactly that), material inside its window is stored `ISSUED`,
-//! and both report that window as `NotBefore`/`NotAfter`, which is where a caller reads how
-//! much of it is left. Material whose window has NOT OPENED yet is the one placement no
-//! status describes, so it keeps its documented refusal (`ValidationException`, HTTP 400)
-//! with nothing stored. No member of the chain offered with a certificate is held to a
-//! window at all.
+//! RULE under test: the serving instant must fall inside the window the material states —
+//! "the current time must be between the Not Before and Not After certificate fields" — for
+//! the certificate being imported and for every certificate the chain offered with it
+//! frames; material outside its window on either side is refused (`ValidationException`,
+//! HTTP 400) under the fixed sentence naming that side, with nothing stored. Material inside
+//! its window is stored `ISSUED` and reports that window as `NotBefore`/`NotAfter`, which is
+//! where a caller reads how much of it is left.
 //!
 //! Every certificate here is built by `rcgen` — something other than the code under
 //! test — and every call goes through the same router the emulator serves production
@@ -26,7 +25,7 @@ use serde_json::{json, Value};
 use crate::certificate_import::{blob, generate, import, import_body, Authority, Blueprint};
 use crate::certificate_lifecycle::{call, describe, error_code, error_message, list_all_arns, router};
 use crate::import_material_window_against_the_clock::{
-    Answer, CERTIFICATE_NOT_YET_VALID, STORED_EXPIRED, STORED_ISSUED,
+    Answer, CERTIFICATE_EXPIRED, CERTIFICATE_NOT_YET_VALID, CHAIN_OUTSIDE_WINDOW, STORED_ISSUED,
 };
 
 /// The sentence for a `PrivateKey` that is well-formed but belongs to another key pair.
@@ -61,21 +60,21 @@ fn window_cases() -> Vec<WindowCase<'static>> {
             (2000, 2001),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "long-closed.import.example.com",
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a window that closed more recently, on another curve",
             (2015, 2016),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "recently-closed.import.example.com",
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a single-year window far in the past",
             (1998, 1999),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "oldest.import.example.com",
-            Answer::Stored(STORED_EXPIRED),
+            Answer::Refused(CERTIFICATE_EXPIRED),
         ),
         (
             "a window that has not opened yet",
@@ -137,10 +136,10 @@ async fn refused(
     );
 }
 
-/// RULE: the window its own material carries decides what the record REPORTS — a row whose
-/// window has closed is stored `EXPIRED`, a row inside its window `ISSUED`, both reporting
-/// the bounds their DER carries — while a row whose window has not opened is refused under
-/// the sentence naming that side and stores nothing.
+/// RULE: the window its own material carries decides whether the material is ADMITTED — a
+/// row inside its window is stored `ISSUED` and reports the bounds its DER carries, while a
+/// row whose window has closed or has not opened is refused under the sentence naming that
+/// side and stores nothing.
 #[tokio::test]
 async fn an_import_reports_the_window_its_own_material_carries() {
     let router = router();
@@ -238,12 +237,13 @@ async fn an_import_reports_the_window_its_own_material_carries() {
     );
 }
 
-/// RULE: no member of the chain offered with a certificate is held to a window — a path
-/// carrying a member whose window has closed or has not opened is stored and served back as
-/// it was sent, exactly as a path open throughout is, and the facts the record reports stay
-/// the LEAF's own.
+/// RULE: every member of the chain offered with a certificate is held to its own window — a
+/// path carrying a member whose window has closed or has not opened is refused under the
+/// sentence naming a chain member outside its validity period, wherever that member sits,
+/// while a path open throughout is stored and served back as it was sent with the facts the
+/// record reports staying the LEAF's own.
 #[tokio::test]
-async fn a_chain_member_outside_its_window_is_still_material() {
+async fn a_chain_member_outside_its_window_is_refused() {
     let router = router();
 
     // Authorities whose own windows closed before any instant this suite can run at, one
@@ -260,33 +260,43 @@ async fn a_chain_member_outside_its_window_is_still_material() {
 
     // One row per authority (or path of two) carrying a leaf of its own: the leaf's
     // window is open in every row, so what differs is only which member of the chain is
-    // outside its own window and where it sits — none of which bounds the import.
-    let rows: Vec<(&str, &Authority, Vec<&Authority>)> = vec![
+    // outside its own window and where it sits.
+    let rows: Vec<(&str, &Authority, Vec<&Authority>, Option<&str>)> = vec![
         (
             "one certificate whose window has closed",
             &closed_root,
             vec![&closed_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
         ),
         (
             "a closed certificate below an open one",
             &closed_intermediate,
             vec![&closed_intermediate, &open_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
+        ),
+        (
+            "an open certificate below a closed one",
+            &open_intermediate,
+            vec![&open_intermediate, &closed_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
         ),
         (
             "a certificate whose window has not opened yet",
             &future_root,
             vec![&future_root],
+            Some(CHAIN_OUTSIDE_WINDOW),
         ),
-        ("one open certificate", &open_root, vec![&open_root]),
+        ("one open certificate", &open_root, vec![&open_root], None),
         (
             "two open certificates",
             &open_intermediate,
             vec![&open_intermediate, &open_root],
+            None,
         ),
     ];
 
     let mut admitted = 0usize;
-    for (case, issuer, path) in rows.iter() {
+    for (case, issuer, path, refusal) in rows.iter() {
         let leaf = issuer.issues(&Blueprint {
             common_name: Some("chain-leaf.import.example.com"),
             validity: (2020, 2100),
@@ -295,6 +305,18 @@ async fn a_chain_member_outside_its_window_is_still_material() {
         let chain: String = path.iter().map(|authority| authority.pem.as_str()).collect();
         let mut body = import_body(&leaf);
         body["CertificateChain"] = blob(&chain);
+
+        if let Some(message) = refusal {
+            refused(&router, case, &body, message).await;
+            // Nothing the refusal stored: the listing holds only the rows admitted so far.
+            let listed = list_all_arns(&router, &elliptic_curve_certificates()).await;
+            assert_eq!(
+                listed.len(),
+                admitted,
+                "case {case:?}: a refused chain stores nothing, got {listed:?}"
+            );
+            continue;
+        }
 
         let arn = import(&router, case, &body).await;
         let detail = describe(&router, &arn).await;
