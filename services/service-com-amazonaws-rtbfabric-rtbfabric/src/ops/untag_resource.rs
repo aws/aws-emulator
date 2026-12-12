@@ -5,8 +5,12 @@
 //!
 //! One of the three operations on the `/tags/{resourceArn}` surface; the ARN is read,
 //! and the record it addresses is found, through `crate::state`'s one reading of them
-//! ([`crate::state::tagged_resource`], [`crate::state::resource_tags_mut`]), so this
-//! write and the read beside it cannot disagree about which resource was named.
+//! ([`crate::state::tagged_resource`], [`crate::state::tagged_record_mut`]), so this
+//! write and the read beside it cannot disagree about which resource was named. The
+//! removal itself goes through that record's one mutable path
+//! ([`crate::state::TaggedRecord::change_tags`]), which is what makes the concurrency
+//! precondition a caller read before this call go stale on a record whose read hands
+//! one out.
 //!
 //! ## Shape of an operation
 //!
@@ -160,15 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let resource = crate::state::tagged_resource(&input.resource_arn)
             .ok_or_else(crate::state::tagging_unresolved)?;
-        let tags = crate::state::resource_tags_mut(&mut store, resource)
+        let mut record = crate::state::tagged_record_mut(&mut store, resource)
             .ok_or_else(crate::state::tagging_unresolved)?;
 
         // Removing a key the resource does not carry removes nothing and is not a
         // failure: the call states which tags the resource must end up without, so
-        // repeating it answers the same way.
-        for key in &input.tag_keys {
-            tags.remove(key);
-        }
+        // repeating it answers the same way. Written through the record rather than
+        // into its tags map directly, because a record whose read reports its tags
+        // beside a concurrency precondition has that precondition made stale by a
+        // removal that leaves the record holding other tags.
+        record.change_tags(|tags| {
+            for key in &input.tag_keys {
+                tags.remove(key);
+            }
+        });
         Ok(UntagResourceOutput {})
     }
 }

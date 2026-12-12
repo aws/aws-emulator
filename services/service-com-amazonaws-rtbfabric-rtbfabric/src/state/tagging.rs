@@ -24,7 +24,11 @@
 //!
 //! Tags are not a store of their own — every taggable record already carries its own
 //! `tags` map, written by the create that minted it — so this module only addresses
-//! them. That is also what keeps the surface bounded: a tag map lives and dies with
+//! them. A record's tags are part of what its own read reports, so a write to them is
+//! a change accepted on that record: every write goes through
+//! [`TaggedRecord::change_tags`], which is what moves the concurrency precondition of
+//! a record whose read hands one out.
+//! That is also what keeps the surface bounded: a tag map lives and dies with
 //! its resource, and the resources are bounded by
 //! [`GATEWAY_QUOTA`](super::GATEWAY_QUOTA) and [`LINK_QUOTA`](super::LINK_QUOTA),
 //! while [`TAGS_PER_RESOURCE_QUOTA`] bounds how many tags one record holds.
@@ -132,7 +136,7 @@ pub struct TaggedResource<'a> {
 /// optionally `/link/<linkId>`, optionally `/routing-rule/<ruleId>`).
 ///
 /// Which of these this store can actually hold is [`resource_tags`]'s table, the
-/// same one [`resource_tags_mut`] writes through.
+/// same one [`tagged_record_mut`] writes through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaggedResourceId<'a> {
     /// A requester or responder gateway: `gateway/<gatewayId>`.
@@ -238,17 +242,24 @@ fn link_tags<'a>(
         .map(|link| &link.tags)
 }
 
-/// [`link_tags`]'s map, to be changed in place: the same three maps in the same
+/// [`link_tags`]'s record, to be changed in place: the same three maps in the same
 /// order, so a tag write and the read beside it address the same link record.
-fn link_tags_mut<'a>(
+///
+/// Every kind of link hands out a concurrency precondition of its own, so each of
+/// the three records is borrowed together with the counter that precondition is
+/// computed from.
+fn link_record_mut<'a>(
     state: &'a mut ComAmazonawsRtbfabricRtbfabricState,
     gateway_id: &str,
     link_id: &str,
-) -> Option<&'a mut HashMap<String, String>> {
+) -> Option<TaggedRecord<'a>> {
     if state.find_link(gateway_id, link_id).is_some() {
         return state
             .find_link_mut(gateway_id, link_id)
-            .map(|link| &mut link.tags);
+            .map(|link| TaggedRecord {
+                tags: &mut link.tags,
+                revision: Some(&mut link.revision),
+            });
     }
     if state
         .find_outbound_external_link(gateway_id, link_id)
@@ -256,11 +267,17 @@ fn link_tags_mut<'a>(
     {
         return state
             .find_outbound_external_link_mut(gateway_id, link_id)
-            .map(|link| &mut link.tags);
+            .map(|link| TaggedRecord {
+                tags: &mut link.tags,
+                revision: Some(&mut link.revision),
+            });
     }
     state
         .find_inbound_external_link_mut(gateway_id, link_id)
-        .map(|link| &mut link.tags)
+        .map(|link| TaggedRecord {
+            tags: &mut link.tags,
+            revision: Some(&mut link.revision),
+        })
 }
 
 /// The Region the gateway `gateway_id` was created in, whichever kind of gateway
@@ -346,16 +363,20 @@ pub fn resource_tags<'a>(
     }
 }
 
-/// The tags of the addressed record, to be changed in place; `None` when this store
+/// The addressed record's tags, to be changed in place; `None` when this store
 /// holds no such record.
 ///
 /// Addresses exactly the records [`resource_tags`] reports — the same Region gate
 /// included — so a tag write and the read that follows it cannot disagree about
-/// which resource was named.
-pub fn resource_tags_mut<'a>(
+/// which resource was named. The record is handed back as a [`TaggedRecord`]
+/// rather than as its bare map, because a record whose own read hands out a
+/// concurrency precondition has that precondition moved by a change to its tags,
+/// and [`TaggedRecord::change_tags`] is where that happens for every such record
+/// at once.
+pub fn tagged_record_mut<'a>(
     state: &'a mut ComAmazonawsRtbfabricRtbfabricState,
     addressed: TaggedResource<'_>,
-) -> Option<&'a mut HashMap<String, String>> {
+) -> Option<TaggedRecord<'a>> {
     if !names_its_own_region(state, addressed) {
         return None;
     }
@@ -364,23 +385,80 @@ pub fn resource_tags_mut<'a>(
             // One id names a gateway of ONE kind, so the requester map is asked first
             // and the responder map only for an id it does not hold.
             match state.requester_gateways.get_mut(gateway_id) {
-                Some(gateway) => Some(&mut gateway.tags),
+                Some(gateway) => Some(TaggedRecord::without_precondition(&mut gateway.tags)),
                 None => state
                     .responder_gateways
                     .get_mut(gateway_id)
-                    .map(|gateway| &mut gateway.tags),
+                    .map(|gateway| TaggedRecord::without_precondition(&mut gateway.tags)),
             }
         }
         TaggedResourceId::Link {
             gateway_id,
             link_id,
-        } => link_tags_mut(state, gateway_id, link_id),
+        } => link_record_mut(state, gateway_id, link_id),
         TaggedResourceId::LinkRoutingRule {
             gateway_id,
             link_id,
             rule_id,
         } => state
             .find_routing_rule_mut(gateway_id, link_id, rule_id)
-            .map(|rule| &mut rule.tags),
+            .map(|rule| TaggedRecord::without_precondition(&mut rule.tags)),
+    }
+}
+
+/// One addressed record borrowed for a change to its tags: the map itself, and the
+/// counter the record's concurrency precondition is computed from where its own
+/// read hands one out.
+///
+/// The ONE mutable way into a record's tags, so the rule below is stated once for
+/// every record this surface can address rather than once per operation that
+/// writes one.
+#[derive(Debug)]
+pub struct TaggedRecord<'record> {
+    /// The tags the addressed record holds.
+    tags: &'record mut HashMap<String, String>,
+    /// How many changes the record has accepted, for a record whose own read hands
+    /// out a precondition computed from it (a link of any kind); `None` for a
+    /// record whose reader carries no such member, where a change to it has no
+    /// precondition to make stale.
+    revision: Option<&'record mut u64>,
+}
+
+impl<'record> TaggedRecord<'record> {
+    /// A record whose own read hands out no concurrency precondition, so a change
+    /// to its tags has none to move.
+    fn without_precondition(tags: &'record mut HashMap<String, String>) -> Self {
+        Self {
+            tags,
+            revision: None,
+        }
+    }
+
+    /// The tags the record holds as it stands, which is what a quota is measured
+    /// against and a removal is read from before anything is written.
+    #[must_use]
+    pub fn tags(&self) -> &HashMap<String, String> {
+        self.tags
+    }
+
+    /// Apply `change` to the record's tags, and record a change accepted on the
+    /// record when its tags came out different.
+    ///
+    /// A record's tags are part of what its own read reports, so a write that
+    /// leaves that read reporting something else is a change accepted on the
+    /// record: the concurrency precondition a caller read before it goes stale,
+    /// exactly as it does for a change accepted by any other operation. A call
+    /// that leaves the record exactly as it was changed it not at all, so the
+    /// precondition stays current — the same answer the configuration writes
+    /// beside this one give a call that states no change.
+    pub fn change_tags(&mut self, change: impl FnOnce(&mut HashMap<String, String>)) {
+        let before = self.tags.clone();
+        change(&mut *self.tags);
+        if *self.tags == before {
+            return;
+        }
+        if let Some(revision) = self.revision.as_deref_mut() {
+            *revision = revision.saturating_add(1);
+        }
     }
 }

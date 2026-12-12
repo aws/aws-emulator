@@ -102,9 +102,9 @@ pub use updates::{
     UPDATE_TYPE_ROUTING_RULE,
 };
 pub use tagging::{
-    created_tags_within_quota, resource_tags, resource_tags_mut, tag_count_within_quota,
-    tagged_resource, tagging_unresolved, TaggedResource, TaggedResourceId, ARN_VENDOR,
-    TAGGING_UNRESOLVED_CODE, TAGGING_UNRESOLVED_MESSAGE, TAGGING_UNRESOLVED_STATUS,
+    created_tags_within_quota, resource_tags, tag_count_within_quota, tagged_record_mut,
+    tagged_resource, tagging_unresolved, TaggedRecord, TaggedResource, TaggedResourceId,
+    ARN_VENDOR, TAGGING_UNRESOLVED_CODE, TAGGING_UNRESOLVED_MESSAGE, TAGGING_UNRESOLVED_STATUS,
     TAGS_PER_RESOURCE_QUOTA,
 };
 

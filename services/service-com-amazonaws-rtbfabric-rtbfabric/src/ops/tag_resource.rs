@@ -5,8 +5,12 @@
 //!
 //! One of the three operations on the `/tags/{resourceArn}` surface; the ARN is read,
 //! and the record it addresses is found, through `crate::state`'s one reading of them
-//! ([`crate::state::tagged_resource`], [`crate::state::resource_tags_mut`]), so this
-//! write and the read beside it cannot disagree about which resource was named.
+//! ([`crate::state::tagged_resource`], [`crate::state::tagged_record_mut`]), so this
+//! write and the read beside it cannot disagree about which resource was named. The
+//! write itself goes through that record's one mutable path
+//! ([`crate::state::TaggedRecord::change_tags`]), which is what makes the concurrency
+//! precondition a caller read before this call go stale on a record whose read hands
+//! one out.
 //!
 //! ## Shape of an operation
 //!
@@ -160,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let resource = crate::state::tagged_resource(&input.resource_arn)
             .ok_or_else(crate::state::tagging_unresolved)?;
-        let tags = crate::state::resource_tags_mut(&mut store, resource)
+        let mut record = crate::state::tagged_record_mut(&mut store, resource)
             .ok_or_else(crate::state::tagging_unresolved)?;
 
         // Assigning a tag whose key the resource already carries REPLACES that tag's
@@ -171,17 +175,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let added = input
             .tags
             .keys()
-            .filter(|key| !tags.contains_key(key.as_str()))
+            .filter(|key| !record.tags().contains_key(key.as_str()))
             .count();
-        if let Err(message) = crate::state::tag_count_within_quota(tags.len() + added) {
+        if let Err(message) = crate::state::tag_count_within_quota(record.tags().len() + added) {
             return Err(
                 TagResourceErrorModeled::ValidationException(ValidationException { message }).into(),
             );
         }
 
-        for (key, value) in input.tags {
-            tags.insert(key, value);
-        }
+        // Written through the record rather than into its tags map directly, because a
+        // record whose read reports its tags beside a concurrency precondition has that
+        // precondition made stale by this change.
+        record.change_tags(|tags| {
+            for (key, value) in input.tags {
+                tags.insert(key, value);
+            }
+        });
         Ok(TagResourceOutput {})
     }
 }
