@@ -403,10 +403,20 @@ pub const MAX_DATABASE_ID_LENGTH: usize = 300;
 /// status later. Nothing AWS documents fixes how long that takes, so this is the
 /// emulator's own span — long enough that a caller acting straight after the call still
 /// observes the transient `REGISTERING`/`STARTING`/`STOPPING` status and the
-/// `INPROGRESS` operation, short enough that a test need not wait long. The due instant
+/// `INPROGRESS` operation, short enough that a reader need not wait long for the
+/// outcome. The due instant
 /// is STORED on the record and materialised by the first request at or after it
 /// ([`StoredApplication::settle`] / [`StoredOperation::settle`]); nothing ever sleeps.
-pub const TRANSITION_SPAN: Duration = Duration::from_millis(500);
+///
+/// "Still observes" is the promise this span has to keep, and keeping it is what fixes
+/// its length: the caller reaches the transient state by making ANOTHER request, so the
+/// span has to cover one more request being answered — on a host answering many at once,
+/// not on an idle one. A sub-second span does not cover that, which makes every reading
+/// of a transient state a race against how fast the host runs rather than something the
+/// service promises; whole seconds do, and no reader of this service waits for the span
+/// (every one of them looks again until the change it is owed is reported), so the only
+/// cost of the longer span is the wait a reader was already written to make.
+pub const TRANSITION_SPAN: Duration = Duration::from_secs(3);
 
 /// How many applications ONE account may have registered in ONE Region: the account's
 /// Applications quota for AWS Systems Manager for SAP.

@@ -111,9 +111,10 @@ async fn await_settled_events(emulator: &Emulator, case: &str, operation_id: &st
 /// answering the operation the reading belongs to and the milestones it reported.
 ///
 /// A stop's running window closes the moment the clock brings the operation to its
-/// terminal status, so whether a reading taken straight after the call falls inside that
-/// window is a matter of how quickly the host answered two requests — never something a
-/// test may assume. The reading itself says which side of the window it is on
+/// terminal status. The service promises that window covers a caller acting straight
+/// after the call (`TRANSITION_SPAN`), so a reading taken then is inside it — but which
+/// side of it a reading landed on is never something a test may ASSUME. The reading
+/// itself says which side of the window it is on
 /// ([`reports_own_terminal_milestone`]), so this asks for ANOTHER stop and reads again
 /// until a reading of a running stop is in hand, or until [`SETTLE_BUDGET`] has passed:
 /// a stop that has already settled leaves the application stopped, which a further stop
