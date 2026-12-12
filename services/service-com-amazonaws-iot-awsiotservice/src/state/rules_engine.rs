@@ -62,7 +62,10 @@
 //! transport ([`dynamodb_action`]), `sns`, "publish to an Amazon SNS topic", one notification
 //! per selected message over that same transport in the message format the action names
 //! ([`sns_action`]), `s3`, "write to an Amazon S3 bucket", one object holding the
-//! selected message under the key the action renders ([`s3_action`]), `republish`, "publish to
+//! selected message under the key the action renders ([`s3_action`]), `dynamoDB`, "an action to
+//! write to a DynamoDB table", one item per selected message keyed by the hash and range values
+//! the action renders and carrying the message under its payload field
+//! ([`dynamodb_v1_action`]), `republish`, "publish to
 //! another MQTT topic", which
 //! re-injects the selected message into this same broker so the rules whose filters cover the
 //! action's topic match it in turn ([`republish`]), and `http`, "send data to an HTTPS
@@ -71,9 +74,8 @@
 //! admits that URL is `ENABLED` ([`super::topic_rule_destinations::http_action_is_allowed`]),
 //! and nothing is sent otherwise — "the destination must be confirmed prior to use"
 //! (`CreateTopicRuleDestination`), which is the gate the whole confirm/enable lifecycle
-//! exists for. Every other member of `Action` is a target service with its own semantics (the
-//! `dynamoDB` action's own key fields, operation verb and payload column, a Firehose record, an
-//! OpenSearch document) and
+//! exists for. Every other member of `Action` is a target service with its own semantics (a
+//! Firehose record, an OpenSearch document) and
 //! its own open issue; an action this engine does not perform is left alone rather than
 //! approximated.
 //!
@@ -89,8 +91,8 @@ use super::rule_action_role::{role_bars_action, IamState};
 use super::rule_sql::{selected_message, Selected};
 use super::topic_rule_destinations::{http_action_is_allowed, http_action_unperformable};
 use crate::ops::types::{
-    Action, DynamoDBv2Action, HttpAction, KinesisAction, LambdaAction, RepublishAction, S3Action,
-    SnsAction, SqsAction,
+    Action, DynamoDBAction, DynamoDBv2Action, HttpAction, KinesisAction, LambdaAction,
+    RepublishAction, S3Action, SnsAction, SqsAction,
 };
 use substitution_template::Parameters;
 
@@ -101,6 +103,10 @@ pub mod action_metrics;
 /// `Action$dynamoDBv2`: the item a rule's `dynamoDBv2` action writes for one selected message,
 /// and the hop it is written over.
 pub mod dynamodb_action;
+
+/// `Action$dynamoDB`: the KEYED item a rule's `dynamoDB` action writes for one selected
+/// message, and the operation the action's own verb performs on it.
+pub mod dynamodb_v1_action;
 
 /// What a publication the MESSAGE BROKER took is evaluated by: this engine, reached from the
 /// broker's own MQTT wire.
@@ -263,7 +269,11 @@ struct Selecting {
 struct Failure {
     /// The shape of the action that failed, as the model names it (`LambdaAction`).
     failed_action: &'static str,
-    /// The target it failed on: the function, stream, queue, topic or endpoint it names.
+    /// The target it failed on, named as the ACTION named it: the table, stream, queue,
+    /// bucket, topic, function or endpoint URL the action's own member carries, rendered for
+    /// this message where that member is a substitution template — never an ARN this engine
+    /// derived from it for the authorization decision, because what a consumer of the report
+    /// joins the failure against is the rule's own configuration.
     failed_resource: String,
     /// Why it was refused, worded by whatever withheld it — the target service's own message,
     /// or the authorization sentence that says no policy allows the call.
@@ -632,6 +642,10 @@ enum Performed<'a> {
     /// `Action$dynamoDBv2`: one [`dynamodb_action::PUT_ITEM_ACTION`] of the selected message
     /// into the table the action names, one column per attribute of the message.
     DynamoDbV2(&'a DynamoDBv2Action),
+    /// `Action$dynamoDB`: one item keyed by the hash and range values the action renders,
+    /// carrying the selected message under its payload field, written into the table the
+    /// action names by the operation its own verb resolves to.
+    DynamoDb(&'a DynamoDBAction),
     /// `Action$sns`: one [`sns_action::PUBLISH_ACTION`] of the selected message to the topic
     /// the action's `targetArn` names, in the message format it names.
     Sns(&'a SnsAction),
@@ -659,6 +673,7 @@ impl<'a> Performed<'a> {
             .or_else(|| action.sqs.as_ref().map(Performed::Sqs))
             .or_else(|| action.lambda.as_ref().map(Performed::Lambda))
             .or_else(|| action.dynamo_d_bv2.as_ref().map(Performed::DynamoDbV2))
+            .or_else(|| action.dynamo_db.as_ref().map(Performed::DynamoDb))
             .or_else(|| action.sns.as_ref().map(Performed::Sns))
             .or_else(|| action.s3.as_ref().map(Performed::S3))
             .or_else(|| action.republish.as_ref().map(Performed::Republish))
@@ -708,6 +723,10 @@ impl<'a> Performed<'a> {
             Self::Lambda(action) => invoke_function(ctx, region, rule, action, message).await,
             Self::DynamoDbV2(action) => {
                 write_item(ctx, region, iam, &rule.rule_name, parameters, action, message).await
+            }
+            Self::DynamoDb(action) => {
+                write_keyed_item(ctx, region, iam, &rule.rule_name, parameters, action, message)
+                    .await
             }
             Self::Sns(action) => {
                 publish_notification(ctx, region, iam, &rule.rule_name, parameters, action, message)
@@ -763,7 +782,7 @@ async fn write_item(
     if barred {
         return Err(Failure {
             failed_action: dynamodb_action::FAILED_ACTION,
-            failed_resource: table_arn.clone(),
+            failed_resource: table_name.clone(),
             error_message: role_refusal(
                 &action.role_arn,
                 dynamodb_action::PUT_ITEM_ACTION,
@@ -775,10 +794,144 @@ async fn write_item(
         .await
         .map_err(|error_message| Failure {
             failed_action: dynamodb_action::FAILED_ACTION,
-            failed_resource: table_arn,
+            failed_resource: table_name,
             error_message,
         })?;
     Ok(Attempt::Carried)
+}
+
+/// Write one item for the selected message under the KEY a `dynamoDB` action computes, under
+/// the action's role: the key is the action's hash and range values rendered for this message,
+/// the message itself goes under the action's payload field, and the operation its `operation`
+/// resolves to is what is done to that item ([`dynamodb_v1_action`]).
+///
+/// Nothing is written when a parameter carries a substitution template this engine does not
+/// evaluate or when `operation` resolves to none of the three the model admits — this
+/// emulator's own limit and the rule's own mistake respectively, neither of them a failure of
+/// the action. Nothing is written when the role bars the call, and nothing when DynamoDB
+/// refuses the write; either of those IS the action failing, which is what the rule's
+/// `errorAction` reports.
+#[allow(clippy::too_many_arguments)]
+async fn write_keyed_item(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    iam: Option<&::engine::ServiceState<IamState>>,
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &DynamoDBAction,
+    message: &[u8],
+) -> Result<Attempt, Failure> {
+    let Some(table_name) = parameters.rendered(&action.table_name) else {
+        unrenderable(rule_name, "dynamoDB", "tableName");
+        return Ok(Attempt::NotAttempted);
+    };
+    // "The type of operation to be performed. This follows the substitution template": the
+    // verb is rendered for this message like any other parameter, and an action naming none
+    // writes the item.
+    let operation = match action.operation.as_deref() {
+        None => dynamodb_v1_action::Operation::Insert,
+        Some(stated) => {
+            let Some(resolved) = parameters.rendered(stated) else {
+                unrenderable(rule_name, "dynamoDB", "operation");
+                return Ok(Attempt::NotAttempted);
+            };
+            match dynamodb_v1_action::Operation::of(&resolved) {
+                Some(operation) => operation,
+                None => {
+                    // "The substitution must result in one of the following: INSERT, UPDATE,
+                    // or DELETE" — text naming none of them names no operation to perform, so
+                    // nothing is done to the item rather than a verb being guessed for it.
+                    ::tracing::debug!(
+                        rule = %rule_name,
+                        "a dynamoDB rule action's operation resolved to a value that is none \
+                         of the operations the model admits, so nothing was written"
+                    );
+                    return Ok(Attempt::NotAttempted);
+                }
+            }
+        }
+    };
+    let Some(item) = keyed_item(rule_name, parameters, action, message) else {
+        return Ok(Attempt::NotAttempted);
+    };
+    let table_arn = dynamodb_action::table_arn(region, &table_name);
+    // The call the resolved operation makes is the one the role has to grant: an action that
+    // deletes the keyed item is not performed by a role granted only the write.
+    let iam_action = operation.iam_action();
+    // The verdict is read under the IAM guard and the guard is released before the write: no
+    // lock is held across an await.
+    let barred = iam.is_some_and(|iam| {
+        role_bars_action(
+            &iam.lock(),
+            &action.role_arn,
+            SERVICE_PRINCIPAL,
+            iam_action,
+            &table_arn,
+        )
+    });
+    if barred {
+        return Err(Failure {
+            failed_action: dynamodb_v1_action::FAILED_ACTION,
+            failed_resource: table_name.clone(),
+            error_message: role_refusal(&action.role_arn, iam_action, &table_arn),
+        });
+    }
+    dynamodb_v1_action::write(ctx, region, &table_name, operation, &item)
+        .await
+        .map_err(|error_message| Failure {
+            failed_action: dynamodb_v1_action::FAILED_ACTION,
+            failed_resource: table_name,
+            error_message,
+        })?;
+    Ok(Attempt::Carried)
+}
+
+/// The item a `dynamoDB` action writes for this message: its key as the action's templates
+/// render it, with the type each key field declares, and the message under the action's
+/// payload field ([`dynamodb_v1_action`]).
+///
+/// `None` — an action this engine does not perform — for a key value whose substitution
+/// template it does not evaluate: an item keyed on a guessed value is not the item the rule
+/// means. A range key is part of the key only where the action names BOTH the field and the
+/// value, since neither half addresses an item on its own.
+fn keyed_item(
+    rule_name: &str,
+    parameters: &Parameters,
+    action: &DynamoDBAction,
+    message: &[u8],
+) -> Option<dynamodb_v1_action::KeyedItem> {
+    let mut key = ::std::collections::HashMap::new();
+    let Some(hash_key) = parameters.rendered(&action.hash_key_value) else {
+        unrenderable(rule_name, "dynamoDB", "hashKeyValue");
+        return None;
+    };
+    key.insert(
+        action.hash_key_field.clone(),
+        dynamodb_v1_action::key_attribute(&hash_key, action.hash_key_type.as_deref()),
+    );
+    if let (Some(field), Some(value)) =
+        (action.range_key_field.as_deref(), action.range_key_value.as_deref())
+    {
+        let Some(range_key) = parameters.rendered(value) else {
+            unrenderable(rule_name, "dynamoDB", "rangeKeyValue");
+            return None;
+        };
+        key.insert(
+            field.to_string(),
+            dynamodb_v1_action::key_attribute(&range_key, action.range_key_type.as_deref()),
+        );
+    }
+    let (payload_field, payload) = dynamodb_v1_action::payload_attribute(
+        action
+            .payload_field
+            .as_deref()
+            .unwrap_or(dynamodb_v1_action::DEFAULT_PAYLOAD_FIELD),
+        message,
+    );
+    Some(dynamodb_v1_action::KeyedItem {
+        key,
+        payload: ::std::collections::HashMap::from([(payload_field, payload)]),
+    })
 }
 
 /// Store one Amazon S3 object holding the selected message, under the action's role: the body is
@@ -824,7 +977,7 @@ async fn store_object(
     if barred {
         return Err(Failure {
             failed_action: s3_action::FAILED_ACTION,
-            failed_resource: object_arn.clone(),
+            failed_resource: bucket.clone(),
             error_message: role_refusal(
                 &action.role_arn,
                 s3_action::PUT_OBJECT_ACTION,
@@ -836,7 +989,7 @@ async fn store_object(
         .await
         .map_err(|error_message| Failure {
             failed_action: s3_action::FAILED_ACTION,
-            failed_resource: object_arn,
+            failed_resource: bucket,
             error_message,
         })?;
     Ok(Attempt::Carried)
@@ -928,7 +1081,7 @@ fn republish(
     if barred {
         return Err(Failure {
             failed_action: "RepublishAction",
-            failed_resource: topic_arn.clone(),
+            failed_resource: topic.clone(),
             error_message: role_refusal(&action.role_arn, IOT_PUBLISH_ACTION, &topic_arn),
         });
     }
@@ -1155,7 +1308,7 @@ async fn put_record(
     if barred {
         return Err(Failure {
             failed_action: "KinesisAction",
-            failed_resource: stream_arn.clone(),
+            failed_resource: stream_name.clone(),
             error_message: role_refusal(
                 &action.role_arn,
                 KINESIS_PUT_RECORD_ACTION,
@@ -1176,7 +1329,7 @@ async fn put_record(
         .await;
     written.map(|_| ()).map_err(|error| Failure {
         failed_action: "KinesisAction",
-        failed_resource: stream_arn,
+        failed_resource: stream_name,
         error_message: refusal_of(&error),
     })?;
     Ok(Attempt::Carried)
@@ -1247,7 +1400,7 @@ async fn send_message(
     if barred {
         return Err(Failure {
             failed_action: "SqsAction",
-            failed_resource: queue_arn.clone(),
+            failed_resource: queue_url.clone(),
             error_message: role_refusal(&action.role_arn, SQS_SEND_MESSAGE_ACTION, &queue_arn),
         });
     }
@@ -1266,7 +1419,7 @@ async fn send_message(
         .await;
     sent.map(|_| ()).map_err(|error| Failure {
         failed_action: "SqsAction",
-        failed_resource: queue_arn,
+        failed_resource: queue_url,
         error_message: refusal_of(&error),
     })?;
     Ok(Attempt::Carried)

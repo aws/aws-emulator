@@ -14,9 +14,10 @@
 //!
 //! The other thing chosen here is the VALUE half of a clause, per constraint CLASS:
 //!
-//! * a member the request did not carry has no value to quote, and AWS states that clause
-//!   with none at all — `Value at '<member path>' failed to satisfy constraint: Member must
-//!   not be null` — where the framework writes the `null` it read;
+//! * a member the request did not carry is stated with the value AWS's validation framework
+//!   read for it, the literal `null` — `Value null at '<member path>' failed to satisfy
+//!   constraint: Member must not be null`, which is the framework's own clause and so is
+//!   left exactly as it renders it;
 //! * a member outside a `@pattern` this service PUBLISHES with the value that missed it
 //!   ([`PATTERNS_STATED_WITH_THE_REJECTED_VALUE`]) is stated WITH that value, single-quoted,
 //!   beside the expression it had to match; every OTHER member outside its `@pattern` is
@@ -304,8 +305,8 @@ fn member_of(path: &str) -> &str {
     path.rsplit('.').next().unwrap_or(path)
 }
 
-/// Whether the clause for `violation` states no value: the member was ABSENT, so there is
-/// no value to quote; it fell outside a `@pattern` this service does not publish with the
+/// Whether the clause for `violation` states no value: it fell outside a `@pattern` this
+/// service does not publish with the
 /// value that missed it AND is no member it publishes such a value for, whose clause names
 /// the expression alone; it fell outside the `@length` of a member this service does not
 /// publish with the text that broke it, or outside the `@range` of a member it does not
@@ -343,7 +344,11 @@ fn states_no_value(violation: &Violation, quoting_a_collection: &HashSet<String>
                 && !PATTERN_MEMBERS_STATED_WITH_THE_REJECTED_VALUE
                     .contains(&member_of(&violation.path))
         }
-        ViolationKind::MissingRequiredMember => true,
+        // A member the request did not carry has a value in AWS's own validation vocabulary:
+        // the `null` its framework read for it, which the clause states after `Value`. Nothing
+        // of the caller's own is echoed by it and the requirement names the member alone, so
+        // the framework's clause stands as it renders it.
+        ViolationKind::MissingRequiredMember => false,
         // A numeric bound already states the interval the value had to lie in, so for most
         // members the number that fell outside it says the same thing twice, exactly as the
         // text that broke a length bound does. A page size is the member class this
@@ -384,7 +389,8 @@ mod tests {
         }
     }
 
-    /// RULE: a member the request did not carry, a member outside a `@pattern` this service
+    /// RULE: a member the request did not carry is stated with the `null` AWS's validation
+    /// framework read for it; a member outside a `@pattern` this service
     /// publishes with neither the expression nor the member stated beside its value, a member
     /// whose own TEXT is outside
     /// the `@length` of a member this service does not publish with the rejected text and a
@@ -399,7 +405,7 @@ mod tests {
     /// model wraps it in, unless what they enclose carries an anchor of its own, in which
     /// case the model's own text is quoted.
     #[test]
-    fn an_absent_member_states_no_value_and_every_other_class_states_one() {
+    fn an_absent_member_states_null_and_each_withheld_class_states_no_value() {
         // The rows span the classes the framework reports: an absent member, a value
         // outside a pattern (one whose expression this service publishes with the value and
         // one it does not, an expression that anchors its own branches, and three members
@@ -412,7 +418,7 @@ mod tests {
             (
                 "a member the request did not carry",
                 violation("policyDocument", ViolationKind::MissingRequiredMember, None),
-                "1 validation error detected: Value at 'policyDocument' failed to satisfy \
+                "1 validation error detected: Value null at 'policyDocument' failed to satisfy \
                  constraint: Member must not be null",
             ),
             (

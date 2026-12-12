@@ -170,6 +170,10 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # the action's role lives in.
 service-com-amazonaws-iotdataplane-iotmoonrakerservice = { workspace = true }
 service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
+# Amazon DynamoDB, mounted beside IoT on one engine for the same reason: a `dynamoDB` or
+# `dynamoDBv2` action's write is observed where a client observes it, as the item that
+# table's own `GetItem` serves (`tests/all/topic_rule_dynamodb_actions.rs`).
+service-com-amazonaws-dynamodb-dynamodb-20120810 = { workspace = true }
 # The Amazon S3 service, mounted beside IoT on one engine so the input file a bulk thing
 # provisioning task names is an object staged with `PutObject`.
 service-com-amazonaws-s3-amazons3 = { workspace = true }

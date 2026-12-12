@@ -216,8 +216,8 @@ fn refused_requests() -> Vec<Refused> {
             path: "/policies/probe-policy".to_string(),
             body: Some(json!({})),
             error_code: QUALIFIED_INVALID_REQUEST,
-            clause: "Value at 'policyDocument' failed to satisfy constraint: Member must not \
-                     be null"
+            clause: "Value null at 'policyDocument' failed to satisfy constraint: Member must \
+                     not be null"
                 .to_string(),
         },
         Refused {

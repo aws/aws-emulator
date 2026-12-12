@@ -23,8 +23,8 @@
 //!   rule, and a `partitionKey` the action does not name;
 //! * the second varies what the action's ROLE says about the write — the grant, another
 //!   action, another stream's ARN, a wildcard grant, no inline policy at all, a trust policy
-//!   naming another service principal, and a permissions boundary that covers the write and
-//!   one that caps it away;
+//!   that stopped naming this service principal after the rule was stored, and a permissions
+//!   boundary that covers the write and one that caps it away;
 //! * the third is the permission boundary as a DIFFERENTIAL, the shape a client verifies it
 //!   with: two sibling rules on one stream, one permitted and one not, with the permitted
 //!   leg's message delivered and the unpermitted leg's never — over several message pairs,
@@ -492,6 +492,23 @@ async fn given_role(
     arn
 }
 
+/// Replace the trust policy of the role `name` so it admits `principal` alone — the call a
+/// client's role drifts out of a working rule by (`UpdateAssumeRolePolicy`).
+///
+/// A rule naming a role this service cannot assume is refused at CREATE time, so a case about
+/// the engine's own trust gate stores its rule under a role this service trusts and takes the
+/// trust away afterwards, which leaves that gate as the only thing deciding the write.
+async fn given_trust_policy(emulator: &Emulator, case: &str, name: &str, principal: &str) {
+    let trust = trust_policy(principal);
+    emulator
+        .iam(
+            case,
+            "UpdateAssumeRolePolicy",
+            &[("RoleName", name), ("PolicyDocument", &trust)],
+        )
+        .await;
+}
+
 /// The role every case that is not ABOUT the role uses: one the IoT rules engine may assume
 /// and that grants the stream write on the stream the actions name.
 async fn given_writer_role(emulator: &Emulator, case: &str, stream_arn: &str) -> String {
@@ -803,7 +820,9 @@ async fn a_published_message_is_written_to_the_stream_of_every_rule_that_selects
 /// record is written at all.
 struct RoleRow {
     case: &'static str,
-    /// The service principal the role's trust policy admits.
+    /// The service principal the role's trust policy admits by the time the message is
+    /// published — which is [`SERVICE_PRINCIPAL`] when the rule was stored, since a rule
+    /// naming a role this service cannot assume is refused at create time.
     principal: &'static str,
     /// The `(action, resource)` its inline policy allows, or `None` for a role carrying no
     /// inline policy at all.
@@ -891,7 +910,7 @@ async fn a_kinesis_actions_role_decides_whether_the_record_is_written() {
             false,
         ),
         RoleRow {
-            case: "the role does not trust the IoT service principal",
+            case: "the role stopped trusting the IoT service principal",
             principal: "lambda.amazonaws.com",
             allowed: Some((KINESIS_PUT_RECORD_ACTION, "")),
             boundary: None,
@@ -927,7 +946,8 @@ async fn a_kinesis_actions_role_decides_whether_the_record_is_written() {
             };
             (action, resource)
         });
-        let role_arn = given_role(&emulator, row.case, WRITER_ROLE, row.principal, allowed).await;
+        let role_arn =
+            given_role(&emulator, row.case, WRITER_ROLE, SERVICE_PRINCIPAL, allowed).await;
         if let Some(action) = row.boundary {
             given_boundary(&emulator, row.case, WRITER_ROLE, action).await;
         }
@@ -941,6 +961,11 @@ async fn a_kinesis_actions_role_decides_whether_the_record_is_written() {
                 }),
             )
             .await;
+        // A row about a role the rules engine may NOT assume takes the trust away once the
+        // rule is stored, since the create itself is held to the trust document.
+        if row.principal != SERVICE_PRINCIPAL {
+            given_trust_policy(&emulator, row.case, WRITER_ROLE, row.principal).await;
+        }
 
         emulator
             .publish(row.case, "sensors/one", MESSAGE.as_bytes())

@@ -34,8 +34,9 @@
 //! template, several templates between literal text, a nested attribute path, and a template
 //! this emulator does not evaluate), whether that action names a canned ACL, what the action's
 //! ROLE says about the write (the grant, a wildcard grant, another action of the same service,
-//! another resource of the same type, no inline policy at all, a trust policy naming another
-//! service principal), and whether the target the action names exists at all.
+//! another resource of the same type, no inline policy at all, a trust policy that stopped
+//! naming this service principal after the rule was stored), and whether the target the action
+//! names exists at all.
 //!
 //! Every row that expects NOTHING written is judged against a target that has since taken a
 //! CONTROL message whose own write is known to work, so no row can pass against a table or a
@@ -535,8 +536,9 @@ enum RoleKind {
     AnotherTarget,
     /// A role carrying no identity-based policy at all.
     NoPolicy,
-    /// The grant, under a role that trusts another service principal — so AWS IoT cannot act as
-    /// it in the first place.
+    /// The grant, under a role whose trust policy stops naming this service principal ONCE THE
+    /// RULE IS STORED — a rule naming a role AWS IoT cannot assume is refused at create time,
+    /// so this is the drift that leaves the engine's own trust gate deciding the write.
     AnotherPrincipal,
 }
 
@@ -614,13 +616,12 @@ async fn given_control_role(
 
 /// A role of `kind` for `target`, answered with the ARN IAM persisted — the value the action's
 /// `roleArn` carries.
+///
+/// Every role is created trusting this service, because a rule naming a role AWS IoT cannot
+/// assume is refused at CREATE time; the row about such a role takes the trust away afterwards
+/// ([`given_trust_policy`]).
 async fn given_role(emulator: &Emulator, case: &str, kind: RoleKind, target: Target<'_>) -> String {
-    let principal = if kind == RoleKind::AnotherPrincipal {
-        ANOTHER_PRINCIPAL
-    } else {
-        SERVICE_PRINCIPAL
-    };
-    let trust = trust_policy(principal);
+    let trust = trust_policy(SERVICE_PRINCIPAL);
     let created = emulator
         .iam(
             case,
@@ -654,6 +655,20 @@ async fn given_role(emulator: &Emulator, case: &str, kind: RoleKind, target: Tar
             .await;
     }
     arn
+}
+
+/// Replace the trust policy of the role `name` so it admits `principal` alone
+/// (`UpdateAssumeRolePolicy`) — the drift a [`RoleKind::AnotherPrincipal`] row is about, applied
+/// once the rules are stored so the engine's own trust gate is the only thing left deciding.
+async fn given_trust_policy(emulator: &Emulator, case: &str, name: &str, principal: &str) {
+    let trust = trust_policy(principal);
+    emulator
+        .iam(
+            case,
+            "UpdateAssumeRolePolicy",
+            &[("RoleName", name), ("PolicyDocument", &trust)],
+        )
+        .await;
 }
 
 /// How a row's rule is stored, and what is then done to it.
@@ -936,6 +951,11 @@ async fn a_published_message_is_written_as_the_item_of_every_rule_that_selects_i
                 ),
             )
             .await;
+        // A row about a role the rules engine may NOT assume takes the trust away once both
+        // rules are stored, since a create naming such a role is refused outright.
+        if row.role == RoleKind::AnotherPrincipal {
+            given_trust_policy(&emulator, case, row.role.role_name(), ANOTHER_PRINCIPAL).await;
+        }
 
         emulator
             .publish(case, row.topic, row.message.as_bytes())
@@ -1238,6 +1258,10 @@ async fn a_published_message_is_stored_as_the_object_of_every_rule_that_selects_
                 ),
             )
             .await;
+        // The same drift as above, for the `s3` rows.
+        if row.role == RoleKind::AnotherPrincipal {
+            given_trust_policy(&emulator, case, row.role.role_name(), ANOTHER_PRINCIPAL).await;
+        }
 
         emulator.publish(case, TOPIC, MESSAGE.as_bytes()).await;
         // The CONTROL message is published AFTER the row's, so an object that was going to be

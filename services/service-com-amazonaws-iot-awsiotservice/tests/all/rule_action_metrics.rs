@@ -952,7 +952,9 @@ struct RepublishRow {
     case: &'static str,
     rule: &'static str,
     topic: &'static str,
-    /// The service principal the action's role trusts.
+    /// The service principal the action's role trusts by the time the message is published —
+    /// which is [`SERVICE_PRINCIPAL`] when the rule was stored, since a rule naming a role
+    /// this service cannot assume is refused at create time.
     principal: &'static str,
     /// The `(action, resource)` the role's inline policy allows, or `None` for a role carrying
     /// no inline policy at all.
@@ -1019,6 +1021,23 @@ async fn given_role(
     arn
 }
 
+/// Replace the trust policy of the role `name` so it admits `principal` alone
+/// (`UpdateAssumeRolePolicy`), which is how a client's role drifts out of a working rule.
+///
+/// A rule naming a role this service cannot assume is refused at CREATE time, so a row about
+/// the engine's own trust gate stores its rule under a role this service trusts and takes the
+/// trust away afterwards.
+async fn given_trust_policy(emulator: &Emulator, case: &str, name: &str, principal: &str) {
+    let trust = trust_policy(principal);
+    emulator
+        .iam(
+            case,
+            "UpdateAssumeRolePolicy",
+            &[("RoleName", name), ("PolicyDocument", &trust)],
+        )
+        .await;
+}
+
 /// RULE, over another action type and over an `errorAction`: the outcome counted is the one the
 /// attempt had, so a `republish` its role admits counts a success and one its role bars counts a
 /// failure — and a rule whose action failed counts its `errorAction`'s own attempt too.
@@ -1050,7 +1069,7 @@ async fn the_outcome_counted_is_the_one_each_attempted_action_had() {
             expected: (0.0, 1.0),
         },
         RepublishRow {
-            case: "a republish action whose role trusts another service",
+            case: "a republish action whose role stopped trusting this service",
             rule: "republish_other_principal",
             topic: "staging/other-principal",
             principal: OTHER_PRINCIPAL,
@@ -1061,11 +1080,12 @@ async fn the_outcome_counted_is_the_one_each_attempted_action_had() {
 
     for row in &rows {
         let emulator = emulator();
+        let role_name = format!("role_{}", row.rule);
         let role_arn = given_role(
             &emulator,
             row.case,
-            &format!("role_{}", row.rule),
-            row.principal,
+            &role_name,
+            SERVICE_PRINCIPAL,
             row.allowed,
         )
         .await;
@@ -1085,6 +1105,11 @@ async fn the_outcome_counted_is_the_one_each_attempted_action_had() {
                 }),
             )
             .await;
+        // A row about a role the rules engine may NOT assume takes the trust away once the
+        // rule is stored, since the create itself is held to the trust document.
+        if row.principal != SERVICE_PRINCIPAL {
+            given_trust_policy(&emulator, row.case, &role_name, row.principal).await;
+        }
         emulator
             .publish(row.case, row.topic, br#"{"marker":"one"}"#)
             .await;

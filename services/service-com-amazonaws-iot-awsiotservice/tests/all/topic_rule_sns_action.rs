@@ -26,7 +26,8 @@
 //!   and a topic the rule's filter does not cover;
 //! * the second varies what the action's ROLE says about the publish — the grant, another
 //!   action, another topic's ARN, a wildcard grant, no inline policy at all, a trust policy
-//!   naming another service principal, and a permissions boundary that caps the publish away;
+//!   that stopped naming this service principal after the rule was stored, and a permissions
+//!   boundary that caps the publish away;
 //! * the third is the authorization-dependent TRANSITION a client diagnoses a rule with: while
 //!   the role withholds `sns:Publish` the rule's `errorAction` receives the failure report and
 //!   the topic's subscriber receives nothing, and once the grant is in place the notification
@@ -546,6 +547,23 @@ async fn given_inline_policy(
         .await;
 }
 
+/// Replace the trust policy of the role `name` so it admits `principal` alone — the call a
+/// client's role drifts out of a working rule by (`UpdateAssumeRolePolicy`).
+///
+/// A rule naming a role this service cannot assume is refused at CREATE time, so a case about
+/// the engine's own trust gate stores its rule under a role this service trusts and takes the
+/// trust away afterwards, which leaves that gate as the only thing deciding the publish.
+async fn given_trust_policy(emulator: &Emulator, case: &str, name: &str, principal: &str) {
+    let trust = trust_policy(principal);
+    emulator
+        .iam(
+            case,
+            "UpdateAssumeRolePolicy",
+            &[("RoleName", name), ("PolicyDocument", &trust)],
+        )
+        .await;
+}
+
 /// Cap the role `name` by a permissions boundary allowing `action` on every resource: a managed
 /// policy of this account, attached as the role's boundary the way a client does it.
 async fn given_boundary(emulator: &Emulator, case: &str, name: &str, action: &str) {
@@ -748,7 +766,9 @@ async fn an_sns_action_publishes_the_selected_message_to_its_target_topic() {
 /// notification is then published at all.
 struct RoleRow {
     case: &'static str,
-    /// The service principal the role's trust document admits.
+    /// The service principal the role's trust document admits by the time the message is
+    /// published — which is [`SERVICE_PRINCIPAL`] when the rule was stored, since a rule
+    /// naming a role this service cannot assume is refused at create time.
     principal: &'static str,
     /// The inline grant the role carries: the action, and the resource (`""` for the topic the
     /// action publishes to, `"other"` for a topic of this account it does not).
@@ -800,7 +820,7 @@ async fn an_sns_actions_role_decides_whether_the_notification_is_published() {
             published: false,
         },
         RoleRow {
-            case: "the role does not trust the IoT service principal",
+            case: "the role stopped trusting the IoT service principal",
             principal: "lambda.amazonaws.com",
             allowed: Some((PUBLISH_ACTION, "")),
             boundary: None,
@@ -837,7 +857,7 @@ async fn an_sns_actions_role_decides_whether_the_notification_is_published() {
             (action, resource)
         });
         let role_arn =
-            given_role(&emulator, row.case, PUBLISHER_ROLE, row.principal, allowed).await;
+            given_role(&emulator, row.case, PUBLISHER_ROLE, SERVICE_PRINCIPAL, allowed).await;
         if let Some(action) = row.boundary {
             given_boundary(&emulator, row.case, PUBLISHER_ROLE, action).await;
         }
@@ -853,6 +873,11 @@ async fn an_sns_actions_role_decides_whether_the_notification_is_published() {
                 }),
             )
             .await;
+        // A row about a role the rules engine may NOT assume takes the trust away once the
+        // rule is stored, since the create itself is held to the trust document.
+        if row.principal != SERVICE_PRINCIPAL {
+            given_trust_policy(&emulator, row.case, PUBLISHER_ROLE, row.principal).await;
+        }
 
         emulator
             .publish(row.case, "notify/role/one", MESSAGE.as_bytes())

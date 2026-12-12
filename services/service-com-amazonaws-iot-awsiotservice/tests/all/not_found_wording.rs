@@ -39,7 +39,8 @@
 //! to the SHAPE, so it is the same for every operation — and worded in AWS's constraint
 //! envelope, one clause per broken constraint, where
 //!
-//! * a member the request did not carry has no value to quote, and the clause states none;
+//! * a member the request did not carry is stated with the value AWS's validation framework
+//!   read for it, the literal `null`;
 //! * a member outside the `@pattern` of a THING-REGISTRY NAME is stated WITH that name,
 //!   single-quoted, and a member whose expression this service does not publish with the
 //!   value that missed it with no value at all; the expression is quoted without the
@@ -630,8 +631,10 @@ struct RefusedRequest {
     clause: String,
     /// What the request sent for the member the clause is about.
     rejected: String,
-    /// Whether this constraint class quotes the submitted value: an absent member and a
-    /// `@pattern` are stated with none, an enumerated set with the value it rejected.
+    /// Whether this constraint class quotes the submitted value, single-quoted: a member
+    /// outside a `@pattern` this service does not publish with the rejected value is stated
+    /// with none, an enumerated set with the value it rejected, and an absent member with the
+    /// unquoted `null` its validation framework read.
     quotes_the_value: bool,
 }
 
@@ -703,8 +706,9 @@ fn refused_requests() -> Vec<RefusedRequest> {
         });
     }
 
-    // A `@required` member the request did not carry at all: no value is rendered between
-    // `Value` and `at`, however the rest of the body is shaped.
+    // A `@required` member the request did not carry at all: the value AWS's validation
+    // framework read for it — the literal `null` — is rendered between `Value` and `at`,
+    // however the rest of the body is shaped.
     for (label, body) in [
         ("an empty body", json!({})),
         ("a body carrying only tags", json!({ "tags": [] })),
@@ -714,8 +718,8 @@ fn refused_requests() -> Vec<RefusedRequest> {
             method: "POST",
             path: "/policies/probe-policy".to_string(),
             body: Some(body),
-            clause: "Value at 'policyDocument' failed to satisfy constraint: Member must not \
-                     be null"
+            clause: "Value null at 'policyDocument' failed to satisfy constraint: Member must \
+                     not be null"
                 .to_string(),
             rejected: "null".to_string(),
             quotes_the_value: false,

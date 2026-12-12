@@ -96,7 +96,11 @@ fn item_of(message: &[u8]) -> HashMap<String, AttributeValue> {
 /// a number in), a boolean `BOOL`, a `null` `NULL`, an array `L` of its items and an object `M`
 /// of its members — each member of a nested value written the same way, so the item read back is
 /// the document the rule selected.
-fn attribute_value(value: &Value) -> AttributeValue {
+///
+/// The ONE reading of a JSON value as a DynamoDB attribute in this engine: the v1 action
+/// ([`super::dynamodb_v1_action`]) writes the message it carries in one attribute through this
+/// same reading, so two actions cannot write one document as two different items.
+pub fn attribute_value(value: &Value) -> AttributeValue {
     match value {
         Value::String(text) => AttributeValue::S(text.clone()),
         Value::Number(number) => AttributeValue::N(number.to_string()),
@@ -114,6 +118,9 @@ fn attribute_value(value: &Value) -> AttributeValue {
 
 /// The Amazon DynamoDB client a rule action writes an item through, addressed to `region`.
 ///
+/// Shared with the v1 action ([`super::dynamodb_v1_action`]), so both of this model's DynamoDB
+/// actions reach a table over the one transport.
+///
 /// Configured as every other in-process client in this tree is
 /// (`::service_common::kinesis_client`): the callback routes IN PROCESS to this emulator's own
 /// inbound listener, so the endpoint URL is addressing for that transport rather than a host
@@ -126,7 +133,7 @@ fn attribute_value(value: &Value) -> AttributeValue {
 /// (`service-com-amazonaws-backup-cryocontrollerusermanager`'s `state::restore_execution`): that
 /// crate is a dependency of EVERY service crate, so the DynamoDB SDK declared there would be
 /// compiled into every one of them for the sake of this one constructor.
-fn dynamodb_client(
+pub fn dynamodb_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> ::aws_sdk_dynamodb::Client {

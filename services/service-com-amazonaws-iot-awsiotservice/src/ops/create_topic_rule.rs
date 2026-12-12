@@ -199,6 +199,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Each action of a rule is performed AS the role it names, so a role this service
+        // cannot assume is refused BEFORE anything is recorded: AWS IoT validates every
+        // `roleArn` the payload names against that role's trust policy at create time, and
+        // answers the modelled `InvalidRequestException` (HTTP 400) naming the offending role
+        // ([`crate::state::rule_action_role::unassumable_action_role`]) rather than storing a
+        // rule that could never deliver a message.
+        if let Some(role_arn) = crate::state::rule_action_role::iam_state(&*self.engine)
+            .and_then(|iam| {
+                crate::state::rule_action_role::unassumable_action_role(
+                    &iam.lock(),
+                    &input.topic_rule_payload,
+                    crate::state::SERVICE_PRINCIPAL,
+                )
+            })
+        {
+            return Err(CreateTopicRuleErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::rule_action_role::cannot_assume_role_message(
+                        crate::state::SERVICE_PRINCIPAL,
+                        &role_arn,
+                    )),
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // The rule's NAME is its identity, so a second create under a name the store

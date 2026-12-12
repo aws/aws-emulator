@@ -38,7 +38,8 @@
 //! publish the broker refuses outright, the form the action sends in (`useBase64` true, false
 //! and left out), how many actions one rule carries, what the action's ROLE says about the send
 //! (the grant, a wildcard grant, another action, another queue, no inline policy at all, a trust
-//! policy naming another service principal), and what its `queueUrl` addresses (the queue, a
+//! policy that stopped naming this service principal after the rule was stored), and what its
+//! `queueUrl` addresses (the queue, a
 //! template, a queue the account does not hold).
 //!
 //! The second table's rows differ along WHICH operation of the plane the caller calls (a message
@@ -421,7 +422,9 @@ enum RoleKind {
     AnotherQueue,
     /// Trusts the rules engine and carries no inline policy at all.
     NoPolicy,
-    /// Allows the send, but trusts a service principal that is not the rules engine's.
+    /// Allows the send; its trust policy stops naming the rules engine's service principal
+    /// ONCE THE RULE IS STORED, since a rule naming a role AWS IoT cannot assume is refused at
+    /// create time.
     AnotherPrincipal,
 }
 
@@ -438,7 +441,8 @@ impl RoleKind {
         }
     }
 
-    /// The service principal its trust policy admits.
+    /// The service principal its trust policy admits by the time the message is published; a
+    /// role is always CREATED trusting the rules engine, so a rule naming it can be stored.
     fn principal(self) -> &'static str {
         match self {
             Self::AnotherPrincipal => ANOTHER_PRINCIPAL,
@@ -475,7 +479,7 @@ async fn given_role(
     another_arn: &str,
 ) -> String {
     let name = kind.role_name();
-    let trust = trust_policy(kind.principal());
+    let trust = trust_policy(SERVICE_PRINCIPAL);
     let created = emulator
         .iam(
             case,
@@ -897,7 +901,7 @@ fn rows() -> Vec<Row> {
         )
         .under(RoleKind::NoPolicy, Vec::new()),
         Row::new(
-            "an action whose role trusts another service principal",
+            "an action whose role stopped trusting this service principal",
             "SELECT * FROM 'sensors/one'",
             "sensors/one",
         )
@@ -980,6 +984,20 @@ async fn a_published_message_is_forwarded_to_the_queue_of_every_rule_that_select
                 }),
             )
             .await;
+        // A row about a role the rules engine may NOT assume takes the trust away once both
+        // rules are stored, since a create naming such a role is refused outright.
+        for (kind, _) in &roles {
+            if kind.principal() != SERVICE_PRINCIPAL {
+                let trust = trust_policy(kind.principal());
+                emulator
+                    .iam(
+                        row.case,
+                        "UpdateAssumeRolePolicy",
+                        &[("RoleName", kind.role_name()), ("PolicyDocument", &trust)],
+                    )
+                    .await;
+            }
+        }
         let answer = emulator
             .publish(row.topic, row.qos, row.payload.as_bytes())
             .await;

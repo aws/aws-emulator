@@ -179,6 +179,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // The same gate the create runs, read BEFORE this store's guard is taken so no two
+        // stores are locked at once: each action of a rule is performed AS the role it names,
+        // so a payload naming a role this service cannot assume replaces nothing
+        // ([`crate::state::rule_action_role::unassumable_action_role`]) and the rule the store
+        // holds is left exactly as it was.
+        let unassumable = crate::state::rule_action_role::iam_state(&*self.engine).and_then(|iam| {
+            crate::state::rule_action_role::unassumable_action_role(
+                &iam.lock(),
+                &input.topic_rule_payload,
+                crate::state::SERVICE_PRINCIPAL,
+            )
+        });
+
         let mut store = state.lock();
 
         // The rule's name is its identity, so the rule to replace is the record the
@@ -215,6 +228,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ReplaceTopicRuleErrorModeled::SqlParseException(SqlParseException {
                 message: Some(rejection.message(&input.topic_rule_payload.sql)),
             })
+            .into());
+        }
+
+        // The role gate, stated in AWS's own words for a role it cannot assume: the modelled
+        // `InvalidRequestException` (HTTP 400) naming the offending role ARN.
+        if let Some(role_arn) = unassumable {
+            return Err(ReplaceTopicRuleErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(crate::state::rule_action_role::cannot_assume_role_message(
+                        crate::state::SERVICE_PRINCIPAL,
+                        &role_arn,
+                    )),
+                },
+            )
             .into());
         }
 

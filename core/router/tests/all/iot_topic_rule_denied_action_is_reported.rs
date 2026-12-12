@@ -13,7 +13,9 @@
 //! failure is REPORTED, because "the action to take when an error occurs"
 //! (`TopicRulePayload$errorAction`) is performed instead, with the rule-failure report as its
 //! message: the rule's name, the topic, the published payload, and one failure per action that
-//! was refused, naming the shape of the action, the ARN of the target it failed on, and the
+//! was refused, naming the shape of the action, the target it failed on AS THE ACTION
+//! CONFIGURED IT (the table name, the bucket name, the topic — never an ARN this emulator
+//! derived for the authorization decision), and the
 //! refusal in the words the target service refuses an unauthorized call with — `User:
 //! <principal> is not authorized to perform: <action> on resource: <resource> because no
 //! identity-based policy allows the <action> action`, whose principal is the SESSION of the
@@ -859,10 +861,20 @@ async fn an_action_its_role_does_not_allow_writes_nothing_and_is_reported() {
             json!(failed_action),
             "case {case:?}: expected the failure to name the action's shape, got {reported}"
         );
+        // The resource the failure NAMES is the one the action configured — the table name its
+        // `putItem` carries, the bucket its `bucketName` carries, the topic it republishes to —
+        // rather than the ARN the authorization decision was taken over, which is what a
+        // consumer joins the record against the rule's own configuration by.
+        let failed_resource = match row.kind {
+            ActionKind::DynamoDbV2 => TABLE.to_string(),
+            ActionKind::S3 => BUCKET.to_string(),
+            ActionKind::Republish => STAGED_TOPIC.to_string(),
+        };
         assert_eq!(
             failure["failedResource"],
-            json!(resource),
-            "case {case:?}: expected the failure to name the target it failed on, got {reported}"
+            json!(failed_resource),
+            "case {case:?}: expected the failure to name the target as the action configured \
+             it, got {reported}"
         );
         // The refusal AWS words for a call the permissions in force on the principal do not
         // allow, whose principal is the SESSION of the action's role: the role's own partition
