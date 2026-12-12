@@ -55,6 +55,10 @@ pub(crate) mod connections_guard;
 /// `execute-api:ManageConnections` decision the three operations take before they read the
 /// connection store.
 pub(crate) mod manage_connections_authorization;
+/// WHERE in an arriving path the modelled `/@connections/{ConnectionId}` binding begins —
+/// located once, with both halves of that split point ([`modeled_uri`] and
+/// [`invoke_path_prefix`] are its two readings).
+mod modeled_binding;
 /// What this service's error body carries on the wire: the error shape's own modelled
 /// members and nothing else.
 mod rest_json_error_body;
@@ -62,61 +66,9 @@ mod rest_json_error_body;
 use smithy_server_runtime::{http, BoxFuture, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
-/// The path segment every modeled operation of this service is bound under:
-/// `GetConnection`/`PostToConnection`/`DeleteConnection` all bind
-/// `/@connections/{ConnectionId}`
-/// (`smithy_query(query="operation", operation="GetConnection,PostToConnection,DeleteConnection")`).
-const CONNECTIONS_SEGMENT: &str = "/@connections/";
-
-/// Rewrite `uri` so its path starts at the modeled `/@connections/{ConnectionId}`
-/// binding, dropping the invoke-path prefix in front of it. `None` when the path
-/// carries no `@connections` segment, or already begins with it (nothing to strip).
-///
-/// WHY a prefix is there at all: a caller of this API addresses it through the owning
-/// API's own invoke endpoint, and "the stage name is typically appended to the API
-/// endpoint" (the `Api$ApiEndpoint` doc in the API Gateway V2 model), so AWS serves
-/// these operations at `https://{api-id}.execute-api.{region}.amazonaws.com/{stage}/@connections/{id}`.
-/// An SDK client is configured with that whole URL — stage path included — as its
-/// endpoint and appends the modeled URI to it, so the path that arrives here carries
-/// the stage (and, through a custom domain's base-path mapping, whatever segments that
-/// mapping adds) in front of the modeled binding.
-///
-/// Everything before the segment is dropped rather than parsed: the modeled operations
-/// take no api or stage member, the `ConnectionId` label is the only path value any of
-/// them binds, and a `ConnectionId` is one path segment (a `/` inside it is
-/// percent-encoded), so the `@connections` segment occurs exactly once.
-fn modeled_uri(uri: &str) -> Option<String> {
-    // Parsed with the `http::Uri` parser the crate already depends on, rather than
-    // split by hand: the authority (userinfo, port), an absent path and a non-origin
-    // target are its rules to know, not this seam's.
-    let addressed: http::Uri = uri.parse().ok()?;
-    let path_and_query = addressed.path_and_query()?;
-    let path = path_and_query.path();
-    let segment_at = path.find(CONNECTIONS_SEGMENT)?;
-    if segment_at == 0 {
-        // Already the modeled path: the generated routing table resolves it.
-        return None;
-    }
-    let query = path_and_query
-        .query()
-        .map_or_else(String::new, |query| format!("?{query}"));
-    let modeled = format!("{}{query}", &path[segment_at..]);
-
-    let mut rewritten = http::Uri::builder();
-    // Scheme and authority survive the rewrite; an origin-form target carries neither,
-    // and the builder then takes the path alone.
-    if let Some(scheme) = addressed.scheme() {
-        rewritten = rewritten.scheme(scheme.clone());
-    }
-    if let Some(authority) = addressed.authority() {
-        rewritten = rewritten.authority(authority.clone());
-    }
-    rewritten
-        .path_and_query(modeled)
-        .build()
-        .ok()
-        .map(|uri| uri.to_string())
-}
+// The two readings of the ONE located binding, which every dispatch decision below is
+// taken on; the locating itself lives in [`modeled_binding`].
+use modeled_binding::{invoke_path_prefix, modeled_uri};
 
 /// The same request addressed at the modeled `/@connections/{ConnectionId}` path,
 /// carrying `body`: method and headers verbatim, with the invoke-path prefix dropped
@@ -158,20 +110,6 @@ fn request_at_modeled_path(
 ) -> Option<aws_smithy_runtime_api::http::Request> {
     let body = req.body().bytes()?.to_vec();
     at_modeled_path_with(req, aws_smithy_types::body::SdkBody::from(body))
-}
-
-/// The invoke-path PREFIX this request carries in front of the modeled
-/// `/@connections/{ConnectionId}` binding — the deployed stage, or the base path a custom
-/// domain maps — or `None` when the path carries no `@connections` segment at all.
-///
-/// The empty prefix is the modeled path itself. The prefix is what names the STAGE a request
-/// was addressed through, which is what decides whether the endpoint serves anything at all
-/// ([`connections_endpoint`]).
-fn invoke_path_prefix(uri: &str) -> Option<String> {
-    let addressed: http::Uri = uri.parse().ok()?;
-    let path = addressed.path_and_query()?.path();
-    let segment_at = path.find(CONNECTIONS_SEGMENT)?;
-    Some(path[..segment_at].to_string())
 }
 
 /// The endpoint HOST this request named, read off the runtime-API request the router hands
