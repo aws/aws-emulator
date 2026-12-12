@@ -281,7 +281,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The new content is not in place the instant this call returns: it is being
         // copied out of the Amazon S3 location the request named, and the clock owes
         // the package the status that copy leaves it in — at which point the version
-        // just recorded becomes the version the package has available.
+        // just recorded becomes the version the package has available. Until then the
+        // version a read reports as available is the one this revision replaces.
         package.status = PACKAGE_STATUS_COPYING.to_string();
         package.owed = Some(OwedStatus {
             status: PACKAGE_STATUS_AVAILABLE.to_string(),

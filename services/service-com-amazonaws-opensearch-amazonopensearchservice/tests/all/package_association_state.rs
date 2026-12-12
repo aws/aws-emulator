@@ -271,7 +271,7 @@ pub(crate) fn newer_content(emulator: &Emulator, package_id: &str, case: &str) {
         .packages
         .get_mut(package_id)
         .unwrap_or_else(|| panic!("case {case}: the created package is in the store"));
-    package.version += 1;
+    package.available_version = package.available_version.map(|version| version + 1);
 }
 
 #[tokio::test]

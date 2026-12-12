@@ -186,18 +186,18 @@ pub const PUBLISHED_PACKAGES: &[PublishedPackage] = &[PublishedPackage {
 /// The id the package of one plugin and one engine release is addressed by.
 ///
 /// `PackageID` is `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`, so what matters is that the id is
-/// opaque, stable and that no two packages share one: it is the leading 40 hex digits
-/// of a SHA-256 over the plugin's name and the release it is built for, behind the
-/// prefix naming the resource it identifies. Deriving it from what the package IS —
-/// rather than from a counter or a fresh UUID — is what makes a published package
-/// resolvable by the same id in every Region and in every run, and the digest's length
-/// keeps these ids apart from the ones [`new_package_id`] mints for a caller's own
-/// packages.
+/// opaque, stable and that no two packages share one: it is the leading
+/// [`PACKAGE_ID_DIGEST_DIGITS`] hex digits of a SHA-256 over the plugin's name and the
+/// release it is built for, behind the prefix naming the resource it identifies.
+/// Deriving it from what the package IS — rather than from a counter or a fresh UUID —
+/// is what makes a published package resolvable by the same id in every Region and in
+/// every run, and the width is the one every `pkg-` id this API answers with carries,
+/// the ones [`new_package_id`] mints for a caller's own packages included.
 pub fn published_package_id(name: &str, engine_version: &str) -> String {
     use ::sha2::Digest;
     let digest = ::sha2::Sha256::digest(format!("{name}/{engine_version}").as_bytes());
     let hex = ::hex::encode(digest);
-    format!("pkg-{token}", token = &hex[..40])
+    format!("pkg-{token}", token = &hex[..PACKAGE_ID_DIGEST_DIGITS])
 }
 
 impl PublishedPackage {
@@ -329,8 +329,7 @@ impl PublishedPackage {
             source: PackageSource::default(),
             status: PACKAGE_STATUS_AVAILABLE.to_string(),
             owed: None,
-            removal_due: None,
-            version: versions.last().map_or(FIRST_PACKAGE_VERSION, |latest| latest.version),
+            available_version: versions.last().map(|latest| latest.version),
             versions,
             engine_version: Some(engine_version.to_string()),
             configuration: Some(configuration),

@@ -177,9 +177,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Whatever the clock already owed the records this call reads is materialised
         // first, so the call decides on the state of the store at `now`: a package whose
-        // copy has landed, one whose own removal has already fallen due, and a link a
-        // dissociation has taken off a domain are each judged as they stand then rather
-        // than as the call that started the move left them.
+        // copy has landed and a link a dissociation has taken off a domain are each
+        // judged as they stand then rather than as the call that started the move left
+        // them.
         store.settle_packages(now);
         for domain in store.domains.values_mut() {
             domain.settle_package_associations(now);
@@ -202,18 +202,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `PackageID` is "the internal ID of the package you want to delete": an id that
         // names no package of this account addresses nothing this call can remove, which
         // is refused as the bad input value it is — and that is also what a repeat of a
-        // delete whose removal has landed gets, the record being gone.
-        let package = store.packages.get_mut(&input.package_id).ok_or_else(|| {
-            DeletePackageErrorModeled::ValidationException(package_not_found())
-        })?;
+        // delete gets, the record being gone.
+        //
+        // The delete is COMPLETE when this call returns, which is why the record is taken
+        // out of the store here: the account no longer holds the package, so no later read
+        // reports it, and its name and the slot it counted against the store's bound are
+        // free at once.
+        let mut package = store
+            .remove_package(&input.package_id)
+            .ok_or_else(|| DeletePackageErrorModeled::ValidationException(package_not_found()))?;
 
-        // The content is not gone the instant this call returns: the package is being
-        // deleted, so the record rests in its deleting status and the clock owes its
-        // removal — at which point no read reports the package again.
-        package.begin_deletion(now);
+        // The record the answer is served from is the REMOVED one, in the terminal status
+        // the removal left it in ([`crate::state::Package::complete_deletion`]) — so a
+        // client waiting for the package to be gone is told it is, rather than a status
+        // nothing would move on from.
+        package.complete_deletion(now);
 
-        // "Information about the deleted package", answered from the STORED record
-        // through the projection every read path reports a package with.
+        // "Information about the deleted package", answered from the record this call
+        // removed, through the projection every read path reports a package with.
         Ok(DeletePackageAnswer(DeletePackageOutput {
             package_details: Some(package.to_details()),
         }))

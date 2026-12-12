@@ -565,7 +565,7 @@ async fn a_change_in_flight_on_the_domain_is_not_overtaken_and_a_settled_one_tak
             .packages
             .get_mut(&ids[0])
             .expect("the created package is in the store");
-        package.version = 2;
+        package.available_version = Some(2);
     }
 
     // Re-associating a settled association is what moves the domain onto the version

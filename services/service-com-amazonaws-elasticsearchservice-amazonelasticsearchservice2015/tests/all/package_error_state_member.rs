@@ -291,7 +291,9 @@ async fn every_package_details_answer_writes_the_error_state_as_a_null() {
         );
     }
 
-    // Row: the update's answer, for a package that now has two revisions.
+    // Row: the update's answer, for a package that now has two revisions. Its newest
+    // revision is still being copied, so the version it reports as available is the one
+    // that copy replaces — which is a value, so the whole member set is written.
     let updated = update_package(&router, &package_id).await;
     assert_eq!(
         updated.status, 200,
@@ -299,7 +301,7 @@ async fn every_package_details_answer_writes_the_error_state_as_a_null() {
         updated.status, updated.body
     );
     let revised = updated.at("the update", "/PackageDetails").clone();
-    assert_error_state_is_a_null("the update", &revised, &copying);
+    assert_error_state_is_a_null("the update", &revised, &PACKAGE_DETAILS_MEMBERS);
     let revised = available_entry(&router, "the second revision", &package_id).await;
     assert_error_state_is_a_null(
         "the second revision",

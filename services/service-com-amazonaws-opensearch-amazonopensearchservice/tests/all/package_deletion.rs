@@ -15,9 +15,9 @@
 //!   `PackageDetails` projection every other package path reports it through, over a
 //!   table spanning every `PackageType` value, the description present and absent, and
 //!   content imported once and updated twice;
-//! * the record is left in a transient status and the clock owes its removal: every row
-//!   is `DELETING` the instant the call returns and reported by nothing once the span
-//!   has passed, without any call having asked for the move;
+//! * the delete is DONE when the call returns: every row is answered in the terminal
+//!   `DELETED` status, still naming the version its content was last in place at, and no
+//!   later read reports the package at all;
 //! * a package a domain still holds cannot be deleted — the link being put in place,
 //!   in place, being taken off, and held by two domains at once — and the delete is
 //!   accepted once the package is off every domain;
@@ -33,10 +33,12 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    PACKAGE_NOT_FOUND, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_DELETING,
+    package_version_label, DOMAIN_PACKAGE_STATUS_ASSOCIATING, DOMAIN_PACKAGE_STATUS_DISSOCIATING,
+    FIRST_PACKAGE_VERSION, PACKAGE_NOT_FOUND, PACKAGE_QUOTA, PACKAGE_STATUS_AVAILABLE,
+    PACKAGE_STATUS_DELETED,
 };
 
-use super::domain_lifecycle::{create_baseline, error_code, Answer, Emulator, PREFIX, SETTLE_WAIT};
+use super::domain_lifecycle::{create_baseline, error_code, poll_until, Answer, Emulator, PREFIX};
 use super::package_associations::{
     member, PACKAGE_CONTENT, PACKAGE_TYPES, SERVICE_PACKAGE_ID, UNKNOWN_PACKAGE_ID,
 };
@@ -229,6 +231,16 @@ fn rows() -> Vec<Row> {
     ]
 }
 
+/// Look again until the listing reports `package_id` `AVAILABLE` — the status the clock
+/// owes a package whose content is being copied — rather than waiting a fixed stretch of
+/// time for the copy span to pass.
+async fn settled_available(emulator: &Emulator, package_id: &str, case: &str) {
+    poll_until(case, || async {
+        described_status(emulator, package_id, case).await.as_deref() == Some(PACKAGE_STATUS_AVAILABLE)
+    })
+    .await;
+}
+
 /// Create the row's package and leave it `AVAILABLE` with every version of its content
 /// in place, answering with the `PackageID` the create minted.
 async fn available_package(emulator: &Emulator, row: &Row) -> String {
@@ -255,10 +267,10 @@ async fn available_package(emulator: &Emulator, row: &Row) -> String {
             )
         })
         .to_string();
-    tokio::time::sleep(SETTLE_WAIT).await;
+    settled_available(emulator, &package_id, row.case).await;
     for _ in 0..row.updates {
         update(emulator, &package_id, row.case).await;
-        tokio::time::sleep(SETTLE_WAIT).await;
+        settled_available(emulator, &package_id, row.case).await;
     }
     package_id
 }
@@ -303,32 +315,29 @@ async fn a_package_no_domain_holds_is_deleted_and_reported_from_the_stored_recor
         );
         assert_eq!(
             member(details, "PackageStatus", row.case),
-            PACKAGE_STATUS_DELETING,
-            "case {}: the package is being deleted the instant the call returns, got \
+            PACKAGE_STATUS_DELETED,
+            "case {}: the delete is done when the call returns, got {details:?}",
+            row.case
+        );
+        // "The package version": the version the package's content was last in place at
+        // is what it was, so the answer still names the revision the account just
+        // released — the create's first version plus one per import that landed after it.
+        assert_eq!(
+            member(details, "AvailablePackageVersion", row.case),
+            package_version_label(
+                FIRST_PACKAGE_VERSION + u32::try_from(row.updates).unwrap_or_default()
+            ),
+            "case {}: the answer names the version the content was in place at, got \
              {details:?}",
             row.case
         );
 
-        // Nothing has asked for the removal, so the record is still the account's — in
-        // the status the delete left it in, reported by the listing exactly as the call
-        // answered it.
-        assert_eq!(
-            described_status(&emulator, &package_id, row.case)
-                .await
-                .as_deref(),
-            Some(PACKAGE_STATUS_DELETING),
-            "case {}: the listing reports the package being deleted until its removal \
-             falls due",
-            row.case
-        );
-
-        tokio::time::sleep(SETTLE_WAIT).await;
-
+        // The account no longer holds the package, so the listing does not report it —
+        // and nothing had to ask for that: the delete performed it.
         assert_eq!(
             described_status(&emulator, &package_id, row.case).await,
             None,
-            "case {}: the clock owed the removal, so the listing reports the package no \
-             more",
+            "case {}: the listing reports the package no more once the delete returned",
             row.case
         );
 
@@ -489,9 +498,22 @@ async fn a_package_a_domain_holds_cannot_be_deleted_until_it_is_off_every_domain
         }
 
         // Taking the package off every domain is what makes the delete servable: once
-        // nothing holds it, the same call is accepted.
-        tokio::time::sleep(SETTLE_WAIT).await;
+        // nothing holds it, the same call is accepted. A change to a domain's packages is
+        // refused while another is still landing, so each domain is looked at again until
+        // the link the row made has come to rest — in place or gone — rather than for a
+        // fixed stretch of time.
         for domain in &row.domains {
+            let case = row.case;
+            let held = &emulator;
+            let package = package_id.as_str();
+            poll_until(case, move || async move {
+                !matches!(
+                    listed_status(held, domain, package, case).await.as_deref(),
+                    Some(DOMAIN_PACKAGE_STATUS_ASSOCIATING)
+                        | Some(DOMAIN_PACKAGE_STATUS_DISSOCIATING)
+                )
+            })
+            .await;
             if listed_status(&emulator, domain, &package_id, row.case)
                 .await
                 .is_none()
@@ -508,7 +530,10 @@ async fn a_package_a_domain_holds_cannot_be_deleted_until_it_is_off_every_domain
                 "case {}: expected the dissociation to be accepted, got {} with {:?}",
                 row.case, answer.status, answer.body
             );
-            tokio::time::sleep(SETTLE_WAIT).await;
+            poll_until(case, move || async move {
+                listed_status(held, domain, package, case).await.is_none()
+            })
+            .await;
         }
 
         let answer = delete(&emulator, &package_id).await;
@@ -520,8 +545,8 @@ async fn a_package_a_domain_holds_cannot_be_deleted_until_it_is_off_every_domain
         );
         assert_eq!(
             member(&answer.body["PackageDetails"], "PackageStatus", row.case),
-            PACKAGE_STATUS_DELETING,
-            "case {}: the accepted delete leaves the package being deleted, got {:?}",
+            PACKAGE_STATUS_DELETED,
+            "case {}: the accepted delete leaves the package deleted, got {:?}",
             row.case, answer.body
         );
     }
@@ -539,8 +564,8 @@ async fn an_id_that_names_no_package_of_the_account_is_refused() {
     };
     let kept = available_package(&emulator, &row).await;
 
-    // The id of a package whose deletion the clock has already performed names no
-    // package of the account either, so it is one of the rows.
+    // The id of a package the account has already deleted names no package of it either,
+    // so it is one of the rows: the delete took the record out of the store.
     let gone = available_package(
         &emulator,
         &Row {
@@ -558,7 +583,6 @@ async fn an_id_that_names_no_package_of_the_account_is_refused() {
         "case the first delete of {gone:?}: expected 200, got {} with {:?}",
         answer.status, answer.body
     );
-    tokio::time::sleep(SETTLE_WAIT).await;
 
     let cases: [(&str, &str); 3] = [
         ("an id no create of this account minted", UNKNOWN_PACKAGE_ID),
@@ -586,7 +610,7 @@ async fn an_id_that_names_no_package_of_the_account_is_refused() {
 }
 
 #[tokio::test]
-async fn a_repeated_delete_within_the_removal_span_keeps_the_record_on_its_way_out() {
+async fn a_repeated_delete_is_refused_because_the_account_no_longer_holds_the_package() {
     let emulator = Emulator::new();
     let package_id = available_package(
         &emulator,
@@ -600,27 +624,27 @@ async fn a_repeated_delete_within_the_removal_span_keeps_the_record_on_its_way_o
     )
     .await;
 
-    for attempt in 0..2 {
-        let case = format!("delete attempt {attempt}");
-        let answer = delete(&emulator, &package_id).await;
-        assert_eq!(
-            answer.status, 200,
-            "case {case}: expected 200, got {} with {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            member(&answer.body["PackageDetails"], "PackageStatus", &case),
-            PACKAGE_STATUS_DELETING,
-            "case {case}: the repeat reports the record on its way out, got {:?}",
-            answer.body
-        );
-    }
-
-    tokio::time::sleep(SETTLE_WAIT).await;
+    let answer = delete(&emulator, &package_id).await;
     assert_eq!(
-        described_status(&emulator, &package_id, "after the removal landed").await,
+        answer.status, 200,
+        "case the first delete: expected 200, got {} with {:?}",
+        answer.status, answer.body
+    );
+    assert_eq!(
+        member(&answer.body["PackageDetails"], "PackageStatus", "the first delete"),
+        PACKAGE_STATUS_DELETED,
+        "case the first delete: the package is deleted when the call returns, got {:?}",
+        answer.body
+    );
+
+    // The first delete took the record out of the store, so the repeat addresses nothing
+    // the account holds — the same refusal every other unresolvable id gets.
+    let again = delete(&emulator, &package_id).await;
+    assert_not_found(&again, "the repeated delete");
+    assert_eq!(
+        described_status(&emulator, &package_id, "the repeated delete").await,
         None,
-        "case after the removal landed: the repeat did not push the removal back"
+        "case the repeated delete: the refused repeat left the package gone"
     );
 }
 
@@ -674,7 +698,6 @@ async fn deleting_a_package_releases_the_slot_it_counted_against_the_store_bound
         "case the delete that frees a slot: expected 200, got {} with {:?}",
         answer.status, answer.body
     );
-    tokio::time::sleep(SETTLE_WAIT).await;
 
     let answer = create(&emulator, past_the_bound).await;
     assert_eq!(

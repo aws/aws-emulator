@@ -93,7 +93,7 @@ use super::types::*;
 
 use crate::service::types_local::package_records_wire::CreatePackageAnswer;
 use crate::state::{
-    new_package_id, package_name_exists, OwedStatus, Package, FIRST_PACKAGE_VERSION, PACKAGE_QUOTA,
+    new_package_id, package_name_exists, OwedStatus, Package, PACKAGE_QUOTA,
     PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING, PACKAGE_TYPE_ZIP_PLUGIN, PROVISIONING,
 };
 
@@ -281,9 +281,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 due: now + PROVISIONING,
             }),
             // Nothing about a package a create has just minted is owed a removal: a
-            // delete is what asks for one.
-            removal_due: None,
-            version: FIRST_PACKAGE_VERSION,
+            // delete is what asks for one, and it takes the record out of the store.
+            // The content is not in place yet either — it is still being copied — so the
+            // package has no available version until that copy lands
+            // ([`crate::state::Package::available_version_label`]).
+            available_version: None,
             versions: Vec::new(),
             engine_version: input.engine_version,
             configuration: configuration.clone(),

@@ -19,12 +19,13 @@ pub const PACKAGE_STATUS_COPYING: &str = "COPYING";
 /// can be associated with a domain.
 pub const PACKAGE_STATUS_AVAILABLE: &str = "AVAILABLE";
 
-/// `PackageStatus`'s `DELETING`: the package is being removed from this account.
+/// `PackageStatus`'s `DELETED`: the package has been taken out of this account.
 ///
-/// The status a delete leaves the record in, which is the last status any read reports
-/// it in: once the clock has taken the record out of the store there is nothing left to
-/// report, so `PackageStatus`'s `DELETED` is a status no stored package rests in.
-pub const PACKAGE_STATUS_DELETING: &str = "DELETING";
+/// The TERMINAL status a delete leaves the record in, and the last status any call
+/// reports it in: the delete takes the record out of the store, so the removed record
+/// carries this status in the answer of the call that removed it and no later read
+/// reports the package at all.
+pub const PACKAGE_STATUS_DELETED: &str = "DELETED";
 
 /// `PackageType`'s `ZIP-PLUGIN` value: the only type an engine version may be given
 /// for, because `CreatePackageRequest$EngineVersion` "can only be specified for
@@ -171,23 +172,21 @@ pub struct Package {
     pub status: String,
     /// The status move the clock owes this package, if any is outstanding.
     pub owed: Option<OwedStatus>,
-    /// When the clock owes this record's REMOVAL from the account's packages, set by
-    /// the delete that asked for it and `None` for every package no delete has
-    /// addressed — the package mirror of [`PackageAssociation::removal_due`].
-    ///
-    /// A status move the record survives is [`Self::owed`]; a removal leaves no record
-    /// to carry a status at all, so it is held apart and performed by the store that
-    /// holds the record ([`ComAmazonawsOpensearchAmazonopensearchserviceState::settle_packages`]).
-    pub removal_due: Option<SystemTime>,
     /// Which numbered version of its content the package currently has IN PLACE —
     /// the version a read reports as available and an association puts on a domain,
     /// counting from [`FIRST_PACKAGE_VERSION`]. A version whose content is still
     /// being copied is not in place yet, so this moves to it when that copy lands.
-    pub version: u32,
+    ///
+    /// `None` until the FIRST import of the package's content lands: a package whose
+    /// content has never been in place has no available version to report. Once one
+    /// has landed it stays the version in place while a later import is still being
+    /// copied, because that is the version a read of the package and an association of
+    /// it would pick up.
+    pub available_version: Option<u32>,
     /// Every version of this package's content, oldest first — the sequence
     /// `GetPackageVersionHistory` reports. A package is minted with its first version
     /// recorded here and each later import of content appends the next, so the newest
-    /// entry is the version [`Self::version`] names once that import's copy has
+    /// entry is the version [`Self::available_version`] names once that import's copy has
     /// landed. Bounded by [`PACKAGE_VERSION_QUOTA`].
     pub versions: Vec<PackageVersionRecord>,
     /// `PackageDetails$EngineVersion`, absent for a package that is not tied to one.
@@ -236,36 +235,9 @@ impl Package {
         // which is what the move to the available status says has happened.
         if self.status == PACKAGE_STATUS_AVAILABLE {
             if let Some(latest) = self.versions.last() {
-                self.version = latest.version;
+                self.available_version = Some(latest.version);
             }
         }
-    }
-
-    /// Start this package's deletion, as the call that asked for it leaves the record.
-    ///
-    /// The package is not gone the instant that call returns: it is being deleted, so
-    /// it rests in [`PACKAGE_STATUS_DELETING`] and the clock owes the record's removal
-    /// one [`PROVISIONING`] span later, which
-    /// [`ComAmazonawsOpensearchAmazonopensearchserviceState::settle_packages`] performs
-    /// when it falls due. Whatever status move was outstanding is dropped: a package on
-    /// its way out is on its way to no other status.
-    ///
-    /// Idempotent — a package whose removal the clock already owes keeps the instant it
-    /// was owed at, so repeating the call cannot push the removal back.
-    pub fn begin_deletion(&mut self, now: SystemTime) {
-        if self.removal_due.is_some() {
-            return;
-        }
-        self.status = PACKAGE_STATUS_DELETING.to_string();
-        self.owed = None;
-        self.removal_due = Some(now + PROVISIONING);
-        self.updated_at = now;
-    }
-
-    /// Whether the removal the clock owed this package has fallen due by `now`, so the
-    /// account no longer holds it.
-    pub fn removal_landed(&self, now: SystemTime) -> bool {
-        self.removal_due.is_some_and(|due| now >= due)
     }
 
     /// Record the NEXT numbered version of this package's content, as the call that
@@ -276,7 +248,7 @@ impl Package {
     /// [`FIRST_PACKAGE_VERSION`] and each one after it is one past the version before
     /// it, whatever happened to the versions in between. The version this adds is not
     /// in place until its copy lands ([`Self::settle`]), which is why this does not
-    /// move [`Self::version`].
+    /// move [`Self::available_version`].
     pub fn add_version(
         &mut self,
         commit_message: Option<String>,
@@ -300,6 +272,21 @@ impl Package {
         });
     }
 
+    /// Mark this record as the package the delete took out of the account, for the
+    /// answer that call is served from.
+    ///
+    /// The delete is COMPLETE when the call returns — the record is out of the store by
+    /// then — so the status it comes to rest in is the terminal
+    /// [`PACKAGE_STATUS_DELETED`] rather than a transient one, and whatever status move
+    /// was outstanding is dropped: a package that is gone is on its way to no other
+    /// status. The version its content was last in place at is left as it was, so a
+    /// caller is still told which revision the package it just released held.
+    pub fn complete_deletion(&mut self, now: SystemTime) {
+        self.status = PACKAGE_STATUS_DELETED.to_string();
+        self.owed = None;
+        self.updated_at = now;
+    }
+
     /// The content the version `package_version` names imported, where this emulator read
     /// it.
     ///
@@ -314,6 +301,20 @@ impl Package {
             .as_deref()
     }
 
+    /// How the version of this package's content that is IN PLACE is named on the wire,
+    /// and `None` for a package no import has landed for yet.
+    ///
+    /// `PackageDetails$AvailablePackageVersion` is "the package version", meaning the
+    /// version a read of the package reports and a domain association of it would pick
+    /// up: that is the version whose content is in place, whatever the package is doing
+    /// at the time — so it is reported from the first landed import onwards, including
+    /// while a LATER import is still being copied (the version being copied is not
+    /// available yet) and in the answer of the delete that takes the package out. Only a
+    /// package whose content has never been in place has none.
+    pub fn available_version_label(&self) -> Option<String> {
+        self.available_version.map(package_version_label)
+    }
+
     /// This record as `PackageDetails` — the shape `CreatePackage` answers with and
     /// the element shape `DescribePackages` reports, so a create's answer and a later
     /// read of the package cannot disagree.
@@ -326,10 +327,9 @@ impl Package {
             package_status: Some(self.status.clone()),
             created_at: Some(datetime(self.created_at)),
             last_updated_at: Some(datetime(self.updated_at)),
-            // "The package version", meaning the version a domain association would
-            // get: there is one only once the content is in place.
-            available_package_version: (self.status == PACKAGE_STATUS_AVAILABLE)
-                .then(|| package_version_label(self.version)),
+            // "The package version": the version of the content that is in place, by
+            // the rule [`Self::available_version_label`] states.
+            available_package_version: self.available_version_label(),
             // "Additional information if the package is in an error state" — this
             // package is not, so there is nothing to report.
             error_details: None,
@@ -456,13 +456,30 @@ const PACKAGE_FILE_NOT_ACCESSIBLE: &str = "Package file not accessible. Please v
 ///
 /// `PackageID` is pattern `^([FG][0-9]+)$|^(pkg-[a-f0-9]+)$`: the `[FG][0-9]+` form
 /// addresses a package the service itself publishes, so a package a CALLER creates
-/// takes the `pkg-` form, whose body is lowercase hexadecimal. The body is a v4 UUID
-/// in its unhyphenated rendering — the same generator as every other id this service
-/// mints ([`new_reserved_instance_id`]) in the only rendering this pattern admits —
-/// so no two packages share an id.
+/// takes the `pkg-` form, whose body is lowercase hexadecimal. The body is the digest
+/// width this API's ids carry — 40 hex digits, the width every `pkg-` id it answers
+/// with has, including the published ones ([`published_package_id`]) — so an id minted
+/// here is interchangeable with the ones the same API returns and fits a client that
+/// holds the id at that width.
+///
+/// A FRESH value stands behind the digest (a v4 UUID, the same generator as every other
+/// id this service mints, e.g. [`new_reserved_instance_id`]), so no two packages share
+/// an id, and the digest is what renders it at this width rather than arithmetic written
+/// here.
 pub fn new_package_id() -> String {
-    format!("pkg-{}", ::uuid::Uuid::new_v4().simple())
+    use ::sha2::Digest;
+    let digest = ::sha2::Sha256::digest(::uuid::Uuid::new_v4().as_bytes());
+    let hex = ::hex::encode(digest);
+    format!("pkg-{token}", token = &hex[..PACKAGE_ID_DIGEST_DIGITS])
 }
+
+/// How many hex digits the body of a `pkg-` [`PackageID`] carries.
+///
+/// `PackageID`'s pattern bounds the body's alphabet and not its length, so the width
+/// belongs to the service: 40, which is what the ids this API answers with carry — both
+/// the ones minted for a caller's own packages ([`new_package_id`]) and the published
+/// catalog's ([`published_package_id`]), so one reading states it for both.
+pub const PACKAGE_ID_DIGEST_DIGITS: usize = 40;
 
 /// How this service states that a request asks for a package to be in a state it is
 /// already in — a second create of a name the account already holds, and a second
@@ -691,7 +708,9 @@ impl PackageAssociation {
                 self.status.as_str(),
                 DOMAIN_PACKAGE_STATUS_ASSOCIATING | DOMAIN_PACKAGE_STATUS_ACTIVE
             )
-            && self.package_version == package_version_label(package.version)
+            && package
+                .available_version_label()
+                .is_some_and(|available| self.package_version == available)
             && self
                 .prerequisite_package_ids
                 .iter()

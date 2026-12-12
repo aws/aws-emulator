@@ -195,6 +195,21 @@ impl Package {
             .unwrap_or_default()
     }
 
+    /// The label of the version whose content is IN PLACE at `now`, and `None` for a
+    /// package no copy has landed for yet.
+    ///
+    /// `AvailablePackageVersion` is "the package version" — the version a read of the
+    /// package reports and a domain association of it would pick up — which is the
+    /// version whose content is in place: the newest revision once its copy has landed,
+    /// and the revision BEFORE it while that copy is still in flight, because a revision
+    /// being copied is not available yet. Only a package whose FIRST copy has not landed
+    /// has none.
+    pub fn available_version(&self, now: SystemTime) -> Option<&str> {
+        let behind = usize::from(self.copying(now));
+        let in_place = self.versions.len().checked_sub(behind + 1)?;
+        Some(self.versions.get(in_place)?.version.as_str())
+    }
+
     /// Take new content: the package's source becomes `source`, the clock starts
     /// copying it again, and the history grows by the next version.
     ///
@@ -244,11 +259,10 @@ impl Package {
 
     /// This record as the `PackageDetails` every package operation reports.
     ///
-    /// `AvailablePackageVersion` names the version a domain can associate, so a
-    /// package whose copy has not landed yet has none to report; `ErrorDetails`
-    /// is "additional information if the package is in an error state. Null
-    /// otherwise" (its own documentation), and a stored package is in no error
-    /// state.
+    /// `AvailablePackageVersion` names the version whose content is in place
+    /// ([`Self::available_version`]); `ErrorDetails` is "additional information if the
+    /// package is in an error state. Null otherwise" (its own documentation), and a
+    /// stored package is in no error state.
     pub fn to_details(&self, now: SystemTime) -> PackageDetails {
         PackageDetails {
             package_id: Some(self.package_id.clone()),
@@ -258,8 +272,7 @@ impl Package {
             package_status: Some(self.status(now).to_string()),
             created_at: Some(datetime_of(self.created_at)),
             last_updated_at: Some(datetime_of(self.last_updated_at)),
-            available_package_version: (!self.copying(now))
-                .then(|| self.current_version().to_string()),
+            available_package_version: self.available_version(now).map(str::to_string),
             error_details: None,
         }
     }

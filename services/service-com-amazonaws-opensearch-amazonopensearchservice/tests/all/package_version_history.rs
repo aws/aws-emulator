@@ -328,7 +328,7 @@ fn seed_versions(emulator: &Emulator, package_id: &str, versions: &[Seeded]) {
             plugin_properties: None,
             content: None,
         });
-        package.version = number;
+        package.available_version = Some(number);
     }
 }
 

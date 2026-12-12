@@ -834,17 +834,11 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     }
 
     /// Materialise the status move the clock owes every stored package, for a caller
-    /// about to report on all of them — and release the record of every package whose
-    /// deletion has fallen due.
+    /// about to report on all of them.
     pub fn settle_packages(&mut self, now: SystemTime) {
         for package in self.packages.values_mut() {
             package.settle(now);
         }
-        // A package the clock owed a removal is no longer one the account holds, so no
-        // read reports it again and the quota slot it counted is free. Done here rather
-        // than in [`Package::settle`] because a record cannot take itself out of the
-        // map that holds it.
-        self.packages.retain(|_, package| !package.removal_landed(now));
     }
 
     /// The insights the entity a request names holds.
@@ -1089,6 +1083,18 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
         self.packages.entry(id).or_insert(package)
     }
 
+    /// Take the package `package_id` out of the account's packages and hand the removed
+    /// record back, and `None` for an id the account holds no package under.
+    ///
+    /// The one way a package leaves the store: the delete that asks for it is complete
+    /// when it returns, so the record is gone by then and the removed copy is what that
+    /// call's answer is served from ([`Package::complete_deletion`]). Nothing the
+    /// package counted against — its name, the store's bound, the version history it
+    /// held — is held any longer.
+    pub fn remove_package(&mut self, package_id: &str) -> Option<Package> {
+        self.packages.remove(package_id)
+    }
+
     /// Whether any domain of this account holds the package `package_id` — the
     /// condition that keeps the package from being deleted.
     ///
@@ -1220,7 +1226,8 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
     ///
     /// `package` is the record [`Self::plan_package_association`] resolved, so this
     /// writes only a link the decision above admitted. `None` only where the domain
-    /// is gone, which the plan already refused.
+    /// is gone or the package has no version of its content in place, both of which the
+    /// plan already refused.
     ///
     /// The association REPLACES any the domain already had with the same package: a
     /// domain holds one per package, which is also what makes a second call the way a
@@ -1232,6 +1239,12 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
         request: &AssociationRequest,
         now: SystemTime,
     ) -> Option<DomainPackageDetails> {
+        // The version this association puts on the domain is the one the package has
+        // available now, so a package whose content was updated reaches the domain
+        // through THIS call rather than on its own — and a package with no content in
+        // place has no version for an association to put there at all, which is why the
+        // plan refuses one before this.
+        let package_version = package.available_version_label()?;
         let domain = self.domains.get_mut(domain_name)?;
         let association = PackageAssociation {
             package_id: package.package_id.clone(),
@@ -1244,10 +1257,7 @@ impl ComAmazonawsOpensearchAmazonopensearchserviceState {
                 message: None,
                 due: now + PACKAGE_ASSOCIATION_CHANGE,
             }),
-            // The version this association puts on the domain is the one the package
-            // has available now, so a package whose content was updated reaches the
-            // domain through THIS call rather than on its own.
-            package_version: package_version_label(package.version),
+            package_version,
             // The call's own list, which REPLACES whatever an earlier association of
             // the same package recorded: the prerequisites belong to the association
             // this call makes.

@@ -40,8 +40,8 @@ use std::time::SystemTime;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_opensearch_amazonopensearchservice::state::{
-    published_packages, PACKAGE_NOT_FOUND, PACKAGE_STATUS_AVAILABLE, PACKAGE_STATUS_COPYING,
-    PACKAGE_TYPE_TXT_DICTIONARY, PACKAGE_VERSION_QUOTA,
+    package_version_label, published_packages, PACKAGE_NOT_FOUND, PACKAGE_STATUS_AVAILABLE,
+    PACKAGE_STATUS_COPYING, PACKAGE_TYPE_TXT_DICTIONARY, PACKAGE_VERSION_QUOTA,
 };
 
 use super::domain_lifecycle::{
@@ -335,17 +335,19 @@ async fn an_update_records_the_next_version_and_the_history_reports_it() {
         let version = index + 2;
         let answered = details(&update(&emulator, row.body(&package_id)).await, &case);
 
-        // The new content is being copied, so the package reports no version as
-        // available until that copy lands.
+        // The new content is being copied, so the version the package has available is
+        // still the one the import before this left in place: the version being copied is
+        // not available until that copy lands.
         assert_eq!(
             answered["PackageStatus"].as_str(),
             Some(PACKAGE_STATUS_COPYING),
             "case {case}: the new content is being copied, got {answered:?}"
         );
         assert_eq!(
-            answered["AvailablePackageVersion"],
-            Value::Null,
-            "case {case}: no version is available while the copy is in flight, got {answered:?}"
+            answered["AvailablePackageVersion"].as_str(),
+            Some(package_version_label(u32::try_from(version - 1).unwrap_or(1)).as_str()),
+            "case {case}: the version in place is the one the copy in flight replaces, \
+             got {answered:?}"
         );
 
         // A member the request named is the package's new value; one it left out
