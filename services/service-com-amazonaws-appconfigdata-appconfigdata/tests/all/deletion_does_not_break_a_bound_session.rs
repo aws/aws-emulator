@@ -1242,14 +1242,15 @@ const WELL_CLEAR: Duration = Duration::from_secs(60);
 /// microseconds of that thread being scheduled.
 const OVERLAP_PATIENCE: Duration = Duration::from_secs(60);
 
-/// How long a row gives the parked poll to reach the control-plane read it parks on.
+/// How long a row gives a parked call to reach the control-plane read it parks on.
 ///
-/// The poll CANNOT finish while the row holds that store, so this bound is not what the
-/// assertions rest on — it is what gives the poll its turn on a thread of its own.
-const OVERLAP_SETTLING: Duration = Duration::from_secs(3);
+/// The call CANNOT finish while the row holds that store, so this bound is not what the
+/// assertions rest on — it is what gives the call its turn on a thread of its own. Shared
+/// with every suite that parks a call on that read.
+pub(crate) const OVERLAP_SETTLING: Duration = Duration::from_secs(3);
 
 /// How long a row waits between two looks at a condition.
-const OVERLAP_LOOK_AGAIN: Duration = Duration::from_millis(20);
+pub(crate) const OVERLAP_LOOK_AGAIN: Duration = Duration::from_millis(20);
 
 /// RULE: the instant a withdrawn chain's refusal falls due is recorded ONCE — by the first
 /// poll of the chain to find the triple withdrawn — and every later poll of that chain
@@ -1447,8 +1448,9 @@ async fn overlapping_polls_of_one_chain_cannot_postpone_the_refusal() {
 /// holding.
 ///
 /// What is waited for is another thread's progress, so the row waits for the CONDITION and
-/// never for a fixed time; it pauses between looks rather than spinning.
-fn wait_for(case: &str, what: &str, mut condition: impl FnMut() -> bool) {
+/// never for a fixed time; it pauses between looks rather than spinning. Shared with every
+/// suite that parks a call on the control-plane read.
+pub(crate) fn wait_for(case: &str, what: &str, mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + OVERLAP_PATIENCE;
     while !condition() {
         assert!(

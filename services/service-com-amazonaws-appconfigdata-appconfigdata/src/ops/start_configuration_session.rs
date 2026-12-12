@@ -223,6 +223,17 @@ fn malformed_identifier_refusal(
     )
 }
 
+/// How many times this operation resolves its triple before it mints the session from the
+/// resolution it has.
+///
+/// An attempt is given up only because another call bound one of the names this one
+/// consulted while it was reading the control plane, so attempts are spent only by
+/// sessions really being minted alongside this one — the first attempt is the only one a
+/// call that overlaps with nothing makes. The last attempt mints from what it resolved,
+/// which is the most current resolution a call can make without holding this store's guard
+/// across the control-plane read, which this service never does.
+const RESOLUTION_ATTEMPTS: u32 = 4;
+
 /// The `StartConfigurationSession` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -328,7 +339,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one record for as long as it exists, a name does not, so the first resolution
         // of a name is what it keeps resolving to (`crate::state::NameBindings`). The
         // bindings are read out as an owned copy, so the control plane below is read with
-        // no guard of this store held.
+        // no guard of this store held — and a copy read before that release may already
+        // have been superseded by another call that bound one of the very names this one
+        // is resolving, so the names the resolution consulted are re-asked of the store
+        // under the guard the binding and the session are written under
+        // (`crate::state::ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer`,
+        // the discipline `withdraw_chain` states) and the resolution is made again when
+        // the store no longer answers them as it did. Otherwise an overlapping call's
+        // binding would be neither seen by this one — which would resolve the name live,
+        // against whatever record claims it now — nor left standing, since what this call
+        // learned would be written over it.
         //
         // A session is over a DEPLOYED configuration, so the control plane is also
         // asked whether the configuration profile has been deployed into that
@@ -362,67 +382,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reached, the previous version's exact bytes for one it has not. The position is
         // minted before the configuration is resolved and stored with the session, so the
         // session's binding and its every poll are answered for one target.
-        let now = std::time::SystemTime::now();
-        let (bindings, rollout_bucket) = {
-            let store = state.lock();
-            (store.name_bindings(), store.mint_rollout_bucket(now))
-        };
-        let Some(resolution) = crate::state::resolve_deployed_triple(
-            &*self.engine,
-            &bindings,
-            &::service_com_amazonaws_appconfig_amazonappconfig::state::request_region(ctx.parts()),
-            &input.application_identifier,
-            &input.environment_identifier,
-            &input.configuration_profile_identifier,
-            rollout_bucket,
-            now,
-        ) else {
-            return Err(StartConfigurationSessionErrorModeled::InternalServerException(
-                InternalServerException {
-                    message: Some(
-                        "the AppConfig control plane state is unavailable in this emulator"
-                            .to_string(),
-                    ),
-                },
-            )
-            .into());
-        };
-        let binding = match resolution {
-            Err(unresolved) => {
-                tracing::debug!(
-                    operation = "StartConfigurationSession",
-                    outcome = "ResourceNotFoundException",
-                    resource_type = unresolved.resource_type,
-                    "refused a session for a resource the control plane does not hold"
-                );
-                return Err(StartConfigurationSessionErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(unresolved.message.clone()),
-                        resource_type: Some(unresolved.resource_type.to_string()),
-                        referenced_by: unresolved.referenced_by(),
+        //
+        // The resolution and the write it is committed by are one attempt: each attempt
+        // reads the bindings and mints the position for ITSELF, so a resolution that is
+        // made again is made wholly again rather than partly from the superseded copy.
+        let mut attempts_left = RESOLUTION_ATTEMPTS;
+        let token = loop {
+            let now = std::time::SystemTime::now();
+            let (bindings, rollout_bucket) = {
+                let store = state.lock();
+                (store.name_bindings(), store.mint_rollout_bucket(now))
+            };
+            let Some(resolution) = crate::state::resolve_deployed_triple(
+                &*self.engine,
+                &bindings,
+                &::service_com_amazonaws_appconfig_amazonappconfig::state::request_region(
+                    ctx.parts(),
+                ),
+                &input.application_identifier,
+                &input.environment_identifier,
+                &input.configuration_profile_identifier,
+                rollout_bucket,
+                now,
+            ) else {
+                return Err(StartConfigurationSessionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(
+                            "the AppConfig control plane state is unavailable in this emulator"
+                                .to_string(),
+                        ),
                     },
                 )
                 .into());
-            }
-            Ok(binding) => binding,
-        };
+            };
+            let binding = match resolution {
+                Err(unresolved) => {
+                    tracing::debug!(
+                        operation = "StartConfigurationSession",
+                        outcome = "ResourceNotFoundException",
+                        resource_type = unresolved.resource_type,
+                        "refused a session for a resource the control plane does not hold"
+                    );
+                    return Err(StartConfigurationSessionErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(unresolved.message.clone()),
+                            resource_type: Some(unresolved.resource_type.to_string()),
+                            referenced_by: unresolved.referenced_by(),
+                        },
+                    )
+                    .into());
+                }
+                Ok(binding) => binding,
+            };
 
-        // The stored session carries its own expiry (`crate::state::TOKEN_LIFETIME`,
-        // the 24 hours the token members above document) and the store is bounded and
-        // self-reclaiming: `start_session` sweeps the entries that can no longer serve
-        // a poll and holds the map to `crate::state::MAX_SESSIONS`, so a client minting
-        // sessions in a loop cannot grow it without limit. The sweep is housekeeping and
-        // changes no verdict: the expiry of every entry it gives up is remembered, so a
-        // token minted by some other call is still refused as the expired token it is
-        // rather than as a value this service never minted.
-        //
-        // The names this call resolved for the first time are bound here, under the same
-        // guard the session is stored under — only a call that MINTS a session records
-        // anything, so a refused session still persists nothing.
-        let token = {
+            // The stored session carries its own expiry (`crate::state::TOKEN_LIFETIME`,
+            // the 24 hours the token members above document) and the store is bounded and
+            // self-reclaiming: `start_session` sweeps the entries that can no longer serve
+            // a poll and holds the map to `crate::state::MAX_SESSIONS`, so a client minting
+            // sessions in a loop cannot grow it without limit. The sweep is housekeeping and
+            // changes no verdict: the expiry of every entry it gives up is remembered, so a
+            // token minted by some other call is still refused as the expired token it is
+            // rather than as a value this service never minted.
+            //
+            // The names this call resolved for the first time are bound here, under the same
+            // guard the session is stored under — only a call that MINTS a session records
+            // anything, so a refused session still persists nothing — and only while the
+            // store still answers the names this resolution CONSULTED as that resolution
+            // read them. Where it does not, another call bound one of them while the control
+            // plane was being read, and the whole resolution is made again against the
+            // bindings as they now stand: it is the store's own bindings, not a copy a
+            // caller read earlier, that say which record a name answers for.
             let mut store = state.lock();
+            attempts_left -= 1;
+            if attempts_left > 0 && !store.bindings_still_answer(&binding.consulted_names) {
+                drop(store);
+                tracing::debug!(
+                    operation = "StartConfigurationSession",
+                    outcome = "resolving again",
+                    "another call bound a name this session resolved, so the triple is \
+                     resolved again against the bindings as they now stand"
+                );
+                continue;
+            }
             store.bind_names(binding.learned_names, now);
-            store.start_session(
+            break store.start_session(
                 &input.application_identifier,
                 &input.environment_identifier,
                 &input.configuration_profile_identifier,
@@ -431,7 +474,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 binding.configuration,
                 rollout_bucket,
                 now,
-            )
+            );
         };
 
         // An access record for the session mint: which configuration the session

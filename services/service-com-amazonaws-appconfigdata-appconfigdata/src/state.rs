@@ -50,6 +50,13 @@
 //! next. A name is resolved at all only by the call that STARTS a session: the session it
 //! mints carries the three records that resolution identified ([`Session::resolved`]), and
 //! every poll of it reads those records rather than resolving its identifiers again.
+//!
+//! Both halves of that rule — which record a name resolves to, and which binding is
+//! recorded for it — are decided from the bindings this store holds when the session is
+//! written, never from a copy read before the control plane was consulted: a resolution
+//! reports the names it looked up ([`ConsultedName`]), and a mint whose bindings have
+//! moved under it resolves again. So two calls naming one name that overlap settle on the
+//! same record as two that follow one another.
 
 /// Whether the caller's own identity-based IAM policies allow the action a request asks
 /// for, which both operations decide before they read anything.
@@ -353,6 +360,45 @@ pub struct LearnedName {
     id: String,
 }
 
+impl LearnedName {
+    /// The binding the name `name` at `level` earns to the record `id`.
+    ///
+    /// `scope` is the record the name addresses that record WITHIN — the parent
+    /// application for an environment or a configuration profile — and `None` for an
+    /// application, whose name is unique within the account rather than within another
+    /// record.
+    pub fn new(level: &'static str, scope: Option<&str>, name: &str, id: &str) -> Self {
+        Self {
+            key: BoundName {
+                level,
+                scope: scope.unwrap_or(ACCOUNT_SCOPE).to_string(),
+                name: name.to_string(),
+            },
+            id: id.to_string(),
+        }
+    }
+}
+
+/// One name a resolution LOOKED UP in the bindings, and the id those bindings answered
+/// with at that moment — `None` for a name they held no binding for.
+///
+/// A resolution reads the bindings as an owned copy and then reads the AppConfig control
+/// plane with no guard of this store held ([`resolve_deployed_triple`]), so by the time
+/// its caller comes back to write what it learned another call may have bound one of these
+/// very names. The caller therefore re-asks the store whether it still answers each
+/// consulted name the same way
+/// ([`ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer`]) under the
+/// guard it makes that write under, and resolves again when it does not: both halves of
+/// the name rule — which record the name resolves to, and which binding is recorded for it
+/// — are then decided from the same bindings value.
+#[derive(Debug, Clone)]
+pub struct ConsultedName {
+    /// The name that was looked up, as the map of [`NameBindings`] keys it.
+    key: BoundName,
+    /// The id the bindings answered with, and `None` when they held no binding for it.
+    observed: Option<String>,
+}
+
 /// Which id each NAME this data plane has seen resolves to.
 ///
 /// A session identifier is "the ID or the name" of its level. An id is immutable, so it
@@ -385,6 +431,19 @@ impl NameBindings {
                 name: name.to_string(),
             })
             .map(|(id, _)| id.as_str())
+    }
+
+    /// Whether these bindings answer each name of `consulted` exactly as the copy the
+    /// resolution was made with answered it.
+    ///
+    /// `false` means another call bound one of those names while the resolution was
+    /// reading the control plane, so what the resolution decided — which record the name
+    /// resolves to, and whether a binding is recorded for it at all — was decided from
+    /// bindings this store no longer holds.
+    fn still_answer(&self, consulted: &[ConsultedName]) -> bool {
+        consulted.iter().all(|ConsultedName { key, observed }| {
+            self.bound.get(key).map(|(id, _)| id.as_str()) == observed.as_deref()
+        })
     }
 
     /// Record the names a resolution learned, and hold the map to
@@ -470,16 +529,36 @@ impl ComAmazonawsAppconfigdataAppconfigdataState {
     ///
     /// Handed out as an owned COPY so the resolution — which takes the AppConfig control
     /// plane's own lock — runs with no guard of this store held: the two stores are
-    /// taken one at a time, never nested.
+    /// taken one at a time, never nested. A copy can therefore be superseded while it is
+    /// being resolved with, which is what [`Self::bindings_still_answer`] is asked before
+    /// anything a resolution decided from one is committed.
     pub fn name_bindings(&self) -> NameBindings {
         self.name_bindings.clone()
+    }
+
+    /// Whether the bindings this store holds still answer every name a resolution
+    /// consulted as the copy that resolution was made with answered it
+    /// ([`ConsultedName`]).
+    ///
+    /// Asked under the same borrow of the store the resolution's outcome is written under,
+    /// for the reason [`Self::withdraw_chain`] reads the instant it writes off the store:
+    /// a resolution reads the control plane with no guard of this store held, so a
+    /// bindings value read before that release may already have been superseded by
+    /// another call that bound one of those names. `false` means the resolution has to be
+    /// made again, against the bindings as they now stand — so an overlapping call can
+    /// neither be ignored by this one nor have its binding written over.
+    pub fn bindings_still_answer(&self, consulted: &[ConsultedName]) -> bool {
+        self.name_bindings.still_answer(consulted)
     }
 
     /// Record the names a resolution learned ([`NameBindings::bind`]).
     ///
     /// Called only by the operation that MINTS a session: a call this service refuses
     /// persists nothing, and a poll resolves the identifiers its session was started
-    /// with, which were bound when that session was minted.
+    /// with, which were bound when that session was minted. The caller writes what a
+    /// resolution learned only while this store still answers the names that resolution
+    /// consulted as the resolution read them ([`Self::bindings_still_answer`]), so a
+    /// binding another call recorded in between is never written over.
     pub fn bind_names(&mut self, learned: Vec<LearnedName>, now: SystemTime) {
         self.name_bindings.bind(learned, now);
     }
@@ -988,6 +1067,11 @@ pub struct SessionBinding {
     /// for the caller to record once it has decided the call succeeds
     /// ([`ComAmazonawsAppconfigdataAppconfigdataState::bind_names`]).
     pub learned_names: Vec<LearnedName>,
+    /// Every name this resolution LOOKED UP in the bindings it was given, with what they
+    /// answered ([`ConsultedName`]): what the caller re-asks the store about under the
+    /// guard it writes this resolution's outcome under
+    /// ([`ComAmazonawsAppconfigdataAppconfigdataState::bindings_still_answer`]).
+    pub consulted_names: Vec<ConsultedName>,
     /// The three records this resolution identified, for the session being started to
     /// carry ([`Session::resolved`]): what its polls read, whatever the control plane
     /// later does to the names those records hold.
@@ -1055,7 +1139,7 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
     ::service_com_amazonaws_appconfig_amazonappconfig::state::alarm_monitors::settle(engine, now);
     let state = app_config_state(engine)?;
     let store = state.lock();
-    let (resolved, learned_names) = match resolve_in(
+    let (resolved, learned_names, consulted_names) = match resolve_in(
         &store,
         bindings,
         application_identifier,
@@ -1110,6 +1194,7 @@ pub fn resolve_deployed_triple<Eng: Send + Sync + 'static>(
         .map(Arc::new);
     Some(Ok(SessionBinding {
         learned_names,
+        consulted_names,
         resolved,
         configuration,
     }))
@@ -1462,15 +1547,17 @@ fn held_in(
 
 /// Resolve the three identifiers against `store` and `bindings`: the application first,
 /// then — of its two children — the configuration profile before the environment (see
-/// [`resolve_deployed_triple`]), answering the ids and the names this resolution learned.
+/// [`resolve_deployed_triple`]), answering the ids, the names this resolution learned and
+/// the names it consulted the bindings for ([`ConsultedName`]).
 fn resolve_in(
     store: &AppConfigState,
     bindings: &NameBindings,
     application_identifier: &str,
     environment_identifier: &str,
     configuration_profile_identifier: &str,
-) -> Result<(ResolvedTriple, Vec<LearnedName>), UnresolvedResource> {
+) -> Result<(ResolvedTriple, Vec<LearnedName>, Vec<ConsultedName>), UnresolvedResource> {
     let mut learned = Vec::new();
+    let mut consulted = Vec::new();
     let unresolved_application = || {
         UnresolvedResource::named(
             RESOURCE_TYPE_APPLICATION,
@@ -1481,6 +1568,7 @@ fn resolve_in(
     let application_id = resolve_identifier(
         bindings,
         &mut learned,
+        &mut consulted,
         RESOURCE_TYPE_APPLICATION,
         ACCOUNT_SCOPE,
         application_identifier,
@@ -1500,6 +1588,7 @@ fn resolve_in(
     let configuration_profile_id = resolve_identifier(
         bindings,
         &mut learned,
+        &mut consulted,
         RESOURCE_TYPE_CONFIGURATION_PROFILE,
         &application_id,
         configuration_profile_identifier,
@@ -1520,6 +1609,7 @@ fn resolve_in(
     let environment_id = resolve_identifier(
         bindings,
         &mut learned,
+        &mut consulted,
         RESOURCE_TYPE_ENVIRONMENT,
         &application_id,
         environment_identifier,
@@ -1544,6 +1634,7 @@ fn resolve_in(
             configuration_profile_id,
         },
         learned,
+        consulted,
     ))
 }
 
@@ -1564,9 +1655,17 @@ fn resolve_in(
 /// 3. the control plane's current records, by name — the first resolution of a name, and
 ///    the only one that LEARNS a binding (which is also how a binding whose record is
 ///    gone gives way to the record that holds the name now).
+///
+/// Every lookup of step 2 is recorded in `consulted` with what the bindings answered, so
+/// the caller can re-ask the store whether they still answer it the same way under the
+/// guard it writes the outcome under ([`ConsultedName`]): an identifier the control plane
+/// holds as an ID consults no binding and records nothing, because nothing about an id is
+/// remembered here.
+#[allow(clippy::too_many_arguments)]
 fn resolve_identifier(
     bindings: &NameBindings,
     learned: &mut Vec<LearnedName>,
+    consulted: &mut Vec<ConsultedName>,
     level: &'static str,
     scope: &str,
     identifier: &str,
@@ -1576,18 +1675,26 @@ fn resolve_identifier(
     if holds_id(identifier) {
         return Some(identifier.to_string());
     }
-    if let Some(bound) = bindings.bound_id(level, scope, identifier) {
-        if holds_id(bound) {
-            return Some(bound.to_string());
+    let key = BoundName {
+        level,
+        scope: scope.to_string(),
+        name: identifier.to_string(),
+    };
+    let observed = bindings
+        .bound_id(level, scope, identifier)
+        .map(str::to_string);
+    consulted.push(ConsultedName {
+        key: key.clone(),
+        observed: observed.clone(),
+    });
+    if let Some(bound) = observed {
+        if holds_id(&bound) {
+            return Some(bound);
         }
     }
     let id = by_name(identifier)?;
     learned.push(LearnedName {
-        key: BoundName {
-            level,
-            scope: scope.to_string(),
-            name: identifier.to_string(),
-        },
+        key,
         id: id.clone(),
     });
     Some(id)
