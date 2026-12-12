@@ -3053,12 +3053,15 @@ async fn every_call_emits_a_structured_audit_record() {
 // How this service words "the id you named is not one I hold"
 // ---------------------------------------------------------------------------
 
-/// The fixed form this service words a missing resource of this API with: the kind of
-/// resource, the id the REQUEST carried, and nothing else of the request.
-/// Source: the `Workflow <id> not found` sentence every workflow reader answers, and the
-/// recorded `Run group <id> not found` a run group reader answers.
-fn not_found_sentence(kind: &str, id: &str) -> String {
-    format!("{kind} {id} not found")
+/// The sentence this service words a missing resource of this API with, from the row's own
+/// template: the fixed text that resource is reported by, the id the REQUEST carried, and
+/// nothing else of the request.
+/// Source: the `Workflow <id> not found` sentence every workflow reader answers, the
+/// recorded `Run group <id> not found` a run group reader answers, and the recorded
+/// `Run Cache <id> was not found` a run cache reader answers — so the sentence is per
+/// resource, not one form filled with a kind.
+fn not_found_sentence(template: &str, id: &str) -> String {
+    template.replace("{id}", id)
 }
 
 #[tokio::test]
@@ -3088,22 +3091,28 @@ async fn a_numeric_id_this_service_does_not_hold_is_not_found_by_its_resource_ki
     let cache = created_id("a run cache to keep", status, &body);
 
     // Rows spanning every resource of this API a `^[0-9]+$` id names and every reader that
-    // resolves one: the kind the sentence states is the resource the ROUTE addresses, never
-    // the kind another row asked for.
+    // resolves one: the resource the sentence states is the one the ROUTE addresses, never
+    // the resource another row asked for.
     let readers: Vec<(&str, &str, &str, Option<Value>)> = vec![
-        ("Run", "GET", "/run/{id}", None),
-        ("Run", "DELETE", "/run/{id}", None),
-        ("Run cache", "GET", "/runCache/{id}", None),
-        ("Run group", "GET", "/runGroup/{id}", None),
-        ("Run group", "DELETE", "/runGroup/{id}", None),
+        ("Run {id} not found", "GET", "/run/{id}", None),
+        ("Run {id} not found", "DELETE", "/run/{id}", None),
+        ("Run Cache {id} was not found", "GET", "/runCache/{id}", None),
         (
-            "Run group",
+            "Run Cache {id} was not found",
+            "DELETE",
+            "/runCache/{id}",
+            None,
+        ),
+        ("Run group {id} not found", "GET", "/runGroup/{id}", None),
+        ("Run group {id} not found", "DELETE", "/runGroup/{id}", None),
+        (
+            "Run group {id} not found",
             "POST",
             "/runGroup/{id}",
             Some(json!({ "maxCpus": 8 })),
         ),
-        ("Workflow", "GET", "/workflow/{id}", None),
-        ("Workflow", "DELETE", "/workflow/{id}", None),
+        ("Workflow {id} not found", "GET", "/workflow/{id}", None),
+        ("Workflow {id} not found", "DELETE", "/workflow/{id}", None),
     ];
 
     // Ids differing along width and value across the published 1..18 of every one of these
@@ -3114,7 +3123,7 @@ async fn a_numeric_id_this_service_does_not_hold_is_not_found_by_its_resource_ki
         "1234567".to_string(),
         "9".repeat(18),
     ];
-    for (kind, method, template, body) in &readers {
+    for (sentence, method, template, body) in &readers {
         for id in &ids {
             for held in [&workflow, &group, &cache] {
                 assert_ne!(
@@ -3134,7 +3143,7 @@ async fn a_numeric_id_this_service_does_not_hold_is_not_found_by_its_resource_ki
                 "ResourceNotFoundException",
                 "case {case:?}: expected ResourceNotFoundException, got {answered:?}"
             );
-            let expected = not_found_sentence(kind, id);
+            let expected = not_found_sentence(sentence, id);
             assert_eq!(
                 answered.get("message").and_then(Value::as_str),
                 Some(expected.as_str()),

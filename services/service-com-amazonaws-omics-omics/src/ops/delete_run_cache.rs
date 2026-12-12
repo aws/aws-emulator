@@ -1,7 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteRunCache
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
+//! Deletes a run cache: the record is REMOVED from [`crate::state`], so a following
+//! `GetRunCache` answers the modelled `ResourceNotFoundException` (HTTP 404),
+//! `ListRunCaches` no longer enumerates it, its ARN names no taggable resource and a
+//! `StartRun` that names it is refused with that same 404. An id no stored run cache
+//! carries answers that 404 too, however the modelled `^[0-9]+$` id is spelled.
+//!
+//! What this removes is the cache's METADATA, which is all this emulator holds for it:
+//! the operation's own documentation says the data in the caller's Amazon S3 location is
+//! left where it is, and this service never wrote there. No value of the modelled
+//! `RunCacheStatus` enum is a transient "being deleted" state and a cache holds no work
+//! of its own, so there is no state in which the record cannot be reclaimed, and a
+//! successful delete answers the modelled 202 with no body.
+//!
+//! Runs that named the cache are records of their own and keep the `cacheId` they
+//! recorded: this reclaims the cache, not the runs that read from it.
+//!
 //! asserts NOTHING about `DeleteRunCache`'s real behaviour. Implement it here — this is
 //! the ONLY file to touch for this operation.
 //!
@@ -179,18 +194,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteRunCache` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteRunCacheErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteRunCache"))
+        // Every branch below records the call through `crate::state::audit`: a delete
+        // leaves no trace in the store, so the log is the only place its effect is
+        // attributable afterwards.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            DeleteRunCacheErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run cache registry is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        registry.settle(now_ms);
+
+        // The id is matched on its NUMERIC value, the same normalisation every other
+        // lookup in this crate uses, so a delete and a read that spell the id differently
+        // (the modelled `^[0-9]+$` admits leading zeros) still name the same cache.
+        let Some(key) = crate::state::numeric_id(&input.id)
+            .filter(|key| registry.run_caches.contains_key(key))
+        else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            return Err(DeleteRunCacheErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::run_cache_not_found_message(&input.id),
+                },
+            )
+            .into());
+        };
+
+        registry.run_caches.remove(&key);
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::RunCacheDeleted,
+            Some(&input.id),
+        );
+
+        Ok(DeleteRunCacheOutput)
     }
 }

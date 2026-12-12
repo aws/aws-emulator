@@ -366,10 +366,28 @@ pub fn run_task_not_found_message(run_id: &str, task_id: &str) -> String {
     format!("Task {task_id} of run {run_id} not found")
 }
 
-/// The same fixed form again, for the modelled `RunCacheId` a run cache operation resolves
-/// (`GetRunCache`, and the `StartRun` that binds a run to a cache).
+/// What this service answers for a modelled `RunCacheId` it does not hold, for every
+/// operation that resolves one (`GetRunCache`, `DeleteRunCache`, and the run operations
+/// that bind a run to a cache).
+///
+/// The run cache has a wording of its OWN — it does not follow the
+/// `<kind> <id> not found` form the workflow, run and run group readers share — so the
+/// sentence is stated once here and shared by every resolver of the id rather than being
+/// assembled per handler. Its only variable part is the id the REQUEST carried.
 pub fn run_cache_not_found_message(run_cache_id: &str) -> String {
-    format!("Run cache {run_cache_id} not found")
+    format!("Run Cache {run_cache_id} was not found")
+}
+
+/// What an operation that BINDS a run to a run cache answers when the `cacheId` it was
+/// given names no cache this emulator holds (`StartRun`, and the batch form of it).
+///
+/// The run operations word the same condition differently from the cache's own readers:
+/// they are refusing a MEMBER of the run they were asked to start, so the sentence names
+/// the member's id rather than addressing the resource, and that wording is stated once
+/// here for every operation that binds a run to a cache. Its only variable part is the id
+/// the REQUEST carried.
+pub fn run_cache_entry_not_found_message(run_cache_id: &str) -> String {
+    format!("Run Cache entry (id: {run_cache_id}) was not found")
 }
 
 /// What `GetWorkflowVersion` answers when the workflow version the request names is
@@ -2865,6 +2883,8 @@ pub enum AuditOutcome {
     ReadSetDeleted,
     /// A run cache was minted and stored.
     RunCacheCreated,
+    /// A stored run cache was deleted: the registry no longer holds the metadata record.
+    RunCacheDeleted,
     /// A run group was minted and stored.
     RunGroupCreated,
     /// A stored run group's settings were changed in place.
@@ -2926,6 +2946,7 @@ impl AuditOutcome {
             Self::MultipartReadSetUploadAborted => "multipart-read-set-upload-aborted",
             Self::ReadSetDeleted => "read-set-deleted",
             Self::RunCacheCreated => "run-cache-created",
+            Self::RunCacheDeleted => "run-cache-deleted",
             Self::RunGroupCreated => "run-group-created",
             Self::RunGroupUpdated => "run-group-updated",
             Self::RunGroupDeleted => "run-group-deleted",

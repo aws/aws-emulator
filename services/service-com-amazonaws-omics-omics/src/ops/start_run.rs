@@ -489,7 +489,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Some(cache_id),
                 );
                 StartRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: crate::state::run_cache_not_found_message(cache_id),
+                    message: crate::state::run_cache_entry_not_found_message(cache_id),
                 })
             })?),
             None => None,

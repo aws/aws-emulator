@@ -758,7 +758,7 @@ async fn an_unresolvable_reference_is_the_modelled_404_and_a_bad_request_the_mod
         (
             "a run cache id no cache carries",
             json!({ "cacheId": "4242424" }),
-            "Run cache 4242424 not found".to_string(),
+            "Run Cache entry (id: 4242424) was not found".to_string(),
         ),
     ];
     for (index, (case, shared_extra, message)) in not_found.iter().enumerate() {
