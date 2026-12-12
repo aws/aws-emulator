@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end cover for the ONE rule a `CompleteMultipartUpload` body that names no part is
-//! judged by: the payload S3 publishes a schema for carries at least one `Part`
+//! End-to-end cover for the ONE rule a `CompleteMultipartUpload` DOCUMENT that names no part
+//! is judged by: the payload S3 publishes a schema for carries at least one `Part`
 //! (`CompletedMultipartUpload$Parts`, `xmlName: "Part"`, `xmlFlattened`, from
-//! `smithy_query(query="shape",shape="com.amazonaws.s3#CompletedMultipartUpload")`), so a body
-//! carrying none is a document that does not validate against that schema — 400
+//! `smithy_query(query="shape",shape="com.amazonaws.s3#CompletedMultipartUpload")`), so a
+//! document that arrived carrying none does not validate against that schema — 400
 //! `MalformedXML` with that code's own fixed sentence — and the refusal changes nothing:
 //! the key stays empty, the upload stays in progress with every part it held, and the same
 //! completion succeeds once it names that part.
+//!
+//! A request that carried NO document at all is the OTHER half of the class and earns the
+//! other refusal, which [`super::multipart_completion_absent_part_list`] pins: the caller
+//! there has to attach a manifest rather than correct the one it attached.
 //!
 //! Every assertion drives a real HTTP request through the router, so what is pinned is the
 //! wire behaviour (status, error code, `<Message>`, payload elements) rather than any
 //! handler's internals.
 //!
-//! The rows differ along the FORM of the body that names no part — which is what the rule
-//! generalises over — from no bytes at all to a container carrying an element that is not a
+//! The rows differ along the FORM of the document that names no part — which is what the rule
+//! generalises over — from an empty container to one carrying an element that is not a
 //! `Part`; the last row names a part and is the contrast case that completes.
 
 use smithy_server_runtime::MultiServiceRouter;
@@ -44,7 +48,16 @@ const PART_BYTES: &[u8] = b"the bytes the single part of this upload carries";
 
 /// `GET /<bucket>/<key>?uploadId=<id>&x-id=ListParts` — `ListParts`, which is how each row
 /// asks whether the upload the refusal named is still in progress with its part.
-async fn list_parts(router: &MultiServiceRouter, name: &str, key: &str, upload_id: &str) -> Answer {
+///
+/// `pub(crate)`, like the two readers below it: the suite that pins the OTHER half of this
+/// class ([`super::multipart_completion_absent_part_list`]) asks the same questions of a
+/// refused completion through these rather than keeping a second copy of them.
+pub(crate) async fn list_parts(
+    router: &MultiServiceRouter,
+    name: &str,
+    key: &str,
+    upload_id: &str,
+) -> Answer {
     send(
         router,
         "GET",
@@ -56,13 +69,13 @@ async fn list_parts(router: &MultiServiceRouter, name: &str, key: &str, upload_i
 }
 
 /// `HEAD /<bucket>/<key>` — `HeadObject`.
-async fn head_object(router: &MultiServiceRouter, name: &str, key: &str) -> Answer {
+pub(crate) async fn head_object(router: &MultiServiceRouter, name: &str, key: &str) -> Answer {
     send(router, "HEAD", &format!("/{name}/{key}"), &[], "").await
 }
 
 /// Every `<Part>` a read of the upload reports, as `(PartNumber, ETag, Size)` triples in the
 /// order the document carries them.
-fn reported_parts(answer: &Answer) -> Vec<(String, String, String)> {
+pub(crate) fn reported_parts(answer: &Answer) -> Vec<(String, String, String)> {
     text(answer)
         .split("<Part>")
         .skip(1)
@@ -80,17 +93,16 @@ fn reported_parts(answer: &Answer) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// A body naming no part is refused for the payload's schema, in whatever form it names none,
-/// and the refusal leaves the upload and the key exactly as they were.
+/// A document naming no part is refused for the payload's schema, in whatever form it names
+/// none, and the refusal leaves the upload and the key exactly as they were.
 #[tokio::test]
 async fn a_body_naming_no_part_does_not_validate_against_the_published_schema() {
     let router = router();
     let name = "mpu-part-list-schema";
     bucket(&router, name).await;
 
-    // (case, the body the completion carries)
-    let rows: [(&str, &str); 6] = [
-        ("no request body at all", ""),
+    // (case, the document the completion carries)
+    let rows: [(&str, &str); 5] = [
         ("an empty container", "<CompleteMultipartUpload></CompleteMultipartUpload>"),
         ("a self-closed container", "<CompleteMultipartUpload/>"),
         (

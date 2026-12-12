@@ -17,7 +17,10 @@
 //! the stack set's ARN and its instances from CloudFormation's own wire, the provisioned
 //! product's type from `DescribeProvisionedProduct`, the launch's outputs from
 //! `DescribeRecord`. So an assertion can only pass if the catalogue really deployed the
-//! stack set CloudFormation holds.
+//! stack set CloudFormation holds. The account's own IAM records are part of that: the
+//! administration role the constraint names is created through IAM's wire before any launch
+//! ([`emulator_with_stackset_roles`]), because a self-managed rollout is deployed as that
+//! role and so only runs where the account holds it.
 //!
 //! The rows differ along what the rule generalises over: how the constraint names its
 //! accounts (by id, by the `self` keyword), how many Regions it names, whether the request

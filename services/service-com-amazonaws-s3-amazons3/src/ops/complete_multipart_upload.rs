@@ -340,6 +340,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `x-amz-request-id` / `x-amz-id-2` headers, and every notification this
         // completion owes names the call it came of by them.
         let correlation = crate::state::request_ids::RequestCorrelation::mint();
+        // Whether the request carried a BODY that could be the parts-list document, read from
+        // the bytes it arrived with ([`crate::service::wire::request_carried_a_document`]) and
+        // read HERE, ahead of the one await below: the note holding those bytes belongs to the
+        // thread that deserialized this request, so it is read while this task is still on it.
+        let carried_a_document = crate::service::wire::request_carried_a_document();
         // The role the bucket replicates under, resolved against IAM before the store is
         // reached: the object this completion assembles is replicated by S3 assuming "the
         // Identity and Access Management (IAM) role that Amazon S3 assumes when replicating
@@ -347,7 +352,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // synchronous and holds the guard throughout.
         let replication_role =
             crate::state::replication::role_access(&*self.engine, ctx, &input.bucket).await;
-        let output = self.store(input, ctx, &correlation, &replication_role)?;
+        let output = self.store(
+            input,
+            ctx,
+            &correlation,
+            &replication_role,
+            carried_a_document,
+        )?;
         // Recorded LAST, so the response carries the pair the notifications already named
         // this call by.
         correlation.answer();
@@ -361,12 +372,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
     ///
     /// Everything that reads or writes the store lives here, so the guard is released
     /// when this returns.
+    ///
+    /// `carried_a_document` is whether the request carried a body at all, read off the
+    /// request's own bytes by the caller: it decides WHICH refusal a completion naming no part
+    /// earns (see below).
     fn store(
         &self,
         input: CompleteMultipartUploadInput,
         ctx: &smithy_server_runtime::OperationContext<'_>,
         correlation: &crate::state::request_ids::RequestCorrelation,
         replication_role: &crate::state::replication::RoleAccess,
+        carried_a_document: bool,
     ) -> Result<CompleteMultipartUploadOutput, CompleteMultipartUploadError> {
         // A completion needs nothing from the request beyond its deserialized input: the
         // upload it assembles is named by the bucket, the key and the upload id, and the
@@ -424,24 +440,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // "In the CompleteMultipartUpload request, you must provide the parts list and
         // ensure that the parts list is complete" (this operation's own documentation), and
         // "if you do not supply a valid Part with your request, the service sends back an
-        // HTTP 400 response" (`CompletedMultipartUpload$Parts`). The payload S3 publishes a
-        // schema for therefore requires at least one `Part`, so a body carrying none — an
-        // empty container, a self-closed one, one holding only whitespace, or no bytes at all
-        // — is a document that does not validate against that schema rather than a complete
-        // document asking for something S3 cannot do. That is `MalformedXML` (400) with the
-        // fixed sentence that code publishes
-        // ([`crate::state::MALFORMED_XML_MESSAGE`]), the same refusal an entry missing one of
-        // its elements gets below, and it leaves the upload and its parts exactly as they were.
+        // HTTP 400 response" (`CompletedMultipartUpload$Parts`). WHICH 400 depends on whether
+        // the parts list arrived at all, and the two are different repair paths for the
+        // caller:
+        //
+        // * a request that carried NO document attached no parts list at all — the manifest
+        //   was never sent — which S3 answers by naming the input the call needs:
+        //   `InvalidRequest` (400) with the fixed sentence that refusal carries
+        //   ([`MISSING_PART_LIST_MESSAGE`]);
+        // * a document that DID arrive and names no `Part` — an empty container, a
+        //   self-closed one, one holding only whitespace, one whose only child is not a
+        //   `Part` — does not validate against the schema S3 publishes for this payload,
+        //   which requires at least one `Part`: that is `MalformedXML` (400) with the fixed
+        //   sentence that code publishes ([`crate::state::MALFORMED_XML_MESSAGE`]), the same
+        //   refusal an entry missing one of its elements gets below.
+        //
+        // Which of the two it is comes from the BYTES the request arrived with
+        // (`carried_a_document`, read off them by the caller through
+        // [`crate::service::wire::request_carried_a_document`]): the parsed input cannot tell
+        // them apart, because a codec reads a body that never arrived and a container carrying
+        // no `Part` to the same thing — no part list either way. A body carrying nothing but
+        // layout whitespace is no document under XML 1.0's `document` production, so it
+        // carried none either, which is the reading this service's own well-formedness gate
+        // gives such a body ([`crate::service::wire::carries_no_document`]).
+        //
+        // Both refusals leave the upload and its parts exactly as they were.
         let named_parts = input
             .multipart_upload
             .as_ref()
             .and_then(|upload| upload.parts.as_deref())
             .unwrap_or_default();
         if named_parts.is_empty() {
+            if carried_a_document {
+                return Err(crate::scaffolded::Scaffolded::unmodeled(
+                    crate::state::MALFORMED_XML_CODE,
+                    MALFORMED_XML_STATUS,
+                    crate::state::MALFORMED_XML_MESSAGE,
+                ));
+            }
             return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::MALFORMED_XML_CODE,
-                MALFORMED_XML_STATUS,
-                crate::state::MALFORMED_XML_MESSAGE,
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                MISSING_PART_LIST_MESSAGE,
             ));
         }
 
@@ -1081,6 +1121,20 @@ const ACCESS_DENIED_STATUS: u16 = 403;
 /// The HTTP status [`crate::state::MALFORMED_XML_CODE`] is rendered with: 400, as that
 /// code's own entry in Amazon S3's "Error responses" list publishes.
 const MALFORMED_XML_STATUS: u16 = 400;
+
+/// The `<Message>` S3 sends a completion whose request carried no parts list at all, beside
+/// [`crate::state::INVALID_REQUEST_CODE`] and HTTP 400
+/// ([`crate::state::INVALID_REQUEST_STATUS`]): "if you do not supply a valid Part with your
+/// request, the service sends back an HTTP 400 response"
+/// (`CompletedMultipartUpload$Parts`), and the sentence that 400 states is this one — FIXED
+/// text for the class, interpolating nothing from the request or from state, so it goes out
+/// verbatim.
+///
+/// Distinct from [`crate::state::MALFORMED_XML_MESSAGE`], which is what a parts list that DID
+/// arrive and does not validate against the published schema carries: a caller branching on
+/// the code has to attach a manifest in the one case and correct the one it attached in the
+/// other.
+const MISSING_PART_LIST_MESSAGE: &str = "You must specify at least one part";
 
 /// The code S3 answers a completion naming a part it cannot match: `InvalidPart`, HTTP 400.
 ///

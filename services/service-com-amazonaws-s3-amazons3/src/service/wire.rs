@@ -846,11 +846,11 @@ fn xml_well_formedness_violation(request: &Request, input_schema: &Schema) -> Op
         .iter()
         .find(|member| is_xml_document_payload(member))?;
     let body = request.body().bytes()?;
-    // A body carrying no document says nothing about one: where the operation REQUIRES a
-    // document that is the refusal above ([`missing_request_body_violation`]), and where the
-    // model leaves it optional the request sent none, which is the request its own handler
-    // reads.
-    if body.iter().all(u8::is_ascii_whitespace) {
+    // A body carrying no document says nothing about one ([`carries_no_document`]): where the
+    // operation REQUIRES a document that is the refusal above
+    // ([`missing_request_body_violation`]), and where the model leaves it optional the request
+    // sent none, which is the request its own handler reads.
+    if carries_no_document(body) {
         return None;
     }
     if well_formed_xml_document(body) {
@@ -3928,6 +3928,40 @@ pub fn spelled_in_request(element: &str) -> Option<String> {
 /// the next request this thread reads.
 pub fn request_document() -> Option<Vec<u8>> {
     REQUEST_DOCUMENT.with(|note| note.borrow().clone())
+}
+
+/// Whether `body` carried NO XML document at all: no bytes, or nothing but the layout
+/// whitespace that may surround one, which on its own matches no `document` production.
+///
+/// The ONE reading of that question, so the two places that ask it cannot drift: the
+/// well-formedness gate ([`xml_well_formedness_violation`]) leaves such a body to the
+/// operation rather than reporting it as a document that is not well-formed, and an operation
+/// whose document the model leaves OPTIONAL reads it as a request that sent none.
+pub fn carries_no_document(body: &[u8]) -> bool {
+    body.iter().all(u8::is_ascii_whitespace)
+}
+
+/// Whether the request this thread is serving arrived with a BODY that could be a document:
+/// one the request recorded ([`request_document`], which records the body of every request
+/// whose operation binds one as its XML payload) carrying anything but layout whitespace.
+///
+/// `false`, then, for a request that recorded no body at all — one whose operation binds no
+/// document, and one whose body did not reach this service as bytes — and for one whose body
+/// carries none ([`carries_no_document`]). `true` for every body that DID arrive, whether or
+/// not it turns out to be a document the published schema admits: what did not validate is the
+/// question its own operation answers, and this one is only whether anything was sent.
+///
+/// What an operation whose document the model leaves OPTIONAL asks to tell a body that never
+/// arrived from one that did: the parsed input cannot, because a codec reads an absent body and
+/// an empty container to the same thing.
+///
+/// Read under the same discipline as [`spelled_in_request`], and so from the stretch of the
+/// dispatch that is still on the thread the request was deserialized on — before any `.await`
+/// of a handler, which may resume on another worker.
+pub fn request_carried_a_document() -> bool {
+    request_document()
+        .as_deref()
+        .is_some_and(|document| !carries_no_document(document))
 }
 
 /// The text of the first element of `document` whose name is `element`, read through the

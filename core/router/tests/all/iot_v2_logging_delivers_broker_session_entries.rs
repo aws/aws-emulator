@@ -637,9 +637,26 @@ impl Device {
         }
     }
 
-    /// Send the client's own DISCONNECT and close the socket behind it.
+    /// Send the client's own DISCONNECT and wait for the broker to CLOSE the connection
+    /// behind it, then close this end.
+    ///
+    /// Waiting for that close is what makes a session's end observable: MQTT 3.1.1 has the
+    /// server close the network connection when it takes a DISCONNECT, and everything the end
+    /// of a session owes — the record of it, and the report of it to whatever logs this
+    /// broker's session events — is done before it does. So a case that looks at what the
+    /// session delivered, or changes the configuration the next one is judged under, waits for
+    /// the CONDITION rather than for a clock.
     async fn disconnect(&mut self) {
         self.write(|buffer| v4::Disconnect.write(buffer)).await;
+        let mut sink = [0_u8; 64];
+        loop {
+            // The deadline bounds a broker that closes nothing, which is a FAILURE; a passing
+            // case reads the close and leaves at once.
+            match tokio::time::timeout(DEADLINE, self.socket.read(&mut sink)).await {
+                Ok(Ok(read)) if read > 0 => {}
+                _ => break,
+            }
+        }
         let _ = self.socket.shutdown().await;
     }
 
@@ -1139,6 +1156,11 @@ fn encrypted_session(port: u16, client_id: &str, topic: &str) -> Result<(), Stri
         }
     }
     write_encrypted(&mut stream, |buffer| v4::Disconnect.write(buffer))?;
+    // The broker's own close, read before this end goes away, for the reason
+    // [`Device::disconnect`] states: it is what says the broker has finished with the session.
+    // The read deadline set above bounds a broker that closes nothing.
+    let mut sink = [0_u8; 64];
+    while matches!(std::io::Read::read(&mut stream, &mut sink), Ok(read) if read > 0) {}
     let _ = stream.sock.shutdown(std::net::Shutdown::Both);
     Ok(())
 }
