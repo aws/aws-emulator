@@ -770,8 +770,9 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// refusal, never an absence — so an operation that does declare a
     /// `NotFoundException` raises it only for a sub-resource of a channel it HAS resolved
     /// for this caller whose absence this service DOES disclose ([`NOT_BANNED_MESSAGE`],
-    /// [`NOT_A_MODERATOR_MESSAGE`]; a message's absence is refused as access instead,
-    /// [`ABSENT_MESSAGE_REFUSAL`]). The error CLASS is the one this service's other
+    /// [`NOT_A_MODERATOR_MESSAGE`], [`NOT_A_MEMBER_MESSAGE`]; a message's absence is
+    /// refused as access instead, [`ABSENT_MESSAGE_REFUSAL`]). The error CLASS is the one
+    /// this service's other
     /// ARN-addressed resource is refused with too, which words the sentence from how far
     /// the ARN resolves ([`Self::resolve_channel_flow`]).
     pub fn resolve_channel(&self, channel_arn: &str) -> Result<&ChannelRecord, &'static str> {
@@ -1994,17 +1995,29 @@ pub const NOT_BANNED_MESSAGE: &str = "App instance user is not banned from the s
 pub const NOT_A_MODERATOR_MESSAGE: &str =
     "App instance user is not a moderator of the specified Channel.";
 
+/// The `Message` a read of a MEMBERSHIP the channel does not hold is refused with, beside
+/// the modelled `NotFoundException` that `DescribeChannelMembership` declares.
+///
+/// The third of the one sentence this service words for an app instance user the resolved
+/// channel does not hold in the role the read asked about ([`NOT_BANNED_MESSAGE`],
+/// [`NOT_A_MODERATOR_MESSAGE`]): it states the role rather than describing the request, so
+/// like its two siblings it carries neither the user nor the channel and is the same
+/// sentence for every caller.
+pub const NOT_A_MEMBER_MESSAGE: &str =
+    "App instance user is not a member of the specified Channel.";
+
 /// The `Message` a read of a MESSAGE the resolved channel does not hold is refused with:
 /// the service's one access refusal ([`INSUFFICIENT_ACCESS_MESSAGE`]), which every
 /// operation that addresses a message by `MessageId` answers for an id the channel holds
 /// no message for.
 ///
 /// A message is the one sub-resource of a readable channel whose ABSENCE this service does
-/// not disclose: where a ban and a moderator are reported absent on the modelled 404
-/// ([`NOT_BANNED_MESSAGE`], [`NOT_A_MODERATOR_MESSAGE`]), a `MessageId` the channel holds
-/// nothing for is refused as access, so a caller learns nothing about a message it was not
-/// shown — the same verdict whichever message operation asked, whatever its own error list
-/// declares.
+/// not disclose: where an app instance user the channel does not hold as a member, a
+/// moderator or a banned user is reported absent on the modelled 404
+/// ([`NOT_A_MEMBER_MESSAGE`], [`NOT_A_MODERATOR_MESSAGE`], [`NOT_BANNED_MESSAGE`]), a
+/// `MessageId` the channel holds nothing for is refused as access, so a caller learns
+/// nothing about a message it was not shown — the same verdict whichever message operation
+/// asked, whatever its own error list declares.
 pub const ABSENT_MESSAGE_REFUSAL: &str = INSUFFICIENT_ACCESS_MESSAGE;
 
 /// The `Message` a `DeleteChannelFlow` naming a channel flow that is still associated

@@ -654,14 +654,14 @@ async fn a_membership_is_readable_through_every_reader_that_reports_it() {
         );
         let after = emulator.describe_membership(CREATOR, &channel, MEMBER).await;
         assert_eq!(
-            after.status, 403,
-            "case {label:?}: a removed membership must not be readable, got {} {:?}",
+            after.status, 404,
+            "case {label:?}: a removed membership must be reported absent, got {} {:?}",
             after.status, after.body
         );
         assert_eq!(
             after.error_code(),
-            "ForbiddenException",
-            "case {label:?}: a removed membership is refused as forbidden, body {:?}",
+            "NotFoundException",
+            "case {label:?}: a removed membership is reported absent, body {:?}",
             after.body
         );
     }
@@ -789,7 +789,7 @@ async fn the_channel_mode_decides_who_may_add_a_member() {
                 .describe_membership(CREATOR, &channel, OTHER_MEMBER)
                 .await;
             assert_eq!(
-                described.status, 403,
+                described.status, 404,
                 "case {:?}: the refused member must not be in the channel, got {} {:?}",
                 case.label, described.status, described.body
             );
@@ -858,7 +858,7 @@ async fn a_ban_keeps_a_member_out_until_it_is_deleted() {
         // The ban took the membership with it.
         let membership = emulator.describe_membership(CREATOR, &channel, MEMBER).await;
         assert_eq!(
-            membership.status, 403,
+            membership.status, 404,
             "case {label:?}: a banned identity must not be a member, got {} {:?}",
             membership.status, membership.body
         );

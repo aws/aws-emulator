@@ -10,8 +10,9 @@
 //! sentence the service words it with, which names no value from the request. No operation
 //! answers an error its own model does not declare: most of the operations below declare
 //! no `NotFoundException` at all, and those that report a SUB-RESOURCE a resolved channel
-//! does not hold to a permitted reader (a ban, a moderator, a message) answer the modelled
-//! 404 with their own fixed sentence.
+//! does not hold to a permitted reader (a membership, a ban, a moderator) answer the
+//! modelled 404 with their own fixed sentence, while a MESSAGE the channel does not hold
+//! stays the access refusal on every operation that addresses one.
 //!
 //! Every case drives real HTTP through the production router — restJson1 on the wire both
 //! ways — and the table spans what the rule generalises over: the operation (every one
@@ -49,6 +50,8 @@ use crate::channel_messaging::encode;
 const NOT_BANNED: &str = "App instance user is not banned from the specified Channel.";
 /// The `Message` a read of a moderator the channel does not hold carries.
 const NOT_A_MODERATOR: &str = "App instance user is not a moderator of the specified Channel.";
+/// The `Message` a read of a membership the channel does not hold carries.
+const NOT_A_MEMBER: &str = "App instance user is not a member of the specified Channel.";
 /// The `Message` an ARN that resolves to no App Instance is refused with, as AWS words that
 /// refusal: the whole sentence is fixed text, with no value from the request in it.
 const UNRESOLVABLE_APP_INSTANCE: &str =
@@ -452,21 +455,6 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
         // ---- the channel resolves, but the SUB-RESOURCE the bearer asked for does not,
         // ---- on an operation that declares no `NotFoundException` for it ----
         Case {
-            label: "DescribeChannelMembership, an identity that is no member",
-            bearer: CREATOR,
-            method: "GET",
-            uri: format!(
-                "/channels/{}/memberships/{}",
-                encode(&live),
-                encode(OUTSIDER)
-            ),
-            body: None,
-            status: 403,
-            code: "Forbidden",
-            error_type: "ForbiddenException",
-            message: INSUFFICIENT_ACCESS,
-        },
-        Case {
             label: "DeleteChannelMembership, an identity that is no member",
             bearer: CREATOR,
             method: "DELETE",
@@ -543,6 +531,21 @@ async fn a_channel_resource_the_bearer_cannot_resolve_is_refused_as_forbidden() 
             code: "NotFound",
             error_type: "NotFoundException",
             message: NOT_BANNED,
+        },
+        Case {
+            label: "DescribeChannelMembership, an identity that is no member",
+            bearer: CREATOR,
+            method: "GET",
+            uri: format!(
+                "/channels/{}/memberships/{}",
+                encode(&live),
+                encode(OUTSIDER)
+            ),
+            body: None,
+            status: 404,
+            code: "NotFound",
+            error_type: "NotFoundException",
+            message: NOT_A_MEMBER,
         },
     ];
 

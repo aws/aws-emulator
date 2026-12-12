@@ -506,9 +506,9 @@ async fn a_refused_entry_leaves_the_members_the_batch_admitted_readable() {
             )
             .await;
         let actual = described.status;
-        // A membership this channel does not hold is refused as forbidden rather than
-        // reported as absent, which is the rule that read already follows.
-        let expected = if resolved { 200 } else { 403 };
+        // A membership a RESOLVED channel does not hold is reported ABSENT on the modelled
+        // 404 this read declares, which is the rule that read already follows.
+        let expected = if resolved { 200 } else { 404 };
         assert_eq!(
             actual, expected,
             "case {case:?}: expected DescribeChannelMembership to answer {expected}, got \

@@ -14,8 +14,8 @@
 //! `smithy_query(query="operation", operation="GetChannelMessage")` is where that error
 //! list comes from: `GetChannelMessage` is the one message operation that declares
 //! `NotFoundException` (HTTP 404) at all, and this service keeps that error for the
-//! sub-resources whose absence it DOES report (`DescribeChannelBan`,
-//! `DescribeChannelModerator`).
+//! sub-resources whose absence it DOES report (`DescribeChannelMembership`,
+//! `DescribeChannelBan`, `DescribeChannelModerator`).
 //!
 //! Every case drives real HTTP through the production router — restJson1 both ways — and
 //! the tables span what the rule generalises over: the `MessageId` form (every shape the
