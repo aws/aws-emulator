@@ -198,6 +198,129 @@ pub const VALIDATION_MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH: &str =
 /// cannot serve carries, from the model's `ValidationExceptionType` enum.
 pub const VALIDATION_INVALID_TIME_DELAY_SECONDS: &str = "INVALID_TIME_DELAY_SECONDS";
 
+/// The `ValidationExceptionType` a block that both clips and bounds the window it serves
+/// carries, from the model's `ValidationExceptionType` enum.
+pub const VALIDATION_CLIP_START_TIME_WITH_START_OR_END: &str = "CLIP_START_TIME_WITH_START_OR_END";
+
+/// The `ValidationExceptionType` a filter member an endpoint of a channel that composites
+/// its tiles from other channels may not carry is refused with, from the model's
+/// `ValidationExceptionType` enum.
+pub const VALIDATION_MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION: &str =
+    "MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION";
+
+/// The members of a `FilterConfiguration` an endpoint of a multiview channel may not be
+/// configured with, as `(member path, label)` pairs with the reader that says whether a
+/// block carries one — in the order the model declares them, so the first one a block
+/// carries is the one its refusal names.
+///
+/// The two members a multiview channel's endpoint DOES carry are left out: the pinned
+/// combination is "valid only on an origin endpoint whose channel has an `InputType` of
+/// `MULTIVIEW`" in its own doc (the row of [`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`] that runs
+/// that way), and the egress time delay is the one the model states a multiview-specific
+/// refusal of its own for (`MULTIVIEW_INVALID_TIME_DELAY_SECONDS`), which only an endpoint
+/// that CARRIES the member can earn. What is left is the manifest filtering the composite
+/// publishes no rendition set to filter (`ManifestFilter`, `DrmSettings`) and the recorded
+/// window a composite that carries no startover window at all cannot be addressed inside
+/// (`Start`, `End`, `ClipStartTime`) — which is what
+/// `MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION` names.
+/// One member of a `FilterConfiguration` an endpoint of a multiview channel may not be
+/// configured with. The shape of [`OriginEndpointInputTypeRule`] one level in, for the
+/// members of one block that share a restriction and a `ValidationExceptionType`.
+struct MultiviewRefusedFilterMember {
+    /// The member inside the block, as a validation message names it (lowerCamel, as on
+    /// the wire).
+    member: &'static str,
+    /// What the member is called in the sentence the refusal states.
+    label: &'static str,
+    /// Whether a block carries it.
+    present: fn(&FilterConfiguration) -> bool,
+}
+
+const MULTIVIEW_REFUSED_FILTER_MEMBERS: &[MultiviewRefusedFilterMember] = &[
+    MultiviewRefusedFilterMember {
+        member: "manifestFilter",
+        label: "ManifestFilter",
+        present: |filter| filter.manifest_filter.is_some(),
+    },
+    MultiviewRefusedFilterMember {
+        member: "drmSettings",
+        label: "DrmSettings",
+        present: |filter| filter.drm_settings.is_some(),
+    },
+    MultiviewRefusedFilterMember {
+        member: "start",
+        label: "Start",
+        present: |filter| filter.start.is_some(),
+    },
+    MultiviewRefusedFilterMember {
+        member: "end",
+        label: "End",
+        present: |filter| filter.end.is_some(),
+    },
+    MultiviewRefusedFilterMember {
+        member: "clipStartTime",
+        label: "ClipStartTime",
+        present: |filter| filter.clip_start_time.is_some(),
+    },
+];
+
+/// The first filter member a request carries that an endpoint of a channel of this input
+/// type may not be configured with, as the modeled `ValidationException` to answer it
+/// with, or `None` when every block it carries is one that input type admits.
+///
+/// The per-member half of the parent-`InputType` restrictions on a manifest's filter
+/// block: the whole-member rows live in [`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`], and this one
+/// is stated here because its refusal names the manifest the block sits on, as every other
+/// refusal about one entry of a submitted manifest set does. The sentence is the one every
+/// input-type restriction of this service states ([`input_type_requirement`]), so a filter
+/// member refused here reads exactly like a setting refused off that table.
+pub fn filter_configuration_input_type_violation(
+    submitted: &[SubmittedFilterConfiguration<'_>],
+    input_type: &str,
+) -> Option<ValidationException> {
+    if !is_multiview_input_type(input_type) {
+        return None;
+    }
+    submitted.iter().find_map(|entry| {
+        let refused = MULTIVIEW_REFUSED_FILTER_MEMBERS
+            .iter()
+            .find(|member| (member.present)(entry.filter))?;
+        Some(validation_failed(
+            &entry.member_path(refused.member),
+            &input_type_requirement(refused.label, INPUT_TYPES_EXCEPT_MULTIVIEW),
+            VALIDATION_MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION,
+        ))
+    })
+}
+
+/// The first filter block a request carries that both clips its content and bounds the
+/// window it serves, as the modeled `ValidationException` to answer it with, or `None`
+/// when no block does.
+///
+/// `ClipStartTime` and the `Start`/`End` pair are two ways of saying where inside the
+/// recorded content a manifest's egress begins — the clip point moves the start of the
+/// content the manifest publishes, while the start and end times bound the window it
+/// serves — so a block that names the clip point AND either bound asks for two
+/// incompatible windows, which is what `CLIP_START_TIME_WITH_START_OR_END` names. About
+/// the request alone, so both writers of an endpoint's manifest set settle it before the
+/// store is consulted.
+pub fn filter_clip_start_time_violation(
+    submitted: &[SubmittedFilterConfiguration<'_>],
+) -> Option<ValidationException> {
+    submitted.iter().find_map(|entry| {
+        let clipped = entry.filter.clip_start_time.is_some();
+        let bounded = entry.filter.start.is_some() || entry.filter.end.is_some();
+        (clipped && bounded).then(|| {
+            validation_failed(
+                &entry.member_path("clipStartTime"),
+                "A clip start time can't be combined with a start or an end time. Remove \
+                 the clip start time, or remove the start and end times",
+                VALIDATION_CLIP_START_TIME_WITH_START_OR_END,
+            )
+        })
+    })
+}
+
 /// The first pinned multiview combination a request carries that the parent channel
 /// cannot serve, as the modeled `ValidationException` to answer it with, or `None` when
 /// every combination resolves against `channel_multiview`.

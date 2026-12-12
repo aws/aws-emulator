@@ -11,7 +11,8 @@
 //! later read — except that a setting the model restricts to particular parent-channel
 //! input types is materialised only under a channel whose `InputType` may carry it, so an
 //! endpoint of any other channel has neither a stream-name output mode nor (under a
-//! multiview channel) a startover window, and reports none. An unknown group or channel is
+//! multiview channel) a startover window, a segment target duration or an extra
+//! I-frame-only stream, and reports none. An unknown group or channel is
 //! a `ResourceNotFoundException`; an endpoint name already used on that channel is a
 //! `ConflictException`.
 //!
@@ -24,7 +25,12 @@
 //! [`crate::state::speke_role_arn_rejection`] and
 //! [`crate::state::segment_encryption_rejection`] (the encryption block's method,
 //! initialization vector, DRM systems, key rotation, encryption contract, content-key
-//! period timing and key-server URL, against each other and against the container type).
+//! period timing and key-server URL, against each other and against the container type),
+//! [`crate::state::segment_scte_container_violation`] (an ISM container endpoint signals no
+//! SCTE-35 messages, `ISM_CONTAINER_TYPE_WITH_SCTE`) and
+//! [`crate::state::filter_clip_start_time_violation`] (no manifest's filter block both
+//! clips its content and bounds the window it serves,
+//! `CLIP_START_TIME_WITH_START_OR_END`).
 //! Against the parents: a `Segment.OutputTimestampMode` is refused on a channel whose
 //! output locking mode may not carry the member
 //! ([`crate::state::output_timestamp_mode_violation`], a 400 `ValidationException` /
@@ -35,12 +41,20 @@
 //! `ValidationException` / `NON_EPOCH_LOCKED_WITH_FORCE_ENDPOINT_ERROR_CONFIGURATION`),
 //! and every setting the model
 //! restricts to particular parent-channel input types — the stream-name output mode, the
-//! failover settings, and the ISM container, low-latency HLS and MSS manifests and
-//! startover window a multiview channel's endpoint may not carry — is refused through
+//! failover settings, and the ISM container, low-latency HLS and MSS manifests, startover
+//! window, segment target duration, extra I-frame-only stream and manifest start tag a
+//! multiview channel's endpoint may not carry — is refused through
 //! [`crate::state::origin_endpoint_input_type_violation`], with the discriminator the
 //! model names for that combination — the pinned multiview combination a manifest's
 //! `FilterConfiguration` carries included, which only a multiview channel's endpoint may
-//! have. A pin such a channel DOES carry is then resolved against that channel's own offer
+//! have. The same restriction stated on a VALUE rather than on a member's presence is
+//! refused beside it ([`crate::state::segment_audio_rendition_group_violation`], a
+//! multiview channel's endpoint cannot be asked to unbundle its audio rendition group,
+//! `MULTIVIEW_TS_USE_AUDIO_RENDITION_GROUP_DISABLED`), as are the members of a filter
+//! block such an endpoint may not be configured with
+//! ([`crate::state::filter_configuration_input_type_violation`],
+//! `MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION`). A pin such a channel DOES carry is
+//! then resolved against that channel's own offer
 //! (its available layouts and sources, and the tile count of the layout) through
 //! [`crate::state::multiview_filter_violation`], and the same block's egress time delay
 //! against the startover window this create materialises
@@ -392,6 +406,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
 
+        // The other restriction the container format states on a member of the same
+        // segment: an ISM container signals no SCTE-35 messages, so a block configured on
+        // one is refused before the endpoint is minted rather than materialised and stored
+        // on an endpoint that could never emit it.
+        if let Some(rejection) = crate::state::segment_scte_container_violation(
+            input.segment.as_ref(),
+            &input.container_type,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+
+        // Every `FilterConfiguration` the submitted manifest set carries, in family and
+        // list order: the pinned multiview combination inside one is restricted by the
+        // parent input type like the endpoint's other settings, and the rest of the block
+        // is judged against the parents below.
+        let submitted_filters = crate::state::submitted_filter_configurations(
+            input.hls_manifests.as_deref(),
+            input.low_latency_hls_manifests.as_deref(),
+            input.dash_manifests.as_deref(),
+            input.mss_manifests.as_deref(),
+        );
+        // Every `StartTag` the submitted set carries, read once here: whether the endpoint
+        // may carry a tag at all is decided by the parent input type below, and the tag's
+        // own offset against the durations this create materialises further down.
+        let submitted_start_tags = crate::state::submitted_start_tags(
+            input.hls_manifests.as_deref(),
+            input.low_latency_hls_manifests.as_deref(),
+        );
+        // A rule about one filter block alone, so it belongs with the request-only rules
+        // above: a clip point and a start or end time are two different windows for one
+        // manifest's egress, and the model names the combination.
+        if let Some(rejection) = crate::state::filter_clip_start_time_violation(&submitted_filters)
+        {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+
         // The tag map the request carries is read by nothing but the request either, so
         // it belongs with the refusals above rather than after the lookups below: the two
         // tag rules judge the member this request sent, and a request that breaks one is
@@ -435,16 +485,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // window — so a submitted one is refused here rather than stored on a channel that
         // may not carry it, and nothing is written before the refusal.
         let input_type = channel.input_type.clone();
-        // Every `FilterConfiguration` the submitted manifest set carries, in family and
-        // list order: the pinned multiview combination inside one is restricted by the
-        // parent input type like the endpoint's other settings, and the rest of the block
-        // is judged against the parents below.
-        let submitted_filters = crate::state::submitted_filter_configurations(
-            input.hls_manifests.as_deref(),
-            input.low_latency_hls_manifests.as_deref(),
-            input.dash_manifests.as_deref(),
-            input.mss_manifests.as_deref(),
-        );
         if let Some(rejection) = crate::state::origin_endpoint_input_type_violation(
             crate::state::SubmittedOriginEndpointMembers {
                 stream_name_output_mode: input.stream_name_output_mode.is_some(),
@@ -461,10 +501,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_some_and(|manifests| !manifests.is_empty()),
                 startover_window_seconds: input.startover_window_seconds.is_some(),
+                start_tag: crate::state::submits_start_tag(&submitted_start_tags),
                 multiview_filter_configuration: crate::state::pins_multiview_combination(
                     &submitted_filters,
                 ),
+                // The segment's own restricted members, reduced by the one reader of a
+                // submitted segment the update reduces through too.
+                ..crate::state::submitted_segment_members(input.segment.as_ref())
             },
+            &input_type,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The VALUE half of that same class of restriction, for the one segment member an
+        // endpoint of every input type carries at some values only.
+        if let Some(rejection) = crate::state::segment_audio_rendition_group_violation(
+            input.segment.as_ref(),
+            &input_type,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And the per-manifest half: the members of a filter block an endpoint of a channel
+        // that composites its tiles from other channels may not be configured with, refused
+        // at the manifest the block sits on.
+        if let Some(rejection) = crate::state::filter_configuration_input_type_violation(
+            &submitted_filters,
             &input_type,
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
@@ -510,10 +571,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // judged against and the ones stored below.
         if let Some(rejection) = crate::state::start_tag_time_offset_violation(
             crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
-            &crate::state::submitted_start_tags(
-                input.hls_manifests.as_deref(),
-                input.low_latency_hls_manifests.as_deref(),
-            ),
+            &submitted_start_tags,
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
@@ -662,6 +720,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 channel_output_locking_mode: channel_output_locking_mode.as_deref(),
                 container_type: &input.container_type,
                 endpoint_arn: &arn,
+                channel_input_type: &input_type,
             },
         );
 

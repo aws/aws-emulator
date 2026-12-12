@@ -48,5 +48,9 @@ service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
+[dev-dependencies]
+# Picks up every `tests/all/<name>.rs` suite as a module of the one integration-test target.
+automod = { workspace = true }
+
 [lints]
 workspace = true

@@ -490,6 +490,7 @@ fn materialization_fills_only_what_the_caller_left_out() {
             channel_output_locking_mode: Some(DEFAULT_OUTPUT_LOCKING_MODE),
             container_type: "TS",
             endpoint_arn: &origin_endpoint_arn("us-west-2", "group", "channel", "endpoint"),
+            channel_input_type: DEFAULT_INPUT_TYPE,
         },
     );
     assert_eq!(
@@ -759,6 +760,7 @@ fn sample_endpoint() -> OriginEndpoint {
                 channel_output_locking_mode: None,
                 container_type: "TS",
                 endpoint_arn: &origin_endpoint_arn("us-west-2", "group", "channel", "endpoint"),
+                channel_input_type: DEFAULT_INPUT_TYPE,
             },
         ),
         description: None,

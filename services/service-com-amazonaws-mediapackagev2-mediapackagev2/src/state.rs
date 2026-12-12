@@ -2092,6 +2092,10 @@ pub struct SegmentContext<'a> {
     /// creates is derived from ([`created_constant_initialization_vector`]), so one
     /// endpoint reports one vector for its whole lifetime and no two endpoints share one.
     pub endpoint_arn: &'a str,
+    /// The parent channel's `InputType`, which decides which members of the segment the
+    /// endpoint may carry at all ([`input_type_carries_segment_duration`],
+    /// [`input_type_carries_iframe_only_streams`]).
+    pub channel_input_type: &'a str,
 }
 
 /// The segment configuration an origin endpoint is stored with.
@@ -2122,7 +2126,15 @@ pub struct SegmentContext<'a> {
 /// may carry one ([`channel_carries_output_timestamp_mode`]) and the member stays absent
 /// on an endpoint whose channel may not. Every endpoint that can report a mode therefore
 /// holds a concrete one from its create onwards, which is what makes a member documented
-/// "immutable after endpoint creation" immutable from the first write on.
+/// "immutable after endpoint creation" immutable from the first write on. The segment
+/// target duration and the extra I-frame-only stream are the same shape one level out — a
+/// documented service-applied value on a member the model restricts to the endpoints of
+/// particular PARENT input types — so each is applied exactly where that input type may
+/// carry the member ([`input_type_carries_segment_duration`],
+/// [`input_type_carries_iframe_only_streams`], read off the table a SUBMITTED one is
+/// refused by) and withheld from an endpoint whose channel may not, the way
+/// [`materialized_startover_window_seconds`] withholds the endpoint-level member with the
+/// same restriction.
 pub fn materialized_segment(submitted: Option<Segment>, at: SegmentContext<'_>) -> Segment {
     let mut segment = submitted.unwrap_or_default();
     let submitted_output_timestamp_mode = segment.output_timestamp_mode.take();
@@ -2133,7 +2145,10 @@ pub fn materialized_segment(submitted: Option<Segment>, at: SegmentContext<'_>) 
         submitted_output_timestamp_mode
             .unwrap_or_else(|| DEFAULT_OUTPUT_TIMESTAMP_MODE.to_string())
     });
-    segment.segment_duration_seconds = Some(materialized_segment_duration_seconds(Some(&segment)));
+    let segment_duration_seconds = materialized_segment_duration_seconds(Some(&segment));
+    segment.segment_duration_seconds =
+        input_type_carries_segment_duration(at.channel_input_type)
+            .then_some(segment_duration_seconds);
     segment.segment_name = Some(
         segment
             .segment_name
@@ -2144,11 +2159,12 @@ pub fn materialized_segment(submitted: Option<Segment>, at: SegmentContext<'_>) 
             .ts_use_audio_rendition_group
             .unwrap_or(DEFAULT_TS_USE_AUDIO_RENDITION_GROUP),
     );
-    segment.include_iframe_only_streams = Some(
-        segment
-            .include_iframe_only_streams
-            .unwrap_or(DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS),
-    );
+    let include_iframe_only_streams = segment
+        .include_iframe_only_streams
+        .unwrap_or(DEFAULT_INCLUDE_IFRAME_ONLY_STREAMS);
+    segment.include_iframe_only_streams =
+        input_type_carries_iframe_only_streams(at.channel_input_type)
+            .then_some(include_iframe_only_streams);
     segment.ts_include_dvb_subtitles = Some(
         segment
             .ts_include_dvb_subtitles
@@ -3514,17 +3530,27 @@ pub fn channel_input_type_violation(
         .map(|rule| {
             validation_failed(
                 rule.member,
-                &format!(
-                    "{} can only be configured when the channel InputType is {}. To use \
-                     {}, create a channel with {} input type",
-                    rule.label,
-                    rule.allowed.join(" or "),
-                    rule.label,
-                    rule.allowed.join(" or ")
-                ),
+                &input_type_requirement(rule.label, rule.allowed),
                 rule.exception_type,
             )
         })
+}
+
+/// The requirement an `InputType` restriction states: the setting, the input types whose
+/// channels may configure it, and what to do about it.
+///
+/// The sentence the recorded service states for such a refusal, worded ONCE here because
+/// every `InputType` restriction of this service states it — a channel's own members
+/// ([`CHANNEL_INPUT_TYPE_RULES`]), an origin endpoint's settings
+/// ([`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`]) and the settings inside an endpoint's segment
+/// and manifests that are restricted the same way — so two restrictions of one class
+/// cannot be worded two ways.
+pub(crate) fn input_type_requirement(label: &str, allowed: &[&str]) -> String {
+    let allowed = allowed.join(" or ");
+    format!(
+        "{label} can only be configured when the channel InputType is {allowed}. To use \
+         {label}, create a channel with {allowed} input type"
+    )
 }
 
 /// Whether a channel of this input type may carry a restricted member at all.
@@ -3648,6 +3674,15 @@ pub struct SubmittedOriginEndpointMembers {
     pub low_latency_hls_manifests: bool,
     pub mss_manifests: bool,
     pub startover_window_seconds: bool,
+    /// Whether the request's `Segment` names a segment target duration: the segmentation
+    /// of an endpoint whose channel composites its video from other channels is the
+    /// segmentation of those sources, so the member is not its to configure.
+    pub segment_duration_seconds: bool,
+    /// Whether the request's `Segment` asks for the extra I-frame-only stream.
+    pub include_iframe_only_streams: bool,
+    /// Whether any manifest of the request carries an EXT-X-START tag, as
+    /// [`submits_start_tag`] reads it off the submitted manifest set.
+    pub start_tag: bool,
     /// Whether any manifest of the request pins itself to a multiview combination
     /// (`FilterConfiguration.Multiview`), as [`pins_multiview_combination`] reads it off
     /// the submitted manifest set.
@@ -3692,23 +3727,34 @@ const FORCE_ENDPOINT_ERROR_CONFIGURATION_MEMBER: &str = "forceEndpointErrorConfi
 /// once beside the member path, for the same reason.
 const FORCE_ENDPOINT_ERROR_CONFIGURATION_LABEL: &str = "ForceEndpointErrorConfiguration";
 
-/// Every parent-`InputType` restriction the model states for an origin endpoint's
-/// settings, one row per `ValidationExceptionType` that names one.
+/// Every restriction the model states on the PRESENCE of an origin-endpoint setting under
+/// a parent channel's `InputType`, one row per `ValidationExceptionType` that names one.
+/// A restriction on a setting's VALUE rather than on its presence is stated beside this
+/// table, the way [`channel_output_locking_mode_value_violation`] states the channel one:
+/// [`segment_audio_rendition_group_violation`] is the endpoint's.
 ///
 /// The rows are read off the model rather than guessed: `StreamNameOutputMode`'s own doc
 /// says the setting "is valid only when the associated channel's `InputType` is `HLS`",
 /// and `ValidationExceptionType` names one value per remaining combination —
 /// `ONLY_CMAF_INPUT_TYPE_ALLOW_FORCE_ENDPOINT_ERROR_CONFIGURATION` for the failover
 /// settings, and `MULTIVIEW_INPUT_TYPE_WITH_ISM_CONTAINER`,
-/// `MULTIVIEW_INPUT_TYPE_WITH_LL_HLS_MANIFEST`, `MULTIVIEW_INPUT_TYPE_WITH_MSS_MANIFEST`
-/// and `MULTIVIEW_STARTOVER_WINDOW_NOT_ALLOWED` for the four an endpoint of a channel that
-/// composites its tiles from other channels may not carry — so those four are allowed
-/// under [`INPUT_TYPES_EXCEPT_MULTIVIEW`]. One row runs the other way: a manifest pinned
-/// to a multiview combination (`FilterConfiguration.Multiview`) is "valid only on an origin
-/// endpoint whose channel has an `InputType` of `MULTIVIEW`" in the member's own doc, which
-/// is the restriction `MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED` names; what such a
-/// combination may pin TO is then resolved against that channel's own offer, beside the
-/// rest of the block ([`multiview_filter_violation`]).
+/// `MULTIVIEW_INPUT_TYPE_WITH_LL_HLS_MANIFEST`, `MULTIVIEW_INPUT_TYPE_WITH_MSS_MANIFEST`,
+/// `MULTIVIEW_STARTOVER_WINDOW_NOT_ALLOWED`, `MULTIVIEW_INPUT_TYPE_WITH_SEGMENT_DURATION`,
+/// `MULTIVIEW_INPUT_TYPE_WITH_IFRAME_ONLY_STREAMS` and
+/// `MULTIVIEW_INPUT_TYPE_WITH_START_TAG` for the settings an endpoint of a channel that
+/// composites its tiles from other channels may not carry — so each of those is allowed
+/// under [`INPUT_TYPES_EXCEPT_MULTIVIEW`]. The segmentation of such an endpoint's output is
+/// the segmentation of the sources it composites, and an EXT-X-START tag starts a player
+/// inside a playlist the composite does not keep behind the live edge (it carries no
+/// startover window either), which is what those three name. One row runs the other way: a
+/// manifest pinned to a multiview combination (`FilterConfiguration.Multiview`) is "valid
+/// only on an origin endpoint whose channel has an `InputType` of `MULTIVIEW`" in the
+/// member's own doc, which is the restriction `MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED`
+/// names; what such a combination may pin TO is then resolved against that channel's own
+/// offer, beside the rest of the block ([`multiview_filter_violation`]), where the members
+/// of that block a multiview channel's endpoint may not carry are refused as
+/// `MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION`
+/// ([`filter_configuration_input_type_violation`]).
 ///
 /// The rows are walked in this order, so the ISM container type — a required member, and
 /// what the endpoint IS — is reported before the MSS manifests only an ISM container
@@ -3755,6 +3801,27 @@ const ORIGIN_ENDPOINT_INPUT_TYPE_RULES: &[OriginEndpointInputTypeRule] = &[
         exception_type: "MULTIVIEW_STARTOVER_WINDOW_NOT_ALLOWED",
         label: "StartoverWindowSeconds",
         present: |submitted| submitted.startover_window_seconds,
+    },
+    OriginEndpointInputTypeRule {
+        member: "segment.segmentDurationSeconds",
+        allowed: INPUT_TYPES_EXCEPT_MULTIVIEW,
+        exception_type: "MULTIVIEW_INPUT_TYPE_WITH_SEGMENT_DURATION",
+        label: "SegmentDurationSeconds",
+        present: |submitted| submitted.segment_duration_seconds,
+    },
+    OriginEndpointInputTypeRule {
+        member: "segment.includeIframeOnlyStreams",
+        allowed: INPUT_TYPES_EXCEPT_MULTIVIEW,
+        exception_type: "MULTIVIEW_INPUT_TYPE_WITH_IFRAME_ONLY_STREAMS",
+        label: "IncludeIframeOnlyStreams",
+        present: |submitted| submitted.include_iframe_only_streams,
+    },
+    OriginEndpointInputTypeRule {
+        member: "startTag",
+        allowed: INPUT_TYPES_EXCEPT_MULTIVIEW,
+        exception_type: "MULTIVIEW_INPUT_TYPE_WITH_START_TAG",
+        label: "StartTag",
+        present: |submitted| submitted.start_tag,
     },
     OriginEndpointInputTypeRule {
         member: "filterConfiguration.multiview",
@@ -4679,6 +4746,11 @@ pub use manifest_filters::*;
 /// `crate::state::…`.
 mod manifest_start_tag;
 pub use manifest_start_tag::*;
+/// What an origin endpoint's `Segment` is judged against outside the encryption block: the
+/// parent channel's input type and the endpoint's container format. Re-exported here so
+/// every caller keeps reaching these rules at `crate::state::…`.
+mod segment_restrictions;
+pub use segment_restrictions::*;
 /// What the CDN authorization an origin endpoint's policy carries DOES: the gate the
 /// endpoint's egress plane is held to. Re-exported here so every caller keeps reaching
 /// these rules at `crate::state::…`.

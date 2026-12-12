@@ -45,18 +45,31 @@
 //!   at all — the stream-name output mode
 //!   (`ONLY_HLS_INPUT_TYPE_ALLOW_STREAM_NAME_OUTPUT_MODE`), the failover settings
 //!   (`ONLY_CMAF_INPUT_TYPE_ALLOW_FORCE_ENDPOINT_ERROR_CONFIGURATION`) and the ISM
-//!   container, low-latency HLS and MSS manifests and startover window a multiview
-//!   channel's endpoint may not carry — off the same table the create reads
-//!   ([`crate::state::origin_endpoint_input_type_violation`]);
+//!   container, low-latency HLS and MSS manifests, startover window, segment target
+//!   duration, extra I-frame-only stream and manifest start tag a multiview channel's
+//!   endpoint may not carry — off the same table the create reads
+//!   ([`crate::state::origin_endpoint_input_type_violation`]), beside the one such setting
+//!   restricted by its VALUE rather than its presence: a segment that asks a multiview
+//!   channel's endpoint not to bundle its audio tracks in a rendition group
+//!   (`MULTIVIEW_TS_USE_AUDIO_RENDITION_GROUP_DISABLED`,
+//!   [`crate::state::segment_audio_rendition_group_violation`]);
+//! * a `Segment.Scte` block on an ISM container endpoint, which signals no SCTE-35
+//!   messages (`ISM_CONTAINER_TYPE_WITH_SCTE`,
+//!   [`crate::state::segment_scte_container_violation`]);
 //! * a manifest's `FilterConfiguration` the endpoint's parents could not serve — a pinned
 //!   multiview combination on an endpoint of a channel that composites nothing
-//!   (`MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED`, off that same table), one naming a
+//!   (`MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED`, off that same table), a filter member
+//!   an endpoint of a channel that composites its tiles from other channels may not carry
+//!   (`MULTIVIEW_INPUT_TYPE_WITH_FILTER_CONFIGURATION`), one naming a
 //!   layout, a source or a number of sources the parent channel does not offer
 //!   (`MULTIVIEW_FILTER_LAYOUT_NOT_AVAILABLE`, `MULTIVIEW_FILTER_SOURCE_NOT_AVAILABLE`,
-//!   `MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH`), and an egress time delay that is not
+//!   `MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH`), a block that both clips its content and
+//!   bounds the window it serves (`CLIP_START_TIME_WITH_START_OR_END`), and an egress time
+//!   delay that is not
 //!   smaller than the startover window this update materialises
 //!   (`INVALID_TIME_DELAY_SECONDS`) — off the rules the create reads
 //!   ([`crate::state::multiview_filter_violation`],
+//!   [`crate::state::filter_clip_start_time_violation`],
 //!   [`crate::state::filter_time_delay_violation`]);
 //! * a manifest's `StartTag` whose EXT-X-START time offset is outside the bound the
 //!   manifest duration and the segment target duration this update materialises state
@@ -480,6 +493,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
 
+        // The other restriction the container format states on a member of the same
+        // segment: an ISM container signals no SCTE-35 messages, so a replacement segment
+        // that configures a block is refused rather than materialised and stored — off the
+        // reading the create reads.
+        if let Some(rejection) = crate::state::segment_scte_container_violation(
+            input.segment.as_ref(),
+            &input.container_type,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+
+        // Every `FilterConfiguration` the replacement manifest set carries, read exactly as
+        // the create reads it: an update writes the whole set, so the same rules decide
+        // which filter configurations the endpoint can be left with.
+        let submitted_filters = crate::state::submitted_filter_configurations(
+            input.hls_manifests.as_deref(),
+            input.low_latency_hls_manifests.as_deref(),
+            input.dash_manifests.as_deref(),
+            input.mss_manifests.as_deref(),
+        );
+        // A rule about one such block alone, so it is decided here with the other
+        // request-only rules: a clip point and a start or end time are two different
+        // windows for one manifest's egress, and the model names the combination.
+        if let Some(rejection) = crate::state::filter_clip_start_time_violation(&submitted_filters)
+        {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And every `StartTag`, read the same way: the tag's presence is restricted by the
+        // parent channel's input type below, and its offset judged against the durations
+        // this update materialises further down.
+        let submitted_start_tags = crate::state::submitted_start_tags(
+            input.hls_manifests.as_deref(),
+            input.low_latency_hls_manifests.as_deref(),
+        );
+
         let Some(group) = store.channel_group_mut(&region, &input.channel_group_name) else {
             return Err(UpdateOriginEndpointErrorModeled::ResourceNotFoundException(
                 crate::state::ResourceKind::ChannelGroup.not_found(),
@@ -574,10 +622,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_some_and(|manifests| !manifests.is_empty()),
                 startover_window_seconds: input.startover_window_seconds.is_some(),
+                start_tag: crate::state::submits_start_tag(&submitted_start_tags),
                 multiview_filter_configuration: crate::state::pins_multiview_combination(
                     &submitted_filters,
                 ),
+                // The segment's own restricted members, reduced by the one reader of a
+                // submitted segment the create reduces through too.
+                ..crate::state::submitted_segment_members(input.segment.as_ref())
             },
+            &input_type,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The VALUE half of that same class of restriction, stated beside the table for the
+        // one segment member an endpoint of every input type carries at some values only.
+        if let Some(rejection) = crate::state::segment_audio_rendition_group_violation(
+            input.segment.as_ref(),
+            &input_type,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // And the per-manifest half: the members of a filter block an endpoint of a channel
+        // that composites its tiles from other channels may not be configured with, refused
+        // at the manifest the block sits on.
+        if let Some(rejection) = crate::state::filter_configuration_input_type_violation(
+            &submitted_filters,
             &input_type,
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
@@ -609,10 +678,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reads, so one write cannot store an offset the other would refuse.
         if let Some(rejection) = crate::state::start_tag_time_offset_violation(
             crate::state::materialized_segment_duration_seconds(input.segment.as_ref()),
-            &crate::state::submitted_start_tags(
-                input.hls_manifests.as_deref(),
-                input.low_latency_hls_manifests.as_deref(),
-            ),
+            &submitted_start_tags,
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
@@ -737,6 +803,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 channel_output_locking_mode: channel_output_locking_mode.as_deref(),
                 container_type: &input.container_type,
                 endpoint_arn: &endpoint.arn,
+                channel_input_type: &input_type,
             },
         );
         // Except the output-timestamp mode: that member is immutable after creation, so

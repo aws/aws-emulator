@@ -112,6 +112,18 @@ fn family_start_tags<'a, Manifest>(
     manifests.map_or_else(Vec::new, |manifests| manifests.iter().map(read).collect())
 }
 
+/// Whether a request's manifest set carries an EXT-X-START tag at all.
+///
+/// The PRESENCE of the member, which is restricted by the parent channel's input type like
+/// the endpoint's other settings, so it is answered here and refused off the one table that
+/// holds those restrictions ([`ORIGIN_ENDPOINT_INPUT_TYPE_RULES`], through
+/// `SubmittedOriginEndpointMembers::start_tag`) — exactly as
+/// [`pins_multiview_combination`] answers it for the other per-manifest setting that table
+/// restricts.
+pub fn submits_start_tag(submitted: &[SubmittedStartTag<'_>]) -> bool {
+    !submitted.is_empty()
+}
+
 /// The `ValidationExceptionType` an EXT-X-START offset the endpoint's manifest duration
 /// and segment duration cannot carry is refused with, from the model's
 /// `ValidationExceptionType` enum.
