@@ -65,7 +65,7 @@ fn argument_list(code: &str, at: usize) -> &str {
 
 /// Whether this code carries both classes of the pair into one refusal: the handler
 /// classifies an unresolvable id itself, rather than merely naming a class somewhere.
-fn classifies_a_miss(code: &str) -> bool {
+pub(crate) fn classifies_a_miss(code: &str) -> bool {
     code.match_indices(REFUSAL_CALL).any(|(at, _)| {
         let arguments = argument_list(code, at);
         MissClass::ALL

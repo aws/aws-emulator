@@ -49,8 +49,8 @@ const SIGNED_FOR_AMPLIFYUIBUILDER: &str = "AWS4-HMAC-SHA256 \
 
 /// The app and backend environment a case addresses unless it is about addressing another
 /// one.
-const APP_ID: &str = "d1234abcd";
-const ENVIRONMENT: &str = "staging";
+pub(crate) const APP_ID: &str = "d1234abcd";
+pub(crate) const ENVIRONMENT: &str = "staging";
 
 /// The region and account elements the ARNs built here carry: the region the requests are
 /// signed for, and the one account id a generated emulator presents
@@ -64,11 +64,11 @@ const ACCOUNT: &str = "000000000000";
 /// (`/app/{appId}/environment/{environmentName}/components/{id}`, see this crate's
 /// `OPERATIONS.md`) — one per resource kind of this service whose record holds a tag set
 /// (`Component$tags`, `Form$tags`, `Theme$tags`, `CodegenJob$tags`).
-const COLLECTIONS: [&str; 4] = ["components", "forms", "themes", "codegen-jobs"];
+pub(crate) const COLLECTIONS: [&str; 4] = ["components", "forms", "themes", "codegen-jobs"];
 
 /// The message of a not-found refusal on a reporting call — this service's one literal for
 /// an identifier that names no resource, asserted in `resource_error_messages.rs` too.
-const NOT_FOUND_MESSAGE: &str = "The item specified was not found";
+pub(crate) const NOT_FOUND_MESSAGE: &str = "The item specified was not found";
 
 /// The published bounds of a tag key and a tag value:
 /// `smithy_query(query="shape", shape="Tags")` gives `TagKey` `@length(min: 1, max: 128)`
@@ -84,7 +84,7 @@ fn one_entry(key: &str, value: &str) -> Value {
 }
 
 /// One emulator: a router carrying only this service, over one shared engine.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -93,20 +93,20 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// What the emulator answered: the HTTP status and the JSON body.
-struct Answer {
-    status: u16,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 impl Answer {
     /// The resource id the answer carries, or the empty string. Every create and read of
     /// this service binds its resource to `@httpPayload`, so the body IS the resource.
-    fn id(&self) -> String {
+    pub(crate) fn id(&self) -> String {
         self.body["id"].as_str().unwrap_or_default().to_string()
     }
 
     /// The `message` the answer carries, in either spelling a JSON error body uses.
-    fn message(&self) -> &str {
+    pub(crate) fn message(&self) -> &str {
         ["message", "Message"]
             .iter()
             .find_map(|member| self.body[*member].as_str())
@@ -117,7 +117,7 @@ impl Answer {
     /// tagged record of this service holds its tag set as a map, so a reader that reports
     /// the resource reports the member — `Value::Null` here is a missing member, which is
     /// a disagreement with `ListTagsForResource` rather than the empty set.
-    fn tags(&self) -> Value {
+    pub(crate) fn tags(&self) -> Value {
         self.body.get("tags").cloned().unwrap_or(Value::Null)
     }
 }
@@ -184,7 +184,7 @@ fn arn_with(
 }
 
 /// The ARN of one resource as the emulator's own account and region name it.
-fn arn(collection: &str, app_id: &str, environment: &str, id: &str) -> String {
+pub(crate) fn arn(collection: &str, app_id: &str, environment: &str, id: &str) -> String {
     arn_with(
         "aws",
         REGION,
@@ -196,11 +196,11 @@ fn arn(collection: &str, app_id: &str, environment: &str, id: &str) -> String {
     )
 }
 
-async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> Answer {
+pub(crate) async fn list_tags(router: &MultiServiceRouter, resource_arn: &str) -> Answer {
     call(router, "GET", &format!("/tags/{}", encoded(resource_arn)), None).await
 }
 
-async fn tag(router: &MultiServiceRouter, resource_arn: &str, tags: &Value) -> Answer {
+pub(crate) async fn tag(router: &MultiServiceRouter, resource_arn: &str, tags: &Value) -> Answer {
     call(
         router,
         "POST",
@@ -210,7 +210,11 @@ async fn tag(router: &MultiServiceRouter, resource_arn: &str, tags: &Value) -> A
     .await
 }
 
-async fn untag(router: &MultiServiceRouter, resource_arn: &str, keys: &[String]) -> Answer {
+pub(crate) async fn untag(
+    router: &MultiServiceRouter,
+    resource_arn: &str,
+    keys: &[String],
+) -> Answer {
     let query = keys
         .iter()
         .map(|key| format!("tagKeys={}", encoded(key)))
@@ -262,7 +266,7 @@ fn create_payload(collection: &str, name: &str, tags: Option<&Value>) -> Value {
     data
 }
 
-async fn create(
+pub(crate) async fn create(
     router: &MultiServiceRouter,
     collection: &str,
     app_id: &str,
