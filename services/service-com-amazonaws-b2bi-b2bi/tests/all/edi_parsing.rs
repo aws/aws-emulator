@@ -142,8 +142,9 @@ fn message(body: &Value) -> String {
 }
 
 /// One row: the case, the object key, its content, and — for content that parses — a
-/// transaction-BODY value both `TestParsing` and `CreateStarterMappingTemplate` must carry
-/// through (the first as the value itself, the second surfaced by a placeholder) and the
+/// transaction-BODY value `TestParsing` must carry through and that
+/// `CreateStarterMappingTemplate` must carry NOWHERE (the body of a template is the
+/// requested transaction set's table, the bare placeholder at every position), and the
 /// ENVELOPE value `CreateStarterMappingTemplate` must fill its template's envelope with;
 /// `None` for the row as a whole when the content is not an interchange at all.
 type ReaderCase<'a> = (&'a str, &'a str, &'a str, Option<(&'a str, &'a str)>);
@@ -226,13 +227,19 @@ async fn one_reader_answers_for_every_operation_that_reads_an_edi_document() {
                     "case {case:?}: the template's envelope must carry the sample's \
                      {control_number:?}, got {mapping}"
                 );
-                // Its transaction-set values reach it too, each one surfaced by the
-                // placeholder at the element position the sample holds it at: a template
-                // generated for a sample describes that sample's own document.
+                // Its transaction-set values do NOT: the sample fills the template's
+                // envelope alone, and the body it offers is the requested transaction set's
+                // own table, the bare placeholder at every element position — which is what
+                // the caller replaces with its own expression.
                 assert!(
-                    mapping.contains(&format!("PLACEHOLDER: {value}")),
-                    "case {case:?}: a body element must surface the sample's {value:?} after \
-                     the placeholder, got {mapping}"
+                    !mapping.contains(value),
+                    "case {case:?}: the sample's body value {value:?} is the caller's own to \
+                     supply, so no part of the template carries it, got {mapping}"
+                );
+                assert!(
+                    !mapping.contains("PLACEHOLDER: "),
+                    "case {case:?}: a body element is the bare placeholder, never one \
+                     decorated with a sample value, got {mapping}"
                 );
             }
             None => {

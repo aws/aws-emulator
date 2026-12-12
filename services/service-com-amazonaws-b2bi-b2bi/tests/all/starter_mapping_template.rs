@@ -16,9 +16,9 @@
 //! element of the transaction set's own segments), and with nothing an EDI writer derives
 //! itself (no envelope trailer, no ISA16); and it persists nothing, so the same request
 //! always answers with the same template. A request that names an `outputSampleLocation` is
-//! answered with the template that SAMPLE describes: its envelope carries the sample's values
-//! verbatim and its transaction carries the sample's own segments, each element the
-//! placeholder followed by the value the sample holds at that element position.
+//! answered with that same template, with the envelope's element values taken from the
+//! SAMPLE: the body stays the requested transaction set's own segment table, the bare
+//! placeholder at every element position of it.
 //!
 //! Each test asserts that rule over a TABLE whose rows differ along what it generalises
 //! over: mapping type, transaction set (with and without an implementation guide) and
@@ -532,8 +532,23 @@ const SAMPLE_850_NO_BODY: &str = concat!(
     "IEA*1*000000013~",
 );
 
-/// The 850's own detail loop member, as this service's X12 reader keys it.
-const ITEM_LOOP: &str = "PO1-8000_loop";
+/// The `mappingTemplate` the named request is answered with, taking the envelope's values
+/// from the sample at `sample_key` when one is given.
+async fn template_for(
+    router: &smithy_server_runtime::MultiServiceRouter,
+    case: &str,
+    mapping_type: &str,
+    transaction_set: &str,
+    version: &str,
+    sample_key: Option<&str>,
+) -> String {
+    let mut body = request(mapping_type, transaction_set, version);
+    if let Some(key) = sample_key {
+        body["outputSampleLocation"] = json!({ "bucketName": BUCKET, "key": key });
+    }
+    let (status, response) = call(router, "CreateStarterMappingTemplate", body).await;
+    mapping_template(case, status, &response)
+}
 
 /// One row of the sample table.
 struct SampleCase<'a> {
@@ -548,15 +563,15 @@ struct SampleCase<'a> {
     version: &'a str,
     /// Envelope values of the sample the template must carry verbatim.
     envelope: &'a [&'a str],
-    /// `(element position, the value the sample holds at it)` pairs of the sample's own
-    /// transaction BODY: the template must carry the placeholder that surfaces that value at
-    /// each of those positions.
-    surfaced: &'a [(&'a str, &'a str)],
-    /// Element positions the sample fills NOWHERE — empty in a segment it holds, or in a
-    /// segment it does not hold at all: a body derived from it asks for none of them.
-    unfilled: &'a [&'a str],
-    /// Text no part of the template may carry: the reader's own members and, for a sample
-    /// whose detail table does not repeat, its grouping of a repeating segment.
+    /// Body element positions of the REQUESTED transaction set's table the template must
+    /// offer whatever the sample holds: positions the sample leaves empty, positions past
+    /// the ones it fills, and positions of segments it does not hold at all.
+    offered: &'a [&'a str],
+    /// Values the sample holds inside its own TRANSACTION. The body is what the caller's
+    /// own payload supplies, so no part of the template carries one of them.
+    body_values: &'a [&'a str],
+    /// Text no part of the template may carry: the reader's own members, and a segment the
+    /// sample holds that the requested transaction set's table does not name.
     absent: &'a [&'a str],
 }
 
@@ -691,47 +706,22 @@ pub(crate) fn body_segment_ids(body: &Value) -> Vec<String> {
     ids
 }
 
-/// Each segment id the transaction set of `sample` holds between its ST and SE, in document
-/// order — the sample's own body, read off the file itself.
-///
-/// The samples of this suite terminate a segment with `~` or a newline and separate elements
-/// with `*` or `|`, which is what this splits on; a real reader takes both delimiters from the
-/// interchange header (`super::test_parsing`).
-fn sample_body_segment_ids(sample: &str) -> Vec<String> {
-    let mut ids: Vec<String> = Vec::new();
-    let mut inside = false;
-    for segment in sample.split(['~', '\n']) {
-        let id = segment
-            .trim()
-            .split(['*', '|'])
-            .next()
-            .unwrap_or_default()
-            .to_string();
-        match id.as_str() {
-            "ST" => inside = true,
-            "SE" => inside = false,
-            "" => {}
-            _ if inside => ids.push(id),
-            _ => {}
-        }
-    }
-    ids
-}
-
-/// RULE: a request that names an `outputSampleLocation` is answered with the template that
-/// sample DESCRIBES — its X12 envelope carries the value the sample holds at each of its
-/// element positions verbatim, and the transaction carries the segments the sample holds
-/// inside its own transaction, each of their elements the placeholder token followed by the
-/// value the sample holds at that element position — so a position the sample fills nowhere
-/// is no member of the generated body and none of the reader's own members (a `segment_id`,
-/// an envelope trailer) reaches the template.
+/// RULE: a request that names an `outputSampleLocation` takes the X12 ENVELOPE's element
+/// values from that sample and nothing else — the transaction's body stays the segment table
+/// of the transaction set the REQUEST names, every element of it the bare placeholder token,
+/// exactly the body the same request without a sample is answered with — so the token a
+/// caller greps for and substitutes an expression for reads the same on both paths and every
+/// element position the transaction set defines is offered, not only the ones one sample
+/// happened to fill. None of the reader's own members (a `segment_id`, an envelope trailer)
+/// reaches the template either.
 ///
 /// The rows differ along what the rule generalises over: the requested mapping type and
 /// transaction set, the sample's own transaction set and release, the delimiters it is
-/// written with, which element positions it fills, whether its detail table repeats, and
-/// whether the value it holds at a position is one element or a composite.
+/// written with, which element positions it fills, whether its detail table repeats, whether
+/// the value it holds at a position is one element or a composite, and whether its
+/// transaction holds a body at all.
 #[tokio::test]
-async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
+async fn a_sample_fills_the_envelope_and_leaves_the_requested_tables_body() {
     let router = b2bi_router();
 
     let cases: Vec<SampleCase<'_>> = vec![
@@ -743,21 +733,14 @@ async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
             transaction_set: "X12_850",
             version: "VERSION_4010",
             envelope: &["SENDER", "000000001", "0001", "004010"],
-            // BEG is mandatory in an 850, so the sample fills BEG01..BEG03 and BEG05, and
-            // the name segment sits in its body twice — the second repetition is read where
-            // the sample holds it.
-            surfaced: &[
-                ("BEG_01", "00"),
-                ("BEG_02", "SA"),
-                ("BEG_03", "PO12345"),
-                ("BEG_05", "20240101"),
-                ("N1_01", "ST"),
-                ("N1_02", "Acme Receiving"),
+            // The purchase order's own table: the element the sample leaves empty (BEG04),
+            // the ones past what it fills (BEG12, N1_06) and the segments it does not hold
+            // at all (currency, line item, totals) are all offered.
+            offered: &[
+                "BEG_01", "BEG_04", "BEG_12", "CUR_01", "CUR_09", "N1_06", "PO1_25", "CTT_07",
             ],
-            // BEG04 is empty in the sample, BEG06..BEG12 are past what it fills, and the
-            // sample carries no currency or item segment at all.
-            unfilled: &["BEG_04", "BEG_06", "BEG_12", "CUR_01", "PO1_01"],
-            absent: &[ITEM_LOOP],
+            body_values: &["PO12345", "Acme Receiving", "Acme Billing"],
+            absent: &[],
         },
         SampleCase {
             case: "an 850 sample, XSLT",
@@ -767,9 +750,9 @@ async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
             transaction_set: "X12_850",
             version: "VERSION_4010",
             envelope: &["SENDER", "000000001", "0001", "004010"],
-            surfaced: &[("BEG_03", "PO12345"), ("N1_02", "Acme Receiving")],
-            unfilled: &["BEG_04", "CUR_01"],
-            absent: &[ITEM_LOOP],
+            offered: &["BEG_04", "BEG_12", "CUR_01", "PO1_25"],
+            body_values: &["PO12345", "Acme Receiving"],
+            absent: &[],
         },
         SampleCase {
             case: "an 850 sample whose detail table repeats, JSONATA",
@@ -779,21 +762,12 @@ async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
             transaction_set: "X12_850",
             version: "VERSION_4010",
             envelope: &["ITEMSENDER", "000000011", "0011"],
-            // The repeated line items, the description inside the first one, the composite
-            // reference and the transaction totals are all body values the sample fills, so
-            // every one of them is surfaced at the position it sits at — a component of a
-            // composite element at its own component position.
-            surfaced: &[
-                ("BEG_03", "PO-ITEMS"),
-                ("REF_01", "DP"),
-                ("REF_02_01", "DEPT"),
-                ("REF_02_02", "01"),
-                ("PO1_09", "WIDGET-A"),
-                ("PID_05", "First widget"),
-                ("CTT_01", "2"),
+            // How many line items the sample holds, and what it fills inside them, changes
+            // nothing: the table's own line-item positions are what the body offers.
+            offered: &[
+                "BEG_04", "BEG_12", "CUR_01", "REF_04", "PO1_10", "PO1_25", "PID_09", "CTT_07",
             ],
-            // PO1_10 is past the nine elements each of the sample's line items fills.
-            unfilled: &["BEG_04", "PO1_10", "CUR_01"],
+            body_values: &["PO-ITEMS", "WIDGET001", "WIDGET-A", "WIDGET-B", "First widget"],
             absent: &[],
         },
         SampleCase {
@@ -804,13 +778,8 @@ async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
             transaction_set: "X12_850",
             version: "VERSION_4010",
             envelope: &["ITEMSENDER", "000000011", "0011"],
-            surfaced: &[
-                ("BEG_03", "PO-ITEMS"),
-                ("REF_02_01", "DEPT"),
-                ("PO1_09", "WIDGET-A"),
-                ("CTT_01", "2"),
-            ],
-            unfilled: &["BEG_04", "PO1_10"],
+            offered: &["BEG_12", "CUR_01", "PO1_10", "PO1_25"],
+            body_values: &["PO-ITEMS", "WIDGET-A"],
             absent: &[],
         },
         SampleCase {
@@ -821,17 +790,13 @@ async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
             transaction_set: "X12_810",
             version: "VERSION_5010",
             envelope: &["INVSENDER", "000000009", "0009", "005010"],
-            surfaced: &[
-                ("BIG_01", "20240201"),
-                ("BIG_02", "INV-42"),
-                ("BIG_04", "PO-77"),
-            ],
-            unfilled: &["BIG_05", "CUR_01"],
-            absent: &[ITEM_LOOP],
+            offered: &["BIG_01", "BIG_08", "CUR_01", "IT1_25", "TDS_04", "CTT_07"],
+            body_values: &["INV-42", "PO-77"],
+            absent: &[],
         },
         SampleCase {
-            // The template describes the document the SAMPLE is, so its body is the sample's
-            // invoice beginning segment and not the purchase order's the request named.
+            // The body is the REQUESTED transaction set's, so an invoice sample against a
+            // request for a purchase order is answered with the purchase order's table.
             case: "an 810 sample against a request for an 850, JSONATA",
             key: "samples/sample-810.edi",
             sample: SAMPLE_810,
@@ -839,279 +804,180 @@ async fn a_sample_surfaces_its_own_values_in_the_template_it_is_derived_into() {
             transaction_set: "X12_850",
             version: "VERSION_4010",
             envelope: &["INVSENDER", "000000009", "0009", "005010"],
-            surfaced: &[("BIG_02", "INV-42"), ("BIG_04", "PO-77")],
-            unfilled: &["BEG_01", "BEG_03", "CUR_01"],
-            absent: &[ITEM_LOOP],
+            offered: &["BEG_01", "BEG_03", "BEG_12", "CUR_01", "PO1_25", "CTT_07"],
+            body_values: &["INV-42", "PO-77"],
+            // The invoice's beginning segment belongs to no table the request named.
+            absent: &["BIG_"],
+        },
+        SampleCase {
+            case: "an 850 sample whose transaction holds no segment, JSONATA",
+            key: "samples/sample-850-bodyless.edi",
+            sample: SAMPLE_850_NO_BODY,
+            mapping_type: "JSONATA",
+            transaction_set: "X12_850",
+            version: "VERSION_4010",
+            envelope: &["BARESENDER", "000000013", "0013"],
+            offered: &["BEG_01", "BEG_12", "CUR_01", "PO1_25", "CTT_07"],
+            body_values: &[],
+            absent: &[],
         },
     ];
 
     for row in cases {
         let case = row.case;
         given_object(&router, row.key, row.sample).await;
-        let mut request = request(row.mapping_type, row.transaction_set, row.version);
-        request["outputSampleLocation"] = json!({ "bucketName": BUCKET, "key": row.key });
-        let (status, response) = call(&router, "CreateStarterMappingTemplate", request).await;
-        let template = mapping_template(case, status, &response);
+        let sampled = template_for(
+            &router,
+            case,
+            row.mapping_type,
+            row.transaction_set,
+            row.version,
+            Some(row.key),
+        )
+        .await;
+        // The very same request with no sample at all: the two must carry the same body.
+        let plain = template_for(
+            &router,
+            case,
+            row.mapping_type,
+            row.transaction_set,
+            row.version,
+            None,
+        )
+        .await;
 
         // The envelope values come from the SAMPLE, not from the request: a sample at
         // another release, written with other delimiters, proves the envelope was filled
         // from the file.
         for expected in row.envelope {
             assert!(
-                template.contains(expected),
+                sampled.contains(expected),
                 "case {case:?}: the template's envelope must carry the sample's \
-                 {expected:?}, got {template}"
+                 {expected:?}, got {sampled}"
             );
         }
-        // None of the X12 reader's OWN members travels with them.
+        // None of the X12 reader's OWN members, and no segment of the sample the requested
+        // transaction set's table does not name, travels with them.
         for absent in ["segment_id", "SE_01", "GE_01", "IEA_01"]
             .iter()
             .chain(row.absent)
         {
             assert!(
-                !template.contains(absent),
-                "case {case:?}: a template carries no {absent:?}, got {template}"
+                !sampled.contains(absent),
+                "case {case:?}: a template carries no {absent:?}, got {sampled}"
+            );
+        }
+        // A body element is the bare token a caller greps for and substitutes an expression
+        // for, so nothing is glued to it…
+        assert!(
+            !sampled.contains(&format!("{PLACEHOLDER}: ")),
+            "case {case:?}: a body element is the bare placeholder, never one decorated \
+             with a sample value, got {sampled}"
+        );
+        // …and no value the sample holds inside its own transaction reaches the template.
+        for value in row.body_values {
+            assert!(
+                !sampled.contains(value),
+                "case {case:?}: the sample's body value {value:?} is the caller's own to \
+                 supply, so no part of the template carries it, got {sampled}"
             );
         }
 
-        let surfaced_placeholder = |value: &str| format!("{PLACEHOLDER}: {value}");
         if row.mapping_type == "JSONATA" {
-            let (transaction, _, _) = segments(case, &template);
-            for (position, value) in row.surfaced {
-                let actual = body_element(&transaction, position);
-                assert_eq!(
-                    actual.as_deref(),
-                    Some(surfaced_placeholder(value).as_str()),
-                    "case {case:?}: {position} must surface the sample's {value:?} after the \
-                     placeholder, got {actual:?} in {transaction}"
-                );
-            }
-            for position in row.unfilled {
-                let actual = body_element(&transaction, position);
-                assert_eq!(
-                    actual, None,
-                    "case {case:?}: the sample fills {position} nowhere, so the derived body \
-                     asks for it nowhere, got {actual:?} in {transaction}"
-                );
-            }
-            // …and EVERY element of the derived body surfaces a value the sample holds.
+            let (transaction, _, _) = segments(case, &sampled);
+            let (plain_transaction, _, _) = segments(case, &plain);
+            assert_eq!(
+                transaction["segments"], plain_transaction["segments"],
+                "case {case:?}: the sample fills the envelope alone, so the body stays the \
+                 requested table's, got {transaction} against {plain_transaction}"
+            );
             let body = body_elements(&transaction["segments"]);
             assert!(
                 !body.is_empty(),
                 "case {case:?}: the transaction must carry a body, got {transaction}"
             );
-            for (position, carried) in &body {
-                let value = carried
-                    .strip_prefix(&surfaced_placeholder(""))
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "case {case:?}: body element {position} must carry the placeholder \
-                             and the sample's value for it, got {carried:?}"
-                        )
-                    });
-                assert!(
-                    row.sample.contains(value),
-                    "case {case:?}: body element {position} must surface a value the sample \
-                     holds, got {value:?}"
+            for (position, value) in &body {
+                assert_eq!(
+                    value.as_str(),
+                    PLACEHOLDER,
+                    "case {case:?}: body element {position} must be the bare placeholder, \
+                     got {value:?}"
                 );
             }
-            // The body names the sample's own segments, in the sample's own order.
-            let named = body_segment_ids(&transaction["segments"]);
-            assert_eq!(
-                named,
-                sample_body_segment_ids(row.sample),
-                "case {case:?}: the derived body must name the sample's own body segments, \
-                 got {named:?} in {transaction}"
-            );
+            for position in row.offered {
+                let actual = body_element(&transaction, position);
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(PLACEHOLDER),
+                    "case {case:?}: the requested transaction set's table asks for \
+                     {position}, got {actual:?} in {transaction}"
+                );
+            }
         } else {
-            let elements = xml_elements(case, &template);
-            let carries = |name: &str, text: &str| {
-                elements
-                    .iter()
-                    .any(|(element, value)| element == name && value == text)
+            let body_of = |template: &str| -> Vec<(String, String)> {
+                xml_elements(case, template)
+                    .into_iter()
+                    .filter(|(element, _)| is_body_position(element))
+                    .collect()
             };
-            for (position, value) in row.surfaced {
-                assert!(
-                    carries(position, &surfaced_placeholder(value)),
-                    "case {case:?}: <{position}> must surface the sample's {value:?} after the \
-                     placeholder, got {elements:?}"
-                );
-            }
-            for position in row.unfilled {
-                assert!(
-                    !elements.iter().any(|(element, _)| element == position),
-                    "case {case:?}: the sample fills {position} nowhere, so the stylesheet \
-                     carries no <{position}>, got {elements:?}"
-                );
-            }
-            // A composite element is an element with CHILDREN, one per component, and so
-            // carries no text of its own: the leaves are the component elements under it.
-            let body: Vec<&(String, String)> = elements
-                .iter()
-                .filter(|(element, text)| is_body_position(element) && !text.is_empty())
-                .collect();
-            assert!(
-                !body.is_empty(),
-                "case {case:?}: the stylesheet must carry a body, got {elements:?}"
-            );
-            for (position, carried) in body {
-                let value = carried
-                    .strip_prefix(&surfaced_placeholder(""))
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "case {case:?}: body element <{position}> must carry the \
-                             placeholder and the sample's value for it, got {carried:?}"
-                        )
-                    });
-                assert!(
-                    row.sample.contains(value),
-                    "case {case:?}: body element <{position}> must surface a value the sample \
-                     holds, got {value:?}"
-                );
-            }
-        }
-    }
-}
-
-/// RULE: the body of a template generated FOR A SAMPLE is the sample's own, so naming a
-/// sample replaces the body a request without one is answered with — the segments of the
-/// requested transaction set's X12 table — with the segments the sample holds inside its
-/// transaction.
-#[tokio::test]
-async fn a_sample_replaces_the_body_a_request_without_one_is_answered_with() {
-    let router = b2bi_router();
-
-    // Each row: the case, the sample's key and content, and the requested transaction set —
-    // including a sample of another transaction set and release than the request names.
-    let cases: &[(&str, &str, &str, &str, &str)] = &[
-        (
-            "an 850 sample, requested as an 850",
-            "replaced/sample-850.edi",
-            X12_850_SAMPLE,
-            "X12_850",
-            "VERSION_4010",
-        ),
-        (
-            "an 850 sample whose detail table repeats",
-            "replaced/sample-850-items.edi",
-            SAMPLE_850_LINE_ITEMS,
-            "X12_850",
-            "VERSION_4010",
-        ),
-        (
-            "an 810 sample, requested as an 997",
-            "replaced/sample-810.edi",
-            SAMPLE_810,
-            "X12_997",
-            "VERSION_4010",
-        ),
-    ];
-
-    for (case, key, sample, transaction_set, version) in cases {
-        given_object(&router, key, sample).await;
-        let (status, response) = call(
-            &router,
-            "CreateStarterMappingTemplate",
-            request("JSONATA", transaction_set, version),
-        )
-        .await;
-        let plain = mapping_template(case, status, &response);
-
-        let mut sampled_request = request("JSONATA", transaction_set, version);
-        sampled_request["outputSampleLocation"] = json!({ "bucketName": BUCKET, "key": key });
-        let (status, response) =
-            call(&router, "CreateStarterMappingTemplate", sampled_request).await;
-        let sampled = mapping_template(case, status, &response);
-
-        let (plain_transaction, _, _) = segments(case, &plain);
-        let (sampled_transaction, _, _) = segments(case, &sampled);
-        assert_ne!(
-            sampled_transaction["segments"], plain_transaction["segments"],
-            "case {case:?}: the sample's own body must replace the table's, got \
-             {sampled_transaction} against {plain_transaction}"
-        );
-        let named = body_segment_ids(&sampled_transaction["segments"]);
-        assert_eq!(
-            named,
-            sample_body_segment_ids(sample),
-            "case {case:?}: the derived body must name the sample's own body segments, got \
-             {named:?} in {sampled_transaction}"
-        );
-        // A request naming no sample is still answered from the requested table alone: every
-        // element of its body is the bare placeholder.
-        for (position, value) in body_elements(&plain_transaction["segments"]) {
+            let elements = body_of(&sampled);
             assert_eq!(
-                value, PLACEHOLDER,
-                "case {case:?}: without a sample, body element {position} is the bare \
-                 placeholder, got {value:?}"
+                elements,
+                body_of(&plain),
+                "case {case:?}: the sample fills the envelope alone, so the body stays the \
+                 requested table's, got {elements:?}"
             );
+            assert!(
+                !elements.is_empty(),
+                "case {case:?}: the stylesheet must carry a body, got {sampled}"
+            );
+            for (position, value) in &elements {
+                assert_eq!(
+                    value.as_str(),
+                    PLACEHOLDER,
+                    "case {case:?}: body element <{position}> must be the bare placeholder, \
+                     got {value:?}"
+                );
+            }
+            for position in row.offered {
+                assert!(
+                    elements
+                        .iter()
+                        .any(|(element, _)| element.as_str() == *position),
+                    "case {case:?}: the requested transaction set's table asks for \
+                     <{position}>, got {elements:?}"
+                );
+            }
         }
     }
-}
-
-/// RULE: a sample a template can be derived from is one whose transaction holds a body, so a
-/// sample whose transaction holds no segment at all leaves the body the requested transaction
-/// set's own table determines — the bare placeholder at every element position of it — while
-/// still filling the template's envelope.
-#[tokio::test]
-async fn a_sample_whose_transaction_holds_no_segment_keeps_the_requested_tables_body() {
-    let router = b2bi_router();
-    let key = "bodyless/sample-850.edi";
-    given_object(&router, key, SAMPLE_850_NO_BODY).await;
-
-    let case = "an 850 sample whose transaction holds no segment";
-    let (status, response) = call(
-        &router,
-        "CreateStarterMappingTemplate",
-        request("JSONATA", "X12_850", "VERSION_4010"),
-    )
-    .await;
-    let plain = mapping_template(case, status, &response);
-
-    let mut sampled_request = request("JSONATA", "X12_850", "VERSION_4010");
-    sampled_request["outputSampleLocation"] = json!({ "bucketName": BUCKET, "key": key });
-    let (status, response) = call(&router, "CreateStarterMappingTemplate", sampled_request).await;
-    let sampled = mapping_template(case, status, &response);
-
-    let (plain_transaction, _, _) = segments(case, &plain);
-    let (sampled_transaction, _, _) = segments(case, &sampled);
-    assert_eq!(
-        sampled_transaction["segments"], plain_transaction["segments"],
-        "case {case:?}: a sample with no body of its own leaves the table's body, got \
-         {sampled_transaction} against {plain_transaction}"
-    );
-    assert!(
-        sampled.contains("BARESENDER") && !sampled.contains(&format!("{PLACEHOLDER}: ")),
-        "case {case:?}: the sample must still fill the envelope and surface no body value, \
-         got {sampled}"
-    );
 }
 
 /// One row of the mapped-document table: the case, the sample's key and content, the
-/// envelope values the mapped document must carry from the sample, and the `(body element
-/// position, the sample's value)` pairs it must surface a placeholder for.
+/// envelope values the mapped document must carry from the sample, and the body element
+/// positions it must carry the bare placeholder at.
 type MappedCase<'a> = (
     &'a str,
     &'a str,
     &'a str,
     Vec<(&'a str, &'a str)>,
-    Vec<(&'a str, &'a str)>,
+    Vec<&'a str>,
 );
 
-/// RULE: a starter template is a document the mapping operations evaluate, so what a sample
-/// was derived into survives into `TestMapping`'s `mappedFileContent` — a caller handing the
-/// generated template straight to `TestMapping` gets back the sample's envelope and, at every
-/// element position of the body, the placeholder surfacing the sample's own value for it.
+/// RULE: a starter template is a document the mapping operations evaluate, so a caller handing
+/// the generated template straight to `TestMapping` gets back a `mappedFileContent` whose
+/// envelope is the sample's and whose every body element position carries the bare
+/// placeholder — the fields the caller has still to replace with its own expressions.
 ///
 /// The rows differ along the sample's values and whether its detail table repeats, so a
-/// position inside a repeating segment is asserted beside one the sample fills once.
+/// position inside the table's repeating segment is asserted beside one outside it.
 #[tokio::test]
 async fn the_generated_template_maps_to_the_sampled_document() {
     let router = b2bi_router();
 
     // Each row: the case, the sample's key and content, the (envelope member, the sample's
-    // value) pairs the MAPPED document must carry, and the (body position, the sample's
-    // value) pairs it must surface in a placeholder.
+    // value) pairs the MAPPED document must carry, and the body positions of the requested
+    // transaction set's table it must carry the placeholder at — positions the sample fills
+    // and positions it does not, since the body is the table's either way.
     let cases: Vec<MappedCase<'_>> = vec![
         (
             "an 850 sample",
@@ -1121,7 +987,7 @@ async fn the_generated_template_maps_to_the_sampled_document() {
                 ("ISA_06_SenderId", "SENDER"),
                 ("ST_02_TransactionSetControlNumber", "0001"),
             ],
-            vec![("BEG_03", "PO12345"), ("N1_02", "Acme Receiving")],
+            vec!["BEG_03", "N1_02", "CUR_01", "PO1_25"],
         ),
         (
             "an 850 sample whose detail table repeats",
@@ -1131,11 +997,7 @@ async fn the_generated_template_maps_to_the_sampled_document() {
                 ("ISA_06_SenderId", "ITEMSENDER"),
                 ("ISA_13_InterchangeControlNumber", "000000011"),
             ],
-            vec![
-                ("BEG_03", "PO-ITEMS"),
-                ("PO1_09", "WIDGET-A"),
-                ("CTT_01", "2"),
-            ],
+            vec!["BEG_03", "BEG_12", "PO1_09", "CTT_01"],
         ),
     ];
 
@@ -1191,12 +1053,12 @@ async fn the_generated_template_maps_to_the_sampled_document() {
                  {sampled:?}, got {actual:?} in {text}"
             );
         }
-        for (position, sampled) in body {
+        for position in body {
             let actual = body_element(transaction, position);
             assert_eq!(
                 actual.as_deref(),
-                Some(format!("{PLACEHOLDER}: {sampled}").as_str()),
-                "case {case:?}: the mapped document must surface the sample's {sampled:?} at \
+                Some(PLACEHOLDER),
+                "case {case:?}: the mapped document must carry the bare placeholder at \
                  {position}, got {actual:?} in {text}"
             );
         }
