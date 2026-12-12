@@ -530,9 +530,41 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     // no private address at all is available on one; and the family is offered neither on a
     // Dedicated Host nor with hibernation, which the published prerequisites name its sibling
     // compute families for and not this one.
+    //
+    // Its network figures are published per size as the share of that host the size takes — 6.25
+    // Gigabit per `xlarge` of width — and this family holds every share DEDICATED, so each size
+    // reports its share as the bandwidth it sustains and the bandwidth it reaches alike, up to the
+    // whole 75 Gigabit of the `12xlarge`, which holds the host. The narrowest size's share is a
+    // FRACTION of a Gigabit, which the column published for the instance writes out in full while
+    // the column published for its card carries that same figure to the hundredth.
+    // Its interface and address limits are the family's own published ones rather than its ladder
+    // step's: four interfaces at the narrowest size, where the step publishes three, the step's
+    // own count from the `xlarge` up, and twelve on the size that holds the whole host, with the
+    // private addresses one interface takes climbing from 20 at the narrowest size to the 30 of
+    // the two above it and the 50 of the `4xlarge` up.
+    // Its adapter hands an interface ONE queue per vCPU of the size, up to the
+    // [`EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES`] of the whole adapter, which the `8xlarge`
+    // reaches and the size above it publishes too; a card holds exactly the queues its published
+    // interfaces are given together — the 384 of the whole-host size's twelve interfaces at 32
+    // queues each; and one interface may be given at most the count published for its own width,
+    // up to that host's [`EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING`] on the whole-host size,
+    // which it reaches on queues the card's other interfaces give up. No size of the family takes
+    // an interface BEYOND the ones it publishes once those queues are configured.
     PublishedInstanceTypeFacts::of("c8ine.large")
         .ebs(650, 3_600, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .interfaces(4)
+        .ipv4_per_interface(20)
+        // The share this size sustains is a fraction of a Gigabit that the published column
+        // writes out in full, while the column published for its CARD carries that same figure
+        // to the hundredth the card's table prints.
+        .network("3.125 Gigabit")
+        .network_card("3.12 Gigabit")
+        .network_bandwidth(3.125, 3.125)
+        // One queue per vCPU of the size on each of its four published interfaces, which
+        // together are the queues its card holds.
+        .ena_queue_limits(8, 2)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -545,6 +577,11 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8ine.xlarge")
         .ebs(1_250, 6_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(30)
+        .network_bandwidth(6.25, 6.25)
+        // Four interfaces of four queues each, one per vCPU of the size.
+        .ena_queue_limits(16, 4)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -557,6 +594,10 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8ine.2xlarge")
         .ebs(2_500, 12_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(30)
+        .network_bandwidth(12.5, 12.5)
+        .ena_queue_limits(32, 8)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -569,6 +610,12 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8ine.4xlarge")
         .ebs(5_000, 20_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(50)
+        .network_bandwidth(25.0, 25.0)
+        // One queue per vCPU again, the sixteen of this size, over its eight interfaces.
+        .ena_queues(16)
+        .ena_queue_limits(128, 16)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -581,6 +628,13 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8ine.8xlarge")
         .ebs(10_000, 40_000, 10_000, 40_000)
         .dedicated_ebs_attachments(32)
+        .ipv4_per_interface(50)
+        .network_bandwidth(50.0, 50.0)
+        // The adapter's own full count, which this size's vCPUs reach, on each of its eight
+        // interfaces.
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        .ena_queue_limits(256, 32)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
@@ -593,6 +647,14 @@ pub(super) static NETWORK_OPTIMIZED_INSTANCE_TYPE_FACTS: &[PublishedInstanceType
     PublishedInstanceTypeFacts::of("c8ine.12xlarge")
         .ebs(15_000, 60_000, 15_000, 60_000)
         .dedicated_ebs_attachments(32)
+        .interfaces(12)
+        .ipv4_per_interface(50)
+        .network_bandwidth(75.0, 75.0)
+        .ena_queues(EIGHTH_GENERATION_INTEL_WHOLE_HOST_ENA_QUEUES)
+        // The queues its card holds are the ones its twelve published interfaces are given
+        // together, this size holding the whole host its guest drives the adapter of.
+        .ena_queue_limits(384, EIGHTH_GENERATION_INTEL_ENA_QUEUE_CEILING)
+        .additional_flexible_interfaces(NO_ADDITIONAL_FLEXIBLE_INTERFACES)
         .ena_srd(false)
         .processor("Intel", XEON6_SUSTAINED_GHZ)
         .tcp_established_timeout(SHORT_TCP_ESTABLISHED_TIMEOUT)
