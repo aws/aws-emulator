@@ -16,7 +16,9 @@
 //! connector whose teardown has started still exists, so the records it tracked,
 //! including the entitlements an accepted environment deletion stopped in place and kept,
 //! are still reported through it; only one that has reached `DELETED` resolves to
-//! nothing. The operations that ACT through a connector draw that line one state earlier
+//! nothing — the same reading [`crate::ops::delete_entitlement`] takes of the same
+//! member, so a record this listing reports can still be removed. The operations that act
+//! THROUGH the connector's appliance draw that line one state earlier
 //! ([`crate::state::live_connector`]). A connector the environment DOES hold and that
 //! carries no entitlement of the requested type is an empty page:
 //! "Returns existing entitlements for virtual machines associated with the specified
@@ -249,12 +251,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // tracked are reported — including the ones an accepted environment deletion
         // stopped in place and kept. A connector that has reached DELETED resolves to
         // nothing ("it may have a `state` of `DELETED`", `ResourceNotFoundException`
-        // doc), which is where [`crate::state::reportable_connector`] draws the line; the
-        // operations that ACT through a connector draw it one state earlier
-        // ([`crate::state::live_connector`]). The connector's TYPE is not a condition
-        // here: this reports the records of a connector the environment holds, whichever
-        // type it is, and only `CreateEntitlement` requires the vCenter appliance the
-        // entitlement is tracked through.
+        // doc), which is where [`crate::state::reportable_connector`] draws the line —
+        // the same reading [`crate::ops::delete_entitlement`] takes of the same member, so
+        // a record this listing reports can still be removed through the connector it
+        // reports it through. The operations that act THROUGH the connector's appliance
+        // draw the line one state earlier ([`crate::state::live_connector`]), which here
+        // means `CreateEntitlement` and `UpdateEnvironmentConnector`. The connector's TYPE
+        // is not a condition here: this reports the records of a connector the environment
+        // holds, whichever type it is, and only `CreateEntitlement` requires the vCenter
+        // appliance the entitlement is tracked through.
         if crate::state::reportable_connector(environment, &input.connector_id).is_none() {
             return Err(ListVmEntitlementsErrorModeled::ResourceNotFoundException(
                 crate::state::connector_not_found(&input.connector_id),

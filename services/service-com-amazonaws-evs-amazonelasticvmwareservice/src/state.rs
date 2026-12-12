@@ -1126,6 +1126,11 @@ impl StoredEntitlement {
     /// has stopped, so the status is [`ENTITLEMENT_DELETED`] and `stoppedAt` is the
     /// instant the call stopped it.
     ///
+    /// A record that had ALREADY stopped tracking — one an accepted environment deletion
+    /// stopped in place and kept — is reported exactly as it stands, carrying the instant
+    /// it stopped at then: the removal takes a record out of the store, it does not stop
+    /// tracking a second time ([`Self::stop`]).
+    ///
     /// The validation the clock still owed a `CREATING` entitlement is dropped with it:
     /// tracking is what that change would have started, and this call ended tracking.
     /// Consumes the record, because the one caller is the delete that has just taken it
@@ -1141,7 +1146,17 @@ impl StoredEntitlement {
     ///
     /// The same change [`Self::stopped`] reports, so one entitlement that stopped
     /// tracking looks the same whichever call stopped it.
+    ///
+    /// A record that tracks no usage any more is left exactly as it stands: it stopped
+    /// at the instant some earlier path stopped it, and "The date and time that the
+    /// entitlement stopped" (`VmEntitlement$stoppedAt` doc) is that instant and not the
+    /// one of a later call that finds the record already stopped. The line is the one
+    /// predicate every reader and writer of an entitlement resolves records by
+    /// ([`Self::tracks_usage`]), asked here so no caller can stop a record a second time.
     pub fn stop(&mut self, stopped_at_ms: i64) {
+        if !self.tracks_usage() {
+            return;
+        }
         self.status = ENTITLEMENT_DELETED.to_string();
         self.stopped_at_ms = Some(stopped_at_ms);
         self.pending = None;
@@ -4195,15 +4210,20 @@ pub fn live_connector_of_type<'a>(
 }
 
 /// The live connector `connector_id` names in this environment, if any: the record a
-/// request that wants to USE a connector resolves to.
+/// request that acts THROUGH a connector's connection to its appliance resolves to.
 ///
 /// The id is scoped to the environment, exactly as `UpdateEnvironmentConnector` reads
 /// it, and a connector the service has started deleting resolves to nothing
-/// ([`StoredConnector::is_live`]).
+/// ([`StoredConnector::is_live`]): reconfiguring such a record, or starting usage
+/// tracking through the appliance it is being disconnected from, would act on a
+/// connection this service has already accepted the teardown of.
 ///
 /// [`live_connector_of_type`] draws the line one state later on purpose: a type whose
 /// connector is still being deleted is not free for a new connector yet, while the
 /// connector itself can no longer be used.
+///
+/// [`reportable_connector`] draws it one state earlier, and is the form a request that
+/// only REPORTS or REMOVES the records a connector tracked resolves the handle with.
 pub fn live_connector<'a>(
     environment: &'a StoredEnvironment,
     connector_id: &str,
@@ -4230,24 +4250,28 @@ pub fn live_connector_mut<'a>(
         .filter(|connector| connector.is_live())
 }
 
-/// The connector `connector_id` names in this environment that a READ still reports, if
-/// any: the record the environment holds whose own deletion has not come due yet.
+/// The connector `connector_id` names in this environment that this service still
+/// reports, if any: the record the environment holds whose own deletion has not come due
+/// yet.
 ///
-/// This is the form an operation that only REPORTS resolves a connector handle with. A
-/// record this store has not finished with is still a resource of the environment —
-/// "until then a read must still report it as present"
-/// ([`FinishedRecord::is_finished`]), which is why `ListEnvironmentConnectors` reports a
-/// `DELETING` connector and why the connector type such a record occupies is not free for
-/// a new one yet ([`live_connector_of_type`]) — so a read that SELECTS records by the
-/// handle resolves it and reports them, including the entitlements an accepted
-/// environment deletion stopped in place and kept ([`StoredEntitlement::stop`]). Only a
-/// record that has reached `DELETED`, or one this environment never held, resolves to
-/// nothing ("The resource might not be specified correctly, or it may have a `state` of
-/// `DELETED`", `ResourceNotFoundException` doc).
+/// This is the form an operation that only REPORTS the records a connector tracked, or
+/// REMOVES them, resolves a connector handle with. A record this store has not finished
+/// with is still a resource of the environment — "until then a read must still report it
+/// as present" ([`FinishedRecord::is_finished`]), which is why
+/// `ListEnvironmentConnectors` reports a `DELETING` connector and why the connector type
+/// such a record occupies is not free for a new one yet ([`live_connector_of_type`]) — so
+/// a request that SELECTS records by the handle resolves it, whether it reports them
+/// (`ListVmEntitlements`) or takes them out of the store (`DeleteEntitlement`), including
+/// the entitlements an accepted environment deletion stopped in place and kept
+/// ([`StoredEntitlement::stop`]). Only a record that has reached `DELETED`, or one this
+/// environment never held, resolves to nothing ("The resource might not be specified
+/// correctly, or it may have a `state` of `DELETED`", `ResourceNotFoundException` doc).
 ///
-/// [`live_connector`] draws the line one state earlier, on purpose: a request that ACTS
-/// through a connector may not act through one whose teardown this service has already
-/// accepted, while a read of what that connector tracked is not acting through it at all.
+/// [`live_connector`] draws the line one state earlier, on purpose: a request that acts
+/// THROUGH a connector's connection to its appliance — reconfiguring it, or starting
+/// usage tracking through it — may not act through one whose teardown this service has
+/// already accepted, while reporting or removing the records that connector tracked is
+/// not acting through it at all.
 pub fn reportable_connector<'a>(
     environment: &'a StoredEnvironment,
     connector_id: &str,

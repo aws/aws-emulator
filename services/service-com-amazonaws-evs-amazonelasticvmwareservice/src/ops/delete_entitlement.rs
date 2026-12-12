@@ -5,7 +5,9 @@
 //! Windows Server License entitlement records from the stored Amazon EVS environment —
 //! "Deleting an entitlement stops usage tracking for the specified virtual machines"
 //! (this operation's doc) — and reports the records it removed, each in the terminal
-//! `DELETED` status with the `stoppedAt` instant the call stopped tracking at.
+//! `DELETED` status with the `stoppedAt` instant the call stopped tracking at. A record
+//! that had already stopped tracking is reported with the instant it stopped at then,
+//! because tracking does not stop twice ([`crate::state::StoredEntitlement::stop`]).
 //! [`crate::ops::list_vm_entitlements`] no longer reports a record this call removed.
 //!
 //! The (connector, VM, entitlement type) triple is the identity of an entitlement
@@ -25,12 +27,16 @@
 //!
 //! The environment and the connector, by contrast, are resources the request ADDRESSES:
 //! an `environmentId` this service holds no live environment for in the request's Region,
-//! or a `connectorId` that environment holds no live connector for, is a
+//! or a `connectorId` that environment holds no connector record this service still
+//! reports (one that has reached `DELETED`, or one it never held), is a
 //! `ResourceNotFoundException` naming the resource the request asked for, and nothing is
-//! removed for it. The connector's TYPE is not a condition here — this removes records of
-//! a connector the environment holds, whichever type it is, as `ListVmEntitlements`
-//! reports them; only `CreateEntitlement` requires the vCenter appliance an entitlement
-//! is tracked through.
+//! removed for it. A connector whose teardown has started is still such a record, so the
+//! records it tracked are still removable through it — the same reading
+//! `ListVmEntitlements` takes of the same member
+//! ([`crate::state::reportable_connector`]). The connector's TYPE is not a condition
+//! here — this removes records of a connector the environment holds, whichever type it
+//! is, as `ListVmEntitlements` reports them; only `CreateEntitlement` requires the
+//! vCenter appliance an entitlement is tracked through.
 //!
 //! ## Shape of an operation
 //!
@@ -237,10 +243,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let environment_id = environment.environment_id.clone();
 
         // `connectorId` is a required handle on a resource of that environment: an id the
-        // environment holds no live connector for resolves to nothing, so the request is
-        // refused rather than answered as a delete that removed nothing — the same
-        // reading `ListVmEntitlements` takes of the same member.
-        if crate::state::live_connector(environment, &input.connector_id).is_none() {
+        // environment holds no connector record for names no resource of the request, so
+        // the request is refused rather than answered as a delete that removed nothing.
+        // The records this call takes out of the store are the ones that connector
+        // tracked, so the handle resolves against every record this service still reports
+        // — a connector whose teardown has started is one of them, and only one that has
+        // reached DELETED resolves to nothing ("it may have a `state` of `DELETED`",
+        // `ResourceNotFoundException` doc). That is the line
+        // [`crate::state::reportable_connector`] draws, the same reading
+        // `ListVmEntitlements` takes of the same member, so the entitlements an accepted
+        // environment deletion stopped in place and KEPT can still be removed through the
+        // connector that same service reports them through. Only the calls that act
+        // THROUGH the appliance — `CreateEntitlement`, `UpdateEnvironmentConnector` —
+        // require a live record ([`crate::state::live_connector`]).
+        if crate::state::reportable_connector(environment, &input.connector_id).is_none() {
             return Err(DeleteEntitlementErrorModeled::ResourceNotFoundException(
                 crate::state::connector_not_found(&input.connector_id),
             )
