@@ -41,6 +41,12 @@ pub mod data_providers;
 /// endpoint already holds, which is what `ExactSettings` selects between.
 pub mod endpoint_settings;
 
+/// The event notification subscriptions the account holds: the record
+/// `CreateEventSubscription` persists, `ModifyEventSubscription` changes,
+/// `DescribeEventSubscriptions` reports and `DeleteEventSubscription` takes off the account,
+/// plus the catalogs of source types and event categories they are read against.
+pub mod event_subscriptions;
+
 /// The instance profiles the account holds: the network placement a schema-conversion
 /// workload runs in, which `CreateInstanceProfile` persists and `DescribeInstanceProfiles`
 /// reports.
@@ -93,6 +99,16 @@ pub use data_providers::{
     data_provider_settings_with_defaults, DataProviderRecord, DATA_PROVIDER_ENGINES,
     DATA_PROVIDER_NOT_FOUND_MESSAGE, DATA_PROVIDER_RESOURCE_TYPE, MAX_DATA_PROVIDERS,
     NO_DATA_PROVIDER_MATCHES_MESSAGE,
+};
+pub use event_subscriptions::{
+    category_outside_source_type, event_categories_of, invalid_event_category_message,
+    sns_topic_arn_refusal, subscription_creation_time, subscription_name_in_use_message,
+    subscription_name_refusal, subscription_not_found_message, EventSubscriptionRecord,
+    DEFAULT_EVENT_SUBSCRIPTION_ENABLED, EVENT_CATEGORY_GROUPS, EVENT_SOURCE_TYPES,
+    EVENT_SUBSCRIPTION_ACTIVE, EVENT_SUBSCRIPTION_CREATING, EVENT_SUBSCRIPTION_DELETING,
+    EVENT_SUBSCRIPTION_MODIFYING, EVENT_SUBSCRIPTION_RESOURCE_TYPE,
+    INVALID_EVENT_SOURCE_TYPE_MESSAGE, MAX_EVENT_SUBSCRIPTIONS,
+    NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE, SUBSCRIPTION_NAME_MAX_LEN,
 };
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
@@ -1228,6 +1244,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     pub replication_configs: BTreeMap<String, ReplicationConfigRecord>,
     /// `ReplicationConfigIdentifier` -> ARN, so a duplicate create is refused.
     pub config_arn_by_identifier: BTreeMap<String, String>,
+    /// Every event notification subscription this emulator holds, keyed by its
+    /// `SubscriptionName`, which is the only handle `CreateEventSubscription`,
+    /// `ModifyEventSubscription` and `DeleteEventSubscription` address one by — so a name
+    /// names at most one subscription of the account.
+    pub event_subscriptions: BTreeMap<String, EventSubscriptionRecord>,
     /// Every premigration assessment run this emulator holds, keyed by ARN.
     /// `StartReplicationTaskAssessmentRun` is the operation that persists one and
     /// `DescribeReplicationTaskAssessmentRuns` the one that reports them, so every
@@ -1357,6 +1378,34 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
         // status it completes in, and completing it completes the individual assessments
         // it selected.
         self.settle_assessment_runs(now);
+
+        // An event subscription whose removal has fallen due leaves the store, and the
+        // `SubscriptionName` it held becomes free for a new subscription: a name is unique
+        // only among the subscriptions the account HOLDS.
+        let removed: Vec<String> = self
+            .event_subscriptions
+            .values()
+            .filter(|subscription| {
+                subscription
+                    .pending
+                    .is_some_and(|pending| now >= pending.due && pending.owed == Owed::Removal)
+            })
+            .map(|subscription| subscription.name.clone())
+            .collect();
+        for name in removed {
+            self.event_subscriptions.remove(&name);
+        }
+
+        for subscription in self.event_subscriptions.values_mut() {
+            if let Some(pending) = subscription.pending {
+                if now >= pending.due {
+                    subscription.pending = None;
+                    if let Owed::ToStatus(next) = pending.owed {
+                        subscription.status = next.to_string();
+                    }
+                }
+            }
+        }
     }
 
     /// The next creation sequence number.
@@ -1426,6 +1475,70 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
         let mut records: Vec<&ReplicationTaskRecord> = self.replication_tasks.values().collect();
         records.sort_by_key(|record| record.sequence);
         records
+    }
+
+    /// The event subscriptions this emulator holds, oldest first.
+    ///
+    /// A subscription carries a creation sequence for the same reason an endpoint does: two
+    /// readings of an unchanged account have to list the same subscriptions in the same
+    /// order, which is what a paged describe resumes against.
+    pub fn ordered_event_subscriptions(&self) -> Vec<&EventSubscriptionRecord> {
+        let mut records: Vec<&EventSubscriptionRecord> =
+            self.event_subscriptions.values().collect();
+        records.sort_by_key(|record| record.sequence);
+        records
+    }
+
+    /// The tags the resource `arn` names carries, or `None` when the account holds no
+    /// resource under that ARN.
+    ///
+    /// The ONE resolution of a DMS resource ARN to the tags attached to it, which is what
+    /// `ListTagsForResource` reports: every resource this service persists keeps its own tags
+    /// on its own record, so the lookup walks each kind of record in turn rather than keeping
+    /// a second copy of the tags beside them. An empty list is a resource that carries no
+    /// tags, which is a different answer from a resource the account does not hold.
+    pub fn tags_of(&self, arn: &str) -> Option<&[Tag]> {
+        if let Some(record) = self.replication_instances.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.endpoints.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.replication_tasks.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.replication_configs.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.instance_profiles.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.data_providers.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.migration_projects.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.data_migrations.get(arn) {
+            return Some(&record.tags);
+        }
+        if let Some(record) = self.assessment_runs.get(arn) {
+            return Some(&record.tags);
+        }
+        // The two resources held under their own identifier rather than their ARN: a
+        // replication subnet group and an event subscription are each addressed by name, so
+        // the ARN is read off the record.
+        if let Some(record) = self
+            .replication_subnet_groups
+            .values()
+            .find(|record| record.arn == arn)
+        {
+            return Some(&record.tags);
+        }
+        self.event_subscriptions
+            .values()
+            .find(|record| record.arn() == arn)
+            .map(|record| record.tags.as_slice())
     }
 
     /// The endpoint `arn` names, when it names one of `endpoint_type` the account holds.
@@ -1757,6 +1870,41 @@ pub fn instance_identifier_in_use_message(identifier: &str, existing_arn: &str) 
 /// sentence.
 fn endpoint_not_found_message(arn: &str) -> String {
     format!("Endpoint ARN:{arn} does not exist")
+}
+
+/// How many entries a caller-sized LIST member of a request this service stores or resolves
+/// may carry.
+///
+/// A list the request sizes is work and memory the caller chooses: the entries are either
+/// stored on the record (an event subscription's source ids, categories and tags) or resolved
+/// one by one against the account's resources (`ListTagsForResource`'s `ResourceArnList`), so
+/// the count is bounded before either happens. None of these members publishes a bound of its
+/// own and the model expresses none, so the ceiling is this emulator's.
+pub const MAX_REQUEST_LIST_ENTRIES: usize = 50;
+
+/// Why a caller-sized list was refused, as a sentence naming the member, the bound and the
+/// count the request carried, or `None` when it is within [`MAX_REQUEST_LIST_ENTRIES`].
+///
+/// One wording for every member held to that bound, in the form this service already refuses
+/// an over-long list with (`CreateReplicationSubnetGroup`'s `SubnetIds`).
+pub fn request_list_refusal(member: &str, length: usize) -> Option<String> {
+    (length > MAX_REQUEST_LIST_ENTRIES).then(|| {
+        format!(
+            "{member} must carry at most {MAX_REQUEST_LIST_ENTRIES} entries, and this request \
+             carries {length}"
+        )
+    })
+}
+
+/// DMS's sentence for an ARN of this service that names no resource of the account at all,
+/// whatever kind of resource the ARN addresses.
+///
+/// What `ListTagsForResource` answers an ARN it cannot resolve to a resource, in the form
+/// this service already words that verdict about a resource addressed by its ARN
+/// ([`endpoint_not_found_message`]): fixed text around the ARN the caller sent, and nothing
+/// about what the account does hold.
+pub fn resource_not_found_message(arn: &str) -> String {
+    format!("Resource ARN:{arn} does not exist")
 }
 
 /// Why an endpoint ARN names an endpoint of the WRONG `EndpointType` for the member that

@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTagsForResource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTagsForResource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTagsForResource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: resolves each ARN the request carries against the resources in
+//! [`crate::state`] and answers with the tags attached to them. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -72,6 +66,13 @@
 //! * `InvalidResourceStateFault` (HTTP 400) — The resource is in a state that prevents it
 //!   from being used for database migration.
 //! * `ResourceNotFoundFault` (HTTP 400) — The resource could not be found.
+//!
+//! Reporting only. A tag is kept on the record of the resource it was attached to, so the
+//! answer is the tags of every resource the request names, in request order, each carrying
+//! that resource's ARN as its `ResourceArn` — which is what the `ResourceArnList` member doc
+//! publishes for a request that names several. An ARN that names no resource of the account
+//! is the modelled `ResourceNotFoundFault` rather than an empty list; a resource that carries
+//! no tags answers with an empty list, which is a different fact.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -145,18 +146,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTagsForResource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTagsForResourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTagsForResource"))
+        // Reporting only: every answer comes from the store, so `ctx` carries nothing this
+        // operation needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                <Self as smithy_server_runtime::Operation>::NAME,
+            ));
+        };
+
+        // "The ARN string that uniquely identifies the DMS resource to list tags for" and
+        // "list of ARNs that identify multiple DMS resources": either member names resources
+        // to report, so both are read, in the order the request wrote them.
+        let arns: Vec<String> = input
+            .resource_arn
+            .into_iter()
+            .chain(input.resource_arn_list.unwrap_or_default())
+            .collect();
+        // Text that is not an ARN of this service names no DMS resource at all, which is a
+        // verdict on the parameter rather than a resource that is missing. The caller-sized
+        // list is bounded first, since each entry is resolved against the account's records.
+        if let Some(refusal) = crate::state::request_list_refusal("ResourceArnList", arns.len()) {
+            return Err(crate::scaffolded::Scaffolded::validation(refusal));
+        }
+        for arn in &arns {
+            crate::state::check_arn_member("ResourceArn", arn)?;
+        }
+
+        let mut store = state.lock();
+        // A removal the clock already owed — a deleted resource leaving the account — was due
+        // whether or not anybody called, so this reading reports the tags of the resources the
+        // account holds NOW.
+        store.settle(::std::time::SystemTime::now());
+
+        let mut tags: Vec<Tag> = Vec::new();
+        for arn in &arns {
+            let Some(attached) = store.tags_of(arn) else {
+                return Err(ListTagsForResourceErrorModeled::ResourceNotFoundFault(
+                    ResourceNotFoundFault {
+                        message: Some(crate::state::resource_not_found_message(arn)),
+                    },
+                )
+                .into());
+            };
+            tags.extend(attached.iter().cloned());
+        }
+
+        Ok(ListTagsForResourceOutput {
+            tag_list: Some(tags),
+        })
     }
 }

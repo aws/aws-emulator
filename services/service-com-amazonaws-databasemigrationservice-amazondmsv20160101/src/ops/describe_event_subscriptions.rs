@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeEventSubscriptions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeEventSubscriptions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeEventSubscriptions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the event subscriptions in [`crate::state`], narrowed by
+//! `SubscriptionName` and by the two filters the `Filters` member doc publishes, one page at
+//! a time. The notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -77,6 +71,12 @@
 //! ## Errors
 //!
 //! * `ResourceNotFoundFault` (HTTP 400) — The resource could not be found.
+//!
+//! Reporting only: every answer comes from the store. A `SubscriptionName` that names no
+//! subscription of the account, and a `Filters` set that selects none, are both the resource
+//! this operation models as not found rather than an empty list — so a client confirming that
+//! a subscription is gone learns from the refusal. An UNNARROWED describe reports what the
+//! account holds, which may legitimately be nothing.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -149,18 +149,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeEventSubscriptions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeEventSubscriptionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeEventSubscriptions"))
+        // Reporting only: every answer comes from the store, so `ctx` carries nothing this
+        // operation needs.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                <Self as smithy_server_runtime::Operation>::NAME,
+            ));
+        };
+
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let mut store = state.lock();
+        // A status transition this emulator owes a subscription — `creating` or `modifying`
+        // settling into `active`, and the removal a delete owed — was due whether or not
+        // anybody called, so it is materialised here too: that is what makes this reading and
+        // a later one agree.
+        store.settle(::std::time::SystemTime::now());
+
+        let matching: Vec<&crate::state::EventSubscriptionRecord> = store
+            .ordered_event_subscriptions()
+            .into_iter()
+            .filter(|record| {
+                input
+                    .subscription_name
+                    .as_ref()
+                    .is_none_or(|name| record.name == *name)
+                    && matches_filters(record, &filters)
+            })
+            .collect();
+
+        // "If you specify SubscriptionName, this action lists the description for that
+        // subscription": a name or a filter set that selects nothing is a resource DMS could
+        // not find, not an empty answer — so a client confirming that a subscription is gone
+        // learns from the refusal. Both ways of narrowing are refused with the one sentence.
+        if matching.is_empty() && (input.subscription_name.is_some() || !filters.is_empty()) {
+            return Err(
+                DescribeEventSubscriptionsErrorModeled::ResourceNotFoundFault(
+                    ResourceNotFoundFault {
+                        message: Some(
+                            crate::state::NO_EVENT_SUBSCRIPTION_MATCHES_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.name.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeEventSubscriptionsOutput {
+            event_subscriptions_list: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| record.to_shape())
+                    .collect(),
+            ),
+            marker,
+        })
     }
+}
+
+/// The filter names the `Filters` member doc publishes: "Valid filter names:
+/// event-subscription-arn | event-subscription-id".
+const DOCUMENTED_FILTERS: &[&str] = &["event-subscription-arn", "event-subscription-id"];
+
+/// Whether `record` satisfies every filter the request carries: each filter narrows the answer
+/// to the subscriptions whose matching attribute is one of that filter's values.
+///
+/// A subscription's id is its `SubscriptionName` — what `CustSubscriptionId` reports — and its
+/// ARN is the `es` ARN built from that name, so the two filter names select by the two handles
+/// that address one ([`crate::state::EventSubscriptionRecord::named_by`] reads both).
+fn matches_filters(
+    record: &crate::state::EventSubscriptionRecord,
+    filters: &[Filter],
+) -> bool {
+    filters.iter().all(|filter| match filter.name.as_str() {
+        "event-subscription-id" => filter.values.contains(&record.name),
+        "event-subscription-arn" => filter.values.contains(&record.arn()),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => true,
+    })
 }

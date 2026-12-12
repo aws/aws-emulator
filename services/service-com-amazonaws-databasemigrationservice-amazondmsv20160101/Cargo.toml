@@ -26,6 +26,9 @@ tracing = { workspace = true }
 sha2 = { workspace = true }
 # Opaque pagination markers: a describe's `Marker` is the hex of the ARN it resumes at.
 hex = { workspace = true }
+# `EventSubscription$SubscriptionCreationTime` is a STRING member, so the instant it carries
+# is rendered by `chrono`'s formatter rather than by the model's timestamp formats.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 # The AWS SDK for EC2, driven over the in-process callback
 # (`OperationContext::callback`): the account's subnets and the Region's Availability
 # Zones are EC2's resources, so `CreateReplicationSubnetGroup` resolves the subnets it is

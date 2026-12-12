@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateEventSubscription
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateEventSubscription`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateEventSubscription::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reads the subscription's `SourceType` and `EventCategories` against the
+//! catalogs the service publishes, mints the subscription's `es` ARN out of its name, and
+//! persists it in [`crate::state`] so `DescribeEventSubscriptions`, `ModifyEventSubscription`
+//! and `DeleteEventSubscription` all read the same record. The notes below are the
+//! scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -103,6 +99,22 @@
 //!   exceeded.
 //! * `SNSInvalidTopicFault` (HTTP 400) — The SNS topic is invalid.
 //! * `SNSNoAuthorizationFault` (HTTP 400) — You are not authorized for the SNS subscription.
+//!
+//! A `SubscriptionName` another subscription of the account already holds is the modelled
+//! `ResourceAlreadyExistsFault`: the name is the only handle the modify, the delete and a
+//! narrowed describe resolve, so a second subscription cannot take one another holds.
+//!
+//! `SourceType` and `EventCategories` are read against the catalogs in
+//! [`crate::state::event_subscriptions`] — the model types both as plain strings, so neither
+//! the request boundary nor the shapes express the two rules DMS enforces: a source type is
+//! one of the ones DMS announces, and a category belongs to the source type it was asked for.
+//! The model binds no error for either, so the first travels this service's validation
+//! channel (the sentence DMS states that rule with) and the second its parameter-value
+//! channel, which is the code DMS answers a member value it will not accept with.
+//!
+//! The subscription is answered in its `creating` status and is owed `active` a span later
+//! ([`crate::state::TRANSITION_DELAY`]), which is the transition DMS makes on its own, so a
+//! caller that reads straight after the create still sees the status the create reported.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -184,18 +196,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateEventSubscription` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateEventSubscriptionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateEventSubscription"))
+        // No store means this service was mounted on an engine it has no state in, so it
+        // cannot serve the operation at all. Unreachable with the engine the router builds;
+        // the scaffold signal is the honest answer, never a fabricated subscription.
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                <Self as smithy_server_runtime::Operation>::NAME,
+            ));
+        };
+
+        // Every value the request names is read BEFORE the store is touched, so a request
+        // this service refuses leaves no subscription behind for a later describe to find.
+        if let Some(refusal) = crate::state::subscription_name_refusal(&input.subscription_name) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(refusal));
+        }
+        // Text that is not an SNS topic ARN names no topic at all, which is the modelled
+        // `SNSInvalidTopicFault`.
+        if let Some(refusal) = crate::state::sns_topic_arn_refusal(&input.sns_topic_arn) {
+            return Err(CreateEventSubscriptionErrorModeled::SNSInvalidTopicFault(
+                SNSInvalidTopicFault {
+                    message: Some(refusal),
+                },
+            )
+            .into());
+        }
+        let source_type = input.source_type;
+        if let Some(source_type) = &source_type {
+            if !crate::state::EVENT_SOURCE_TYPES.contains(&source_type.as_str()) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE,
+                ));
+            }
+        }
+        let event_categories = input.event_categories.unwrap_or_default();
+        let source_ids = input.source_ids.unwrap_or_default();
+        let tags = input.tags.unwrap_or_default();
+        // Every caller-sized list this create would STORE is bounded before anything is
+        // stored, so one request cannot size the record it leaves behind.
+        for (member, length) in [
+            ("SourceIds", source_ids.len()),
+            ("EventCategories", event_categories.len()),
+            ("Tags", tags.len()),
+        ] {
+            if let Some(refusal) = crate::state::request_list_refusal(member, length) {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+        // "A list of event categories FOR A SOURCE TYPE that you want to subscribe to": a
+        // category the request's source type does not publish names no event that source
+        // could generate. A request that names no source type subscribes to every DMS source
+        // of the account, so there is no one type to read its categories against.
+        if let Some(source_type) = &source_type {
+            if let Some(outside) =
+                crate::state::category_outside_source_type(source_type, &event_categories)
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::invalid_event_category_message(outside, source_type),
+                ));
+            }
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A name names ONE subscription of the account, so a second create cannot take one
+        // another already holds: that is the resource the operation models as already
+        // existing, rather than a silent overwrite of the first.
+        if let Some(existing) = store.event_subscriptions.get(&input.subscription_name) {
+            let existing_arn = existing.arn();
+            return Err(
+                CreateEventSubscriptionErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(crate::state::subscription_name_in_use_message(
+                            &input.subscription_name,
+                            &existing_arn,
+                        )),
+                        resource_arn: Some(existing_arn),
+                    },
+                )
+                .into(),
+            );
+        }
+        // The emulator keeps every subscription in memory for the life of the process and
+        // this is the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.event_subscriptions.len() >= crate::state::MAX_EVENT_SUBSCRIPTIONS {
+            return Err(
+                CreateEventSubscriptionErrorModeled::ResourceQuotaExceededFault(
+                    ResourceQuotaExceededFault {
+                        message: Some(format!(
+                            "this emulator already holds the maximum of {} event subscriptions",
+                            crate::state::MAX_EVENT_SUBSCRIPTIONS
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let sequence = store.next_sequence();
+        let mut record = crate::state::EventSubscriptionRecord {
+            name: input.subscription_name.clone(),
+            region,
+            sns_topic_arn: input.sns_topic_arn,
+            // DMS puts the subscription in effect on its own, so it is created in the status
+            // that says so and owed `active` a span later.
+            status: crate::state::EVENT_SUBSCRIPTION_CREATING.to_string(),
+            create_time: now,
+            source_type,
+            // "If you don't specify a value, notifications are provided for all sources", so
+            // a subscription created without source ids holds none rather than a value
+            // nobody asked for.
+            source_ids,
+            event_categories,
+            // "Set to true to activate the subscription, or set to false to create the
+            // subscription but not activate it": a request that says nothing gets an
+            // activated subscription.
+            enabled: input
+                .enabled
+                .unwrap_or(crate::state::DEFAULT_EVENT_SUBSCRIPTION_ENABLED),
+            tags: Vec::new(),
+            sequence,
+            pending: None,
+        };
+        // A tag reports the ARN of the resource it was attached to (`Tag$ResourceArn`), which
+        // for these is the subscription's own.
+        record.tags = crate::state::tags_for(&record.arn(), Some(tags));
+        record.owes_active(now);
+
+        let event_subscription = record.to_shape();
+        store.event_subscriptions.insert(input.subscription_name, record);
+
+        Ok(CreateEventSubscriptionOutput {
+            event_subscription: Some(event_subscription),
+        })
     }
 }

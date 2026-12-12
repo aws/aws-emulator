@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyEventSubscription
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyEventSubscription`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyEventSubscription::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: applies every member the request NAMES to the subscription its
+//! `SubscriptionName` resolves in [`crate::state`], leaves every member it does not name as
+//! the subscription holds it, and answers the subscription as it stands after the call. The
+//! notes below are the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +80,19 @@
 //!   exceeded.
 //! * `SNSInvalidTopicFault` (HTTP 400) — The SNS topic is invalid.
 //! * `SNSNoAuthorizationFault` (HTTP 400) — You are not authorized for the SNS subscription.
+//!
+//! A `SubscriptionName` that names no event subscription of the account is the modelled
+//! `ResourceNotFoundFault`, worded as every operation addressed by a subscription name words
+//! that verdict ([`crate::state::subscription_not_found_message`]).
+//!
+//! The event categories a subscription holds belong to the source type it holds — "a list of
+//! event categories for a source type that you want to subscribe to" — so the modify reads
+//! the categories the call LEAVES the subscription with against the source type it leaves it
+//! with, whichever of the two the call named. That is the one rule a modify can break that a
+//! create cannot: changing either member alone can put the pair out of step.
+//!
+//! The subscription is answered in its `modifying` status and is owed `active` a span later
+//! ([`crate::state::TRANSITION_DELAY`]), which is the transition DMS makes on its own.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -166,18 +174,107 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyEventSubscription` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyEventSubscriptionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyEventSubscription"))
+        // Addressed by name alone: the subscription is the account's, not the Region's
+        // resource here, so `ctx` carries nothing this operation reads.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                <Self as smithy_server_runtime::Operation>::NAME,
+            ));
+        };
+
+        // Every value the request names is read before the subscription is changed, so a
+        // request this service refuses leaves the subscription as it was.
+        if let Some(sns_topic_arn) = &input.sns_topic_arn {
+            if let Some(refusal) = crate::state::sns_topic_arn_refusal(sns_topic_arn) {
+                return Err(ModifyEventSubscriptionErrorModeled::SNSInvalidTopicFault(
+                    SNSInvalidTopicFault {
+                        message: Some(refusal),
+                    },
+                )
+                .into());
+            }
+        }
+        if let Some(source_type) = &input.source_type {
+            if !crate::state::EVENT_SOURCE_TYPES.contains(&source_type.as_str()) {
+                return Err(crate::scaffolded::Scaffolded::validation(
+                    crate::state::INVALID_EVENT_SOURCE_TYPE_MESSAGE,
+                ));
+            }
+        }
+        // The one caller-sized list this modify would STORE is bounded before the
+        // subscription is changed, so one request cannot size the record it leaves behind.
+        if let Some(categories) = &input.event_categories {
+            if let Some(refusal) =
+                crate::state::request_list_refusal("EventCategories", categories.len())
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        store.settle(now);
+
+        let Some(record) = store.event_subscriptions.get(&input.subscription_name) else {
+            return Err(ModifyEventSubscriptionErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::subscription_not_found_message(
+                        &input.subscription_name,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // What the call LEAVES the subscription subscribed to: the member it named, else the
+        // one the subscription holds. The pair is read together, because either member on its
+        // own can put the categories out of step with the source type.
+        let source_type = input
+            .source_type
+            .clone()
+            .or_else(|| record.source_type.clone());
+        let event_categories = input
+            .event_categories
+            .clone()
+            .unwrap_or_else(|| record.event_categories.clone());
+        if let Some(source_type) = &source_type {
+            if let Some(outside) =
+                crate::state::category_outside_source_type(source_type, &event_categories)
+            {
+                return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                    crate::state::invalid_event_category_message(outside, source_type),
+                ));
+            }
+        }
+
+        // Nothing is written until every value is resolved, so a refused modify changes
+        // nothing a later reading reports.
+        let Some(record) = store.event_subscriptions.get_mut(&input.subscription_name) else {
+            return Err(ModifyEventSubscriptionErrorModeled::ResourceNotFoundFault(
+                ResourceNotFoundFault {
+                    message: Some(crate::state::subscription_not_found_message(
+                        &input.subscription_name,
+                    )),
+                },
+            )
+            .into());
+        };
+        if let Some(sns_topic_arn) = input.sns_topic_arn {
+            record.sns_topic_arn = sns_topic_arn;
+        }
+        if let Some(enabled) = input.enabled {
+            record.enabled = enabled;
+        }
+        record.source_type = source_type;
+        record.event_categories = event_categories;
+        // The change is answered in the status that says DMS is applying it, and the
+        // subscription is owed `active` again a span later.
+        record.status = crate::state::EVENT_SUBSCRIPTION_MODIFYING.to_string();
+        record.owes_active(now);
+
+        Ok(ModifyEventSubscriptionOutput {
+            event_subscription: Some(record.to_shape()),
+        })
     }
 }
