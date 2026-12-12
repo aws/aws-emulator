@@ -15,9 +15,10 @@
 //!   later reading of it — its own read, and the account's collection — reports that record
 //!   member for member: the description the request set as it set it, nothing for the
 //!   members it did not, and the certificate the SERVICE generated for it;
-//! * the material is API Gateway's own: a real PEM-encoded X.509 certificate, distinct per
-//!   record, valid over the record's own window, which runs from `createdDate` for
-//!   [`CLIENT_CERTIFICATE_VALIDITY`];
+//! * the material is API Gateway's own: a real X.509 certificate published in ONE
+//!   LF-terminated PEM block, signed under `sha256WithRSAEncryption` over a 2048-bit RSA key,
+//!   distinct per record, valid over the record's own window, which runs from `createdDate`
+//!   for [`CLIENT_CERTIFICATE_VALIDITY`];
 //! * `description` is the one member a patch changes; a pointer naming a member the service
 //!   itself assigns is the modelled `BadRequestException` (400) and leaves the record as it
 //!   was;
@@ -37,6 +38,7 @@
 //! at, and the page sizes a collection is walked by.
 
 use base64::Engine as _;
+use pkcs1::der::Decode as _;
 use serde_json::{json, Value};
 use service_com_amazonaws_apigateway_backplanecontrolservice::state::{
     CLIENT_CERTIFICATE_VALIDITY, MAX_CLIENT_CERTIFICATES, MAX_STRING_CHARS,
@@ -159,37 +161,66 @@ fn seconds(body: &Value, member: &str, case: &str) -> i64 {
     })
 }
 
-/// Assert `pem` is a real PEM-encoded X.509 certificate: the armour an X.509 certificate is
-/// published in, whose body is base64 that decodes to a DER SEQUENCE spanning every decoded
-/// byte — which is what a client that parses the member gets, rather than text in the shape
-/// of a certificate.
-///
-/// Including the LINE ENDING the armour is written with: API Gateway writes a generated
-/// certificate's PEM with `CRLF`, so the text opens with `-----BEGIN CERTIFICATE-----\r\n` and
-/// every line of it is terminated the same way — a property of the API rather than of the
-/// machine the emulator runs on.
-fn assert_pem_certificate(pem: &str, case: &str) {
-    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
-    const END: &str = "-----END CERTIFICATE-----";
-    const CRLF: &str = "\r\n";
+/// The PEM encapsulation boundaries an X.509 certificate is published between (RFC 7468
+/// section 5).
+const PEM_BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+const PEM_END: &str = "-----END CERTIFICATE-----";
 
+/// `sha256WithRSAEncryption`, the X.509 signature algorithm a generated client certificate is
+/// signed under (RFC 8017 appendix C).
+const SHA256_WITH_RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.11";
+
+/// `rsaEncryption`, the algorithm of the public key such a certificate certifies (RFC 8017
+/// appendix C).
+const RSA_ENCRYPTION: &str = "1.2.840.113549.1.1.1";
+
+/// How many bytes the modulus of the key a generated client certificate certifies carries:
+/// 2048 bits, the key size API Gateway issues a client certificate over.
+const RSA_MODULUS_BYTES: usize = 2048 / 8;
+
+/// Assert `pem` is a real PEM-encoded X.509 certificate of the form API Gateway issues a
+/// generated client certificate in — which is what a client that loads the member into a
+/// trust store, or pins it on an integration endpoint's backend, is handed rather than text
+/// in the shape of a certificate.
+///
+/// The CONTAINER: ONE `-----BEGIN CERTIFICATE-----` … `-----END CERTIFICATE-----` block whose
+/// every line — the two encapsulation boundaries and every base64 line between them — is
+/// terminated by a single LF, so a loader that splits the armour on `\n` is handed lines with
+/// nothing trailing them (RFC 7468 section 2).
+///
+/// The CERTIFICATE: base64 that decodes to a DER SEQUENCE spanning every decoded byte, parsing
+/// as an X.509 certificate signed under [`SHA256_WITH_RSA_ENCRYPTION`] over a
+/// [`RSA_ENCRYPTION`] public key of [`RSA_MODULUS_BYTES`] — the certificate form recorded
+/// against the service, so a client that validates the key family or size accepts it.
+fn assert_pem_certificate(pem: &str, case: &str) {
     assert!(
-        pem.starts_with(&format!("{BEGIN}{CRLF}")),
-        "case {case}: expected the PEM to open with {BEGIN:?} and a CRLF, got {pem:?}"
+        pem.starts_with(&format!("{PEM_BEGIN}\n")),
+        "case {case}: expected the PEM to open with {PEM_BEGIN:?} and an LF, got {pem:?}"
     );
     assert!(
-        pem.split(CRLF).all(|line| !line.ends_with('\r') && !line.contains('\n')),
-        "case {case}: expected every PEM line to be terminated by a CRLF and nothing else, got \
-         {pem:?}"
+        pem.ends_with(&format!("{PEM_END}\n")),
+        "case {case}: expected the PEM to close with {PEM_END:?} and an LF, got {pem:?}"
     );
-    let trimmed = pem.trim_end();
-    let body = trimmed
-        .strip_prefix(BEGIN)
-        .and_then(|rest| rest.trim_end().strip_suffix(END))
-        .unwrap_or_else(|| {
-            panic!("case {case}: expected a {BEGIN} … {END} document, got {pem:?}")
-        });
-    let encoded: String = body.split_whitespace().collect();
+    assert!(
+        !pem.contains('\r'),
+        "case {case}: expected every PEM line terminated by an LF and nothing else, got {pem:?}"
+    );
+    assert_eq!(
+        (pem.matches(PEM_BEGIN).count(), pem.matches(PEM_END).count()),
+        (1, 1),
+        "case {case}: expected a single certificate block, got {pem:?}"
+    );
+    let body: Vec<&str> = pem
+        .trim_end_matches('\n')
+        .split('\n')
+        .filter(|line| *line != PEM_BEGIN && *line != PEM_END)
+        .collect();
+    assert!(
+        body.iter()
+            .all(|line| !line.is_empty() && line.len() <= 64),
+        "case {case}: expected base64 lines of at most 64 characters, got {body:?}"
+    );
+    let encoded: String = body.concat();
     let der = base64::engine::general_purpose::STANDARD
         .decode(&encoded)
         .unwrap_or_else(|error| {
@@ -220,6 +251,48 @@ fn assert_pem_certificate(pem: &str, case: &str) {
         "case {case}: the DER SEQUENCE must span the whole certificate, got {declared} \
          of {} bytes",
         der.len() - 2 - length_octets
+    );
+    assert_certificate_algorithms(&der, case);
+}
+
+/// Assert the certificate `der` is signed under [`SHA256_WITH_RSA_ENCRYPTION`] and certifies
+/// an [`RSA_ENCRYPTION`] key whose modulus is [`RSA_MODULUS_BYTES`] wide — read out of the
+/// certificate by a real X.509 parser, so what is asserted is what a client parsing the
+/// member sees.
+fn assert_certificate_algorithms(der: &[u8], case: &str) {
+    let certificate = x509_cert::Certificate::from_der(der)
+        .unwrap_or_else(|error| panic!("case {case}: expected an X.509 certificate, got {error}"));
+    assert_eq!(
+        certificate.signature_algorithm.oid.to_string(),
+        SHA256_WITH_RSA_ENCRYPTION,
+        "case {case}: expected a certificate signed under {SHA256_WITH_RSA_ENCRYPTION}, got {:?}",
+        certificate.signature_algorithm
+    );
+    let key = &certificate.tbs_certificate.subject_public_key_info;
+    assert_eq!(
+        key.algorithm.oid.to_string(),
+        RSA_ENCRYPTION,
+        "case {case}: expected an {RSA_ENCRYPTION} public key, got {:?}",
+        key.algorithm
+    );
+    let key_der = key
+        .subject_public_key
+        .as_bytes()
+        .unwrap_or_else(|| panic!("case {case}: expected a whole-byte public key"));
+    let public_key = pkcs1::RsaPublicKey::from_der(key_der)
+        .unwrap_or_else(|error| panic!("case {case}: expected an RSA public key, got {error}"));
+    let modulus = public_key.modulus.as_bytes();
+    assert_eq!(
+        modulus.len(),
+        RSA_MODULUS_BYTES,
+        "case {case}: expected a {}-bit RSA key, got {} bits",
+        RSA_MODULUS_BYTES * 8,
+        modulus.len() * 8
+    );
+    assert!(
+        modulus.first().copied().unwrap_or(0) & 0x80 != 0,
+        "case {case}: expected the modulus to carry its full width, got a leading {:?}",
+        modulus.first()
     );
 }
 

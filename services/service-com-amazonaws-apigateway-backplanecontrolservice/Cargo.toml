@@ -167,10 +167,17 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # services in this tree use for certificate material, at the same version, so this emulator
 # has one way of issuing a certificate rather than a hand-rolled DER writer.
 rcgen = "0.13"
-# PEM-encodes the certificate that generator issued, under the line ending API Gateway writes
-# a `pemEncodedCertificate` with. The maintained coder for the container format (rcgen's own
-# encoder picks the line ending from the HOST, which is not what the member reports), so the
-# text a caller parses is a real encoder's output rather than a hand-written one's.
+# Mints the 2048-bit RSA key pair a generated client certificate certifies: the certificate
+# generator above generates no RSA key, so the pair comes from the key provider this tree
+# already mints key material with (the sibling certificate-manager service mints a
+# certificate's pair through it) and is handed to the generator as PKCS#8. Already linked
+# into this emulator by `emulator-server`, which uses it for its own TLS provider.
+aws-lc-rs = "1"
+# PEM-encodes the certificate that generator issued, under the line ending a
+# `pemEncodedCertificate` is written with. The maintained coder for the container format
+# (rcgen's own encoder picks the line ending from the HOST, which is not what the member
+# reports), so the text a caller parses is a real encoder's output rather than a hand-written
+# one's.
 pem = "3"
 # The CONTENT CODING a response is served under where the api's `minimumCompressionSize`
 # asks for compression (`service::invoke::compression`): the maintained encoder for `gzip`
@@ -320,6 +327,13 @@ service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # suite uses.
 aws-sigv4 = { workspace = true }
 aws-credential-types = { workspace = true }
+# Reads the X.509 certificate `GenerateClientCertificate` reports in its
+# `pemEncodedCertificate`, so the suite asserts the certificate's own signature and key
+# algorithms as a client parsing the member sees them rather than by matching bytes:
+# `x509-cert` for the certificate and its `SubjectPublicKeyInfo`, `pkcs1` for the RSA key
+# inside it. The versions the sibling certificate-manager service reads certificates with.
+x509-cert = "0.2"
+pkcs1 = "0.7"
 
 [lints]
 workspace = true

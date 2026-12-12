@@ -2920,9 +2920,9 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
     }
 
     /// Mint a fresh id of the shape API Gateway assigns a record created UNDER an existing
-    /// parent — a `Resource`, a `Model`, a `Deployment` or an `Authorizer` of one REST API, and
-    /// a `ClientCertificate` of the account — six lowercase alphanumeric characters; see
-    /// [`Self::mint_id`] for how an id is drawn.
+    /// parent — a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a
+    /// `DocumentationPart` of one REST API, and a `ClientCertificate` of the account — six
+    /// lowercase alphanumeric characters; see [`Self::mint_id`] for how an id is drawn.
     ///
     /// The width belongs to the record KIND, not to the operation that creates it: a model an
     /// import materialises is minted here exactly as `CreateModel` mints one.
@@ -2937,15 +2937,9 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
         self.sequence_counter
     }
 
-    /// Mint `count` ids at once, so a handler that needs several can take the store
-    /// lock once and then do its work — building a cloned resource tree, say — with the
-    /// lock released.
-    pub fn reserve_ids(&mut self, count: usize) -> Vec<String> {
-        (0..count).map(|_| self.mint_id()).collect()
-    }
-
-    /// Mint `count` ids for records held UNDER an existing parent at once; see
-    /// [`Self::reserve_ids`] and [`Self::mint_sub_resource_id`].
+    /// Mint `count` ids for records held UNDER an existing parent at once, so a handler that
+    /// needs several can take the store lock once and then do its work — building a cloned
+    /// resource tree, say — with the lock released; see [`Self::mint_sub_resource_id`].
     pub fn reserve_sub_resource_ids(&mut self, count: usize) -> Vec<String> {
         (0..count).map(|_| self.mint_sub_resource_id()).collect()
     }

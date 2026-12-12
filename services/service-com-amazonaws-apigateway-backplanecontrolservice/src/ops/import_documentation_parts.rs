@@ -964,8 +964,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // One id and one creation rank per part this import CREATES: an entry that lands
         // on the part already documenting its entity keeps that part's id and rank
-        // instead.
-        let ids = store.reserve_ids(minted_count);
+        // instead. The width is the RECORD's and not the operation's, so a part an import
+        // creates is minted exactly as `CreateDocumentationPart` mints one.
+        let ids = store.reserve_sub_resource_ids(minted_count);
         let sequences: Vec<u64> = (0..minted_count).map(|_| store.next_sequence()).collect();
 
         let api = store.rest_apis.get_mut(&input.rest_api_id).ok_or_else(|| {

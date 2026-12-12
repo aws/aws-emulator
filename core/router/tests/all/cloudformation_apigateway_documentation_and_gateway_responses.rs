@@ -74,9 +74,12 @@ const TERMINAL_DEADLINE: Duration = Duration::from_secs(120);
 /// How long to wait before looking at the stack again.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-/// How many characters an identifier API Gateway mints carries, and the alphabet every minted
-/// id draws from: ten lowercase alphanumerics.
-const MINTED_ID_LEN: usize = 10;
+/// How many characters the identifier of a record API Gateway creates UNDER an existing parent
+/// carries, and the alphabet every minted id draws from: six lowercase alphanumerics. A
+/// documentation part belongs to one REST API, so that is the width its id is drawn at — where a
+/// record the account holds under a name of the whole service's (the `RestApi` itself, an
+/// `ApiKey`) carries ten.
+const SUB_RESOURCE_ID_LEN: usize = 6;
 
 /// The emulator as it is ASSEMBLED, on one engine: the resources CloudFormation creates are the
 /// resources this suite then reads.
@@ -271,9 +274,10 @@ async fn validation_results(
         .collect()
 }
 
-/// Whether `id` is of the shape API Gateway MINTS an identifier in.
-fn is_minted_id(id: &str) -> bool {
-    id.chars().count() == MINTED_ID_LEN
+/// Whether `id` is of the shape API Gateway MINTS the identifier of a record created under an
+/// existing parent in.
+fn is_sub_resource_id(id: &str) -> bool {
+    id.chars().count() == SUB_RESOURCE_ID_LEN
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -451,9 +455,9 @@ async fn a_stacks_documentation_and_gateway_responses_are_created_in_api_gateway
     ] {
         let reference = published(output);
         assert!(
-            is_minted_id(&reference),
+            is_sub_resource_id(&reference),
             "case {case:?}: expected {what}'s Ref to be an identifier API Gateway minted \
-             ({MINTED_ID_LEN} lowercase alphanumerics), got {reference:?}"
+             ({SUB_RESOURCE_ID_LEN} lowercase alphanumerics), got {reference:?}"
         );
     }
 

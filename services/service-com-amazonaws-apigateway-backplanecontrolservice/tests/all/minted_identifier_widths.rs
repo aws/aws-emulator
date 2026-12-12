@@ -11,9 +11,10 @@
 //!
 //! The RULE under test: an id API Gateway mints is lowercase alphanumeric, unique, and as
 //! wide as the KIND of record it names — six characters for a record created under an existing
-//! parent (a `Resource`, a `Model`, a `Deployment` or an `Authorizer` of one REST API, a
-//! `ClientCertificate` of the account), ten for a record the account holds under a name of the
-//! whole service's (the `RestApi` itself, the root resource minted with it, an `ApiKey`) — and
+//! parent (a `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a `DocumentationPart` of
+//! one REST API, a `ClientCertificate` of the account), ten for a record the account holds
+//! under a name of the whole service's (the `RestApi` itself, the root resource minted with it,
+//! an `ApiKey`) — and
 //! every character position of it varies, so no part of an id is a fixed literal a client could
 //! read as meaning anything.
 //!
@@ -30,6 +31,9 @@ use serde_json::{json, Value};
 use crate::api_key_lifecycle::create_key;
 use crate::authorizer_lifecycle::{created_authorizer, token_request};
 use crate::client_certificates::generated;
+use crate::documentation_parts::{
+    content_map, created_part_id, get_part, import_body, import_parts, listed_ids,
+};
 use crate::models::{created_model, json_schema};
 use crate::patch_updates::{patch_ok, replace};
 use crate::rest_api_lifecycle::{
@@ -373,6 +377,114 @@ async fn a_client_certificate_of_the_account_is_identified_by_six_lowercase_alph
         &ids,
         SUB_RESOURCE_ID_CHARS,
     );
+}
+
+#[tokio::test]
+async fn a_documentation_part_of_an_api_is_identified_by_six_lowercase_alphanumerics() {
+    // Rows differ along what the rule generalises over: the API ENTITY the part documents —
+    // which decides the location members the request carries — and the operation that created
+    // the record, since the width belongs to the record kind and not to the operation. The
+    // entity types and their valid location members are the sibling `documentation_parts`
+    // suite's table, whose source is `DocumentationPartLocation`'s own documentation; the rows
+    // here are the ones that need no other record behind them.
+    let rows: Vec<(&str, Value)> = vec![
+        ("API", json!({ "type": "API" })),
+        ("MODEL", json!({ "type": "MODEL", "name": "Pet" })),
+        ("RESOURCE", json!({ "type": "RESOURCE", "path": "/pets" })),
+        (
+            "METHOD",
+            json!({ "type": "METHOD", "path": "/pets", "method": "GET" }),
+        ),
+        (
+            "QUERY_PARAMETER",
+            json!({
+                "type": "QUERY_PARAMETER",
+                "path": "/pets",
+                "method": "GET",
+                "name": "petId",
+            }),
+        ),
+        (
+            "RESPONSE",
+            json!({
+                "type": "RESPONSE",
+                "path": "/pets",
+                "method": "GET",
+                "statusCode": "404",
+            }),
+        ),
+    ];
+
+    let gateway = Gateway::new();
+    let mut minted: BTreeSet<String> = BTreeSet::new();
+    let (api, _root) = create_api(&gateway, "documentation-part-ids").await;
+
+    let mut ids: Vec<String> = Vec::new();
+    for (case, location) in &rows {
+        let id = created_part_id(
+            &gateway,
+            &api,
+            location.clone(),
+            &content_map(&format!("the {case} entity")),
+            case,
+        )
+        .await;
+        assert_minted(case, &id, SUB_RESOURCE_ID_CHARS, &mut minted);
+
+        // The id is what the record is addressed by: the read through it reports the same
+        // part.
+        let read = get_part(&gateway, &api, &id).await;
+        assert_eq!(
+            read.status, 200,
+            "case {case}: expected 200 from GetDocumentationPart, got {} with {:?}",
+            read.status, read.body
+        );
+        assert_eq!(
+            string_member(&read.body, "id", case),
+            id,
+            "case {case}: GetDocumentationPart must report the id it was addressed by, got {:?}",
+            read.body
+        );
+        ids.push(id);
+    }
+
+    // A part an IMPORT creates is minted the same way: the width is the record's, not the
+    // creating operation's.
+    let entries: Vec<(Value, Value)> = (0..RECORDS_PER_KIND)
+        .map(|index| {
+            (
+                json!({
+                    "type": "METHOD",
+                    "path": format!("/imported-{index}"),
+                    "method": "GET",
+                }),
+                json!({ "description": format!("imported entity {index}") }),
+            )
+        })
+        .collect();
+    let imported = import_parts(&gateway, &api, Some("merge"), false, &import_body(&entries)).await;
+    assert_eq!(
+        imported.status, 200,
+        "case ImportDocumentationParts: expected 200, got {} with {:?}",
+        imported.status, imported.body
+    );
+
+    // Every part of the API, read back through the LISTING — the path a client walks the
+    // documentation set over: each one carries an id of the record kind's own width.
+    let listed = listed_ids(&gateway, &api, "limit=500", "GetDocumentationParts").await;
+    assert_eq!(
+        listed.len(),
+        rows.len() + RECORDS_PER_KIND,
+        "case GetDocumentationParts: expected one part per documented entity, got {listed:?}"
+    );
+    for id in &listed {
+        if ids.contains(id) {
+            continue;
+        }
+        assert_minted("an imported documentation part", id, SUB_RESOURCE_ID_CHARS, &mut minted);
+        ids.push(id.clone());
+    }
+    assert_every_position_varies("a minted documentation part id", &ids, SUB_RESOURCE_ID_CHARS);
 }
 
 #[tokio::test]

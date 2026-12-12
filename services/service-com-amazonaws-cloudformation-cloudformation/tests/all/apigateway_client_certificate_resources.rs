@@ -47,8 +47,8 @@ const CLIENT_CERTIFICATE_TYPE: &str = "AWS::ApiGateway::ClientCertificate";
 const CLIENT_CERTIFICATE_ID_CHARACTERS: usize = 6;
 
 /// The fixed text a PEM-encoded certificate opens with, as the encoding writes it: the label
-/// line and the CRLF that ends it. A member carrying real material begins with exactly this.
-const PEM_PREAMBLE: &str = "-----BEGIN CERTIFICATE-----\r\n";
+/// line and the LF that ends it. A member carrying real material begins with exactly this.
+const PEM_PREAMBLE: &str = "-----BEGIN CERTIFICATE-----\n";
 
 /// The error API Gateway answers for a client certificate it does not hold, and the message
 /// that refusal carries — entirely fixed text, with no part taken from the request

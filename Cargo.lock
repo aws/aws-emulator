@@ -11194,6 +11194,7 @@ dependencies = [
  "aws-emulator-smithy-macros",
  "aws-emulator-smithy-schema-server",
  "aws-emulator-smithy-server-runtime",
+ "aws-lc-rs",
  "aws-sdk-acm",
  "aws-sdk-apigatewayv2",
  "aws-sdk-ec2",
@@ -11220,6 +11221,7 @@ dependencies = [
  "mime",
  "pem",
  "percent-encoding",
+ "pkcs1",
  "quick-xml",
  "rand 0.9.5",
  "rcgen",
@@ -11253,6 +11255,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "x509-cert",
  "yaml-rust2",
  "zip",
 ]

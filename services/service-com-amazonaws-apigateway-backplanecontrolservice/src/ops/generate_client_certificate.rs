@@ -212,6 +212,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into()
         };
+        // The growth a caller drives is bounded at API Gateway's published quota for the
+        // account's client certificates, and that refusal is one sentence whichever of the two
+        // readings of the store below reaches it.
+        let quota_reached = || -> Self::Error {
+            GenerateClientCertificateErrorModeled::LimitExceededException(LimitExceededException {
+                retry_after_seconds: None,
+                message: Some(crate::state::quota_reached(
+                    "Client Certificates",
+                    "account",
+                )),
+            })
+            .into()
+        };
 
         let state = crate::state::service_state(&*self.engine)
             .ok_or_else(crate::state::state_unavailable)?;
@@ -222,21 +235,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let created_date = crate::state::now();
         let expiration_date = crate::state::client_certificate_expiration(created_date);
+        // A request the quota already refuses issues nothing, so the ceiling is read before
+        // the material is minted: a caller holding the account at its quota cannot drive a
+        // prime search per call. The reading the record is stored under is the one below.
+        if state.lock().client_certificates.len() >= crate::state::MAX_CLIENT_CERTIFICATES {
+            return Err(quota_reached());
+        }
+        // The key pair the certificate certifies is minted BEFORE the store is locked and on
+        // the BLOCKING pool: searching for RSA primes is CPU work
+        // (`state::mint_client_certificate_key_pair`), so it runs where it starves no async
+        // worker of this runtime, and the pool itself is what bounds how many such mints run
+        // at once — the same place and for the same reason the sibling certificate-manager
+        // service mints a certificate's key pair.
+        let key_pair =
+            ::tokio::task::spawn_blocking(crate::state::mint_client_certificate_key_pair)
+                .await
+                // Only a panicking mint or a runtime that is shutting down answers here, and
+                // neither leaves material to report: the refusal is the one an unissued
+                // certificate gets.
+                .map_err(|_| crate::state::client_certificate_not_issued())?
+                .ok_or_else(crate::state::client_certificate_not_issued)?;
         let mut store = state.lock();
 
-        // Bound the growth a caller drives, at API Gateway's published quota for the
-        // account's client certificates.
+        // The quota again, now under the lock the record is stored through: this is the
+        // reading that decides, so two requests arriving together cannot both store past it.
         if store.client_certificates.len() >= crate::state::MAX_CLIENT_CERTIFICATES {
-            return Err(GenerateClientCertificateErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    retry_after_seconds: None,
-                    message: Some(crate::state::quota_reached(
-                        "Client Certificates",
-                        "account",
-                    )),
-                },
-            )
-            .into());
+            return Err(quota_reached());
         }
 
         let id = store.mint_sub_resource_id();
@@ -248,6 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // condition itself (`state::client_certificate_not_issued`), and is non-retryable
         // for the reason given there.
         let pem_encoded_certificate = crate::state::mint_client_certificate_pem(
+            &key_pair,
             &id,
             created_date,
             expiration_date,

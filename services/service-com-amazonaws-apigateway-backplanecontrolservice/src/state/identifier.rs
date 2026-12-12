@@ -25,9 +25,9 @@ const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 pub const ACCOUNT_RECORD_ID_LEN: usize = 10;
 
 /// The width of an API Gateway id that names a record CREATED UNDER an existing parent — a
-/// `Resource`, a `Model`, a `Deployment` or an `Authorizer` of one REST API, and a
-/// `ClientCertificate` of the account: six characters, which is the width those records' ids
-/// are recorded at and the width a client that length-bounds one expects.
+/// `Resource`, a `Model`, a `Deployment`, an `Authorizer` or a `DocumentationPart` of one REST
+/// API, and a `ClientCertificate` of the account: six characters, which is the width those
+/// records' ids are recorded at and the width a client that length-bounds one expects.
 ///
 /// The width is a property of the record KIND and of nothing else, so every operation that
 /// mints an id for a kind mints it at that kind's width: one created by importing a definition

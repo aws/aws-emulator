@@ -564,7 +564,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let (id, sequence) = match documented {
             Some(existing) => existing,
-            None => (store.mint_id(), store.next_sequence()),
+            // A documentation part is created UNDER the api that documents the entity, so its
+            // identifier carries the width that kind of record is addressed by.
+            None => (store.mint_sub_resource_id(), store.next_sequence()),
         };
 
         let api = store.rest_apis.get_mut(&input.rest_api_id).ok_or_else(|| {

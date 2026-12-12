@@ -40,13 +40,41 @@ pub fn client_certificate_expiration(
     ::aws_smithy_types::DateTime::from_secs(created_date.secs().saturating_add(validity))
 }
 
-/// The certificate `GenerateClientCertificate` issues for the record `client_certificate_id`,
-/// PEM-encoded, valid over the record's own window.
+/// The key pair one generated client certificate certifies: a 2048-bit RSA pair, the key
+/// family and size API Gateway issues a client certificate over — so a client that reads the
+/// certificate's algorithm, or embeds it in a backend configuration, sees the kind of
+/// certificate the service issues rather than whatever a generator's default happens to be.
+///
+/// Minted through the provider this tree already generates key material with and handed to
+/// the certificate generator as the PKCS#8 it reads a key from, so the certificate certifies
+/// THIS pair rather than one the generator minted for itself.
+///
+/// CPU work whose cost the CALLER places: searching for RSA primes takes orders of magnitude
+/// longer than generating an elliptic-curve key, so it is called BEFORE the store is locked
+/// and from the blocking pool rather than from an async worker
+/// (`crate::ops::generate_client_certificate`) — no other request of this service waits on the
+/// store while a pair is minted, and nothing on the runtime waits on the prime search.
+///
+/// `None` when no pair could be minted or the generator cannot read it, which leaves the
+/// certificate unissued rather than issued over a key that is not this record's.
+pub fn mint_client_certificate_key_pair() -> Option<::rcgen::KeyPair> {
+    let pair =
+        ::aws_lc_rs::signature::RsaKeyPair::generate(::aws_lc_rs::rsa::KeySize::Rsa2048).ok()?;
+    let pkcs8: ::aws_lc_rs::encoding::Pkcs8V1Der =
+        ::aws_lc_rs::encoding::AsDer::as_der(&pair).ok()?;
+    let pkcs8_pem = encode_pem(PRIVATE_KEY_PEM_TAG, pkcs8.as_ref());
+    ::rcgen::KeyPair::from_pkcs8_pem_and_sign_algo(&pkcs8_pem, &::rcgen::PKCS_RSA_SHA256).ok()
+}
+
+/// The certificate `GenerateClientCertificate` issues for the record `client_certificate_id`
+/// over `key_pair`, PEM-encoded, valid over the record's own window.
 ///
 /// A REAL self-signed X.509 certificate, issued through the maintained generator this tree
 /// already uses for certificate material, so what the member carries is a certificate a
-/// client can parse and present rather than text in the shape of one. The record is named
-/// in the subject's common name — an integration endpoint identifies the caller by the
+/// client can parse and present rather than text in the shape of one. It certifies the pair
+/// [`mint_client_certificate_key_pair`] minted and is signed with it, which is what makes the
+/// certificate's algorithm `sha256WithRSAEncryption` over a 2048-bit RSA key. The record is
+/// named in the subject's common name — an integration endpoint identifies the caller by the
 /// certificate's subject — and no subject alternative name is set, because the certificate
 /// authenticates an API Gateway stage rather than a host.
 ///
@@ -63,35 +91,49 @@ pub fn client_certificate_expiration(
 /// `None` when the material does not issue, which a caller is told about rather than being
 /// handed a record with no certificate in it.
 pub fn mint_client_certificate_pem(
+    key_pair: &::rcgen::KeyPair,
     client_certificate_id: &str,
     created_date: ::aws_smithy_types::DateTime,
     expiration_date: ::aws_smithy_types::DateTime,
 ) -> Option<String> {
     let (from_year, from_month, from_day) = certificate_day(created_date)?;
     let (to_year, to_month, to_day) = certificate_day(expiration_date)?;
-    let key = ::rcgen::KeyPair::generate().ok()?;
     let mut params = ::rcgen::CertificateParams::new(Vec::<String>::new()).ok()?;
     let mut subject = ::rcgen::DistinguishedName::new();
     subject.push(::rcgen::DnType::CommonName, client_certificate_id);
     params.distinguished_name = subject;
     params.not_before = ::rcgen::date_time_ymd(from_year, from_month, from_day);
     params.not_after = ::rcgen::date_time_ymd(to_year, to_month, to_day);
-    let issued = params.self_signed(&key).ok()?;
-    Some(::pem::encode_config(
-        &::pem::Pem::new(CERTIFICATE_PEM_TAG, issued.der().to_vec()),
+    let issued = params.self_signed(key_pair).ok()?;
+    Some(encode_pem(CERTIFICATE_PEM_TAG, issued.der().as_ref()))
+}
+
+/// `der` in the PEM container under `tag`: the encapsulation boundaries, the base64 body
+/// between them and [`PEM_LINE_ENDING`] after every line, written by the maintained coder for
+/// the format.
+fn encode_pem(tag: &str, der: &[u8]) -> String {
+    ::pem::encode_config(
+        &::pem::Pem::new(tag, der.to_vec()),
         ::pem::EncodeConfig::new().set_line_ending(PEM_LINE_ENDING),
-    ))
+    )
 }
 
 /// The PEM label a certificate is encapsulated under, which is what makes the text open with
 /// `-----BEGIN CERTIFICATE-----` and close with the matching end line.
 const CERTIFICATE_PEM_TAG: &str = "CERTIFICATE";
 
-/// The line ending API Gateway writes a generated certificate's PEM with: `CRLF`, the ending
-/// the encapsulation boundaries and every base64 line of a reported
+/// The PEM label a PKCS#8 `PrivateKeyInfo` is encapsulated under (RFC 7468 section 10), which
+/// is the framing the certificate generator reads a key pair from. It frames the key this
+/// process holds for one signature and never leaves it: no operation of this service reports
+/// a private key.
+const PRIVATE_KEY_PEM_TAG: &str = "PRIVATE KEY";
+
+/// The line ending a generated certificate's PEM is written with: `LF`, the ending the
+/// encapsulation boundaries and every base64 line of a reported
 /// `ClientCertificate$pemEncodedCertificate` are terminated by — so the text begins with
-/// `-----BEGIN CERTIFICATE-----\r\n`.
-const PEM_LINE_ENDING: ::pem::LineEnding = ::pem::LineEnding::CRLF;
+/// `-----BEGIN CERTIFICATE-----\n` and a reader that splits the armour on `\n` is handed
+/// lines with nothing trailing them.
+const PEM_LINE_ENDING: ::pem::LineEnding = ::pem::LineEnding::LF;
 
 /// What `GenerateClientCertificate` answers when [`mint_client_certificate_pem`] issues no
 /// material.
