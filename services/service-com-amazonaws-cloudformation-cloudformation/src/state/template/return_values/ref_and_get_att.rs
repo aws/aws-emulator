@@ -2728,6 +2728,28 @@ pub(crate) fn return_values(
             attributes.insert(POLLY_LEXICON_ID_ATTRIBUTE.to_string(), arn.clone());
             (arn, attributes)
         }
+        // AWS Chatbot's own control plane: the custom action an `AWS::Chatbot::CustomAction`
+        // declares. "Ref returns the CustomActionArn", and `Fn::GetAtt` reads that same
+        // `CustomActionArn`. AWS Chatbot mints NEITHER: the action's name is "included in the
+        // Amazon Resource Name (ARN)" and every call on one addresses it by that ARN alone, so
+        // it is built around the declared name here exactly as that service mints it
+        // (`CustomActionArn`) and `super::provisioning` re-points nothing
+        // ([`super::provisioner::Provisioner::ChatbotCustomAction`]). The ARN carries NO
+        // region — a custom action is account-scoped
+        // ([`CHATBOT_ACCOUNT_SCOPED_REGION`]) — so the same declaration names the same action
+        // whichever Region the stack is deployed in.
+        CHATBOT_CUSTOM_ACTION => {
+            let arn = ::emulator_server::emulator_arn(
+                CHATBOT_ARN_NAMESPACE,
+                CHATBOT_ACCOUNT_SCOPED_REGION,
+                &format!("{CHATBOT_CUSTOM_ACTION_PATH}/{name}"),
+            );
+            attributes.insert(
+                CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE.to_string(),
+                arn.clone(),
+            );
+            (arn, attributes)
+        }
         // AWS HealthLake's own control plane: the FHIR data store an
         // `AWS::HealthLake::FHIRDatastore` declares. "Ref returns the DatastoreId";
         // Fn::GetAtt reads `DatastoreArn`, `DatastoreEndpoint`, `DatastoreId` and

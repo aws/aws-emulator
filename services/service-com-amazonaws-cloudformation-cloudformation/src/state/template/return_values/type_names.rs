@@ -913,6 +913,45 @@ pub(super) const POLLY_LEXICON_ID_ATTRIBUTE: &str = "Id";
 /// Every `Fn::GetAtt` attribute the type publishes, which is that one value.
 pub(super) const POLLY_LEXICON_ATTRIBUTES: &[&str] = &[POLLY_LEXICON_ID_ATTRIBUTE];
 
+/// The `AWS::<cloudFormationName>::<Resource>` type of an AWS Chatbot CUSTOM ACTION: the
+/// parameterized command that service's own `CreateCustomAction` makes, invokable as an alias
+/// or as a button on a notification. The middle segment is that model's own
+/// `awsService.cloudFormationName` (`Chatbot`).
+///
+/// "Ref returns the CustomActionArn", and `Fn::GetAtt` reads that same
+/// [`CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE`] — the handle every later call of that service on an
+/// action takes (`GetCustomAction`, `UpdateCustomAction` and `DeleteCustomAction` each address
+/// one by its `CustomActionArn` alone).
+///
+/// That ARN is built from the `ActionName` the declaration states, which is "included in the
+/// Amazon Resource Name (ARN)" of the action: AWS Chatbot mints no identifier of its own for
+/// one, so the whole identity is a function of the declaration and
+/// [`identity_is_service_assigned`] does NOT name this type.
+pub const CHATBOT_CUSTOM_ACTION: &str = "AWS::Chatbot::CustomAction";
+
+/// AWS Chatbot's ARN namespace, which that model carries as `awsService.arnNamespace`
+/// (`chatbot`) and a custom action's ARN is named under.
+pub const CHATBOT_ARN_NAMESPACE: &str = "chatbot";
+
+/// The resource path a custom action's ARN carries before the action's name, from the modelled
+/// `CustomActionArn`
+/// (`^arn:aws:chatbot:[A-Za-z0-9_/.-]{0,63}:[A-Za-z0-9_/.-]{0,63}:custom-action/[a-zA-Z0-9_-]{1,64}$`).
+pub(crate) const CHATBOT_CUSTOM_ACTION_PATH: &str = "custom-action";
+
+/// The REGION segment a custom action's ARN carries: NONE. A custom action is scoped to the
+/// ACCOUNT rather than to a Region, which is what that modelled pattern admits by bounding the
+/// region segment at `{0,63}` — zero length included — so one action name is one action for the
+/// whole account whichever Region a stack is deployed in.
+pub(crate) const CHATBOT_ACCOUNT_SCOPED_REGION: &str = "";
+
+/// The one read-only value an `AWS::Chatbot::CustomAction` publishes, which is also the type's
+/// primary identifier and what its `Ref` returns: the action's ARN.
+pub const CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE: &str = "CustomActionArn";
+
+/// Every `Fn::GetAtt` attribute the type publishes, which is that one value.
+pub(super) const CHATBOT_CUSTOM_ACTION_ATTRIBUTES: &[&str] =
+    &[CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE];
+
 /// The `AWS::<cloudFormationName>::<Resource>` types of the two AWS HealthLake resources a
 /// template declares. The middle segment is that model's own `awsService.cloudFormationName`
 /// (`HealthLake`).

@@ -648,6 +648,12 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // declaration states rather than minted by Amazon Polly, so the naming rules compute
         // it from the declaration itself.
         POLLY_LEXICON => POLLY_LEXICON_ATTRIBUTES,
+        // An AWS Chatbot custom action publishes the one read-only value its type carries,
+        // which is the handle every call of that service on an action takes — its ARN, which
+        // this type's `Ref` returns too. It is built from the `ActionName` the declaration
+        // states rather than minted by AWS Chatbot, so the naming rules compute it from the
+        // declaration itself.
+        CHATBOT_CUSTOM_ACTION => CHATBOT_CUSTOM_ACTION_ATTRIBUTES,
         // An Amazon GameLift Servers build and a Realtime script each publish the id that
         // service minted and the ARN built around it, which are the two return values these
         // naming rules compute a stand-in for before the resource exists.

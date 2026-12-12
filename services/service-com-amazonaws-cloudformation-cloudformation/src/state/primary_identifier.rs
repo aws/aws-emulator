@@ -363,6 +363,11 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // takes. The type declares no name at all: an account administers one graph per
         // Region, and the ARN is the only handle to it.
         DETECTIVE_GRAPH => DETECTIVE_GRAPH_ARN_ATTRIBUTE,
+        // An AWS Chatbot custom action, identified by the ARN that service names it by ("Ref
+        // returns the CustomActionArn") — the `CustomActionArn` every call on an action takes,
+        // which this type publishes as its one read-only attribute. Its own `ActionName` is
+        // only the segment that ARN carries.
+        CHATBOT_CUSTOM_ACTION => CHATBOT_CUSTOM_ACTION_ARN_ATTRIBUTE,
         // An ARC Region switch plan, identified by the ARN that service minted for it ("Ref
         // returns the plan ARN") — the `arn` every later call of that service on a plan takes.
         // Its own `Name` is only what the plan is called: the ARN carries that name beside a

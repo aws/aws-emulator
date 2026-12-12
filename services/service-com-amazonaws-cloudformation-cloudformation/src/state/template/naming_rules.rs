@@ -1309,6 +1309,14 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
             Some("StatementName")
         }
         "AWS::BedrockAgentCore::Runtime" => Some("AgentRuntimeName"),
+        // AWS Chatbot's `CreateCustomAction` takes the action's own name as its `ActionName`
+        // member — "this name is included in the Amazon Resource Name (ARN)", which is the
+        // handle every later call of that service on an action addresses it by — so
+        // `AWS::Chatbot::CustomAction` publishes `ActionName`, where the type's last segment is
+        // `CustomAction`: neither `CustomActionName` nor `Name` finds it, and a generated
+        // `<stack>-<logical id>-<unique id>` would name no action that service holds (and would
+        // break the alphabet the name publishes).
+        crate::state::template::CHATBOT_CUSTOM_ACTION => Some("ActionName"),
         // AWS Backup's `CreateLogicallyAirGappedBackupVault` takes the vault's own name as its
         // `BackupVaultName` `@httpLabel` — the name every call of that service on a vault
         // addresses it by, whatever kind of vault it is — so

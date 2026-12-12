@@ -313,6 +313,28 @@ pub const PATTERNED_PROPERTIES: &[PatternedProperty] = &[
         property: &["GuardianAttributes", "OptimizedSharedDelivery"],
         pattern: "ENABLED|DISABLED",
     },
+    // `AWS::Chatbot::CustomAction`'s `ActionName` is `CreateCustomAction$ActionName`, "the name
+    // of the custom action. This name is included in the Amazon Resource Name (ARN)", over the
+    // alphabet AWS Chatbot publishes for that member
+    // (`smithy_query(query="operation", operation="CreateCustomAction")` of the
+    // `com-amazonaws-chatbot-wheatleyorchestration-20171011` model: `CustomActionName`'s
+    // `@pattern("^[a-zA-Z0-9_-]{1,64}$")`), which this type's schema states verbatim, anchors,
+    // bounds and all — so a name carrying a space, or longer than the form admits, is one no
+    // action could be created under and none of this account's ARNs could carry.
+    PatternedProperty {
+        resource_type: crate::state::template::CHATBOT_CUSTOM_ACTION,
+        property: &["ActionName"],
+        pattern: r"^[a-zA-Z0-9_-]{1,64}$",
+    },
+    // ...and its `AliasName` is that call's `AliasName`, "the name used to invoke this action in
+    // a chat channel", over the alphabet that member publishes
+    // (`^[A-Za-z0-9-_]+$`, with the `@length(1..30)` bound being a constraint class this stage
+    // does not judge).
+    PatternedProperty {
+        resource_type: crate::state::template::CHATBOT_CUSTOM_ACTION,
+        property: &["AliasName"],
+        pattern: r"^[A-Za-z0-9-_]+$",
+    },
     // `AWS::RedshiftServerless::Snapshot` has no row: `CreateSnapshot` publishes no pattern for
     // either of the names it takes (`namespaceName`, `snapshotName` are plain strings in that
     // model), so there is no published form a declaration of that type could be held to here.
@@ -513,6 +535,21 @@ mod tests {
     /// The type whose nested rows the table below is also about.
     const BCM_DASHBOARD: &str = crate::state::template::BCM_DASHBOARD;
 
+    /// The AWS Chatbot type whose two patterned names the table below is also about.
+    const CHATBOT_CUSTOM_ACTION: &str = crate::state::template::CHATBOT_CUSTOM_ACTION;
+
+    /// The LONGEST `ActionName` the published form admits, and one character past it: the
+    /// `{1,64}` of `^[a-zA-Z0-9_-]{1,64}$` bounds the length as well as the alphabet, so the
+    /// bound itself and the first value outside it are both rows of the table below. Their
+    /// widths are asserted in the test rather than counted by eye.
+    const LONGEST_ACTION_NAME: &str =
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ACTION_NAME_PAST_ITS_BOUND: &str =
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /// The widths those two values are chosen for: the published maximum, and one past it.
+    const LONGEST_ACTION_NAME_CHARACTERS: usize = 64;
+
     /// RULE: a value outside the pattern its type's schema states for the property fails the
     /// validation, quoting that value and that pattern at the path of the member that carries
     /// it; a value the pattern matches does not. The rows span the catalogue — types and
@@ -521,6 +558,20 @@ mod tests {
     /// the list it sits, and the forms a value can take.
     #[test]
     fn a_value_outside_its_pattern_fails_the_validation() {
+        // The two length rows are only the bound and one past it if their widths really are:
+        // a miscounted literal would otherwise pass for the wrong reason.
+        assert_eq!(
+            LONGEST_ACTION_NAME.chars().count(),
+            LONGEST_ACTION_NAME_CHARACTERS,
+            "case {LONGEST_ACTION_NAME:?}: expected the longest admitted action name to be \
+             {LONGEST_ACTION_NAME_CHARACTERS} characters"
+        );
+        assert_eq!(
+            ACTION_NAME_PAST_ITS_BOUND.chars().count(),
+            LONGEST_ACTION_NAME_CHARACTERS + 1,
+            "case {ACTION_NAME_PAST_ITS_BOUND:?}: expected one character past the longest \
+             admitted action name"
+        );
         // (case, type, properties, the (chain, path, value) the stage must report — `None` for a
         // declaration every judged value of which its pattern matches).
         let rows: &[PatternRow] = &[
@@ -842,6 +893,66 @@ mod tests {
                 json!({"OriginAccessControlConfig": {
                     "Name": "oac", "SigningProtocol": {"Ref": "Protocol"},
                     "SigningBehavior": "always", "OriginAccessControlOriginType": "s3"}}),
+                None,
+            ),
+            // An AWS Chatbot custom action, whose `ActionName` form bounds the LENGTH as well
+            // as the alphabet: each published bound and one value past it, beside the alphabet
+            // itself.
+            (
+                "a custom action whose name carries spaces, which its alphabet does not",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": "bad action name",
+                       "Definition": {"CommandText": "echo hi"}}),
+                Some((&["ActionName"], "ActionName", "bad action name")),
+            ),
+            (
+                "a custom action whose name carries a character outside its alphabet",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": "runbook.restart",
+                       "Definition": {"CommandText": "echo hi"}}),
+                Some((&["ActionName"], "ActionName", "runbook.restart")),
+            ),
+            (
+                "a custom action whose name is the shortest its form admits",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": "a", "Definition": {"CommandText": "echo hi"}}),
+                None,
+            ),
+            (
+                "a custom action whose name is the longest its form admits",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": LONGEST_ACTION_NAME,
+                       "Definition": {"CommandText": "echo hi"}}),
+                None,
+            ),
+            (
+                "a custom action whose name is one character past the longest",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": ACTION_NAME_PAST_ITS_BOUND,
+                       "Definition": {"CommandText": "echo hi"}}),
+                Some((&["ActionName"], "ActionName", ACTION_NAME_PAST_ITS_BOUND)),
+            ),
+            (
+                "a custom action over every character its alphabet carries",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": "Restart_web-01",
+                       "AliasName": "restart-web_01",
+                       "Definition": {"CommandText": "echo $instance"}}),
+                None,
+            ),
+            (
+                "a custom action whose chat-channel alias carries a space",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": "restart-web",
+                       "AliasName": "restart web",
+                       "Definition": {"CommandText": "echo hi"}}),
+                Some((&["AliasName"], "AliasName", "restart web")),
+            ),
+            (
+                "a custom action whose name has not landed yet",
+                CHATBOT_CUSTOM_ACTION,
+                json!({"ActionName": {"Ref": "ActionNameParameter"},
+                       "Definition": {"CommandText": "echo hi"}}),
                 None,
             ),
         ];

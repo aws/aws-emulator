@@ -161,6 +161,7 @@ use super::template::{
     CLOUDFRONT_REALTIME_LOG_CONFIG, CLOUDFRONT_TRUST_STORE, CLOUDFRONT_VPC_ORIGIN,
     CLOUDHSM_CLUSTER,
     CUSTOMER_PROFILES_DOMAIN, DETECTIVE_GRAPH,
+    CHATBOT_CUSTOM_ACTION,
     DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     DIRECTORY_SERVICE_MICROSOFT_AD, DIRECTORY_SERVICE_SIMPLE_AD,
     DLM_LIFECYCLE_POLICY, ECR_PULL_TIME_UPDATE_EXCLUSION, ECR_SIGNING_CONFIGURATION,
@@ -573,6 +574,12 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::CertificateManager::Account",
     "AWS::CertificateManager::AcmeEndpoint",
     "AWS::CertificateManager::Certificate",
+    // AWS Chatbot. A CUSTOM ACTION is the parameterized command that service's own
+    // `CreateCustomAction` makes — invokable as an alias or as a button on a notification —
+    // which `super::provisioner` creates there. (The namespace's other published types have no
+    // entry yet: a catalogued type with no provisioner deploys as declared-only, and a client
+    // that deployed one would read nothing back from the service that is supposed to own it.)
+    CHATBOT_CUSTOM_ACTION,
     // Clean Rooms ML. A training dataset is the metadata record that service's own
     // `CreateTrainingDataset` makes for a Glue table, which `super::provisioner` creates
     // there; a configured model algorithm is the container configuration a custom model is

@@ -515,6 +515,7 @@ use super::template::{
     CODEPIPELINE_ACTION_TYPE_IDENTITY, CODEPIPELINE_CUSTOM_ACTION_TYPE, CODEPIPELINE_PIPELINE,
     CODEPIPELINE_WEBHOOK,
     DETECTIVE_GRAPH,
+    CHATBOT_CUSTOM_ACTION,
     DIRECT_CONNECT_GATEWAY, DIRECT_CONNECT_RESILIENCY_GROUP,
     AUTOSCALING_GROUP, CUSTOMER_PROFILES_DOMAIN,
     COGNITO_USER_POOL_GROUP, DEFAULT_SCHEDULE_GROUP, DLM_LIFECYCLE_POLICY, EC2_LAUNCH_TEMPLATE, EC2_SECURITY_GROUP,
@@ -2002,6 +2003,14 @@ pub(super) enum Provisioner {
     /// its one published `Fn::GetAtt` attribute and the handle every call on a graph takes —
     /// so the ARN it answered is the resource's physical id ([`detective_graphs`]).
     DetectiveGraph,
+    /// `AWS::Chatbot::CustomAction`: the parameterized command AWS Chatbot's own
+    /// `CreateCustomAction` stores under the `ActionName` the declaration states and
+    /// `DeleteCustomAction` removes. "Ref returns the CustomActionArn", which is also the type's
+    /// one published `Fn::GetAtt` attribute and the handle every call on an action takes — and
+    /// that ARN carries the declared name, so nothing of the identity is that service's to mint
+    /// ([`chatbot_custom_actions`]). A changed `Definition`, `AliasName` or `Attachments` is
+    /// applied in place by that service's own `UpdateCustomAction`.
+    ChatbotCustomAction,
     /// `AWS::Config::ConfigurationRecorder`: the configuration recorder of AWS Config,
     /// which `PutConfigurationRecorder` creates under the name the template states and
     /// `DeleteConfigurationRecorder` deletes.
@@ -3635,6 +3644,11 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 delete_detective_graph(ctx, region, physical_resource_id).await
             }
+            // A custom action is addressed by the ARN AWS Chatbot stored it under, which is
+            // this resource's physical id.
+            Self::ChatbotCustomAction => {
+                delete_chatbot_custom_action(ctx, region, physical_resource_id).await
+            }
             // Each of the three AWS Config types is addressed by its own name, which is
             // this resource's physical id.
             Self::ConfigConfigurationRecorder => {
@@ -3974,6 +3988,10 @@ mod cleanrooms_ml_training_datasets;
 /// created in the service that owns it so a client's own `ListGraphs`, `ListTagsForResource`
 /// and every member call resolve the ARN the stack publishes.
 mod detective_graphs;
+/// The AWS CHATBOT CUSTOM ACTION arms: the parameterized command an
+/// `AWS::Chatbot::CustomAction` declares, created in the service that owns it so a client's own
+/// `ListCustomActions` and `GetCustomAction` resolve the ARN the stack publishes.
+mod chatbot_custom_actions;
 /// The AWS Backup Gateway HYPERVISOR arms: the on-premises host an
 /// `AWS::BackupGateway::Hypervisor` declares, imported into the service that owns it so a
 /// client's own reads — and the gateway a later declaration associates with it — resolve the
@@ -4471,6 +4489,7 @@ use bcm_dashboards::*;
 use application_signals::*;
 use cleanrooms_ml_training_datasets::*;
 use detective_graphs::*;
+use chatbot_custom_actions::*;
 /// The CloudHSM cluster arms. Visible to the rest of this service's state because the
 /// catalogue of declarable types, the naming rules and the return-value catalogue each key an
 /// entry for the type these arms provision.

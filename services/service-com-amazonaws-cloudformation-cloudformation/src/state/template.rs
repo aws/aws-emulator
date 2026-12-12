@@ -3343,6 +3343,10 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // carries: the `Id` a client reads the lexicon back by, which is the lexicon's ARN — the
     // value its `Ref` returns too.
     POLLY_LEXICON,
+    // The AWS Chatbot CUSTOM ACTION, publishing the one read-only value its type carries: the
+    // `CustomActionArn` every call of that service on an action takes, which is the value its
+    // `Ref` returns too.
+    CHATBOT_CUSTOM_ACTION,
     // The CloudHSM cluster, publishing the ARN built around the id that service mints for it
     // and the read-only values it reports for the cluster.
     CLOUDHSM_CLUSTER,

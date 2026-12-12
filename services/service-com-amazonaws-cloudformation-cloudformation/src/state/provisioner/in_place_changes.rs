@@ -402,6 +402,16 @@ impl Provisioner {
             Self::PollyLexicon => update_polly_lexicon(ctx, region, resource, declared)
                 .await
                 .map(Some),
+            // `UpdateCustomAction` carries a custom action's whole configuration beside the ARN
+            // that addresses it — its `Definition`, its `AliasName` and its `Attachments` —
+            // which is every property of this type but the name it is stored under and its
+            // tags, so a changed declaration is applied to the action the stack created rather
+            // than replacing it ([`update_chatbot_custom_action`]).
+            Self::ChatbotCustomAction => {
+                update_chatbot_custom_action(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // Everything an event subscription carries beside its name and its tags is a
             // member of `ModifyEventSubscription`, so a changed declaration is applied to the
             // subscription the stack created rather than replacing it

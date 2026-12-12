@@ -1256,6 +1256,10 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 describe_detective_graph(ctx, region, physical_resource_id).await
             }
+            // AWS Chatbot's own read of ONE custom action, by the ARN it is stored under.
+            Self::ChatbotCustomAction => {
+                describe_chatbot_custom_action(ctx, region, physical_resource_id).await
+            }
             // AWS Config's own reads of the three resources, each by the name it was
             // created under.
             Self::ConfigConfigurationRecorder => {

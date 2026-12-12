@@ -1601,6 +1601,13 @@ impl Provisioner {
             Self::DetectiveGraph => {
                 create_detective_graph(ctx, region, resource, propagated).await
             }
+            // `AWS::Chatbot::CustomAction` publishes `Tags` as a LIST of pairs, which
+            // `CreateCustomAction` takes as its own `Tags` list of `Tag{TagKey, TagValue}`, so a
+            // custom action a stack creates carries the tags CloudFormation gives it beside the
+            // ones the declaration asks for.
+            Self::ChatbotCustomAction => {
+                create_chatbot_custom_action(ctx, region, resource, propagated).await
+            }
             // `AWS::MWAA::Environment` publishes `Tags` as a MAP, which is the shape
             // `CreateEnvironment`'s own `Tags` member takes, so an environment a stack
             // creates carries the tags CloudFormation gives it beside the ones the
