@@ -33,6 +33,10 @@ use crate::microvm_lifecycle::{
 
 /// Every member a listed version shares with the `CreateMicrovmImage` response: the
 /// response is the stored record and so is the entry, so each one must agree.
+///
+/// `tags` is not among them: the create's are the IMAGE resource's key-value pairs,
+/// while a listed version's are "Key-value pairs associated with the version" — a set of
+/// its own, which `image_version_tag_isolation` owns.
 const SHARED_VERSION_MEMBERS: &[&str] = &[
     "imageArn",
     "imageVersion",
@@ -48,7 +52,6 @@ const SHARED_VERSION_MEMBERS: &[&str] = &[
     "additionalOsCapabilities",
     "hooks",
     "environmentVariables",
-    "tags",
     "createdAt",
 ];
 

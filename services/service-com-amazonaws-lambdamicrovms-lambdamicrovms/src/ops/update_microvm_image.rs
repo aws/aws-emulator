@@ -364,9 +364,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let image_version = crate::state::next_image_version(
             image.versions.keys().map(::std::string::String::as_str),
         );
-        // `tags` is not an input of this operation, so the new version carries the tag
-        // set the image carries — the one the tagging operations maintain.
-        let tags = image.tags.clone();
 
         // A member the request OMITS whose value the service supplies is resolved here
         // and stored, through the same resolution the create performs, so the version
@@ -410,7 +407,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // also its first write, so both stamps are this instant.
             created_at: updated_at,
             updated_at: Some(updated_at),
-            tags,
+            // "Key-value pairs associated with the version": a version's tag set is its
+            // OWN, so the version this update mints starts with none — the image's tag
+            // set, which the tagging operations maintain on the image resource, is not
+            // this version's and is reported by the image-addressed operations.
+            tags: ::std::collections::BTreeMap::new(),
             // The build is asynchronous: the version completes, and with it the image's
             // UPDATING -> UPDATED move, once the clock makes it due. Until then the
             // version the image was serving stays its active one.

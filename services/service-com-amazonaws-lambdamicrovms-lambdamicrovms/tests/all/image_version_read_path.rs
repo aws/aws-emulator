@@ -36,7 +36,9 @@ use crate::microvm_lifecycle::{
 /// means the same thing in both: each response is the stored record, so each one must
 /// agree. `state`, `updatedAt` and `status` are deliberately absent — on the create's
 /// response `state` is the IMAGE's `MicrovmImageState`, while here it is the version's
-/// own `MicrovmImageVersionState`.
+/// own `MicrovmImageVersionState`. `tags` is absent too: the create's are the IMAGE
+/// resource's key-value pairs, while the version read's are "Key-value pairs associated
+/// with the version" — a set of its own, which `image_version_tag_isolation` owns.
 const SHARED_WITH_THE_CREATE: &[&str] = &[
     "imageArn",
     "imageVersion",
@@ -52,14 +54,13 @@ const SHARED_WITH_THE_CREATE: &[&str] = &[
     "additionalOsCapabilities",
     "hooks",
     "environmentVariables",
-    "tags",
     "createdAt",
 ];
 
 /// Every member the version read shares with the `UpdateMicrovmImage` response AND that
 /// means the same thing in both.
 ///
-/// `createdAt` is absent as well as the three [`SHARED_WITH_THE_CREATE`] leaves out: on
+/// `createdAt` is absent as well as the four [`SHARED_WITH_THE_CREATE`] leaves out: on
 /// the update's response it is the IMAGE's creation instant, while here it is the instant
 /// the generation the update minted was created. `tags` is absent because
 /// `UpdateMicrovmImageResponse` declares none
