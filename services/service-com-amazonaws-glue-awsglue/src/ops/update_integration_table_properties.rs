@@ -1,15 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateIntegrationTableProperties
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateIntegrationTableProperties`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Writes an override onto the override properties of ONE replicated table on one leg of an
+//! integration — the record `CreateIntegrationTableProperties` opens in this account's
+//! per-pair namespace
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::integration_table_properties`]), addressed
+//! by the `ResourceArn` the request named and the `TableName` it carried.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateIntegrationTableProperties::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What the call carries is the OVERRIDE to apply, so each MEMBER of the side it states
+//! replaces the stored one and a member it leaves out — like the whole side it leaves out —
+//! is left as stored ([`crate::state::IntegrationTablePropertiesEntry::apply_update`]). That
+//! is what separates this write from the create, which RESTATES the side it names.
+//!
+//! The record is reached the way the read and the delete of one reach it: through the ARN of
+//! an integration LEG and the table it overrides, so a pair this account holds no record for
+//! — including one addressed by a replicated table's own ARN, which only the create takes —
+//! is the family's miss ([`crate::service::integration_properties::table_properties_miss`])
+//! and nothing is written for it.
+//!
+//! Every rule decided on the REQUEST BODY alone is answered BEFORE the `ResourceArn` is read
+//! at all, in the create's words and through the create's readings — the two sides being
+//! exclusive, a `SourceTableConfig` member the service does not process yet
+//! ([`crate::state::states_unsupported_source_table_properties`]) and a target table name
+//! that is no table identifier
+//! ([`crate::service::integration_properties::is_target_table_identifier`]) — so the two
+//! writes of one record cannot disagree about which configurations they take.
 //!
 //! ## Shape of an operation
 //!
@@ -152,20 +167,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateIntegrationTableProperties` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateIntegrationTablePropertiesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateIntegrationTableProperties"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // This operation models a server fault, so an unreachable store is reported
+            // as that rather than as a client error the caller could act on.
+            return Err(
+                UpdateIntegrationTablePropertiesErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some(
+                            "the Glue integration table property store is unavailable".into(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // One call carries the configuration of the ONE leg its `ResourceArn` names, so a
+        // request stating both sides addresses two legs at once and is refused before
+        // anything is written — the rule the create reads from the same one sentence, since
+        // the model marks both members optional individually.
+        if input.source_table_config.is_some() && input.target_table_config.is_some() {
+            return Err(
+                UpdateIntegrationTablePropertiesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::messages::INTEGRATION_TABLE_CONFIG_SIDES_EXCLUSIVE
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Three `SourceTableConfig` members are documented as not yet supported by the
+        // service, so a request that states any of them asks for processing the source leg
+        // cannot do, and is refused before anything is written.
+        if input
+            .source_table_config
+            .as_ref()
+            .is_some_and(crate::state::states_unsupported_source_table_properties)
+        {
+            return Err(
+                UpdateIntegrationTablePropertiesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::state::messages::UNSUPPORTED_SOURCE_TABLE_PROPERTIES.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The name the replicated table is created under on the target has to be a table
+        // identifier. Decided on the request alone, like the two rules above and before the
+        // `ResourceArn` is resolved, so no record is touched for a name no target table could
+        // carry.
+        if input
+            .target_table_config
+            .as_ref()
+            .and_then(|config| config.target_table_name.as_deref())
+            .is_some_and(|name| {
+                !crate::service::integration_properties::is_target_table_identifier(name)
+            })
+        {
+            return Err(
+                UpdateIntegrationTablePropertiesErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::service::integration_properties::TARGET_TABLE_NAME_INVALID_CHARACTERS
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The same reading of `ResourceArn` the create, the read and the delete go through: a
+        // value that names no resource at all is one this operation cannot interpret,
+        // reported as the validation failure naming that value rather than as a record this
+        // account happens not to hold.
+        let resource = match crate::service::integration_properties::table_property_target(
+            &input.resource_arn,
+        ) {
+            Ok(resource) => resource,
+            Err(message) => {
+                return Err(
+                    UpdateIntegrationTablePropertiesErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(message),
+                        },
+                    )
+                    .into(),
+                )
+            }
+        };
+
+        let mut store = state.lock();
+        // This write applies an override to the record the create opened, so it addresses an
+        // EXISTING record and resolves it exactly as the read and the delete do: through the
+        // LEG of the integration the properties belong to and the table it overrides. A
+        // record written against a replicated table's OWN ARN is not reachable through that
+        // ARN here either, and a pair this account holds no record for is a miss — nothing is
+        // written and the caller is told so, in the one wording the read and the delete of a
+        // missing record carry.
+        let stored = resource
+            .is_integration_leg()
+            .then(|| {
+                store
+                    .integration_table_properties
+                    .get_mut(&(input.resource_arn.clone(), input.table_name.clone()))
+            })
+            .flatten();
+        let Some(stored) = stored else {
+            return Err(
+                UpdateIntegrationTablePropertiesErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(
+                            crate::service::integration_properties::table_properties_miss(
+                                &input.resource_arn,
+                                &input.table_name,
+                            ),
+                        ),
+                        from_federation_source: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // The override itself: each stated member replaces the stored one, and each member
+        // and each side the request leaves out stays as stored.
+        stored.apply_update(input.source_table_config, input.target_table_config);
+
+        ::tracing::info!(
+            operation = "UpdateIntegrationTableProperties",
+            resource = %stored.resource_arn,
+            table = %stored.table_name,
+            "wrote an override onto the integration table properties of a replicated table"
+        );
+
+        // `UpdateIntegrationTablePropertiesResponse` models no member at all, so what this
+        // write reports is the 200 itself; `GetIntegrationTableProperties` serves the record
+        // as it now stands.
+        Ok(UpdateIntegrationTablePropertiesOutput {})
     }
 }

@@ -355,4 +355,47 @@ impl IntegrationTablePropertiesEntry {
             self.target_table_config = input.target_table_config.clone();
         }
     }
+
+    /// Apply an UPDATE of this record: each MEMBER of the side the request states replaces
+    /// the stored one, and a member the request leaves out — like the whole side it leaves
+    /// out — is left as stored.
+    ///
+    /// This is where the update differs from the create above: a create RESTATES the side it
+    /// names, so a member missing from it is dropped, while an update states the members it
+    /// changes, so a side restated without one of its members — a target configuration sent
+    /// without the `PartitionSpec` an earlier write stored, say — keeps the stored value of
+    /// that member. "The override will be reflected across all the integrations using same
+    /// ResourceArn and source table" (`UpdateIntegrationTableProperties`): what the call
+    /// carries is the override to apply, not the whole configuration of the leg.
+    pub fn apply_update(
+        &mut self,
+        source: Option<SourceTableConfig>,
+        target: Option<TargetTableConfig>,
+    ) {
+        if let Some(source) = source {
+            let stored = self.source_table_config.get_or_insert_default();
+            overwrite_stated(&mut stored.fields, source.fields);
+            overwrite_stated(&mut stored.filter_predicate, source.filter_predicate);
+            overwrite_stated(&mut stored.primary_key, source.primary_key);
+            overwrite_stated(&mut stored.record_update_field, source.record_update_field);
+        }
+        if let Some(target) = target {
+            let stored = self.target_table_config.get_or_insert_default();
+            overwrite_stated(&mut stored.unnest_spec, target.unnest_spec);
+            overwrite_stated(&mut stored.partition_spec, target.partition_spec);
+            overwrite_stated(&mut stored.target_table_name, target.target_table_name);
+            overwrite_stated(&mut stored.integration_arn, target.integration_arn);
+        }
+    }
+}
+
+/// Put the value a write STATES onto one stored optional member, leaving a member that write
+/// does not state as stored.
+///
+/// The member-by-member half of [`IntegrationTablePropertiesEntry::apply_update`]: one
+/// reading of "stated", so no member of either side is merged by a rule of its own.
+fn overwrite_stated<T>(stored: &mut Option<T>, stated: Option<T>) {
+    if stated.is_some() {
+        *stored = stated;
+    }
 }
