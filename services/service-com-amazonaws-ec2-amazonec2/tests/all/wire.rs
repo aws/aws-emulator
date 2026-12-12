@@ -208,6 +208,22 @@ pub fn is_hex_id(prefix: &str, value: &str, digits: usize) -> bool {
         })
 }
 
+/// The address family of the CIDR block `value`, as `Some(true)` for an IPv6 block and
+/// `Some(false)` for an IPv4 one — and `None` for a value that is no block at all.
+///
+/// A block is an address of its family and a prefix length that family allows, which is what
+/// every suite asserting on a reported range asks of it: a route, a security group rule or a
+/// prefix list entry can only be written from a block a client can parse. Here, once, because
+/// more than one suite reads ranges back off the wire.
+pub fn cidr_block_family(value: &str) -> Option<bool> {
+    let (address, length) = value.split_once('/')?;
+    let length: u32 = length.parse().ok()?;
+    if address.contains(':') {
+        return (length <= 128 && address.parse::<::std::net::Ipv6Addr>().is_ok()).then_some(true);
+    }
+    (length <= 32 && address.parse::<::std::net::Ipv4Addr>().is_ok()).then_some(false)
+}
+
 /// The `(managed, principal)` the one LAUNCH TEMPLATE a response carries answers in its
 /// `operator` — the member a client reads to tell a customer-created template from a
 /// service-managed one.

@@ -3469,6 +3469,11 @@ mod ipam_pool_allocations;
 mod ipam_resource_cidrs;
 mod vpc_endpoints_and_transit_gateway_attachments;
 mod prefix_lists_and_dedicated_hosts;
+/// The IP address ranges Amazon Web Services publishes for the prefix lists it manages, and
+/// the derived blocks a list this crate records no published ranges for falls back to — in a
+/// file of its own rather than as more lines here. It is read by the prefix-list catalogue
+/// beside it, so nothing of it is re-exported.
+mod published_prefix_list_ranges;
 /// Which instances are ON a Dedicated Host — the recompute of `Host$Instances` from the
 /// instance store, in a file of its own rather than as more lines here. Everything it declares
 /// is re-exported below, so a handler reaches it as `crate::state::<item>` like any primitive

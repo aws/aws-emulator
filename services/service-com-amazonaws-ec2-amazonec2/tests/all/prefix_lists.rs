@@ -12,10 +12,10 @@
 //! The rules under test:
 //!
 //! 1. A Region reports one prefix list per service that has one, named
-//!    `com.amazonaws.<region>.<service>`, each carrying an opaque `pl-` id and at least
-//!    one IP address range. The id and the ranges are derived from the Region and the
-//!    service, so they are STABLE across reads and DISTINCT between the lists of one
-//!    Region.
+//!    `com.amazonaws.<region>.<service>`, each carrying an opaque `pl-` id and the SET of IP
+//!    address ranges the service publishes — several blocks, never one, because a service's
+//!    address space is many blocks. The id and the ranges are facts of the Region and the
+//!    service, so they are STABLE across reads and DISTINCT between the lists of one Region.
 //! 2. `PrefixListIds` reports the lists it names; an id that names none of the Region's
 //!    prefix lists is refused with `InvalidPrefixListId.NotFound`.
 //! 3. `Filters` (`prefix-list-id`, `prefix-list-name`) are ANDed with one another and
@@ -165,28 +165,16 @@ fn id_is_well_formed(id: &str) -> bool {
     })
 }
 
-/// Is `cidr` a block of the ranges this emulator derives a prefix list's ranges from: a
-/// `/21` of `198.18.0.0/15`, aligned on its own prefix length, or a `/48` of the IPv6
-/// documentation range `2001:db8::/32`?
+/// Is `cidr` a well-formed CIDR block, of either address family?
+///
+/// The BLOCKS themselves are published data for a service AWS publishes ranges for and
+/// derived from the service's own allocation otherwise, so what every row of every list has
+/// in common is the form: a block a client can write into a route or a security group rule,
+/// read through the crate's one reading of one ([`super::wire::cidr_block_family`]). That a
+/// list carries SEVERAL of them, and that no two lists of a Region share one, is asserted by
+/// the caller.
 fn cidr_is_well_formed(cidr: &str) -> bool {
-    let Some((address, length)) = cidr.split_once('/') else {
-        return false;
-    };
-    if address.contains(':') {
-        return length == "48" && address.starts_with("2001:db8:");
-    }
-    let octets: Vec<u32> = address
-        .split('.')
-        .filter_map(|octet| octet.parse::<u32>().ok())
-        .filter(|octet| *octet <= 255)
-        .collect();
-    if octets.len() != 4 || length != "21" {
-        return false;
-    }
-    octets[0] == 198
-        && (octets[1] == 18 || octets[1] == 19)
-        && octets[2].is_multiple_of(8)
-        && octets[3] == 0
+    super::wire::cidr_block_family(cidr).is_some()
 }
 
 /// One row of a filter table: the case name, the `Filters` the request carries (each a
@@ -235,14 +223,18 @@ async fn each_region_reports_its_own_service_prefix_lists() {
                 "case {region:?}: expected a pl- prefix list id, got {:?}",
                 list.id
             );
+            // A service's address space is a SET of blocks, so the report of one list is a
+            // repeated item list rather than a single range: a client enumerating the ranges
+            // of a service sees every block it publishes.
             assert!(
-                !list.cidrs.is_empty(),
-                "case {region:?}: a prefix list reports the service's IP address range, got {list:?}"
+                list.cidrs.len() > 1,
+                "case {region:?}: a prefix list reports the SET of ranges the service \
+                 publishes, got {list:?}"
             );
             for cidr in &list.cidrs {
                 assert!(
                     cidr_is_well_formed(cidr),
-                    "case {region:?}: expected an IPv4 block, got {cidr:?} in {list:?}"
+                    "case {region:?}: expected a CIDR block, got {cidr:?} in {list:?}"
                 );
             }
         }

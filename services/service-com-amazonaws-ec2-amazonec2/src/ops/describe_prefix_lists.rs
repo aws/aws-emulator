@@ -13,14 +13,17 @@
 //! [`service_prefix_lists_in_region`] below and this handler writes NOTHING:
 //! two calls in one Region report the same lists, with the same ids and ranges.
 //!
-//! What each list REPORTS is the name and the id of the service's prefix list, and the
-//! service's IP address ranges. AWS publishes those ranges per Region in its
-//! `ip-ranges.json` feed, which neither this service's model nor a request carries and
-//! this emulator holds no copy of, so a range reported here is DERIVED — a block of the
-//! range IANA reserves for benchmarking, so it can never be read as an address a real
-//! Amazon Web Services service answers on; see [`service_prefix_list_cidrs`] for what the
-//! derivation guarantees (stable across reads, distinct between the lists of one Region)
-//! and what it does not (the ranges AWS itself publishes today).
+//! What each list REPORTS is the name and the id of the service's prefix list, and the SET
+//! of the service's IP address ranges — a service's address space is many blocks, so the
+//! `cidrSet` of a list carries one item per block. AWS publishes those ranges per Region in
+//! its `ip-ranges.json` feed, which neither this service's model nor a request carries: the
+//! ranges this crate RECORDS for a service are the published ones it serves
+//! ([`crate::state`]'s published-range rows), and every other list reports blocks DERIVED
+//! from its own allocation inside the range IANA reserves for benchmarking, so a range this
+//! emulator invents can never be read as an address a real Amazon Web Services service
+//! answers on; see [`service_prefix_list_cidrs`] for what that derivation guarantees (stable
+//! across reads, several blocks per list, distinct between the lists of one Region) and what
+//! it does not (the ranges AWS itself publishes today, for a service with no recorded row).
 //!
 //! What the request chooses is which of them are reported, and how many at a time:
 //!

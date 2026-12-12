@@ -7,6 +7,9 @@
 //! re-exported from it, so a handler reaches these as `crate::state::<item>` like every
 //! other primitive there.
 
+use super::published_prefix_list_ranges::{
+    derived_prefix_list_ranges, published_prefix_list_ranges,
+};
 use super::*;
 
 /// The `ResourceType` a `CreateManagedPrefixList` tag specification may name — "The tags to
@@ -607,6 +610,10 @@ pub struct ServicePrefixList {
     pub prefix_list_name: String,
     /// The IP address ranges of the service, from [`service_prefix_list_cidrs`].
     pub cidrs: Vec<String>,
+    /// Whether this is the list of the service's IPv6 ranges — the `AddressFamily` the list's
+    /// own name declares, carried beside the ranges so a report of the family is a fact of the
+    /// CATALOGUE entry rather than something read back off the blocks it happens to hold.
+    pub ipv6: bool,
 }
 
 impl ServicePrefixList {
@@ -662,7 +669,7 @@ impl ServicePrefixList {
         crate::ops::types::ManagedPrefixList {
             prefix_list_id: Some(self.prefix_list_id.clone()),
             address_family: Some(
-                if self.cidrs.iter().any(|cidr| cidr.contains(':')) {
+                if self.ipv6 {
                     PREFIX_LIST_ADDRESS_FAMILY_IPV6
                 } else {
                     PREFIX_LIST_ADDRESS_FAMILY_IPV4
@@ -812,16 +819,18 @@ pub(super) fn aws_managed_prefix_list_name(region: &str, entry: &AwsManagedPrefi
     format!("com.amazonaws.{scope}.{label}", label = entry.label)
 }
 
-/// The first address of the range every derived prefix list CIDR is carved out of:
+/// The first address of the range a prefix list's DERIVED CIDRs are carved out of:
 /// `198.18.0.0/15`, which IANA reserves for benchmarking (RFC 2544) and no real service
-/// answers on. See [`service_prefix_list_cidrs`].
+/// answers on. The ranges AWS publishes are served for the lists this crate records them for
+/// instead; see [`service_prefix_list_cidrs`] for which a list gets.
 pub(super) const BENCHMARK_RANGE_BASE: u32 = u32::from_be_bytes([198, 18, 0, 0]);
 
 /// The prefix length of that reserved range.
 pub(super) const BENCHMARK_RANGE_PREFIX_LENGTH: u32 = 15;
 
-/// The prefix length of each block carved out of it: one block is one prefix list's reported
-/// range.
+/// The prefix length of the block one prefix list's derived ranges are carved out of: the
+/// list's own allocation, which [`derived_prefix_list_ranges`] splits into the several blocks
+/// it reports.
 pub(super) const PREFIX_LIST_BLOCK_PREFIX_LENGTH: u32 = 21;
 
 /// Every prefix list Amazon Web Services publishes in Region `region`, in `PrefixListName`
@@ -843,9 +852,14 @@ pub fn managed_prefix_lists_in_region(region: &str) -> Vec<ServicePrefixList> {
         .map(|(index, entry)| {
             let prefix_list_name = aws_managed_prefix_list_name(region, entry);
             ServicePrefixList {
-                prefix_list_id: service_prefix_list_id(&prefix_list_name),
-                cidrs: service_prefix_list_cidrs(u32::try_from(index).unwrap_or(0), entry.ipv6),
+                prefix_list_id: service_prefix_list_id(&prefix_list_name, entry),
+                cidrs: service_prefix_list_cidrs(
+                    entry,
+                    region,
+                    u32::try_from(index).unwrap_or(0),
+                ),
                 prefix_list_name,
+                ipv6: entry.ipv6,
             }
         })
         .collect();
@@ -896,64 +910,98 @@ static PUBLISHED_PREFIX_LIST_IDS: &[(&str, &str)] = &[
     ("com.amazonaws.us-west-2.s3", "pl-68a54001"),
 ];
 
-/// The id of the service prefix list named `prefix_list_name`.
+/// How many hexadecimal digits the SHORT id form carries — the form the gateway-endpoint
+/// prefix lists are published under, which predates the long resource id EC2 mints now.
+pub(super) const SHORT_PREFIX_LIST_ID_DIGITS: usize = 8;
+
+/// How many hexadecimal digits the LONG id form carries, the form EC2 mints an id in today:
+/// `pl-` followed by 17 of them.
+pub(super) const LONG_PREFIX_LIST_ID_DIGITS: usize = 17;
+
+/// The smallest identifier a DERIVED long-form id carries.
 ///
-/// The id AWS publishes for the list where [`PUBLISHED_PREFIX_LIST_IDS`] holds its row. For
-/// every other list, AWS mints an opaque id of the form `pl-` followed by hexadecimal digits
-/// and keeps it for the life of the list, so the id here is DERIVED from the list's name
-/// — a pure function of it through [`stable_derived_id_hash`] — which gives the same two
-/// properties without storing anything: every read of one Region's prefix list reports the
-/// same id, and two lists with different names get different ids. Either form carries 8 digits
-/// where [`ComAmazonawsEc2Amazonec2State::next_id`] mints 17, so neither can collide with
-/// the id of a managed prefix list a caller created.
-pub(super) fn service_prefix_list_id(prefix_list_name: &str) -> String {
+/// A prefix list the ACCOUNT creates is numbered from one
+/// ([`ComAmazonawsEc2Amazonec2State::next_id`]), so a derived identifier is held above
+/// anything that counter can reach — the same separation the AMI mint keeps — and no
+/// published list can come to carry the id of a list a caller created.
+const FIRST_DERIVED_PREFIX_LIST_IDENTIFIER: u64 = 1 << 56;
+
+/// The id of the service prefix list named `prefix_list_name`, the catalogue entry `entry`.
+///
+/// The FORM depends on which report carries the list. The gateway-endpoint family the legacy
+/// `DescribePrefixLists` report carries ([`AwsManagedPrefixList::legacy`]) was published
+/// before EC2 moved to the long resource id, and AWS still publishes those lists under their
+/// SHORT ids — [`SHORT_PREFIX_LIST_ID_DIGITS`] digits, the ids a route table has named for as
+/// long as the gateway endpoints have existed. Every other list AWS manages was published
+/// after that move and carries the LONG form, [`LONG_PREFIX_LIST_ID_DIGITS`] digits, which is
+/// the only form EC2 mints a prefix list id in now (`CreateManagedPrefixList` answers one,
+/// and the ids AWS publishes for its own non-gateway lists are in that form).
+///
+/// The id AWS publishes for the list is served where [`PUBLISHED_PREFIX_LIST_IDS`] holds its
+/// row. For every other list the id is DERIVED from the list's name — a pure function of it
+/// through [`stable_derived_id_hash`] — which gives the two properties a published id has
+/// without storing anything: every read of one Region's prefix list reports the same id, and
+/// two lists with different names get different ids.
+pub(super) fn service_prefix_list_id(
+    prefix_list_name: &str,
+    entry: &AwsManagedPrefixList,
+) -> String {
     if let Some((_, published)) = PUBLISHED_PREFIX_LIST_IDS
         .iter()
         .find(|(name, _)| *name == prefix_list_name)
     {
         return (*published).to_string();
     }
+    let digest = stable_derived_id_hash(prefix_list_name);
+    if entry.legacy {
+        return format!(
+            "{PREFIX_LIST_ID_PREFIX}-{identifier:0width$x}",
+            identifier = digest & 0xffff_ffff,
+            width = SHORT_PREFIX_LIST_ID_DIGITS,
+        );
+    }
     format!(
-        "{PREFIX_LIST_ID_PREFIX}-{:08x}",
-        stable_derived_id_hash(prefix_list_name) & 0xffff_ffff
+        "{PREFIX_LIST_ID_PREFIX}-{identifier:0width$x}",
+        identifier = FIRST_DERIVED_PREFIX_LIST_IDENTIFIER
+            | (digest % FIRST_DERIVED_PREFIX_LIST_IDENTIFIER),
+        width = LONG_PREFIX_LIST_ID_DIGITS,
     )
 }
 
-/// The IP address ranges this emulator reports for prefix list number `service_index` of
-/// [`AWS_MANAGED_PREFIX_LIST_SERVICES`], as an IPv6 range when `ipv6` says the list carries
-/// one.
+/// The IP address ranges this emulator reports for the prefix list `entry` of Region
+/// `region`, which is list number `service_index` of [`AWS_MANAGED_PREFIX_LIST_SERVICES`].
 ///
-/// AWS publishes a service's real ranges per Region in its `ip-ranges.json` feed, which
-/// neither this service's model nor a request carries and this emulator holds no copy of. So a
-/// range reported here is DERIVED, and it is derived from the one thing a prefix list is scoped
-/// to within a Region — the service: one `/21` block of `198.18.0.0/15`, the range IANA
-/// reserves for benchmarking (RFC 2544), or one `/48` block of `2001:db8::/32`, the range
-/// reserved for documentation (RFC 3849) — so a range this emulator reports can never be read
-/// as an address a real Amazon Web Services service answers on. Indexing the block by the
-/// service alone is what the two properties this derivation claims need, and no more: every
-/// read of one Region's list reports the same range, and two lists of one Region never share a
-/// block. Two Regions DO report the same ranges for one service — the real ranges are the
-/// feed's, which this emulator does not hold, so nothing here distinguishes Regions by address.
-pub(super) fn service_prefix_list_cidrs(service_index: u32, ipv6: bool) -> Vec<String> {
-    if ipv6 {
-        return vec![format!("2001:db8:{service_index:x}::/48")];
-    }
-    // How many blocks of [`PREFIX_LIST_BLOCK_PREFIX_LENGTH`] the reserved range holds. A
-    // catalog larger than that would have nothing left to stay inside, so the block number
-    // wraps — a derivation that keeps answering an address in the reserved range rather than a
-    // request-path panic — and the assertion catches the overgrown catalog in development,
-    // where two services would otherwise come to share a block.
-    let blocks = 1u32 << (PREFIX_LIST_BLOCK_PREFIX_LENGTH - BENCHMARK_RANGE_PREFIX_LENGTH);
+/// A service's ranges are a SET — AWS publishes a service's space per Region as many blocks —
+/// so every list carries several, and the report of one is a repeated item list whichever
+/// source it comes from. The ranges AWS publishes are served where this crate records them
+/// ([`published_prefix_list_ranges`]); every other list keeps the derived blocks
+/// ([`derived_prefix_list_ranges`]), which stay inside the ranges reserved for benchmarking
+/// and documentation so that nothing reported here can be read as an address a real Amazon
+/// Web Services service answers on.
+pub(super) fn service_prefix_list_cidrs(
+    entry: &AwsManagedPrefixList,
+    region: &str,
+    service_index: u32,
+) -> Vec<String> {
+    // How many blocks of [`PREFIX_LIST_BLOCK_PREFIX_LENGTH`] the reserved range holds: a
+    // catalog larger than that would have nothing left to stay inside, and the assertion
+    // catches the overgrown catalog in development, where two services would otherwise come
+    // to share a block.
     debug_assert!(
-        u32::try_from(AWS_MANAGED_PREFIX_LIST_SERVICES.len()).unwrap_or(u32::MAX) <= blocks,
+        u32::try_from(AWS_MANAGED_PREFIX_LIST_SERVICES.len()).unwrap_or(u32::MAX)
+            <= 1u32 << (PREFIX_LIST_BLOCK_PREFIX_LENGTH - BENCHMARK_RANGE_PREFIX_LENGTH),
         "the prefix list catalog must fit the blocks the reserved range holds"
     );
-    let block = service_index % blocks;
-    let address = BENCHMARK_RANGE_BASE + block * (1u32 << (32 - PREFIX_LIST_BLOCK_PREFIX_LENGTH));
-    vec![format!(
-        "{}/{PREFIX_LIST_BLOCK_PREFIX_LENGTH}",
-        ::std::net::Ipv4Addr::from(address)
-    )]
+    published_prefix_list_ranges(entry, region)
+        .unwrap_or_else(|| derived_prefix_list_ranges(service_index, entry.ipv6))
+        .into_iter()
+        // In the one order a prefix list's blocks are reported in: the LEXICOGRAPHIC order of
+        // the block's text, which is the order `GetManagedPrefixListEntries` pages its entry
+        // set in — so the entries of a list and the `cidrSet` the legacy report carries for it
+        // are the same sequence, not two orderings of one set.
+        .collect::<::std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect()
 }
 
 /// A deterministic digest of `value`, for deriving the id of a resource this emulator does not

@@ -14,8 +14,16 @@
 //! published ids, read back through BOTH reports that carry a managed list — the legacy
 //! `DescribePrefixLists` and `DescribeManagedPrefixLists` — so neither report can answer a
 //! different id for one list. A list whose published id this emulator does not hold is a row
-//! too: it keeps the derived id, which is the same form (`pl-` and eight hexadecimal digits)
-//! and is stable across reads, so no caller is handed an id that changes under it.
+//! too: it keeps the derived id, which is stable across reads, so no caller is handed an id
+//! that changes under it.
+//!
+//! The id's FORM is part of the rule. The gateway-endpoint family the legacy
+//! `DescribePrefixLists` report carries (Amazon S3, Amazon DynamoDB and Amazon S3 Express One
+//! Zone, each with its IPv6 list) was published before EC2 moved to the long resource id, and
+//! AWS still publishes those lists under their SHORT ids — `pl-` and eight hexadecimal
+//! digits. Every other list AWS manages carries the LONG form, `pl-` and seventeen digits,
+//! the only form EC2 mints a prefix list id in now. So the rows below span both forms as well
+//! as both reports.
 
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -48,10 +56,36 @@ async fn reported_lists(
         .collect()
 }
 
-/// Whether `id` is in the form a managed prefix list's id takes: `pl-` and eight hexadecimal
-/// digits.
-fn is_prefix_list_id(id: &str) -> bool {
-    wire::is_hex_id("pl", id, 8)
+/// How many hexadecimal digits the short, legacy id form carries.
+const SHORT_ID_DIGITS: usize = 8;
+
+/// How many the long form carries — the form EC2 mints a resource id in now.
+const LONG_ID_DIGITS: usize = 17;
+
+/// The services whose prefix lists AWS published before the long resource id and still
+/// publishes under their short ids: the gateway-endpoint family, which is also the family the
+/// legacy `DescribePrefixLists` report carries.
+const GATEWAY_SERVICES: [&str; 3] = ["dynamodb", "s3", "s3express"];
+
+/// Is the list named `prefix_list_name` one of that gateway-endpoint family — the service
+/// label of `com.amazonaws.<scope>.<label>`, with or without the `ipv6.` the IPv6 list of a
+/// service carries?
+fn is_gateway_list(prefix_list_name: &str) -> bool {
+    let label = prefix_list_name
+        .rsplit_once('.')
+        .map_or(prefix_list_name, |(_, label)| label);
+    GATEWAY_SERVICES.contains(&label)
+}
+
+/// Whether `id` is in the form the prefix list named `prefix_list_name` takes: `pl-` and the
+/// digits that list's own class is published with.
+fn is_prefix_list_id(prefix_list_name: &str, id: &str) -> bool {
+    let digits = if is_gateway_list(prefix_list_name) {
+        SHORT_ID_DIGITS
+    } else {
+        LONG_ID_DIGITS
+    };
+    wire::is_hex_id("pl", id, digits)
 }
 
 /// Rule: a managed prefix list carries the id AWS publishes for it, in both reports.
@@ -107,19 +141,36 @@ async fn a_managed_prefix_list_carries_the_id_aws_publishes() {
         first, second,
         "case {case:?}: two reads of the catalog must answer the same ids"
     );
-    let derived = first
-        .iter()
-        .find(|(name, _)| name == "com.amazonaws.us-west-2.s3express")
-        .unwrap_or_else(|| panic!("case {case:?}: the catalog must carry it, got {first:?}"));
-    assert!(
-        is_prefix_list_id(&derived.1),
-        "case {case:?}: expected an id in the published form, got {:?}",
-        derived.1
-    );
+    // One row of each class, so neither form's assertion can pass vacuously: a gateway list
+    // with no published id keeps the short form, and a list AWS manages for any other service
+    // carries the long one.
+    for (case, prefix_list_name, digits) in [
+        (
+            "a gateway list with no published id",
+            "com.amazonaws.us-west-2.s3express",
+            SHORT_ID_DIGITS,
+        ),
+        (
+            "a list AWS manages for another service",
+            "com.amazonaws.us-west-2.route53-healthchecks",
+            LONG_ID_DIGITS,
+        ),
+    ] {
+        let derived = first
+            .iter()
+            .find(|(name, _)| name == prefix_list_name)
+            .unwrap_or_else(|| panic!("case {case:?}: the catalog must carry it, got {first:?}"));
+        assert!(
+            wire::is_hex_id("pl", &derived.1, digits),
+            "case {case:?}: expected pl- and {digits} hexadecimal digits, got {:?}",
+            derived.1
+        );
+    }
     for (name, id) in &first {
         assert!(
-            is_prefix_list_id(id),
-            "case {case:?}: every managed list's id is in that one form, got {id:?} for {name}"
+            is_prefix_list_id(name, id),
+            "case {case:?}: every managed list's id is in the form its class is published \
+             with, got {id:?} for {name}"
         );
     }
 }
