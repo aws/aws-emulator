@@ -157,8 +157,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let provisioned = state
                 .provisioned_product(&input.provisioned_product_id, now)
                 .ok_or_else(|| {
+                    // Worded as THIS read words it: the resource is named by its modelled
+                    // shape name, not in the prose form the reads that describe a
+                    // provisioned product use.
                     not_found(crate::state::not_found_message(
-                        crate::state::KIND_PROVISIONED_PRODUCT,
+                        crate::state::KIND_PROVISIONED_PRODUCT_SHAPE,
                         &input.provisioned_product_id,
                     ))
                 })?;
@@ -252,8 +255,10 @@ fn invalid_parameters(message: String) -> ListStackInstancesForProvisionedProduc
 }
 
 /// This operation's not-found error, carrying `message`: the identifier addressed no
-/// provisioned product of this account. The sentence is the shape every not-found in this
-/// service reports ([`crate::state::not_found_message`]).
+/// provisioned product of this account, or the stack set its instances live in could not
+/// be reached. The sentence is rendered by [`crate::state::not_found_message`] from the
+/// resource kind THIS read names the resource by
+/// ([`crate::state::KIND_PROVISIONED_PRODUCT_SHAPE`]).
 fn not_found(message: String) -> ListStackInstancesForProvisionedProductError {
     ListStackInstancesForProvisionedProductErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {

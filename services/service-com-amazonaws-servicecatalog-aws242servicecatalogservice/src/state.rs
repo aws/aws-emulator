@@ -430,8 +430,20 @@ pub struct LaunchPathEntry<'a> {
 /// ARN which of the two it was given.
 pub const ARN_PREFIX: &str = "arn:";
 
-/// The resource kind a provisioned product is, as its not-found names it.
+/// The resource kind a provisioned product is, as the reads that word it in PROSE name it
+/// (`DescribeProvisionedProduct` and the other reads that address a provisioned product
+/// by its identifier).
 pub const KIND_PROVISIONED_PRODUCT: &str = "Provisioned product";
+
+/// The resource kind a provisioned product is, as the STACK-INSTANCES read of one names
+/// it: the modelled shape name, written as one CamelCase word.
+///
+/// Service Catalog words a not-found per OPERATION rather than per resource, and the read
+/// of the stack instances a stack-set provisioned product was deployed as names the
+/// resource this way instead of in the prose form [`KIND_PROVISIONED_PRODUCT`] carries.
+/// The two are deliberately kept apart: sharing one of them would make one operation
+/// report the other's wording.
+pub const KIND_PROVISIONED_PRODUCT_SHAPE: &str = "ProvisionedProduct";
 
 /// The resource kind a request operation's record is, as its not-found names it.
 pub const KIND_RECORD: &str = "Record";
