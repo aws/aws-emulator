@@ -241,6 +241,10 @@ fn terms_cases() -> Vec<TermsCase> {
             terms_name: TERMS_NAMES[1],
             links: vec![
                 (
+                    "cognito:default".to_string(),
+                    "https://例え.example.com/隱私權政策".to_string(),
+                ),
+                (
                     "cognito:chinese-traditional".to_string(),
                     "https://例え.example.com/隱私權政策".to_string(),
                 ),
@@ -254,7 +258,7 @@ fn terms_cases() -> Vec<TermsCase> {
             case: "a URL at the value length maximum 1024",
             terms_name: TERMS_NAMES[0],
             links: vec![(
-                "cognito:english".to_string(),
+                "cognito:default".to_string(),
                 format!(
                     "https://terms.example.com/{}",
                     "p".repeat(1024 - "https://terms.example.com/".len())

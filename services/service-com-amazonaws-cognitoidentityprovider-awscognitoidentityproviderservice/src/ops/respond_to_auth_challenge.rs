@@ -487,24 +487,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
         // A session's window is read against the clock, so an expired challenge is
         // refused whether or not anything has swept it.
         let now = ::std::time::SystemTime::now();
-        // A source address reaches this pool's threat protection only from an app
-        // client configured to propagate it: "if you don't include
-        // [EnablePropagateAdditionalUserContextData], you can't send the source IP
-        // address to Amazon Cognito threat protection features" (this service's
-        // model), so a request that sends one to any other app client of the pool
-        // sends a value that app client may not use
-        // ([`crate::state::UserPool::forbids_propagated_address`]).
-        if state.lock().propagated_address_forbidden(
-            &input.client_id,
-            input
-                .user_context_data
-                .as_ref()
-                .and_then(|context| context.ip_address.as_deref()),
-        ) {
-            return Err(invalid_parameter(
-                crate::state::PROPAGATED_ADDRESS_FORBIDDEN_MESSAGE.to_string(),
-            ));
-        }
         // `Session` is "the session identifier that maintains the state of
         // authentication requests and challenge responses": without it there is no
         // outstanding challenge to answer — EXCEPT a challenge this service served with
@@ -1598,6 +1580,7 @@ fn challenge_refused(
     match refusal {
         crate::state::NewPasswordChallengeRefusal::NewPasswordMissing
         | crate::state::NewPasswordChallengeRefusal::UsernameMissing
+        | crate::state::NewPasswordChallengeRefusal::PasswordTooLong
         | crate::state::NewPasswordChallengeRefusal::UnknownAttribute(_)
         | crate::state::NewPasswordChallengeRefusal::AttributeOutsideDeclaredBound(_)
         | crate::state::NewPasswordChallengeRefusal::RequiredAttributeUnset(_) => {

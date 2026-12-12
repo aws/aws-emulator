@@ -28,6 +28,11 @@ pub enum NewPasswordChallengeRefusal {
     /// is bound to a sign-in this response is not part of
     /// ([`SESSION_NOT_FOR_THIS_REQUEST_MESSAGE`]).
     SessionNotApplicable,
+    /// The chosen password is longer than a password may be: the response map's
+    /// value admits far more text than a password shape does
+    /// ([`MAX_PASSWORD_LENGTH`]), so a value that passes the map's own bound can
+    /// still be a password the pool could never hold.
+    PasswordTooLong,
     /// The chosen password misses one of the pool's policy requirements, which
     /// the pool's own wording reports ([`UserPool::check_password`]).
     PasswordRejected(String),
@@ -66,6 +71,9 @@ impl NewPasswordChallengeRefusal {
             ),
             Self::UsernameMissing => missing_required_parameter_message(CHALLENGE_USERNAME),
             Self::SessionNotApplicable => SESSION_NOT_FOR_THIS_REQUEST_MESSAGE.to_string(),
+            Self::PasswordTooLong => {
+                "Invalid attributes given, new password is too long".to_string()
+            }
             Self::PasswordRejected(message) => message.clone(),
             Self::UnknownAttribute(name) => format!(
                 "Invalid attributes given, {name} is not a valid attribute of this user pool"
@@ -187,6 +195,16 @@ pub fn answer_new_password_challenge(
         if pool.user_storage_key(named) != pool.user_storage_key(session_username) {
             return Err(NewPasswordChallengeRefusal::SessionNotApplicable);
         }
+    }
+    // The chosen password travels in a `ChallengeResponses` value, whose modelled
+    // length admits far more text than a password shape does — `PasswordType` is
+    // `len 0..256` (this service's model), the bound every member that carries a
+    // password declares — so a response the map's own bound accepts can still
+    // carry a password no pool could hold. Checked before the policy's own
+    // requirements and before anything is written, so neither the user nor the
+    // session it answers moves.
+    if new_password.chars().count() > MAX_PASSWORD_LENGTH {
+        return Err(NewPasswordChallengeRefusal::PasswordTooLong);
     }
     if let Some(message) = pool.check_password(&new_password, PasswordPolicyWording::AnswersChallenge)
     {

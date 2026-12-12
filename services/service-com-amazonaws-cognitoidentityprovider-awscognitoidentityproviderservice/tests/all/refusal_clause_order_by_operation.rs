@@ -17,10 +17,12 @@
 //! `empty_value_constraint_clause.rs`, `sensitive_member_refusal_values.rs`).
 //!
 //! The rows span what the rule generalises over: the operation (an add of a resource, an
-//! administrative delete and a write of a pool's configuration), the member and the shape it
-//! targets (`ClientId` -> `ClientIdType`, `Username` -> `UsernameType`, an
-//! `S3Configuration`'s `BucketArn` -> `S3ArnType`, from
-//! `smithy_query(query="shape",shape="ClientIdType,UsernameType,S3ArnType")`), the floor each
+//! administrative delete, a write of a pool's configuration and an administrative listing),
+//! the member and the shape it targets
+//! (`ClientId` -> `ClientIdType`, `Username` -> `UsernameType`, an
+//! `S3Configuration`'s `BucketArn` -> `S3ArnType`, `PaginationToken` ->
+//! `SearchPaginationTokenType`, from
+//! `smithy_query(query="shape",shape="ClientIdType,UsernameType,S3ArnType,SearchPaginationTokenType")`), the floor each
 //! declares (1 and 3), whether the submitted value is EMPTY or carries text under that floor,
 //! which bound the value broke (a floor and a ceiling), where the member sits (a top-level
 //! member and a member of a structure inside each of the two positions of a list), whether
@@ -68,6 +70,18 @@ const USERNAME_EXPRESSION_PUBLISHED: &str = concat!(
 /// The expression every other operation's username clause quotes: `UsernameType`'s own text
 /// without the whole-value anchors.
 const USERNAME_EXPRESSION_MODELLED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
+
+/// A `Username` inside `UsernameType`'s own rules, for the row whose refused member is
+/// another one.
+const WELL_FORMED_USERNAME: &str = "jane.doe";
+
+/// The expression a clause about a device listing's pagination token quotes:
+/// `SearchPaginationTokenType`'s own text without the whole-value anchors.
+const NO_WHITESPACE_EXPRESSION: &str = r"[\S]+";
+
+/// An `AccessToken` inside `TokenModelType`'s `^[A-Za-z0-9-_=.]+$`, for the row that pairs
+/// the self-service listing with it.
+const WELL_FORMED_ACCESS_TOKEN: &str = "header.payload.signature";
 
 /// The expression a clause about an Amazon S3 bucket ARN quotes: `S3ArnType`'s own text
 /// without the whole-value anchors.
@@ -242,6 +256,21 @@ async fn a_recorded_operation_states_a_members_expression_ahead_of_its_bounds() 
                 ),
             ]),
         },
+        Row {
+            case: "an empty pagination token on the administrative listing of a user's \
+                   devices",
+            operation: "AdminListDevices",
+            body: json!({
+                "UserPoolId": WELL_FORMED_POOL_ID,
+                "Username": WELL_FORMED_USERNAME,
+                "Limit": 5,
+                "PaginationToken": "",
+            }),
+            expected: validation_errors(&[
+                clause("", "paginationToken", &must_match(NO_WHITESPACE_EXPRESSION)),
+                clause("", "paginationToken", &at_least(1)),
+            ]),
+        },
     ])
     .await;
 }
@@ -269,6 +298,20 @@ async fn the_same_member_and_value_on_another_operation_states_its_floor_first()
             expected: validation_errors(&[
                 withheld_clause("username", &at_least(1)),
                 withheld_clause("username", &must_match(USERNAME_EXPRESSION_MODELLED)),
+            ]),
+        },
+        Row {
+            case: "the same empty pagination token on the self-service listing of the \
+                   caller's own devices",
+            operation: "ListDevices",
+            body: json!({
+                "AccessToken": WELL_FORMED_ACCESS_TOKEN,
+                "Limit": 5,
+                "PaginationToken": "",
+            }),
+            expected: validation_errors(&[
+                clause("", "paginationToken", &at_least(1)),
+                clause("", "paginationToken", &must_match(NO_WHITESPACE_EXPRESSION)),
             ]),
         },
     ])

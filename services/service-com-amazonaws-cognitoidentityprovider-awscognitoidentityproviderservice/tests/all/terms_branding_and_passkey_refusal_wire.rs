@@ -604,7 +604,10 @@ async fn the_same_calls_are_served_for_the_resources_this_service_holds() {
             body: json!({
                 "UserPoolId": &user_pool_id,
                 "TermsId": &terms_id,
-                "Links": { "cognito:english": "https://terms.example.com/en" },
+                "Links": {
+                    "cognito:default": "https://terms.example.com",
+                    "cognito:english": "https://terms.example.com/en",
+                },
             }),
             carries: vec![
                 ("/Terms/TermsId", json!(terms_id)),

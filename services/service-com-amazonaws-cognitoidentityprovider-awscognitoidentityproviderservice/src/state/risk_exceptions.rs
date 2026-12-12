@@ -17,14 +17,6 @@ use super::*;
 /// was not allowed.
 pub const AUTHENTICATION_BLOCKED_MESSAGE: &str = "Request not allowed due to security reasons.";
 
-/// The message a request that sends a source address its app client may not
-/// propagate is refused with ([`UserPool::forbids_propagated_address`]).
-///
-/// Fixed text: the member the value arrived in is the same one for every such
-/// request, and the address it carried is not echoed back.
-pub const PROPAGATED_ADDRESS_FORBIDDEN_MESSAGE: &str =
-    "Cannot use IP Address passed into UserContextData";
-
 /// What an authentication request presents of the caller's address to the pool's
 /// threat protection.
 #[derive(Debug, Clone, Copy)]
@@ -46,28 +38,6 @@ pub enum PresentedAddress<'a> {
 }
 
 impl UserPool {
-    /// Whether the app client `client_id` may NOT carry the source address a
-    /// request's `UserContextData` presents.
-    ///
-    /// "When `true`, your application can include additional `UserContextData` in
-    /// authentication requests. This data includes the IP address ... If you don't
-    /// include this parameter, you can't send the source IP address to Amazon
-    /// Cognito threat protection features"
-    /// (`EnablePropagateAdditionalUserContextData` in this service's model): the
-    /// address is propagated by the app clients configured for it, so a request
-    /// that sends one to any other app client of this pool sends a value that app
-    /// client may not use, and is refused with
-    /// [`PROPAGATED_ADDRESS_FORBIDDEN_MESSAGE`] rather than evaluated against it.
-    ///
-    /// An app client this pool does not hold is left to the operation's own
-    /// lookup, which words an unresolved client id its own way.
-    #[must_use]
-    pub fn forbids_propagated_address(&self, client_id: &str) -> bool {
-        self.clients
-            .get(client_id)
-            .is_some_and(|client| !client.enable_propagate_additional_user_context_data)
-    }
-
     /// Whether this pool's threat protection blocks an authentication request
     /// that the app client `client_id` carries and that presents `presented`.
     ///
@@ -86,7 +56,13 @@ impl UserPool {
     ///   action" (`UserPoolAddOnsType`), and a pool with no add-ons evaluates
     ///   nothing at all;
     /// * the request presents an address threat protection receives
-    ///   ([`PresentedAddress`]);
+    ///   ([`PresentedAddress`]) — a `UserContextData` address reaches this
+    ///   evaluation only from an app client configured to propagate it, which is
+    ///   the ONLY thing that flag decides: the address is the context a request
+    ///   carries about the user's device, so an operation whose input models
+    ///   `UserContextData` serves a request carrying one whatever its app client
+    ///   is configured for, and the member's modelled `@length` is the only
+    ///   refusal an address earns;
     /// * a range of the configuration that applies to this app client
     ///   ([`UserPool::blocked_ip_ranges`]) covers that address.
     #[must_use]
@@ -161,24 +137,6 @@ fn exception_configuration(
     configuration: &RiskConfiguration,
 ) -> Option<&RiskExceptionConfigurationType> {
     configuration.risk_exception_configuration.as_ref()
-}
-
-impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
-    /// Whether a request to the app client `client_id` may NOT present `address`
-    /// as the source address of the user's device
-    /// ([`UserPool::forbids_propagated_address`]).
-    ///
-    /// The ONE reading of that question, so every operation whose input carries
-    /// `UserContextData` refuses the same requests with the same sentence. A
-    /// request that presents no address at all presents nothing an app client
-    /// needs to be configured for.
-    #[must_use]
-    pub fn propagated_address_forbidden(&self, client_id: &str, address: Option<&str>) -> bool {
-        address.is_some_and(|address| !address.is_empty())
-            && self
-                .pool_of_client(client_id)
-                .is_some_and(|pool| pool.forbids_propagated_address(client_id))
-    }
 }
 
 /// Whether the address `address` names lies in the network `range` names.

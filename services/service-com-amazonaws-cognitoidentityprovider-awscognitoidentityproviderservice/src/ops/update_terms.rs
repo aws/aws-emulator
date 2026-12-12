@@ -202,6 +202,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if let Some(refusal) = crate::state::link_language_defect(links) {
                 return Err(unsupported_language(refusal));
             }
+            // The submitted map REPLACES the stored one, so it carries the
+            // fallback localization managed login reads for every language it
+            // does not list ([`crate::state::lacks_default_link`]); a
+            // replacement that stores none is refused before anything changes.
+            if crate::state::lacks_default_link(links) {
+                return Err(default_link_required());
+            }
         }
 
         let now = ::std::time::SystemTime::now();
@@ -316,6 +323,17 @@ fn missing_links() -> UpdateTermsError {
 fn unsupported_language(refusal: String) -> UpdateTermsError {
     UpdateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(refusal),
+        reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a `Links` replacement that
+/// stores no fallback localization, worded as
+/// [`crate::state::LINK_DEFAULT_REQUIRED_MESSAGE`].
+fn default_link_required() -> UpdateTermsError {
+    UpdateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::LINK_DEFAULT_REQUIRED_MESSAGE.to_string()),
         reason_code: None,
     })
     .into()

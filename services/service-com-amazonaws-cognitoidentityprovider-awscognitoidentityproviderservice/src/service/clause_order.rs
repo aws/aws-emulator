@@ -381,6 +381,13 @@ mod tests {
                 ],
             ),
             (
+                "the same member and value on the self-service device listing: the floor \
+                 leads",
+                "ListDevices",
+                vec![floor("paginationToken"), expression("paginationToken")],
+                vec![("paginationToken", false), ("paginationToken", true)],
+            ),
+            (
                 "one clause on a recorded operation: nothing to order",
                 "SetLogDeliveryConfiguration",
                 vec![floor("userPoolId")],

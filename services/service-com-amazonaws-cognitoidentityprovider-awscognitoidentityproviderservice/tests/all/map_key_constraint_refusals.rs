@@ -321,7 +321,10 @@ async fn a_links_key_outside_its_language_set_is_one_validation_error_at_its_map
             "TermsName": "terms-of-use",
             "TermsSource": "LINK",
             "Enforcement": "NONE",
-            "Links": { "cognito:chinese-traditional": url },
+            "Links": {
+                "cognito:default": url,
+                "cognito:chinese-traditional": url,
+            },
         }),
     )
     .await;

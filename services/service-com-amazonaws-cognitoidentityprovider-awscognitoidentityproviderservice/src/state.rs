@@ -4499,10 +4499,33 @@ pub const PAGINATION_TOKEN_INVALID_MESSAGE: &str = "Invalid pagination token giv
 pub const PAGINATION_TOKEN_INVALID_RETRY_MESSAGE: &str =
     "Provided pagination token is invalid. Check the token and try your request again.";
 
-/// The same refusal as the device listings and the terms listing word it: the sentence that
-/// reports the token as one the listing was PROVIDED rather than one it was given, and
-/// carries no full stop. See [`PAGINATION_TOKEN_INVALID_MESSAGE`].
+/// The same refusal as the terms listing words it: the sentence that reports the token
+/// as one the listing was PROVIDED rather than one it was given, and carries no full
+/// stop. See [`PAGINATION_TOKEN_INVALID_MESSAGE`].
 pub const PAGINATION_TOKEN_INVALID_PROVIDED_MESSAGE: &str = "Invalid pagination token provided";
+
+/// The listing a device page token belongs to, as the refusal of a token that does not
+/// decode NAMES it ([`pagination_token_decode_failure_message`]): the device listing
+/// itself, which is the operation the administrative wrapper lists through as well.
+pub const DEVICE_LISTING_OPERATION: &str = "ListDevices";
+
+/// The message an `InvalidParameterException` carries for a pagination token the
+/// listing `operation` could not DECODE — as against one whose VALUE the listing
+/// read and found names no page of it ([`PAGINATION_TOKEN_INVALID_MESSAGE`]).
+///
+/// A pagination token is an opaque value this service encoded, so a token inside
+/// the member's modelled bounds that does not decode at all is reported as that:
+/// the failure is named per operation, with the listing the token was presented
+/// to quoted in it, and the rest of the sentence is fixed. An administrative
+/// wrapper over a listing names the listing operation, which is the one the token
+/// indexes into.
+#[must_use]
+pub fn pagination_token_decode_failure_message(operation: &str) -> String {
+    format!(
+        "Pagination token exception in operation '{operation}': \
+         decoding error; possible tampering detected"
+    )
+}
 
 /// How many items a listing serves for `limit`.
 ///

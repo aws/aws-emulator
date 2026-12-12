@@ -250,25 +250,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_error());
         };
-        // A source address reaches this pool's threat protection only from an app
-        // client configured to propagate it: "if you don't include
-        // [EnablePropagateAdditionalUserContextData], you can't send the source IP
-        // address to Amazon Cognito threat protection features" (this service's
-        // model), so a request that sends one to any other app client of the pool
-        // sends a value that app client may not use
-        // ([`crate::state::propagated_address_forbidden`]), and nothing is
-        // confirmed.
-        if state.lock().propagated_address_forbidden(
-            &input.client_id,
-            input
-                .user_context_data
-                .as_ref()
-                .and_then(|context| context.ip_address.as_deref()),
-        ) {
-            return Err(invalid_parameter(
-                crate::state::PROPAGATED_ADDRESS_FORBIDDEN_MESSAGE.to_string(),
-            ));
-        }
         // A code's validity is read against the clock, so an expired one is refused
         // whether or not anything has swept it.
         let now = ::std::time::SystemTime::now();

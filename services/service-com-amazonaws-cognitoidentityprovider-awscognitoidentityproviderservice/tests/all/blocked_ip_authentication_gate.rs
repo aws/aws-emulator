@@ -13,7 +13,9 @@
 //! mode, the configuration level the ranges are stored at, and whether the
 //! request's address reaches threat protection at all, which for an
 //! app-client-facing call means an app client that propagates additional user
-//! context data.
+//! context data. An address a request sends is CONTEXT and never a forbidden
+//! member: an app client that does not propagate it has its request served, the
+//! address simply reaching no evaluation.
 //!
 //! Each table row names the case it asserts and every assertion reports the
 //! actual value.
@@ -55,10 +57,6 @@ const OFF: &str = "OFF";
 
 /// The message an authentication request the pool blocks is refused with.
 const BLOCKED_MESSAGE: &str = "Request not allowed due to security reasons.";
-
-/// The message a request that sends a source address its app client may not
-/// propagate is refused with.
-const ADDRESS_FORBIDDEN_MESSAGE: &str = "Cannot use IP Address passed into UserContextData";
 
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
@@ -477,8 +475,6 @@ enum Expected {
     Served,
     /// The pool prevented the attempt ([`BLOCKED_MESSAGE`]).
     Blocked,
-    /// The request sent a source address its app client may not propagate.
-    AddressForbidden,
 }
 
 /// One propagation row: the app client the request is carried by, that client's
@@ -530,18 +526,18 @@ async fn an_app_client_facing_request_presents_its_address_only_when_the_client_
             expected: Expected::Served,
         },
         PropagationCase {
-            case: "an app client that does not propagate user context data",
+            case: "an app client that does not propagate it, sending a blocked address",
             client_id: &fixture.client_id,
             client_secret: None,
             address: Some("203.0.113.77"),
-            expected: Expected::AddressForbidden,
+            expected: Expected::Served,
         },
         PropagationCase {
             case: "an app client that does not propagate it, sending a permitted address",
             client_id: &fixture.client_id,
             client_secret: None,
             address: Some("198.51.100.7"),
-            expected: Expected::AddressForbidden,
+            expected: Expected::Served,
         },
         PropagationCase {
             case: "an app client that does not propagate it, sending none",
@@ -583,16 +579,6 @@ async fn an_app_client_facing_request_presents_its_address_only_when_the_client_
         match expected {
             Expected::Served => assert_block(case, false, status, &payload),
             Expected::Blocked => assert_block(case, true, status, &payload),
-            Expected::AddressForbidden => assert_eq!(
-                (status, error_code(&payload), error_message(&payload)),
-                (
-                    CLIENT_REFUSAL_STATUS,
-                    "InvalidParameterException",
-                    ADDRESS_FORBIDDEN_MESSAGE
-                ),
-                "case {case:?}: expected the refusal of an address this app client may \
-                 not propagate, got {status} with {payload}"
-            ),
         }
     }
 }
@@ -818,22 +804,45 @@ async fn a_prevented_attempt_is_logged_with_the_pools_block_decision() {
     }
 }
 
+/// `UserContextDataType.IpAddress` targets `StringType` with `@length` 0..131072
+/// (`smithy_query(query="shape",shape="UserContextDataType")`), so this is the
+/// longest source address a request may carry.
+const IP_ADDRESS_MAX_LENGTH: usize = 131_072;
+
 /// One operation that carries `UserContextData`, and a request body for it that
-/// names [`USERNAME`] and the app client `client_id`.
-fn user_context_request(operation: &str, client_id: &str, address: &str) -> Value {
+/// names [`USERNAME`] and the app client `client_id` — carrying `address` as the
+/// device's source address when one is given, the `SecretHash` of
+/// `client_secret` when the app client holds one, and `nonce` where the request
+/// has to name a user the pool does not hold yet.
+fn user_context_request(
+    operation: &str,
+    client_id: &str,
+    client_secret: Option<&str>,
+    address: Option<&str>,
+    nonce: &str,
+) -> Value {
     let mut body = Map::new();
     body.insert("ClientId".to_string(), json!(client_id));
-    body.insert(
-        "UserContextData".to_string(),
-        json!({ "IpAddress": address }),
-    );
+    if let Some(address) = address {
+        body.insert(
+            "UserContextData".to_string(),
+            json!({ "IpAddress": address }),
+        );
+    }
+    // The user the request names, which is also the name a confidential app
+    // client's `SECRET_HASH` is computed over.
+    let named = if operation == "SignUp" { nonce } else { USERNAME };
+    let tag = client_secret.map(|secret| secret_hash(secret, named, client_id));
     match operation {
         "InitiateAuth" => {
             body.insert("AuthFlow".to_string(), json!("USER_PASSWORD_AUTH"));
-            body.insert(
-                "AuthParameters".to_string(),
-                json!({ "USERNAME": USERNAME, "PASSWORD": GOOD_PASSWORD }),
-            );
+            let mut parameters = Map::new();
+            parameters.insert("USERNAME".to_string(), json!(named));
+            parameters.insert("PASSWORD".to_string(), json!(GOOD_PASSWORD));
+            if let Some(tag) = tag {
+                parameters.insert("SECRET_HASH".to_string(), json!(tag));
+            }
+            body.insert("AuthParameters".to_string(), Value::Object(parameters));
         }
         "RespondToAuthChallenge" => {
             body.insert("ChallengeName".to_string(), json!("NEW_PASSWORD_REQUIRED"));
@@ -844,41 +853,53 @@ fn user_context_request(operation: &str, client_id: &str, address: &str) -> Valu
                 "Session".to_string(),
                 json!("no-such-session-token-at-all"),
             );
-            body.insert(
-                "ChallengeResponses".to_string(),
-                json!({ "USERNAME": USERNAME, "NEW_PASSWORD": GOOD_PASSWORD }),
-            );
+            let mut responses = Map::new();
+            responses.insert("USERNAME".to_string(), json!(named));
+            responses.insert("NEW_PASSWORD".to_string(), json!(GOOD_PASSWORD));
+            if let Some(tag) = tag {
+                responses.insert("SECRET_HASH".to_string(), json!(tag));
+            }
+            body.insert("ChallengeResponses".to_string(), Value::Object(responses));
         }
         "SignUp" => {
-            body.insert("Username".to_string(), json!("another-user"));
+            // A sign-up names a user nothing holds yet, so every call of it gets
+            // its own name and no call answers what an earlier one stored.
+            body.insert("Username".to_string(), json!(named));
             body.insert("Password".to_string(), json!(GOOD_PASSWORD));
-        }
-        "ConfirmSignUp" => {
-            body.insert("Username".to_string(), json!(USERNAME));
-            body.insert("ConfirmationCode".to_string(), json!("123456"));
-        }
-        "ConfirmForgotPassword" => {
-            body.insert("Username".to_string(), json!(USERNAME));
-            body.insert("ConfirmationCode".to_string(), json!("123456"));
-            body.insert("Password".to_string(), json!(GOOD_PASSWORD));
+            if let Some(tag) = tag {
+                body.insert("SecretHash".to_string(), json!(tag));
+            }
         }
         _ => {
-            body.insert("Username".to_string(), json!(USERNAME));
+            body.insert("Username".to_string(), json!(named));
+            if matches!(operation, "ConfirmSignUp" | "ConfirmForgotPassword") {
+                body.insert("ConfirmationCode".to_string(), json!("123456"));
+            }
+            if operation == "ConfirmForgotPassword" {
+                body.insert("Password".to_string(), json!(GOOD_PASSWORD));
+            }
+            if let Some(tag) = tag {
+                body.insert("SecretHash".to_string(), json!(tag));
+            }
         }
     }
     Value::Object(body)
 }
 
 #[tokio::test]
-async fn only_a_propagating_app_client_may_send_a_source_address() {
+async fn a_source_address_inside_its_bound_changes_no_answer_an_operation_gives() {
     let router = router();
-    // The refusal rests on the app client's configuration alone, so the pool
-    // here carries no threat-protection add-ons at all.
+    // The address is threat-protection CONTEXT, so on a pool that carries no
+    // add-ons at all nothing evaluates it and what is under test is only that
+    // carrying it changes no answer.
     let fixture = fixture(&router, "address-member-pool", None).await;
+    let at_maximum = "7".repeat(IP_ADDRESS_MAX_LENGTH);
 
     // Every operation whose input models `UserContextData`
     // (`smithy_query(query="digest")`), each driven through an app client that
-    // propagates additional user context data and one that does not.
+    // propagates additional user context data and one that does not, and each
+    // carrying an ordinary address, the empty string (the modelled length
+    // minimum) and a value at the modelled maximum.
     for operation in [
         "InitiateAuth",
         "RespondToAuthChallenge",
@@ -888,34 +909,71 @@ async fn only_a_propagating_app_client_may_send_a_source_address() {
         "ConfirmForgotPassword",
         "ResendConfirmationCode",
     ] {
-        let (status, payload) = call(
-            &router,
-            operation,
-            &user_context_request(operation, &fixture.client_id, "203.0.113.77"),
-        )
-        .await;
-        assert_eq!(
-            (status, error_code(&payload), error_message(&payload)),
+        for (client_index, (client_case, client_id, client_secret)) in [
             (
-                CLIENT_REFUSAL_STATUS,
-                "InvalidParameterException",
-                ADDRESS_FORBIDDEN_MESSAGE
+                "an app client that does not propagate user context data",
+                fixture.client_id.as_str(),
+                None,
             ),
-            "case {operation:?} on a non-propagating app client: expected the refusal of \
-             an address it may not propagate, got {status} with {payload}"
-        );
+            (
+                "an app client that propagates user context data",
+                fixture.propagating_client_id.as_str(),
+                Some(fixture.propagating_client_secret.as_str()),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // The same request WITHOUT any user context data, which is the
+            // answer every row of this operation has to match. A name a sign-up
+            // claims carries no whitespace, which `UsernameType`'s pattern
+            // excludes, so the nonce is built from indices.
+            let (status, payload) = call(
+                &router,
+                operation,
+                &user_context_request(
+                    operation,
+                    client_id,
+                    client_secret,
+                    None,
+                    &format!("ctx-{client_index}-none"),
+                ),
+            )
+            .await;
+            let baseline = (status, error_code(&payload).to_string());
 
-        let (status, payload) = call(
-            &router,
-            operation,
-            &user_context_request(operation, &fixture.propagating_client_id, "203.0.113.77"),
-        )
-        .await;
-        assert_ne!(
-            (error_code(&payload), error_message(&payload)),
-            ("InvalidParameterException", ADDRESS_FORBIDDEN_MESSAGE),
-            "case {operation:?} on a propagating app client: the address is one it may \
-             send, got {status} with {payload}"
-        );
+            for (row, (address_case, address)) in [
+                ("an ordinary address", "203.0.113.77"),
+                ("the empty string, the modelled length minimum", ""),
+                (
+                    "a value at the modelled length maximum 131072",
+                    at_maximum.as_str(),
+                ),
+                ("an IPv6 address", "2001:db8::1"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (status, payload) = call(
+                    &router,
+                    operation,
+                    &user_context_request(
+                        operation,
+                        client_id,
+                        client_secret,
+                        Some(address),
+                        &format!("ctx-{client_index}-{row}"),
+                    ),
+                )
+                .await;
+                assert_eq!(
+                    (status, error_code(&payload).to_string()),
+                    baseline,
+                    "case {operation:?} on {client_case:?} carrying {address_case:?}: \
+                     a source address inside its bound changes no answer, expected \
+                     {baseline:?}, got {status} with {payload}"
+                );
+            }
+        }
     }
 }

@@ -212,6 +212,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(unsupported_language(refusal));
         }
 
+        // Managed login reads the `cognito:default` entry for every language the
+        // map does not list, so a map that stores no fallback localization is
+        // refused before anything is written
+        // ([`crate::state::lacks_default_link`]).
+        if crate::state::lacks_default_link(links) {
+            return Err(default_link_required());
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         // Every refusal is decided on a SHARED borrow of the store, because the
@@ -323,6 +331,17 @@ fn missing_links() -> CreateTermsError {
 fn unsupported_language(refusal: String) -> CreateTermsError {
     CreateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(refusal),
+        reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a `Links` map that stores no
+/// fallback localization, worded as
+/// [`crate::state::LINK_DEFAULT_REQUIRED_MESSAGE`].
+fn default_link_required() -> CreateTermsError {
+    CreateTermsErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(crate::state::LINK_DEFAULT_REQUIRED_MESSAGE.to_string()),
         reason_code: None,
     })
     .into()

@@ -222,7 +222,10 @@ fn delete_cases() -> Vec<DeleteCase> {
             terms_name: TERMS_NAMES[0],
             before: 1,
             after: 1,
-            links: json!({ "cognito:french": "https://terms.example.com/fr" }),
+            links: json!({
+                "cognito:default": "https://terms.example.com",
+                "cognito:french": "https://terms.example.com/fr",
+            }),
         },
         DeleteCase {
             case: "the last of four stored sets, carrying several languages",
@@ -231,6 +234,7 @@ fn delete_cases() -> Vec<DeleteCase> {
             before: 3,
             after: 0,
             links: json!({
+                "cognito:default": "https://privacy.example.com",
                 "cognito:english": "https://privacy.example.com/en",
                 "cognito:japanese": "https://privacy.example.com/ja",
                 "cognito:korean": "https://privacy.example.com/ko",

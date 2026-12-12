@@ -1356,6 +1356,7 @@ fn challenge_refused(
     match refusal {
         crate::state::NewPasswordChallengeRefusal::NewPasswordMissing
         | crate::state::NewPasswordChallengeRefusal::UsernameMissing
+        | crate::state::NewPasswordChallengeRefusal::PasswordTooLong
         | crate::state::NewPasswordChallengeRefusal::UnknownAttribute(_)
         | crate::state::NewPasswordChallengeRefusal::AttributeOutsideDeclaredBound(_)
         | crate::state::NewPasswordChallengeRefusal::RequiredAttributeUnset(_) => {

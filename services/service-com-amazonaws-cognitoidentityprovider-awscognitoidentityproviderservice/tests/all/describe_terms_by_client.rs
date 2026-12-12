@@ -238,6 +238,10 @@ fn terms_cases() -> Vec<TermsCase> {
             terms_name: TERMS_NAMES[1],
             links: vec![
                 (
+                    "cognito:default".to_string(),
+                    "https://例え.example.com/隐私政策".to_string(),
+                ),
+                (
                     "cognito:chinese-simplified".to_string(),
                     "https://例え.example.com/隐私政策".to_string(),
                 ),
@@ -251,7 +255,7 @@ fn terms_cases() -> Vec<TermsCase> {
             case: "a URL at the value length maximum 1024",
             terms_name: TERMS_NAMES[0],
             links: vec![(
-                "cognito:english".to_string(),
+                "cognito:default".to_string(),
                 format!(
                     "https://terms.example.com/{}",
                     "p".repeat(1024 - "https://terms.example.com/".len())
@@ -357,8 +361,13 @@ async fn describe_by_client_reflects_what_a_later_update_wrote() {
             .expect("a minted TermsId")
             .to_string();
 
-        // Replace the stored link map with one the row did not create.
-        let replacement = json!({ "cognito:french": format!("https://updated.example.com/{index}") });
+        // Replace the stored link map with one the row did not create. A
+        // replacement carries the default-language entry, the fallback managed
+        // login reads for every language it does not list.
+        let replacement = json!({
+            "cognito:default": format!("https://updated.example.com/{index}"),
+            "cognito:french": format!("https://updated.example.com/{index}/fr"),
+        });
         let updated = ok(
             &router,
             "UpdateTerms",

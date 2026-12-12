@@ -286,7 +286,7 @@ fn update_cases() -> Vec<UpdateCase> {
             )],
         },
         UpdateCase {
-            case: "Links alone, all thirteen languages replaced by the map minimum 1",
+            case: "Links alone, all thirteen languages replaced by the default plus one language",
             created_name: TERMS_NAMES[1],
             created_links: LANGUAGES
                 .iter()
@@ -294,7 +294,10 @@ fn update_cases() -> Vec<UpdateCase> {
                 .collect(),
             patch: vec![(
                 "Links",
-                links_json(&[("cognito:english", "https://privacy.example.com/en")]),
+                links_json(&[
+                    ("cognito:default", "https://privacy.example.com"),
+                    ("cognito:english", "https://privacy.example.com/en"),
+                ]),
             )],
         },
         UpdateCase {
@@ -324,6 +327,7 @@ fn update_cases() -> Vec<UpdateCase> {
             patch: vec![(
                 "Links",
                 links_json(&[
+                    ("cognito:default", "https://例え.example.com/隱私權政策"),
                     ("cognito:chinese-traditional", "https://例え.example.com/隱私權政策"),
                     ("cognito:korean", "https://example.com/개인정보-정책?세금=€1±2"),
                 ]),
@@ -333,12 +337,15 @@ fn update_cases() -> Vec<UpdateCase> {
             case: "Links alone, replaced by a URL at the value length maximum 1024",
             created_name: TERMS_NAMES[0],
             created_links: vec![("cognito:default", "https://terms.example.com")],
-            patch: vec![("Links", json!({ "cognito:english": url_at_maximum }))],
+            patch: vec![("Links", json!({ "cognito:default": url_at_maximum }))],
         },
         UpdateCase {
             case: "TermsSource and Enforcement alone, the only values their enums admit",
             created_name: TERMS_NAMES[1],
-            created_links: vec![("cognito:italian", "https://privacy.example.com/it")],
+            created_links: vec![
+                ("cognito:default", "https://privacy.example.com"),
+                ("cognito:italian", "https://privacy.example.com/it"),
+            ],
             patch: vec![("TermsSource", json!("LINK")), ("Enforcement", json!("NONE"))],
         },
         UpdateCase {
@@ -352,6 +359,7 @@ fn update_cases() -> Vec<UpdateCase> {
                 (
                     "Links",
                     links_json(&[
+                        ("cognito:default", "https://privacy.example.com"),
                         ("cognito:german", "https://privacy.example.com/de"),
                         ("cognito:dutch", "https://privacy.example.com/nl"),
                     ]),

@@ -352,6 +352,34 @@ pub fn link_language_defect(links: &HashMap<String, String>) -> Option<String> {
     )
 }
 
+/// The `Links` key a terms document's FALLBACK localization is stored under: "a
+/// selection of `cognito:default` displays for all languages that don't have a
+/// language-specific URL" (`CreateTerms.Links` in this service's model), the
+/// first of [`LINK_LANGUAGES`].
+pub const LINK_DEFAULT_LANGUAGE: &str = LINK_LANGUAGES[0];
+
+/// The refusal a `Links` map that stores no fallback localization earns.
+///
+/// Entirely fixed text: the quoted key is the one language key every terms
+/// document has to carry ([`LINK_DEFAULT_LANGUAGE`]) and not a value the request
+/// supplied, and the refusal names neither the languages the map did carry nor
+/// the documents it was for.
+pub const LINK_DEFAULT_REQUIRED_MESSAGE: &str = "'cognito:default' entry is required";
+
+/// Whether `links` stores no FALLBACK localization, so the terms documents it
+/// would write could not be displayed for a language it does not list.
+///
+/// "Amazon Cognito directs users to the terms documents for their current
+/// language, with fallback to default if no document exists for the language"
+/// (`CreateTerms` in this service's model), and `cognito:default` is the entry
+/// that fallback reads — so a map that omits it describes documents a locale
+/// outside its own keys could never be shown, and the write is refused with
+/// [`LINK_DEFAULT_REQUIRED_MESSAGE`] instead of stored.
+#[must_use]
+pub fn lacks_default_link(links: &HashMap<String, String>) -> bool {
+    !links.contains_key(LINK_DEFAULT_LANGUAGE)
+}
+
 /// One stored set of terms documents of a user pool: what `CreateTerms` stored
 /// and every later read of it renders.
 #[derive(Debug, Clone)]

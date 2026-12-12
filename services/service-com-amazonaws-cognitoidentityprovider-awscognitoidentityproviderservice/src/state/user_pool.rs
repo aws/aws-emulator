@@ -22,8 +22,10 @@ const PASSWORD_CLASS_ALPHABETS: [&[u8]; 4] = [
 
 /// The longest password there is: `PasswordType` is `len 0..256` (this service's model), so
 /// a generated one is never built longer than that however long a stored policy asks for
-/// ([`UserPool::generated_temporary_password`]).
-const MAX_PASSWORD_LENGTH: usize = 256;
+/// ([`UserPool::generated_temporary_password`]), and no path that carries a chosen password
+/// outside that shape may store a longer one
+/// ([`super::answer_new_password_challenge`]).
+pub const MAX_PASSWORD_LENGTH: usize = 256;
 
 /// One stored user pool, with the app clients and users it owns.
 #[derive(Debug, Clone)]
