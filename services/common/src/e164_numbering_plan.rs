@@ -46,11 +46,18 @@ pub const MAX_COUNTRY_CODE_DIGITS: usize = 3;
 ///
 /// `phone_number` is read as E.164 with or without the leading `+`, which is the form every
 /// service's `PhoneNumber`-style member admits; everything after the country code is the
-/// national number and is not read. A value carrying anything but digits past an optional `+`
-/// names no country.
+/// national number and is not read. The country is read off the NUMBER the value names, which
+/// is its content: the whitespace surrounding a value is not part of the number, so a value
+/// written with padding names the same number — and therefore the same country — as the same
+/// digits written without it. That is also how every caller of this module decides a value
+/// carries a number at all (a blank value is one with no content), so a value this module
+/// answers a country for and a value its caller admits cannot disagree. Past that content a
+/// value carrying anything but digits after an optional `+` is no E.164 number and names no
+/// country.
 #[must_use]
 pub fn iso_country_code(phone_number: &str) -> Option<&'static str> {
-    let digits = phone_number.strip_prefix('+').unwrap_or(phone_number);
+    let number = phone_number.trim();
+    let digits = number.strip_prefix('+').unwrap_or(number);
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
@@ -335,6 +342,61 @@ mod tests {
     fn every_assigned_code_resolves_its_own_country() {
         for (code, country) in COUNTRY_CODE_ASSIGNMENTS {
             let number = format!("+{code}5550123");
+            assert_eq!(
+                iso_country_code(&number),
+                Some(*country),
+                "case {number:?}: expected {country:?}"
+            );
+        }
+    }
+
+    /// RULE: the country is read off the NUMBER a value names — its content, the whitespace
+    /// surrounding it not being part of the number — so two values naming the same E.164
+    /// number name the same country however either is padded.
+    ///
+    /// The rows differ along what the rule generalises over: which side the padding is on,
+    /// which whitespace it is made of, how long the country code is, whether the number
+    /// carries its leading `+`, and whether the padded content is an E.164 number at all.
+    #[test]
+    fn the_whitespace_around_a_number_is_not_part_of_the_number() {
+        for (case, value, expected) in [
+            ("no padding at all", "+14255550182", Some("US")),
+            ("leading spaces", "  +14255550182", Some("US")),
+            ("trailing spaces", "+14255550182   ", Some("US")),
+            ("padding on both sides", "  +14255550182  ", Some("US")),
+            ("a tab and a newline", "\t+14255550182\n", Some("US")),
+            (
+                "every kind of whitespace",
+                " \t\r\n+14255550182 \t\r\n",
+                Some("US"),
+            ),
+            // A two-digit code written without its leading `+`, padded.
+            ("a two-digit code, padded", "  46790645100  ", Some("SE")),
+            // A three-digit code of a country no row above names, padded.
+            ("a three-digit code, padded", " +35311234567 ", Some("IE")),
+            // Padding carries no content of its own, so it cannot make a value a number:
+            ("whitespace alone", " \t ", None),
+            ("the padded empty value, with a +", "  +  ", None),
+            ("a padded global-service code", "  +8005550123  ", None),
+            ("a padded unassigned code", "  +9995550123  ", None),
+            ("a padded value written with separators", " +1-206-555-0100 ", None),
+            ("whitespace inside the number", "+1 425 555 0182", None),
+        ] {
+            let answer = iso_country_code(value);
+            assert_eq!(
+                answer, expected,
+                "case {case:?} ({value:?}): expected {expected:?}, got {answer:?}"
+            );
+        }
+    }
+
+    /// Every entry of the catalog resolves its own country from a PADDED number too: the
+    /// reading is of the number the value names, so no country depends on how its number was
+    /// written.
+    #[test]
+    fn every_assigned_code_resolves_its_own_country_through_padding() {
+        for (code, country) in COUNTRY_CODE_ASSIGNMENTS {
+            let number = format!("  +{code}5550123\t");
             assert_eq!(
                 iso_country_code(&number),
                 Some(*country),

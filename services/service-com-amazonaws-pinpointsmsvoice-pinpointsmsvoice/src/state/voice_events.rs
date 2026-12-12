@@ -171,6 +171,12 @@ fn epoch_millis(at: SystemTime) -> i64 {
 /// the published E.164 country-code assignments ([`::service_common::e164_numbering_plan`]), so
 /// every number resolves the same way rather than only the ones a table here happened to name,
 /// and this service and every other one that reads a country off a number cannot disagree.
+///
+/// `DestinationPhoneNumber` targets `NonEmptyString`, whose form admits a value whose content is
+/// surrounded by whitespace (`ops::types::member_form::is_non_empty_string`) and which is stored
+/// exactly as sent — so what is read here is the NUMBER that value names, its surrounding
+/// whitespace not being part of it, and two sends naming one E.164 number report one country
+/// however either wrote it.
 #[must_use]
 pub fn iso_country_code(phone_number: &str) -> Option<&'static str> {
     ::service_common::e164_numbering_plan::iso_country_code(phone_number)
