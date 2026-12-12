@@ -1124,6 +1124,29 @@ impl ComAmazonawsLaunchwizardLaunchwizardState {
             .ok_or(DEPLOYMENT_PATTERN_NOT_FOUND_MESSAGE)
     }
 
+    /// EVERY deployment-pattern version the catalogue publishes, in the ONE order a pass
+    /// of the version listing walks them: the order the catalogue publishes its entries
+    /// in ([`Self::workloads_in_publication_order`]), then the order each entry publishes
+    /// its patterns in (the `deploymentPatternName` order
+    /// [`Workload::patterns`] is keyed by, which is the order the pattern listing reports
+    /// them in), then the pattern's own version line, newest first.
+    ///
+    /// This is the collection ONE call of the version listing passes over: the versions
+    /// the catalogue publishes at large rather than one pattern's line, so a call bounded
+    /// by a page size examines the entries in this order and reports the ones the
+    /// request selects out of them. Each entry is built through the projection every
+    /// version view reports ([`DeploymentPattern::version_summaries`]), so a version a
+    /// page carries reads exactly as the single-version read reports it, and each entry
+    /// states the pattern it belongs to, so a reader can tell which versions of it are
+    /// the request's own.
+    pub fn published_version_collection(&self) -> Vec<DeploymentPatternVersionDataSummary> {
+        self.workloads_in_publication_order()
+            .into_iter()
+            .flat_map(|workload| workload.patterns.values())
+            .flat_map(DeploymentPattern::version_summaries)
+            .collect()
+    }
+
     /// Mint a `deploymentId` no stored deployment already carries, or `None` when every
     /// draw of a BOUNDED retry collided with a stored id.
     ///

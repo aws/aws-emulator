@@ -331,7 +331,13 @@ pub struct Page {
 }
 
 /// How many pages a walk may take before a suite calls the listing non-terminating.
-const MAX_WALK_PAGES: usize = 64;
+///
+/// A walk that names one entry a call takes one call per entry of the collection the
+/// listing passes over, and the widest of this service's collections is the catalogue's
+/// published deployment-pattern versions — one entry per version of every pattern of
+/// every entry — so the ceiling is well above that count rather than near it: what a
+/// suite wants to catch here is a listing that never ends, not a long walk.
+const MAX_WALK_PAGES: usize = 512;
 
 /// Walk every page of a paginated operation, naming `sizes[call % sizes.len()]` as each
 /// call's `maxResults` (`None` names no page size at all), and hand back the PAGES in the

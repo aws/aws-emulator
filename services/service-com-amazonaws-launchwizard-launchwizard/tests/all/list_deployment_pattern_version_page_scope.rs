@@ -1,27 +1,30 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! When a page of `ListDeploymentPatternVersions` hands back a continuation token, and
+//! When a call of `ListDeploymentPatternVersions` hands back a continuation token, and
 //! when it does not — driven over HTTP through the same router the production emulator
 //! serves with (the harness in `tests/all/harness.rs`).
 //!
-//! The rule under test is the `@paginated` contract's second half. A page answers the
+//! The rule under test is the `@paginated` contract's second half. A call reports the
 //! items the request SELECTS — the versions of the named pattern that every filter the
-//! request carries holds for — bounded by `maxResults`, and `nextToken` comes back
-//! EXACTLY while a further page of that same listing still holds an item:
+//! request carries holds for — out of the entries of the published version collection it
+//! passed over, which `maxResults` bounds; and `nextToken` reports the POSITION that pass
+//! reached, so it comes back EXACTLY while the pass has entries left to examine:
 //!
-//! * a page the page scope truncated carries a token, and the page that token resumes
-//!   carries at least one item, so a client that loops on the token is never handed a
-//!   page with nothing on it;
-//! * the page that COMPLETES a listing carries no token at all, so the loop terminates
-//!   on the response that served the last item rather than one call later;
-//! * a listing that selects nothing is complete on its first page: an empty page, the
-//!   member present and carrying no entry, and no token — a token there would tell a
-//!   client that items remain where none do, and send it round the loop again.
+//! * every call but the one that completes the pass hands back a token, and the call that
+//!   completes it hands back none — so a client that loops on the token is handed every
+//!   item the listing selects and the loop ends on the call that passed the last entry;
+//! * a call may report NO item and still hand back a token, because what the token reports
+//!   is the pass, not the page: the entries that call examined were other patterns';
+//! * across the pass the selection comes back once each, in order, no call reporting more
+//!   items than the `maxResults` it asked for;
+//! * a listing that selects nothing reports no entry on any call of the pass, and the call
+//!   that passes over the whole collection answers it in one — no token, so a client is
+//!   not sent round the loop once the pass is over.
 //!
 //! The invariant is asserted over a TABLE that spans what the rule generalises over:
 //! every deployment pattern of the catalogue, selections of three sizes (every version
 //! the pattern publishes, a narrowed subset, and none at all), and page sizes from one
-//! item at a time to past the whole selection — including the request that names no
+//! entry at a time to past the whole selection — including the request that names no
 //! page size. Which versions a filter selects is NOT asserted here (the suite in
 //! `tests/all/list_deployment_pattern_versions.rs` drives that): each row reads its own
 //! selection off the unbounded call and then asserts that paging it reports exactly
@@ -96,7 +99,8 @@ async fn page_of(harness: &Harness, case: &str, body: Value) -> (Vec<String>, Op
     (names(case, &items), token)
 }
 
-/// The invariant: a token comes back exactly while a further page holds an item.
+/// The invariant: a token comes back exactly while the pass has entries left, and the
+/// pass reports the selection once each in order.
 fn assert_token_tells_the_truth(
     case: &str,
     pages: &[Page],
@@ -120,35 +124,19 @@ fn assert_token_tells_the_truth(
         if index == last {
             assert!(
                 page.token.is_none(),
-                "case {case:?}: the page that completed the listing must hand back no token, \
+                "case {case:?}: the call that completed the pass must hand back no token, \
                  got {:?}",
                 page.token
             );
             continue;
         }
+        // The pass is unfinished, so the call says so — whether or not it had any of this
+        // request's own items to report.
         assert!(
             page.token.is_some(),
-            "case {case:?}: page {index} is followed by a further page, so it must hand back a \
-             token"
+            "case {case:?}: page {index} is followed by a further call of the pass, so it must \
+             hand back a token"
         );
-        // A token promised an item, so the page it resumes carries one.
-        assert!(
-            !pages[index + 1].items.is_empty(),
-            "case {case:?}: the token page {index} handed back resumed an EMPTY page, so the \
-             token claimed items that do not exist"
-        );
-        // Nothing was held back: a page is only cut short of the selection by the page
-        // scope the request named.
-        if let Some(size) = page_size {
-            assert_eq!(
-                page.items.len(),
-                size,
-                "case {case:?}: page {index} handed back a token after serving {} of the {size} \
-                 items it could have, items {:?}",
-                page.items.len(),
-                names(case, &page.items)
-            );
-        }
     }
     let walked: Vec<String> = pages
         .iter()
@@ -183,7 +171,7 @@ pub(crate) async fn value_that_selects_nothing(
 }
 
 #[tokio::test]
-async fn a_token_comes_back_exactly_while_a_further_page_holds_an_item() {
+async fn a_token_comes_back_exactly_while_the_pass_has_entries_left() {
     let harness = Harness::new();
     // Which of the three selection sizes the table reached, so a row that stops narrowing
     // cannot leave the rule asserted over one size only.
@@ -231,18 +219,19 @@ async fn a_token_comes_back_exactly_while_a_further_page_holds_an_item() {
                 count if count == published.len() => "every published version",
                 _ => "a narrowed subset",
             });
-            // A selection that holds nothing is complete on its first page: one call, no
-            // entry, no token.
+            // A selection that holds nothing still reports nothing on every call of the
+            // pass, and the call that names no page size passes over the whole published
+            // collection, so it answers the listing in one.
             if selection.is_empty() {
                 assert_eq!(
                     unbounded.len(),
                     1,
-                    "case {case:?}: a listing that selects nothing must be complete on its first \
-                     page, got {} pages",
+                    "case {case:?}: the call that names no page size must pass over the whole \
+                     published collection, got {} calls",
                     unbounded.len()
                 );
             }
-            // Page sizes the rule generalises over: one item at a time, several, exactly
+            // Page sizes the rule generalises over: one entry at a time, several, exactly
             // the selection, and past it.
             let total = selection.len();
             for page_size in [1usize, 2, total.max(1), total + 1] {
@@ -262,7 +251,7 @@ async fn a_token_comes_back_exactly_while_a_further_page_holds_an_item() {
 }
 
 #[tokio::test]
-async fn a_listing_that_selects_nothing_answers_an_empty_page_and_no_token() {
+async fn a_listing_that_selects_nothing_reports_no_entry_on_any_call_of_the_pass() {
     let harness = Harness::new();
     // Every pattern of the catalogue, so the answer to "nothing selected" is the same
     // wherever the request points.
@@ -272,28 +261,27 @@ async fn a_listing_that_selects_nothing_answers_an_empty_page_and_no_token() {
         let nothing = value_that_selects_nothing(&harness, &case, &base).await;
         let body = with(&base, "filters", update_from(&nothing));
         // Named page size or not, the answer is the same: the member present, carrying no
-        // entry, and no token to send a client round the loop again.
+        // entry on any call, and the call that completes the pass handing back no token to
+        // send a client round the loop again.
         for page_size in [None, Some(1usize), Some(100)] {
             let case = match page_size {
                 Some(size) => format!("{case}, selecting nothing at maxResults {size}"),
                 None => format!("{case}, selecting nothing"),
             };
-            let request = match page_size {
-                Some(size) => with(&body, "maxResults", json!(size)),
-                None => body.clone(),
-            };
-            let (items, token) = page_of(&harness, &case, request.clone()).await;
-            assert!(
-                items.is_empty() && token.is_none(),
-                "case {case:?}: expected an empty page and no token, got {items:?} with token \
-                 {token:?}"
-            );
-            // A read changes nothing a later caller sees.
-            let (again, token_again) = page_of(&harness, &case, request).await;
-            assert!(
-                again.is_empty() && token_again.is_none(),
-                "case {case:?}: the same request must answer the same page, got {again:?} with \
-                 token {token_again:?}"
+            let pages = walk_page_list(&harness, &case, PATH, &body, ITEMS, &[page_size]).await;
+            assert_token_tells_the_truth(&case, &pages, page_size, &[]);
+            // A read changes nothing a later caller sees: the same walk answers the same
+            // calls, each with the same continuation.
+            let again = walk_page_list(&harness, &case, PATH, &body, ITEMS, &[page_size]).await;
+            assert_token_tells_the_truth(&case, &again, page_size, &[]);
+            let tokens: Vec<Option<String>> =
+                pages.iter().map(|page| page.token.clone()).collect();
+            let tokens_again: Vec<Option<String>> =
+                again.iter().map(|page| page.token.clone()).collect();
+            assert_eq!(
+                tokens_again, tokens,
+                "case {case:?}: the same request must answer the same pass, got \
+                 {tokens_again:?}"
             );
         }
     }

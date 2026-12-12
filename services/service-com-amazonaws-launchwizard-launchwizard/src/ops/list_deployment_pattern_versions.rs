@@ -2,10 +2,11 @@
 
 //! @op ListDeploymentPatternVersions
 //!
-//! Pages the versions ONE deployment pattern of the seeded catalogue in
-//! [`crate::state`] publishes, narrowed by the filters the request carries — the
-//! collection the model's `DeploymentPatternVersion` resource binds this operation to as
-//! its `list`. This is the ONLY file to touch for this operation.
+//! Reports the versions of ONE deployment pattern of the seeded catalogue in
+//! [`crate::state`], narrowed by the filters the request carries, out of the entries one
+//! call passes over: `maxResults` bounds how many entries of the catalogue's published
+//! version collection one call examines, and the continuation names the position that
+//! pass reached. This is the ONLY file to touch for this operation.
 //!
 //! A 501 from this operation would mean "nobody has written it yet"; this operation is
 //! implemented, so it answers no 501 — an absent workload or pattern is the modelled
@@ -159,10 +160,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let filters = input.filters.unwrap_or_default();
         // The request is JUDGED before the store is reached, so a request this handler
         // refuses never takes the shared state lock at all. What the lock does cover is
-        // the narrowing below: resolving the pattern and deciding, for each version it
-        // publishes, whether the request's filters hold — work proportional to the
-        // seeded catalogue entry and the request's filter count, not to anything that
-        // grows per call.
+        // the pass below: resolving the pattern, walking the entries of the seeded
+        // catalogue one call examines and deciding, for each of them, whether the request
+        // selects it — work proportional to the seeded catalogue and the request's filter
+        // count, not to anything that grows per call.
         //
         // A filter is a name-and-values PAIR, so a filter that names no value to match
         // is refused rather than dropped — dropping it answers a BROADER result set
@@ -207,21 +208,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // The page SCOPE this request pages under: the two resources it names and the
+        // filter set it applies. The catalogue names a version only within the pattern
+        // that publishes it — several patterns publish the same version names — and two
+        // requests whose filters differ select two different sequences, so a cursor is
+        // built under this scope and a token another scope issued names nothing here and
+        // is refused rather than resuming in the middle of a sequence it was never issued
+        // for.
+        let scope = crate::state::scoped_cursor([
+            input.workload_name.as_str(),
+            input.deployment_pattern_name.as_str(),
+            crate::state::filter_scope(
+                filters
+                    .iter()
+                    .map(|filter| (filter.name.as_str(), filter.values.as_slice())),
+            )
+            .as_str(),
+        ]);
+
         // `@readonly`: a page is a pure read of the seeded catalogue. The workload and
         // the pattern are resolved through `state::resolve_pattern`, the one statement
         // of that two-step lookup, so a name the catalogue does not hold is a 404
-        // rather than an empty list — an empty list means "this pattern publishes no
-        // version the filters select". Its message is the fixed, identifier-free one a
+        // rather than an empty page. Its message is the fixed, identifier-free one a
         // catalogue lookup carries for the kind that is missing, so a caller cannot
         // probe the catalogue through the error channel.
         //
-        // What a page draws from is the version line of the ONE pattern the request
-        // names: the model binds this operation as the `list` of the
-        // `DeploymentPatternVersion` resource, whose identifiers are the workload, the
-        // pattern and the version, so the collection a page is cut out of is that
-        // pattern's versions and `maxResults` (`@paginated` `pageSize`) bounds how many
-        // of them one page reports.
-        let summaries: Vec<DeploymentPatternVersionDataSummary> = {
+        // What ONE call passes over is the collection the catalogue publishes its
+        // versions in (`state::published_version_collection`), not the named pattern's
+        // line on its own, and `maxResults` (`@paginated` `pageSize`) bounds how many
+        // entries of THAT collection one call examines. The page reports the examined
+        // entries the request selects — the versions of the pattern it names that every
+        // filter it carries holds for (AND, as narrowing by two criteria means) — so a
+        // call whose pass fell on entries of other patterns reports none of them, and the
+        // continuation says the pass is unfinished all the same. `nextToken` is therefore
+        // the position the pass reached rather than a statement about what this page
+        // carried: it comes back while the collection still has unexamined entries and is
+        // left out only by the call that passes its last one, which is what `@paginated`
+        // makes a client loop on.
+        let (page, next_token) = {
             let store = state.lock();
             let pattern = store
                 .resolve_pattern(&input.workload_name, &input.deployment_pattern_name)
@@ -232,59 +256,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         },
                     )
                 })?;
-            // The versions this pattern publishes, newest first, in the projection the
-            // single-version read reports from — so a version a page carries reads
-            // exactly as `GetDeploymentPatternVersion` reports it. Every filter has to
-            // hold (AND), as narrowing a result set by two criteria means.
-            pattern
-                .version_summaries()
+            let (examined, next_token) = crate::state::paginate(
+                store.published_version_collection(),
+                input.max_results,
+                input.next_token.as_deref(),
+                |summary| {
+                    crate::state::scoped_cursor([
+                        scope.as_str(),
+                        summary.workload_name.as_deref().unwrap_or_default(),
+                        summary.deployment_pattern_name.as_deref().unwrap_or_default(),
+                        summary
+                            .deployment_pattern_version_name
+                            .as_deref()
+                            .unwrap_or_default(),
+                    ])
+                },
+            )
+            .map_err(|message| {
+                ListDeploymentPatternVersionsErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+            })?;
+            let page: Vec<DeploymentPatternVersionDataSummary> = examined
                 .into_iter()
                 .filter(|summary| {
                     let version = summary
                         .deployment_pattern_version_name
                         .as_deref()
                         .unwrap_or_default();
-                    filters
-                        .iter()
-                        .all(|filter| matches_filter(pattern, version, filter))
+                    summary.workload_name.as_deref() == Some(input.workload_name.as_str())
+                        && summary.deployment_pattern_name.as_deref()
+                            == Some(input.deployment_pattern_name.as_str())
+                        && filters
+                            .iter()
+                            .all(|filter| matches_filter(pattern, version, filter))
                 })
-                .collect()
+                .collect();
+            (page, next_token)
         };
-
-        // The result set is narrowed by the two required members AND by the filters the
-        // request applies, and the catalogue names a version only within the pattern that
-        // publishes it — several patterns publish the same version names — so the cursor a
-        // page resumes after names the workload, the pattern and the filter scope the
-        // version was selected under as well, off the reported summary itself. A token
-        // another pattern's page, or a page under other filters, issued then names nothing
-        // here and is refused rather than resuming in the middle of a set it was never
-        // issued for.
-        let scope = crate::state::filter_scope(
-            filters
-                .iter()
-                .map(|filter| (filter.name.as_str(), filter.values.as_slice())),
-        );
-        let (page, next_token) = crate::state::paginate(
-            summaries,
-            input.max_results,
-            input.next_token.as_deref(),
-            |summary| {
-                crate::state::scoped_cursor([
-                    summary.workload_name.as_deref().unwrap_or_default(),
-                    summary.deployment_pattern_name.as_deref().unwrap_or_default(),
-                    scope.as_str(),
-                    summary
-                        .deployment_pattern_version_name
-                        .as_deref()
-                        .unwrap_or_default(),
-                ])
-            },
-        )
-        .map_err(|message| {
-            ListDeploymentPatternVersionsErrorModeled::ValidationException(ValidationException {
-                message: Some(message),
-            })
-        })?;
 
         Ok(ListDeploymentPatternVersionsOutput {
             deployment_pattern_versions: Some(page),

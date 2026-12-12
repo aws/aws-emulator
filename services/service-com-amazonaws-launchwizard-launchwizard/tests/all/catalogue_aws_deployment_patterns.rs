@@ -32,7 +32,7 @@ use serde_json::{json, Map, Value};
 use crate::create_deployment_finding_report::missing_specification;
 use crate::deployment_update::{error_message, every_pattern, pattern_data, schema_fields};
 use crate::empty_collection_members::collection_members_where;
-use crate::harness::{catalogue, one_page, Harness};
+use crate::harness::{catalogue, one_page, walk_page_list, Harness};
 use crate::resource_tagging::model;
 
 /// The route the model binds each catalogue read to.
@@ -236,7 +236,8 @@ async fn every_discovered_pattern_resolves_in_every_other_catalogue_read() {
         );
 
         // The version listing answers for the pair, leads with the version the pattern
-        // reports, and pages with a token while versions remain.
+        // reports, and hands back a continuation while the pass it makes over the
+        // published version collection has entries left.
         let (versions, token) = one_page(
             &harness,
             &case,
@@ -258,63 +259,59 @@ async fn every_discovered_pattern_resolves_in_every_other_catalogue_read() {
         );
         assert!(
             token.is_none(),
-            "case {case:?}: a page holding every version must hand back no token, got {token:?}"
+            "case {case:?}: a call that passes over the whole collection must hand back no \
+             token, got {token:?}"
         );
 
-        // Rows differ along the page size the token rule generalises over: one at a
-        // time, and the whole set.
+        // Rows differ along the page size the continuation rule generalises over: one
+        // entry a call, and the whole line. A call passes over entries of the catalogue's
+        // published version collection, so a bounded call reports only the versions of
+        // THIS pair among the entries it examined, and the pass reports the line once
+        // each in order.
+        let scoped = json!({"workloadName": workload, "deploymentPatternName": pattern});
+        let line: Vec<String> = versions
+            .iter()
+            .map(|summary| version_name(&case, summary))
+            .collect();
         for size in [1usize, versions.len()] {
             let case = format!("{case} at maxResults {size}");
-            let (first, token) = one_page(
+            let pages = walk_page_list(
                 &harness,
                 &case,
                 VERSIONS_PATH,
-                json!({
-                    "workloadName": workload,
-                    "deploymentPatternName": pattern,
-                    "maxResults": size,
-                }),
+                &scoped,
                 "deploymentPatternVersions",
+                &[Some(size)],
             )
             .await;
+            let walked: Vec<String> = pages
+                .iter()
+                .flat_map(|page| page.items.iter())
+                .map(|summary| version_name(&case, summary))
+                .collect();
             assert_eq!(
-                first.len(),
-                size,
-                "case {case:?}: a full page must carry maxResults items, got {}",
-                first.len()
+                walked, line,
+                "case {case:?}: the pass must report the pattern's line once each, in order, got \
+                 {walked:?}"
             );
-            assert_eq!(
-                token.is_some(),
-                size < versions.len(),
-                "case {case:?}: a token must be handed back exactly while versions remain, got \
-                 {token:?}"
-            );
-            if let Some(token) = token {
-                // `NextToken` is len 1..2048 and opaque: it is only ever a value a
-                // previous page handed back.
-                assert!(
-                    (1..=2048).contains(&token.len()),
-                    "case {case:?}: a continuation token must fit NextToken, got {token:?}"
-                );
-                let resumed = format!("{case} resumed");
-                let (next, _) = one_page(
-                    &harness,
-                    &resumed,
-                    VERSIONS_PATH,
-                    json!({
-                        "workloadName": workload,
-                        "deploymentPatternName": pattern,
-                        "maxResults": size,
-                        "nextToken": token,
-                    }),
-                    "deploymentPatternVersions",
-                )
-                .await;
+            // A continuation comes back exactly while the pass has entries left, and it
+            // is opaque: `NextToken` is len 1..2048, and the value is only ever one a
+            // previous call handed back.
+            for (index, page) in pages.iter().enumerate() {
                 assert_eq!(
-                    version_name(&resumed, &next[0]),
-                    version_name(&resumed, &versions[size]),
-                    "case {resumed:?}: a token must resume after the version the page ended on"
+                    page.token.is_some(),
+                    index + 1 < pages.len(),
+                    "case {case:?}: call {index} of {} must hand back a continuation exactly \
+                     while the pass is unfinished, got {:?}",
+                    pages.len(),
+                    page.token
                 );
+                if let Some(token) = &page.token {
+                    assert!(
+                        (1..=2048).contains(&token.len()),
+                        "case {case:?}: a continuation token must fit NextToken, got {token:?}"
+                    );
+                }
             }
         }
 

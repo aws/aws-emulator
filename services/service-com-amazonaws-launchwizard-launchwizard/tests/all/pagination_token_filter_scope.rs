@@ -29,7 +29,7 @@ use service_com_amazonaws_launchwizard_launchwizard::state::INVALID_NEXT_TOKEN_M
 
 use crate::deployment_lifecycle::create;
 use crate::deployment_update::{error_message, one_pattern_per_workload};
-use crate::harness::{one_page, Harness};
+use crate::harness::{one_page, walk_page_list, Harness, Page};
 
 /// The HTTP status a refused pagination token carries (`ValidationException`,
 /// `errorKind: client`, `httpError: 400`).
@@ -242,17 +242,41 @@ async fn filtered_listings(harness: &Harness) -> Vec<Filtered> {
     listings
 }
 
-/// The first page of one scope at a page size of one, and the token it handed back.
-async fn first_page(harness: &Harness, case: &str, listing: &Filtered, scope: &Value) -> String {
-    let (_, token) = one_page(
+/// One scope's walk at one item a call: what each call of the listing reported and the
+/// continuation it handed back.
+async fn walk(harness: &Harness, case: &str, listing: &Filtered, scope: &Value) -> Vec<Page> {
+    walk_page_list(
         harness,
         case,
         listing.path,
-        request(scope, 1, None),
+        scope,
         listing.items,
+        &[Some(1)],
     )
-    .await;
-    token.unwrap_or_else(|| panic!("case {case:?}: a set longer than one page must hand back a token"))
+    .await
+}
+
+/// The continuation the first call that reported an item handed back, together with the
+/// items the call AFTER it answered — what replaying that continuation has to answer,
+/// because the continuation names the position the call that issued it reached.
+async fn issued_token(
+    harness: &Harness,
+    case: &str,
+    listing: &Filtered,
+    scope: &Value,
+) -> (String, Vec<Value>) {
+    let pages = walk(harness, case, listing, scope).await;
+    let issued = pages
+        .iter()
+        .position(|page| !page.items.is_empty() && page.token.is_some())
+        .unwrap_or_else(|| {
+            panic!("case {case:?}: a set of more than one item must hand back a continuation")
+        });
+    let token = pages[issued]
+        .token
+        .clone()
+        .unwrap_or_else(|| panic!("case {case:?}: the call that issued it handed back no token"));
+    (token, pages[issued + 1].items.clone())
 }
 
 /// The whole of one scope's set, which the rows say which item a token must resume after
@@ -280,10 +304,11 @@ async fn a_token_is_refused_under_a_filter_scope_other_than_the_one_that_issued_
     for listing in &filtered_listings(&harness).await {
         for (index, (issuer_label, issuer)) in listing.scopes.iter().enumerate() {
             let case = format!("{} {issuer_label}", listing.path);
-            let whole = whole_set(&harness, &case, listing, issuer).await;
-            let token = first_page(&harness, &case, listing, issuer).await;
+            whole_set(&harness, &case, listing, issuer).await;
+            let (token, next) = issued_token(&harness, &case, listing, issuer).await;
 
-            // The scope that issued it accepts it, resuming at the very next item.
+            // The scope that issued it accepts it, resuming exactly where the call that
+            // issued it ended.
             let resumed = format!("{case} resumed in its own scope");
             let (second, _) = one_page(
                 &harness,
@@ -294,10 +319,9 @@ async fn a_token_is_refused_under_a_filter_scope_other_than_the_one_that_issued_
             )
             .await;
             assert_eq!(
-                second,
-                whole[1..2].to_vec(),
-                "case {resumed:?}: expected the item after the one the page ended on, got \
-                 {second:?}"
+                second, next,
+                "case {resumed:?}: expected what the call after the one that issued the token \
+                 answered, got {second:?}"
             );
 
             for (other_index, (other_label, other)) in listing.scopes.iter().enumerate() {
@@ -331,22 +355,18 @@ async fn a_token_is_refused_under_a_filter_scope_other_than_the_one_that_issued_
                     "case {case:?}: a refused request must report no items, got {body}"
                 );
 
-                // Nothing of the other scope's set was skipped: its own first page still
-                // starts at its own first item.
-                let (other_first, _) = one_page(
-                    &harness,
-                    &case,
-                    listing.path,
-                    request(other, 1, None),
-                    listing.items,
-                )
-                .await;
+                // Nothing of the other scope's set was skipped: a walk at one item a
+                // call still reports every item it holds, from the first.
+                let pages = walk(&harness, &case, listing, other).await;
+                let walked: Vec<Value> =
+                    pages.iter().flat_map(|page| page.items.clone()).collect();
                 let other_whole = whole_set(&harness, &case, listing, other).await;
                 assert_eq!(
-                    other_first,
-                    other_whole[..1].to_vec(),
-                    "case {case:?}: the other scope must still page from its first item, got \
-                     {other_first:?}"
+                    walked, other_whole,
+                    "case {case:?}: the other scope must still report every item it holds, from \
+                     the first, got {} of {}",
+                    walked.len(),
+                    other_whole.len()
                 );
             }
         }
@@ -362,8 +382,8 @@ async fn a_token_stays_usable_when_the_same_filter_set_is_spelled_differently() 
             .get(1)
             .expect("a filtered scope issues the token");
         let case = format!("{} {issuer_label}", listing.path);
-        let whole = whole_set(&harness, &case, listing, issuer).await;
-        let token = first_page(&harness, &case, listing, issuer).await;
+        whole_set(&harness, &case, listing, issuer).await;
+        let (token, next) = issued_token(&harness, &case, listing, issuer).await;
         for (label, respelling) in &listing.respellings {
             let case = format!("{}: the token replayed on {label}", listing.path);
             let (page, _) = one_page(
@@ -375,10 +395,9 @@ async fn a_token_stays_usable_when_the_same_filter_set_is_spelled_differently() 
             )
             .await;
             assert_eq!(
-                page,
-                whole[1..2].to_vec(),
+                page, next,
                 "case {case:?}: one selection spelled two ways is one listing, so the token must \
-                 resume after the item the page ended on, got {page:?}"
+                 resume where the call that issued it ended, got {page:?}"
             );
         }
     }

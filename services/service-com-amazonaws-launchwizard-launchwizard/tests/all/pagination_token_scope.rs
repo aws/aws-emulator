@@ -15,18 +15,18 @@
 //! replay differ:
 //!
 //! * `ListDeploymentPatternVersions` — narrowed by `workloadName` AND
-//!   `deploymentPatternName`, over every `(workload, pattern)` pair the catalogue holds,
-//!   so a replay across two patterns of ONE workload and a replay across two workloads
-//!   are both rows (and the catalogue publishes the same version names under every
-//!   pattern, so the version's own name tells no two of them apart);
+//!   `deploymentPatternName`: one pattern of every catalogue entry plus a second pattern
+//!   of one entry, so a replay across two patterns of ONE workload and a replay across two
+//!   workloads are both rows (and the catalogue publishes the same version names under
+//!   every pattern, so the version's own name tells no two of them apart);
 //! * `ListWorkloadDeploymentPatterns` — narrowed by `workloadName`, over every workload
 //!   that publishes more than one deployment pattern (a token is only issued over a set
 //!   with a second page in it);
 //!   * `ListDeploymentEvents` — narrowed by `deploymentId`, over two deployments.
 //!
 //! Each row also pins the other half of the rule: the token IS accepted by the set that
-//! issued it, resuming at the very next item, and after the cross-scope refusal a walk of
-//! the other set still reports every item it holds.
+//! issued it, resuming exactly where the call that issued it ended, and after the
+//! cross-scope refusal a walk of the other set still reports every item it holds.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -38,7 +38,7 @@ use service_com_amazonaws_launchwizard_launchwizard::state::{
 
 use crate::deployment_lifecycle::create;
 use crate::deployment_update::{error_message, every_pattern, one_pattern_per_workload};
-use crate::harness::{catalogue, one_page, walk_pages, Harness};
+use crate::harness::{catalogue, one_page, walk_page_list, Harness, Page};
 
 /// The HTTP status a refused pagination token carries (`ValidationException`,
 /// `errorKind: client`, `httpError: 400`).
@@ -110,12 +110,26 @@ fn request(scope: &Value, page_size: usize, token: Option<&str>) -> Value {
 /// with the scopes the rows replay a token across.
 async fn narrowed_operations(harness: &Harness) -> Vec<Paged> {
     // A version is named only within the pattern that publishes it, so the scopes are
-    // every `(workload, pattern)` pair the catalogue holds.
+    // pairs that differ in their workload AND pairs that differ only in their pattern:
+    // one pattern of every catalogue entry, plus a second pattern of the first entry that
+    // publishes more than one. (Every ordered pair of these is a row, and a row walks the
+    // whole collection the version listing passes over, so the scopes are the two kinds
+    // the rule generalises over rather than every pattern the catalogue holds.)
+    let mut pairs = one_pattern_per_workload(harness).await;
+    let second = every_pattern(harness)
+        .await
+        .into_iter()
+        .find(|(workload, pattern)| {
+            pairs
+                .iter()
+                .any(|(known, first)| known == workload && first != pattern)
+        })
+        .expect("a catalogue entry publishes more than one deployment pattern");
+    pairs.push(second);
     let versions = Paged {
         path: "/listDeploymentPatternVersions",
         items: "deploymentPatternVersions",
-        scopes: every_pattern(harness)
-            .await
+        scopes: pairs
             .into_iter()
             .map(|(workload, pattern)| Scope {
                 label: format!("{workload}/{pattern}"),
@@ -186,37 +200,63 @@ async fn a_token_resumes_only_the_result_set_that_issued_it() {
             paged.path,
             paged.scopes.len()
         );
-        for (index, issuer) in paged.scopes.iter().enumerate() {
-            let case = format!("{} {}", paged.path, issuer.label);
-            // The whole set, so the rows below can say exactly which item a token must
-            // resume after and which items a refused replay must not skip.
-            let (whole, _) = page(&harness, &case, &paged, &issuer.body, WHOLE_SET, None).await;
+        // Each scope's whole set, and the walk that reports it one item a call: the rows
+        // say which item a token must resume at, and which items a refused replay must
+        // not skip, out of these.
+        let mut sets: Vec<(Vec<Value>, Vec<Page>)> = Vec::new();
+        for scope in &paged.scopes {
+            let case = format!("{} {}", paged.path, scope.label);
+            let (whole, _) = page(&harness, &case, &paged, &scope.body, WHOLE_SET, None).await;
             assert!(
                 whole.len() >= 2,
                 "case {case:?}: a token is only issued over a set of more than one item, got {}",
                 whole.len()
             );
-
-            let (first, token) = page(&harness, &case, &paged, &issuer.body, 1, None).await;
+            let walk = walk_page_list(
+                &harness,
+                &case,
+                paged.path,
+                &scope.body,
+                paged.items,
+                &[Some(1)],
+            )
+            .await;
+            let walked: Vec<Value> = walk.iter().flat_map(|page| page.items.clone()).collect();
             assert_eq!(
-                first,
-                whole[..1].to_vec(),
-                "case {case:?}: the first page must hold the first item of the set, got {first:?}"
+                walked, whole,
+                "case {case:?}: a walk at one item a call must report every item of the set, from \
+                 the first, got {} of {}",
+                walked.len(),
+                whole.len()
             );
-            let token = token.unwrap_or_else(|| {
-                panic!("case {case:?}: a set longer than one page must hand back a token")
+            sets.push((whole, walk));
+        }
+
+        for (index, issuer) in paged.scopes.iter().enumerate() {
+            let case = format!("{} {}", paged.path, issuer.label);
+            let (_, walk) = &sets[index];
+            // The call that first reported an item AND handed back a token: its token
+            // names the position that call reached, so what it resumes is what the call
+            // after it answered.
+            let issued = walk
+                .iter()
+                .position(|page| !page.items.is_empty() && page.token.is_some())
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: a set of more than one item must hand back a token")
+                });
+            let token = walk[issued].token.clone().unwrap_or_else(|| {
+                panic!("case {case:?}: a set longer than one call's reach must hand back a token")
             });
 
-            // The set that issued it accepts it, resuming at the very next item.
+            // The set that issued it accepts it, resuming exactly where the call that
+            // issued it ended: it answers what the call after that one answered.
             let resumed_case = format!("{case} resumed in its own set");
             let (second, _) =
                 page(&harness, &resumed_case, &paged, &issuer.body, 1, Some(&token)).await;
             assert_eq!(
-                second,
-                whole[1..2].to_vec(),
-                "case {resumed_case:?}: expected the item after the one the page ended on \
-                 {:?}, got {second:?}",
-                whole[1]
+                second, walk[issued + 1].items,
+                "case {resumed_case:?}: expected what the call after the one that issued the \
+                 token answered, got {second:?}"
             );
 
             for (other_index, other) in paged.scopes.iter().enumerate() {
@@ -250,17 +290,23 @@ async fn a_token_resumes_only_the_result_set_that_issued_it() {
                     "case {case:?}: a refused request must report no items, got {body}"
                 );
 
-                // Nothing of the other set was skipped: its own walk still reports every
-                // item it holds, from the first.
-                let (other_whole, _) =
-                    page(&harness, &case, &paged, &other.body, WHOLE_SET, None).await;
-                let walked =
-                    walk_pages(&harness, &case, paged.path, &other.body, paged.items, 1).await;
+                // Nothing of the other set was skipped: it still answers its own first
+                // call, and still reports every item it holds.
+                let (other_whole, other_walk) = &sets[other_index];
+                let (other_first, _) = page(&harness, &case, &paged, &other.body, 1, None).await;
                 assert_eq!(
-                    walked, other_whole,
-                    "case {case:?}: the other set must still page every item it holds, got {} of \
+                    other_first, other_walk[0].items,
+                    "case {case:?}: the other set must still answer its own first call, got \
+                     {other_first:?}"
+                );
+                let (other_again, _) =
+                    page(&harness, &case, &paged, &other.body, WHOLE_SET, None).await;
+                assert_eq!(
+                    &other_again,
+                    other_whole,
+                    "case {case:?}: the other set must still report every item it holds, got {} of \
                      {}",
-                    walked.len(),
+                    other_again.len(),
                     other_whole.len()
                 );
             }

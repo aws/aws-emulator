@@ -11,9 +11,10 @@
 //! * the page a request with no filter answers is EVERY version the pattern publishes,
 //!   in catalogue order, each reading exactly as `GetDeploymentPatternVersion` reports
 //!   it — over every workload and every pattern of each;
-//! * a page carries at most `maxResults` items and a token resumes after the one the
-//!   previous page ended on, over several page sizes (one, several, the whole set and
-//!   past it);
+//! * a page carries at most `maxResults` items and the pass a listing makes reports the
+//!   pattern's line once each in catalogue order, over several page sizes (one entry a
+//!   call, several, the whole line and past it), a token resuming after the entry the
+//!   previous call ended on;
 //! * `updateFromVersion` selects the versions an update can move a deployment onto from
 //!   the version it names — one row per published version, a row naming several
 //!   (OR-joined), a row naming a version the pattern does not publish, and a mixed row;
@@ -40,7 +41,7 @@ use service_com_amazonaws_launchwizard_launchwizard::state::{
 
 use crate::deployment_pattern_versions::get_version;
 use crate::deployment_update::{error_message, every_pattern, one_pattern_per_workload};
-use crate::harness::{walk_pages, Harness};
+use crate::harness::{walk_page_list, Harness};
 use crate::list_deployments_filter_pairs::{empty_clause, null_clause, report};
 
 /// The route the model binds `ListDeploymentPatternVersions` to:
@@ -196,8 +197,9 @@ async fn an_unfiltered_page_reports_every_published_version_as_the_version_read_
              {descriptions:?}"
         );
 
-        // The whole set fits one default-sized page, so no token is handed back, and a
-        // read changes nothing a later caller sees.
+        // A call that names no page size passes over the whole published collection, so
+        // it reports the pattern's line whole and hands back no token, and a read changes
+        // nothing a later caller sees.
         let reply = harness
             .ok(&case, PATH, list_body(&workload, &pattern))
             .await;
@@ -214,17 +216,19 @@ async fn an_unfiltered_page_reports_every_published_version_as_the_version_read_
 }
 
 #[tokio::test]
-async fn a_page_holds_at_most_max_results_and_a_token_resumes_after_it() {
+async fn a_page_holds_at_most_max_results_and_a_pass_reports_the_line_in_order() {
     let harness = Harness::new();
     for (workload, pattern) in one_pattern_per_workload(&harness).await {
         let base = list_body(&workload, &pattern);
         let whole = catalogue_pattern_versions(&workload);
         let total = whole.len();
-        // Rows differ along the page size the rule generalises over: one at a time,
-        // several, exactly the whole set, and past it.
+        // Rows differ along the page size the rule generalises over: one entry a call,
+        // several, exactly the pattern's line, and past it.
         for page_size in [1usize, 2, total, total + 1] {
             let case = format!("{workload}/{pattern} at maxResults {page_size}");
-            let walked = walk_pages(&harness, &case, PATH, &base, ITEMS, page_size).await;
+            let pages =
+                walk_page_list(&harness, &case, PATH, &base, ITEMS, &[Some(page_size)]).await;
+            let walked: Vec<Value> = pages.into_iter().flat_map(|page| page.items).collect();
             let got = names(&case, &walked);
             assert_eq!(
                 got,
@@ -234,29 +238,34 @@ async fn a_page_holds_at_most_max_results_and_a_token_resumes_after_it() {
             );
         }
 
-        // The first page of one item names the version the pattern currently deploys —
-        // the newest one, which the catalogue publishes first — and carries a token; the
-        // page that token resumes names the next one.
-        let case = format!("{workload}/{pattern} first page of one");
-        let first = harness
-            .ok(&case, PATH, with(&base, "maxResults", json!(1)))
-            .await;
-        let page = names(&case, &items(&case, &first));
+        // At one entry a call the first version the pass reports is the one the pattern
+        // currently deploys — the newest, which the catalogue publishes first — and the
+        // token that call hands back resumes the pass after it: the rest of the line
+        // follows, with nothing that call already reported.
+        let case = format!("{workload}/{pattern} at one entry a call");
+        let pages = walk_page_list(&harness, &case, PATH, &base, ITEMS, &[Some(1)]).await;
+        let leading = pages
+            .iter()
+            .position(|page| !page.items.is_empty())
+            .unwrap_or_else(|| panic!("case {case:?}: no call of the pass reported a version"));
+        let page = names(&case, &pages[leading].items);
         assert_eq!(
             page,
             vec![whole[0].to_string()],
-            "case {case:?}: the first page must name the newest published version, got {page:?}"
+            "case {case:?}: the first version the pass reports must be the newest published one, \
+             got {page:?}"
         );
-        let token = first["nextToken"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: a short page handed back no token: {first}"))
-            .to_string();
+        let token = pages[leading]
+            .token
+            .clone()
+            .unwrap_or_else(|| panic!("case {case:?}: the call that reported a version, with the \
+                                       line unfinished, handed back no token"));
         let case = format!("{workload}/{pattern} resumed");
         let resumed = listed(
             &harness,
             &case,
             with(
-                &with(&base, "maxResults", json!(1)),
+                &with(&base, "maxResults", json!(total)),
                 "nextToken",
                 json!(token),
             ),
@@ -265,8 +274,8 @@ async fn a_page_holds_at_most_max_results_and_a_token_resumes_after_it() {
         let got = names(&case, &resumed);
         assert_eq!(
             got,
-            vec![whole[1].to_string()],
-            "case {case:?}: a token must resume after the version the previous page ended on, \
+            whole[1..].to_vec(),
+            "case {case:?}: a token must resume after the version the previous call ended on, \
              got {got:?}"
         );
 
@@ -310,7 +319,8 @@ async fn a_page_holds_at_most_max_results_and_a_token_resumes_after_it() {
                 )
                 .await;
         }
-        // Both published bounds are inside the shape and answer a page.
+        // Both published bounds are inside the shape and answer a page, holding at most
+        // what the bound and the pattern's own line allow.
         for inside in [1, 100] {
             let case = format!("{workload}/{pattern} at maxResults {inside}");
             let got = names(
@@ -318,7 +328,7 @@ async fn a_page_holds_at_most_max_results_and_a_token_resumes_after_it() {
                 &listed(&harness, &case, with(&base, "maxResults", json!(inside))).await,
             );
             assert!(
-                !got.is_empty() && got.len() <= inside.min(total),
+                got.len() <= inside.min(total),
                 "case {case:?}: a page at a published bound must hold at most {inside} items, \
                  got {got:?}"
             );

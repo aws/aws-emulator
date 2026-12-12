@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! One call's pass over a deployment pattern's version line, and what the continuation it
-//! hands back is good for — driven over HTTP through the same router the production
-//! emulator serves with (the harness in `tests/all/harness.rs`).
+//! One call's pass over the catalogue's published version collection, and what the
+//! continuation it hands back is good for — driven over HTTP through the same router the
+//! production emulator serves with (the harness in `tests/all/harness.rs`).
 //!
 //! The rule under test. `nextToken` is an OPAQUE continuation naming the position one
 //! pass of the listing reached, and `maxResults` bounds the NEXT pass rather than being

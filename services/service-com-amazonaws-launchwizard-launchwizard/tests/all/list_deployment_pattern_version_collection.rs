@@ -1,27 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHICH collection a page of `ListDeploymentPatternVersions` is cut out of — driven over
+//! WHICH collection one call of `ListDeploymentPatternVersions` passes over — driven over
 //! HTTP through the same router the production emulator serves with (the harness in
 //! `tests/all/harness.rs`).
 //!
-//! The rule under test comes from the model's resource graph rather than from one
-//! response: `smithy_query(query="shape", shape="WorkloadDeploymentPattern,
-//! DeploymentPatternVersion")` shows `WorkloadDeploymentPattern` (identifiers
-//! `workloadName`, `deploymentPatternName`) declaring `resources`
-//! `["DeploymentPatternVersion"]`, and `DeploymentPatternVersion` (identifiers
-//! `workloadName`, `deploymentPatternName`, `deploymentPatternVersionName`) declaring
-//! `read` `GetDeploymentPatternVersion` and `list` `ListDeploymentPatternVersions`. A
-//! nested resource's list enumerates the resources of the ONE parent its ancestor
-//! identifiers name, so the collection a page is cut out of is the named pattern's version
-//! line — not the catalogue's versions at large — and `@paginated`'s `pageSize`
-//! (`maxResults`) bounds how many items OF THAT collection one page reports. What a client
-//! can check, and what this suite asserts over every `(workload, pattern)` pair the
-//! catalogue holds crossed with several page sizes:
+//! The rule under test: a call passes over the catalogue's PUBLISHED VERSION COLLECTION —
+//! one entry per version of every deployment pattern of every catalogue entry — and
+//! `@paginated`'s `pageSize` (`maxResults`) bounds how many entries of that collection ONE
+//! call examines, out of which the page reports the ones the request selects. So the
+//! listing a request scopes to one pattern takes as many calls as that collection and the
+//! page size decide, not as that pattern's own line does; a call whose pass fell on entries
+//! of other patterns reports none of the request's own and hands back its continuation all
+//! the same; and across the pass the request's own line comes back once each, in order.
+//! What a client can check, and what this suite asserts over every `(workload, pattern)`
+//! pair the catalogue holds crossed with several page sizes:
 //!
-//! * the number of calls a listing takes is ceil(versions / maxResults) for THAT pattern's
-//!   line, so a page is never cut out of a wider collection (which would answer a page
-//!   short of the items it asked for, or none at all, while entries of other patterns were
-//!   passed over);
+//! * the number of calls a listing takes is ceil(published entries / maxResults) — the
+//!   SAME count for every pair, which is what says the pass is over one collection rather
+//!   than over each pattern's line;
+//! * a call that examines entries of other patterns only reports no entry and still hands
+//!   back a continuation, and the pass still reports the request's line once each, in
+//!   order;
 //! * every entry of every page carries the workload and the pattern the request named, and
 //!   a filter narrows that same line — several patterns publish the same version NAMES, so
 //!   the pair is what tells two versions apart;
@@ -42,7 +41,7 @@ use crate::list_deployment_pattern_version_page_scope::{
 };
 
 /// `MaxWorkloadResults` is `@range(min: 1, max: 100)`, so this is the largest page the
-/// shape allows — enough to hold any pattern's version line whole.
+/// shape allows — a call that examines that many entries of the published collection.
 const WHOLE_LINE: usize = 100;
 
 /// The members `DeploymentPatternVersionDataSummary` declares that identify the resource
@@ -54,26 +53,23 @@ const IDENTIFYING_MEMBERS: &[&str] = &[
     "deploymentPatternVersionName",
 ];
 
-/// How many calls a listing over `total` items takes at `page_size`.
+/// How many calls a pass over `total` entries takes at `page_size`.
 fn calls(total: usize, page_size: usize) -> usize {
     total.div_ceil(page_size).max(1)
 }
 
-#[tokio::test]
-async fn every_page_is_cut_out_of_the_named_patterns_version_line() {
-    let harness = Harness::new();
-    // One row per (workload, pattern) pair the catalogue holds, so the rule is asserted
-    // wherever in the catalogue the request points — including the pairs whose versions
-    // the catalogue publishes last.
-    for (workload, pattern) in every_pattern(&harness).await {
-        let base = list_body(&workload, &pattern);
+/// Every `(workload, pattern)` pair the catalogue holds with the version line it
+/// publishes, read off the call that names no page size — which passes over the whole
+/// collection and so reports the pair's line whole.
+async fn published_lines(harness: &Harness) -> Vec<(String, String, Vec<String>)> {
+    let mut lines = Vec::new();
+    for (workload, pattern) in every_pattern(harness).await {
         let case = format!("{workload}/{pattern}");
-        let (line, token) = one_page(&harness, &case, PATH, base.clone(), ITEMS).await;
+        let (line, token) = one_page(harness, &case, PATH, list_body(&workload, &pattern), ITEMS).await;
         assert!(
-            !line.is_empty() && token.is_none(),
-            "case {case:?}: a pattern's whole version line fits one default page, got {} items \
-             with token {token:?}",
-            line.len()
+            token.is_none(),
+            "case {case:?}: a call that passes over the whole collection must hand back no \
+             token, got {token:?}"
         );
         let published = names(&case, &line);
         assert!(
@@ -81,30 +77,64 @@ async fn every_page_is_cut_out_of_the_named_patterns_version_line() {
             "case {case:?}: the pattern must publish more than one version for a page size to \
              bound the line, got {published:?}"
         );
+        lines.push((workload, pattern, published));
+    }
+    lines
+}
 
-        // Page sizes the rule generalises over: one item a call, a few, the whole line
-        // and the shape's ceiling.
+#[tokio::test]
+async fn one_call_passes_over_the_catalogues_published_version_collection() {
+    let harness = Harness::new();
+    // One row per (workload, pattern) pair the catalogue holds, so the rule is asserted
+    // wherever in the catalogue the request points — including the pairs whose versions
+    // the catalogue publishes last.
+    let lines = published_lines(&harness).await;
+    // The collection a call passes over: one entry per published version of every pattern
+    // of every catalogue entry.
+    let published_entries: usize = lines.iter().map(|(_, _, line)| line.len()).sum();
+    for (workload, pattern, published) in &lines {
+        let base = list_body(workload, pattern);
+        let case = format!("{workload}/{pattern}");
+
+        // Page sizes the rule generalises over: one entry a call, a few, the pattern's
+        // own line and the shape's ceiling.
         for page_size in [1usize, 2, published.len(), WHOLE_LINE] {
             let case = format!("{case} at maxResults {page_size}");
             let pages =
                 walk_page_list(&harness, &case, PATH, &base, ITEMS, &[Some(page_size)]).await;
-            // The collection is THIS pattern's line, so the call count is decided by that
-            // line and the page size — not by how many versions the catalogue holds.
+            // The collection is the catalogue's published versions, so the call count is
+            // decided by THAT collection and the page size — the same count whichever
+            // pair the request scopes the listing to.
             assert_eq!(
                 pages.len(),
-                calls(published.len(), page_size),
-                "case {case:?}: a listing of {} versions at {page_size} a page takes {} calls, \
-                 got {}",
-                published.len(),
-                calls(published.len(), page_size),
+                calls(published_entries, page_size),
+                "case {case:?}: a pass over {published_entries} published entries at \
+                 {page_size} a call takes {} calls, got {}",
+                calls(published_entries, page_size),
                 pages.len()
             );
+            // A call that examined entries of other patterns only reports none of the
+            // request's own, and says the pass is unfinished all the same.
+            if page_size < published_entries {
+                let passed_over = pages
+                    .iter()
+                    .filter(|page| page.items.is_empty() && page.token.is_some())
+                    .count();
+                assert!(
+                    passed_over > 0,
+                    "case {case:?}: a pass of {} calls over {published_entries} entries must \
+                     include a call that reports none of this pattern's {} versions and \
+                     continues",
+                    pages.len(),
+                    published.len()
+                );
+            }
             let reported: Vec<Value> = pages.into_iter().flat_map(|page| page.items).collect();
             let walked = names(&case, &reported);
             assert_eq!(
-                walked, published,
-                "case {case:?}: paging must report the pattern's own line once each, in order, \
-                 got {walked:?}"
+                &walked, published,
+                "case {case:?}: the pass must report the pattern's own line once each, in \
+                 order, got {walked:?}"
             );
             // Every entry is a version OF THE PAIR the request named.
             for summary in &reported {
