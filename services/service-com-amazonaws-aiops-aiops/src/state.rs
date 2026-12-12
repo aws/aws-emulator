@@ -51,6 +51,7 @@ use crate::ops::types::{
     CrossAccountConfiguration, EncryptionConfiguration, ResourceNotFoundException,
     ServiceQuotaExceededException,
 };
+use crate::scaffolded::NotFoundException;
 
 /// Asking this emulator's own KMS about the key a write's `encryptionConfiguration`
 /// names — the one rule of this module that cannot be decided from the request alone.
@@ -317,6 +318,30 @@ impl ComAmazonawsAiopsAiopsState {
         resolved_policy_group(self.group_mut(identifier, request_region))
     }
 
+    /// The group `resource_arn` names in `request_region` for a TAGGING operation, or
+    /// the answer a `resourceArn` that resolves to no resource is reported with — the
+    /// step every tagging operation shares, through its one home
+    /// ([`resolved_tagged_resource`]).
+    ///
+    /// For a reporting operation.
+    pub fn tagged_resource(
+        &self,
+        resource_arn: &str,
+        request_region: &str,
+    ) -> Result<&InvestigationGroup, NotFoundException> {
+        resolved_tagged_resource(self.group(resource_arn, request_region))
+    }
+
+    /// [`Self::tagged_resource`] for an operation the spec says writes the stored tag
+    /// set: the same step, through the same one home.
+    pub fn tagged_resource_mut(
+        &mut self,
+        resource_arn: &str,
+        request_region: &str,
+    ) -> Result<&mut InvestigationGroup, NotFoundException> {
+        resolved_tagged_resource(self.group_mut(resource_arn, request_region))
+    }
+
     /// Every group this account holds in `region`, in the store's stable id order.
     ///
     /// A group belongs to exactly one Region — the one its ARN names — so this is
@@ -439,7 +464,13 @@ impl ComAmazonawsAiopsAiopsState {
 // The TAGGING operations are served by the tagging frontend and have their own two
 // wordings, single-homed below for the same reason: [`tag_capacity_rejection`] (400
 // `BadRequestException`) and [`TAGGING_RESOURCE_NOT_FOUND`] (404
-// `NotFoundException`). Neither carries anything the request sent either.
+// `NotFoundException`). Neither carries anything the request sent either. The 404's
+// whole step — resolve the `resourceArn` and, failing that, answer the frontend's shape
+// rather than this service's modelled one — is single-homed as well
+// ([`resolved_tagged_resource`], reached through
+// [`ComAmazonawsAiopsAiopsState::tagged_resource`] and
+// [`ComAmazonawsAiopsAiopsState::tagged_resource_mut`]), exactly as the policy
+// operations' two-step is ([`resolved_policy_group`]).
 // ---------------------------------------------------------------------------
 
 /// The modelled name of this service's primary resource
@@ -1395,6 +1426,20 @@ pub fn reserved_tag_key_rejection<'a>(
 /// requirements — no rule published by the model or the recording produces this
 /// sentence — so this is the frontend's recorded generic text, single-homed here.
 pub const TAGGING_RESOURCE_NOT_FOUND: &str = "Resource was not found";
+
+/// What a TAGGING operation answers for `resolved`, what resolving its `resourceArn`
+/// handed back — the whole step every tagging operation takes to reach the resource it
+/// was addressed at, in one place, so WHICH SHAPE an unresolvable `resourceArn` is
+/// reported through (the frontend's 404 `NotFoundException`, not the modelled
+/// `ResourceNotFoundException` the resource operations use) is decided once rather than
+/// in each handler, which only lifts the payload into its own error channel.
+///
+/// Generic over how the caller holds the resolved record, so the reporting and the
+/// mutating resolver ([`ComAmazonawsAiopsAiopsState::tagged_resource`],
+/// [`ComAmazonawsAiopsAiopsState::tagged_resource_mut`]) share this one body.
+fn resolved_tagged_resource<G>(resolved: Option<G>) -> Result<G, NotFoundException> {
+    resolved.ok_or_else(|| NotFoundException::new(TAGGING_RESOURCE_NOT_FOUND))
+}
 
 /// The `EncryptionConfigurationType` value naming the Amazon Web Services owned key,
 /// taken from the modelled value set

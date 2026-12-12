@@ -180,17 +180,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // `resourceArn` is documented as the ARN of the resource to remove tags from,
-        // and an investigation group is addressable by its ARN alone, so it resolves
-        // through the service's one group lookup (`crate::state`).
+        // and resolving it — or answering the tagging frontend's own not-found for text
+        // that names no resource — is the store's own step, which every tagging
+        // operation takes the same way (`crate::state`): it hands back the addressed
+        // group, or the payload this handler lifts into its error channel.
         let group = store
-            .group_mut(&input.resource_arn, &region)
-            .ok_or_else(|| {
-                // A tagging call is served by the tagging frontend, whose absent-resource
-                // answer is 404 `NotFoundException` rather than this service's own
-                // modelled `ResourceNotFoundException`; see
-                // `crate::state::TAGGING_RESOURCE_NOT_FOUND`.
-                crate::scaffolded::Scaffolded::not_found(crate::state::TAGGING_RESOURCE_NOT_FOUND)
-            })?;
+            .tagged_resource_mut(&input.resource_arn, &region)
+            .map_err(crate::scaffolded::Scaffolded::NotFoundException)?;
 
         // Removal is per key and idempotent: a key the resource never carried leaves
         // the stored set exactly as it was.
