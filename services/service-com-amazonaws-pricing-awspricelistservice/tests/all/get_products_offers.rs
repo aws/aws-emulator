@@ -869,14 +869,16 @@ async fn a_matched_set_longer_than_the_page_is_carried_on_a_next_token() {
                 .get("NextToken")
                 .and_then(Value::as_str)
                 .map(str::to_string);
-            // The token is present for exactly as long as the service FILLS the page it
-            // was asked for: a full page is continued, and the walk ends at the first
-            // page that is not full — which is where the caller learns the set is spent.
+            // The token is present for exactly as long as matched products REMAIN behind
+            // the page: it names what is left to read, so the answer that reaches the end
+            // of the matched set carries none, full or not.
             assert_eq!(
                 next_token.is_some(),
-                served == usize::try_from(page_size).expect("a small page size"),
-                "case MaxResults={page_size} page {pages}: a page of {served} of \
-                 {page_size} carries a NextToken only when it is full, got {page}"
+                collected.len() < all.len(),
+                "case MaxResults={page_size} page {pages}: a page of {served} carries a \
+                 NextToken only while products remain behind it ({} of {}), got {page}",
+                collected.len(),
+                all.len()
             );
             if next_token.is_none() || pages > all.len() + 1 {
                 break;
@@ -2055,11 +2057,10 @@ async fn priced_on_demand_group(
         "case {case}: the lookup must resolve exactly one priced SKU, got {:?}",
         product_skus(&response)
     );
-    assert_eq!(
-        response.get("NextToken").and_then(Value::as_str).is_some(),
-        max_results == Some(1),
-        "case {case}: the answer carries a NextToken exactly when its one product FILLS \
-         the page asked for, got {response}"
+    assert!(
+        response.get("NextToken").is_none_or(Value::is_null),
+        "case {case}: the one product it matched is the whole matched set, so the answer \
+         ends the walk however large a page was asked for, got {response}"
     );
     (
         product_sku(&documents[0]),
@@ -2394,22 +2395,30 @@ async fn a_reserved_compute_offer_publishes_every_published_reservation_offering
                 let amount: f64 = dimension_rate(&dimension)
                     .parse()
                     .expect("a parsable reserved rate");
-                assert_eq!(
-                    dimension.get("beginRange").and_then(Value::as_str),
-                    Some("0"),
-                    "case {case}/{rate_code}: every published dimension prices from no \
-                     usage, got {dimension}"
-                );
-                assert_eq!(
-                    dimension.get("endRange").and_then(Value::as_str),
-                    Some("Inf"),
-                    "case {case}/{rate_code}: every published dimension prices an \
-                     unbounded range, got {dimension}"
-                );
                 if attribute_text(&dimension, "unit") == "Hrs" {
+                    // A rate for USAGE prices a range of the unit it charges per.
+                    assert_eq!(
+                        dimension.get("beginRange").and_then(Value::as_str),
+                        Some("0"),
+                        "case {case}/{rate_code}: a usage dimension prices from no usage, \
+                         got {dimension}"
+                    );
+                    assert_eq!(
+                        dimension.get("endRange").and_then(Value::as_str),
+                        Some("Inf"),
+                        "case {case}/{rate_code}: a usage dimension prices an unbounded \
+                         range, got {dimension}"
+                    );
                     usage_dimensions += 1;
                     priced.hourly = amount;
                 } else {
+                    // A one-off charge prices no range, so it states neither bound.
+                    assert!(
+                        dimension.get("beginRange").is_none()
+                            && dimension.get("endRange").is_none(),
+                        "case {case}/{rate_code}: a one-off fee prices no range of its \
+                         unit, got {dimension}"
+                    );
                     priced.fee = amount;
                 }
             }
@@ -2456,6 +2465,174 @@ async fn a_reserved_compute_offer_publishes_every_published_reservation_offering
                     exact > 0.0 && exchangeable > exact,
                     "case {case}/{lease} {option}: an exchangeable reservation costs more \
                      over its lease than the exact one, got {exchangeable} against {exact}"
+                );
+            }
+        }
+    }
+}
+
+/// How close a fee stated in whole currency units may sit to the amount it stands for:
+/// half a unit, the most rounding an amount to its nearest whole unit can move it.
+const WHOLE_UNIT_ROUNDING: f64 = 0.5;
+
+/// A reserved term's one-off fee is the share of the LEASE its purchase option pays up
+/// front, published as a count of whole currency units rather than as a per-unit rate.
+///
+/// A fee is charged once for the term, so it prices no range of its unit and carries
+/// neither bound of one, and its amount is money rather than a rate — written with none
+/// of the decimal places a published usage rate is written at. What it amounts to is the
+/// upfront share of what the lease costs: an option that pays PART of the lease up front
+/// is billed the rest by the hour, so its fee and what its own hourly dimension charges
+/// over the lease are the same figure; an option that pays ALL of it is billed nothing by
+/// the hour. Either way the lease costs less than the same hours bought on demand, and a
+/// longer lease of the same product pays a larger fee.
+#[tokio::test]
+async fn a_reserved_term_pays_its_upfront_share_of_the_lease_in_whole_currency_units() {
+    let router = router();
+
+    // Rows span the class the rule generalises over: instance family and generation,
+    // size, processor vendor, platform (licensed and not), tenancy and the capacity an
+    // hour is billed under — each a product with its own on-demand rate, so no two rows
+    // share a fee.
+    let lookups: &[ComputeSku<'_>] = &[
+        ComputeSku::in_use("t3.nano", "Linux"),
+        ComputeSku::in_use("m5.large", "Windows"),
+        ComputeSku::in_use("c6g.large", "Linux"),
+        ComputeSku {
+            instance_type: "r5.large",
+            operating_system: "Linux",
+            tenancy: "Dedicated",
+            capacity_status: "Used",
+        },
+        ComputeSku {
+            instance_type: "m4.large",
+            operating_system: "Windows",
+            tenancy: "Shared",
+            capacity_status: "AllocatedCapacityReservation",
+        },
+    ];
+
+    for lookup in lookups.iter().copied() {
+        let case = format!(
+            "{}/{}/{}/{}",
+            lookup.instance_type,
+            lookup.operating_system,
+            lookup.tenancy,
+            lookup.capacity_status
+        );
+        let document = compute_offer(&router, lookup).await;
+        let on_demand = on_demand_hourly_rate(&document, &case);
+
+        // The fee of each (lease, purchase option, offering class) this product publishes,
+        // so the rule can be stated across the lease lengths of one offering too.
+        let mut fees: BTreeMap<(String, String, String), f64> = BTreeMap::new();
+        for (code, term) in terms_of(&document, "Reserved") {
+            let stated = |name: &str| {
+                term.pointer(&format!("/termAttributes/{name}"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let lease = stated("LeaseContractLength");
+            let option = stated("PurchaseOption");
+            let class = stated("OfferingClass");
+            let hours = lease_years(&lease) * HOURS_PER_LEASE_YEAR;
+
+            let mut hourly = 0.0_f64;
+            let mut paid: Vec<f64> = Vec::new();
+            for (rate_code, dimension) in dimensions_of(&term) {
+                let amount = dimension_rate(&dimension);
+                if attribute_text(&dimension, "unit") == "Hrs" {
+                    hourly = amount
+                        .parse()
+                        .unwrap_or_else(|_| panic!("case {case}/{rate_code}: {amount:?}"));
+                    continue;
+                }
+                assert_eq!(
+                    attribute_text(&dimension, "unit"),
+                    "Quantity",
+                    "case {case}/{rate_code}: a one-off fee counts what is bought, got \
+                     {dimension}"
+                );
+                assert!(
+                    dimension.get("beginRange").is_none() && dimension.get("endRange").is_none(),
+                    "case {case}/{rate_code}: a one-off fee prices no range of its unit, \
+                     got {dimension}"
+                );
+                let whole: u64 = amount.parse().unwrap_or_else(|_| {
+                    panic!(
+                        "case {case}/{rate_code}: a fee is a count of whole currency units, \
+                         got {amount:?}"
+                    )
+                });
+                assert!(
+                    whole > 0,
+                    "case {case}/{rate_code}: {option} pays a fee of more than nothing, \
+                     got {amount:?}"
+                );
+                #[allow(clippy::cast_precision_loss)]
+                paid.push(whole as f64);
+            }
+
+            assert_eq!(
+                paid.len(),
+                usize::from(option != "No Upfront"),
+                "case {case}/{code}: {option} states a fee dimension only when it pays \
+                 one, got {paid:?}"
+            );
+            let Some(fee) = paid.first().copied() else {
+                assert!(
+                    hourly > 0.0,
+                    "case {case}/{code}: a lease that pays nothing up front is billed by \
+                     the hour, got {hourly}"
+                );
+                continue;
+            };
+            assert!(
+                fee + hourly * hours < on_demand * hours,
+                "case {case}/{code}: the lease must cost less than the same hours on \
+                 demand ({on_demand} over {hours} h), got a fee of {fee} and {hourly} per \
+                 hour"
+            );
+            match option.as_str() {
+                // Half the lease up front, the rest by the hour: the two halves are the
+                // same figure, up to the rounding of the fee to a whole unit.
+                "Partial Upfront" => assert!(
+                    (fee - hourly * hours).abs() <= WHOLE_UNIT_ROUNDING,
+                    "case {case}/{code}: the fee must pay the same share of the lease as \
+                     the {hourly} per hour it is billed beside ({} over {hours} h), got \
+                     {fee}",
+                    hourly * hours
+                ),
+                // The whole lease up front: nothing is billed by the hour.
+                "All Upfront" => assert!(
+                    hourly.abs() < f64::EPSILON,
+                    "case {case}/{code}: a lease paid in full up front is billed nothing \
+                     by the hour, got {hourly}"
+                ),
+                other => panic!("case {case}/{code}: unexpected purchase option {other:?}"),
+            }
+            assert!(
+                fees.insert((option, class, lease), fee).is_none(),
+                "case {case}: {code} repeats an offering this document already prices"
+            );
+        }
+
+        // A fee pays for the LEASE, so the longer lease of the same offering pays more.
+        for option in PUBLISHED_PURCHASE_OPTIONS
+            .iter()
+            .filter(|option| **option != "No Upfront")
+        {
+            for class in PUBLISHED_OFFERING_CLASSES {
+                let fee = |lease: &str| {
+                    fees[&((*option).to_string(), (*class).to_string(), lease.to_string())]
+                };
+                let one_year = fee("1yr");
+                let three_years = fee("3yr");
+                assert!(
+                    three_years > one_year,
+                    "case {case}/{class} {option}: the three-year lease pays the larger \
+                     fee, got {three_years} against {one_year}"
                 );
             }
         }

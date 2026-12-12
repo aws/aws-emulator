@@ -983,16 +983,22 @@ fn term_in_currency(
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_string);
             let Some(in_usd) = in_usd else { continue };
-            let Some(converted) = rate_e10_of(&in_usd).map(|usd| rate_text(scale(usd, percent)))
+            // A re-denominated amount keeps the FORM it was published in: a per-unit rate
+            // at the rate scale, a one-off charge as a count of whole currency units.
+            let whole_units = written_in_whole_units(&in_usd);
+            let Some(converted) =
+                rate_e10_of(&in_usd).map(|usd| amount_text(scale(usd, percent), whole_units))
             else {
                 continue;
             };
-            // The description states the same rate, so it is restated rather than left
-            // claiming the USD figure. It carries the rate exactly once, written the way
-            // a description writes it.
+            // A description that states the dimension's own RATE states the same rate, so
+            // it is restated rather than left claiming the USD figure. It carries the rate
+            // exactly once, written the way a description writes it. A one-off charge's
+            // sentence names no amount, so there is nothing to restate on it.
             let description = dimension
                 .get("description")
                 .and_then(serde_json::Value::as_str)
+                .filter(|_| !whole_units)
                 .map(|text| {
                     text.replace(&in_usd, &converted).replace(
                         &display_rate_text(&in_usd),
@@ -1090,15 +1096,12 @@ pub fn decode_next_token(token: &str, fingerprint: &str) -> Result<usize, Invali
 /// `items` must be the result set of the query `fingerprint` identifies, in a stable
 /// order, so the same token always names the same boundary.
 ///
-/// A page the service FILLED — one carrying as many items as the request asked for —
-/// is answered WITH a token, whether or not the result set has further items behind
-/// it; a page that carries fewer items than that is the end of the walk and carries
-/// none. The page size is what the caller asked for, so filling it is all the service
-/// tells the caller about a remainder: a caller learns the walk is over from the first
-/// page that is not full, which is why following the token of an exhausted set answers
-/// an empty page rather than a refusal. A bounded lookup that happens to match exactly
-/// as many items as it asked for is therefore continued like any other full page,
-/// instead of being reported as the last one.
+/// A token is minted ONLY while the result set holds items BEHIND the page returned —
+/// the token names what is left to read, so a page that reaches the end of the set
+/// carries none, however many items the caller asked for. A caller therefore learns the
+/// walk is over from the answer that ends it, and a bounded lookup that matches exactly
+/// as many items as it asked for is the end of its own walk rather than an invitation to
+/// ask for a page that holds nothing.
 pub fn paginate<'a, T>(
     items: &'a [T],
     fingerprint: &str,
@@ -1118,7 +1121,7 @@ pub fn paginate<'a, T>(
         .filter(|max| *max > 0)
         .unwrap_or(DEFAULT_MAX_RESULTS);
     let end = items.len().min(offset.saturating_add(limit));
-    let token = (end.saturating_sub(offset) == limit).then(|| encode_next_token(fingerprint, end));
+    let token = (end < items.len()).then(|| encode_next_token(fingerprint, end));
     Ok((&items[offset..end], token))
 }
 
@@ -1159,7 +1162,11 @@ struct ReservedTermSeed {
     lease_years: u64,
     offering_class: &'static str,
     purchase_option: &'static str,
-    /// The lease's effective hourly cost as a percentage of the on-demand rate.
+    /// The lease's effective hourly cost as a percentage of the on-demand rate, as the
+    /// catalog publishes it for THIS term. Each purchase option of a lease is priced on
+    /// its own — what a lease costs paid up front is not derived from what the same lease
+    /// costs billed by the hour — so the figures are named per term rather than ordered
+    /// across the options of one lease.
     rate_percent: u64,
     /// The share of that lease cost paid as a one-off upfront fee, which is what gives
     /// the term its `Quantity` fee dimension; the remainder is billed per hour.
@@ -1222,7 +1229,7 @@ const RESERVED_TERMS: &[ReservedTermSeed] = &[
         lease_years: 3,
         offering_class: "standard",
         purchase_option: "All Upfront",
-        rate_percent: 37,
+        rate_percent: 45,
         upfront_percent: 100,
     },
     ReservedTermSeed {
@@ -1270,7 +1277,7 @@ const RESERVED_TERMS: &[ReservedTermSeed] = &[
         lease_years: 3,
         offering_class: "convertible",
         purchase_option: "All Upfront",
-        rate_percent: 45,
+        rate_percent: 53,
         upfront_percent: 100,
     },
 ];
@@ -1284,6 +1291,32 @@ const RATE_SCALE: u64 = 10_000_000_000;
 /// A rate held in 1e-10 USD, as an offer document writes it.
 fn rate_text(rate_e10: u64) -> String {
     format!("{}.{:010}", rate_e10 / RATE_SCALE, rate_e10 % RATE_SCALE)
+}
+
+/// An amount held in 1e-10 USD as a count of WHOLE currency units, which is how a
+/// one-off charge is stated: a charge paid once is an amount of money rather than a rate
+/// per unit of usage, so it carries none of the per-unit scale's decimal places. The
+/// count is the nearest whole unit to the amount, so a charge is never written as a unit
+/// less than it costs.
+fn whole_units_text(amount_e10: u64) -> String {
+    (amount_e10.saturating_add(RATE_SCALE / 2) / RATE_SCALE).to_string()
+}
+
+/// Whether a published amount is written as a count of whole currency units — the form a
+/// one-off charge takes — rather than at the per-unit rate scale. Used to re-denominate
+/// an amount into another currency in the form it was published in.
+fn written_in_whole_units(amount: &str) -> bool {
+    !amount.contains('.')
+}
+
+/// An amount held in 1e-10 units of a currency, written in the same form as the amount
+/// it was converted from.
+fn amount_text(amount_e10: u64, whole_units: bool) -> String {
+    if whole_units {
+        whole_units_text(amount_e10)
+    } else {
+        rate_text(amount_e10)
+    }
 }
 
 /// A rate as a price dimension's DESCRIPTION states it: the same number [`rate_text`]
@@ -1636,22 +1669,22 @@ fn usage_of(draft: &ProductDraft) -> &str {
         .map_or(draft.sku.as_str(), String::as_str)
 }
 
-/// The range an `aws_v1` price dimension states the usage it prices over, as the
-/// published documents state it on EVERY dimension: from no usage to unbounded.
+/// The range a USAGE dimension states the usage it prices over: from no usage to
+/// unbounded.
 ///
-/// A price dimension is a rate for a RANGE of its unit — that is what lets a product be
-/// priced in tiers — so the format carries the range on every dimension, a usage rate and
-/// a one-off fee alike. This catalog publishes exactly one dimension per rate, so each
-/// covers the whole range.
+/// A dimension that prices usage is a rate for a RANGE of its unit — that is what lets a
+/// product be priced in tiers — so it states the bounds of the range it covers. This
+/// catalog publishes exactly one usage dimension per rate, so each covers the whole
+/// range.
 const DIMENSION_BEGIN_RANGE: &str = "0";
 const DIMENSION_END_RANGE: &str = "Inf";
 
-/// ONE price dimension of a term: the rate it charges, the unit it charges per, the range
+/// ONE USAGE dimension of a term: the rate it charges, the unit it charges per, the range
 /// of that unit it prices, the sentence stating what it prices, and the rate code it is
 /// keyed by.
 ///
-/// Every dimension an offer document carries is built here, so no kind of dimension can
-/// omit a member the published format states on all of them.
+/// Every dimension that prices USAGE is built here, so a usage rate of any term type
+/// states the same members.
 fn price_dimension(
     rate_code: &str,
     unit: &str,
@@ -1666,6 +1699,27 @@ fn price_dimension(
         "appliesTo": [],
         "description": description,
         "pricePerUnit": { "USD": rate },
+    })
+}
+
+/// ONE-OFF FEE dimension of a term: the amount it charges, the unit the amount is a count
+/// of, the sentence stating what it prices, and the rate code it is keyed by.
+///
+/// A fee is charged ONCE for the term rather than per unit of usage, so it prices no
+/// range of its unit and states neither bound of one — the members a ranged usage rate
+/// carries and a one-off charge does not.
+fn fee_dimension(
+    rate_code: &str,
+    unit: &str,
+    amount: &str,
+    description: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "rateCode": rate_code,
+        "unit": unit,
+        "appliesTo": [],
+        "description": description,
+        "pricePerUnit": { "USD": amount },
     })
 }
 
@@ -1688,14 +1742,14 @@ fn price_dimensions(
 
 /// The one-off fee dimension of a reserved term bought with an upfront payment, as
 /// `(rate code, dimension)`. It prices a quantity rather than usage, which is the unit
-/// and the sentence it states; like every other dimension of a published offer document
-/// it states the range of that unit it prices.
+/// and the sentence it states, it prices no range of that unit, and it states the fee as
+/// a count of whole currency units rather than at the per-unit rate scale.
 fn upfront_fee_dimension(term_key: &str, fee_e10: u64) -> (String, serde_json::Value) {
     let rate_code = format!("{term_key}.{UPFRONT_FEE_RATE_CODE}");
-    let dimension = price_dimension(
+    let dimension = fee_dimension(
         &rate_code,
         UPFRONT_FEE_UNIT,
-        &rate_text(fee_e10),
+        &whole_units_text(fee_e10),
         UPFRONT_FEE_DESCRIPTION,
     );
     (rate_code, dimension)

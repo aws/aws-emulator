@@ -8,9 +8,9 @@
 //! * `GetAttributeValues` enumerates the whole published value set of an attribute, in
 //!   one defined order, and carries a `NextToken` whenever that set outruns the
 //!   requested page — so a client that pages sees every value exactly once.
-//! * a page the service FILLED is continued on a `NextToken` whether or not items
-//!   remain behind it, and a page it did not fill ends the walk — the rule of this
-//!   API's pagination, stated over every paginated read it models.
+//! * a page is continued on a `NextToken` only while items REMAIN behind it, and the
+//!   answer that reaches the end of the set ends the walk — the rule of this API's
+//!   pagination, stated over every paginated read it models.
 //! * every value it publishes is a value some product of the same service carries, so a
 //!   `GetProducts` filter built from the enumeration matches something.
 //! * a filtered `GetProducts` query whose matched set outruns the requested page carries
@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_pricing_awspricelistservice::state::{
-    render_price_list_file, PricingState,
+    encode_next_token, paginate, query_fingerprint, render_price_list_file, PricingState,
 };
 
 use super::pricing_support::{
@@ -176,7 +176,7 @@ async fn an_attribute_enumeration_spans_pages_and_yields_every_value_once() {
     // Rows differ in page size, including both published bounds of MaxResults on this
     // operation (1..10000, so the whole set in one page) and the largest page the other
     // listings take: each page is the next slice of the same set, and the token is
-    // present for exactly as long as the service FILLS the page asked for.
+    // present for exactly as long as values REMAIN behind the page.
     for page_size in [1_i64, 2, 5, 10, MAX_PAGE] {
         let mut walked: Vec<String> = Vec::new();
         let mut body = query.clone();
@@ -200,9 +200,11 @@ async fn an_attribute_enumeration_spans_pages_and_yields_every_value_once() {
                 .map(str::to_string);
             assert_eq!(
                 token.is_some(),
-                served == usize::try_from(page_size).expect("a small page"),
-                "case MaxResults={page_size} page {pages}: a page of {served} of \
-                 {page_size} carries a NextToken only when it is full, got {page}"
+                walked.len() < published.len(),
+                "case MaxResults={page_size} page {pages}: a page of {served} carries a \
+                 NextToken only while values remain behind it ({} of {}), got {page}",
+                walked.len(),
+                published.len()
             );
             match token {
                 Some(token) => body["NextToken"] = json!(token),
@@ -1406,9 +1408,11 @@ async fn a_price_query_s_next_token_continues_that_same_filtered_set() {
                 .map(str::to_string);
             assert_eq!(
                 token.is_some(),
-                served == usize::try_from(page_size).expect("a small page"),
-                "case MaxResults={page_size}: a page of {served} of {page_size} carries \
-                 a NextToken only when it is full, got {page}"
+                walked.len() < matched.len(),
+                "case MaxResults={page_size}: a page of {served} carries a NextToken only \
+                 while products remain behind it ({} of {}), got {page}",
+                walked.len(),
+                matched.len()
             );
             match token {
                 Some(token) => body["NextToken"] = json!(token),
@@ -1984,9 +1988,11 @@ async fn a_bounded_page_of_any_filtered_set_continues_on_a_token_for_that_set() 
                     .map(str::to_string);
                 assert_eq!(
                     token.is_some(),
-                    served == limit,
-                    "case {case}/MaxResults={page_size}: a page of {served} of \
-                     {page_size} carries a token only when it is full, got {page}"
+                    walked.len() < whole.len(),
+                    "case {case}/MaxResults={page_size}: a page of {served} carries a token \
+                     only while products remain behind it ({} of {}), got {page}",
+                    walked.len(),
+                    whole.len()
                 );
                 match token {
                     Some(token) => body["NextToken"] = json!(token),
@@ -2112,17 +2118,17 @@ fn paged_reads() -> Vec<PagedRead> {
     ]
 }
 
-/// A page the service FILLED is continued on a token — whether or not items remain
-/// behind it — and a page it did not fill ends the walk.
+/// A page is continued on a token only while items REMAIN behind it: the answer that
+/// reaches the end of the selected set ends the walk, however large a page the caller
+/// asked for.
 ///
-/// The page size is what the caller asked for, so filling it is all the answer says
-/// about a remainder: a bounded lookup that happens to match exactly as many items as
-/// it asked for is continued like any other full page, and the caller learns the set is
-/// spent from the first page that is not full — which for an exhausted set is an empty
-/// page. The rule is the API's pagination, not one operation's, so it is stated over
-/// every paginated read the service models.
+/// A token names what is LEFT to read, so a bounded lookup that matches exactly as many
+/// items as it asked for is the end of its own walk and carries no token — a caller that
+/// walks until the token is absent therefore stops at the last item rather than asking
+/// for a page that holds nothing. The rule is the API's pagination, not one operation's,
+/// so it is stated over every paginated read the service models.
 #[tokio::test]
-async fn a_page_the_service_fills_is_continued_on_a_token() {
+async fn a_page_is_continued_on_a_token_only_while_items_remain() {
     let router = router();
 
     for read in paged_reads() {
@@ -2136,8 +2142,8 @@ async fn a_page_the_service_fills_is_continued_on_a_token() {
              got {size}"
         );
 
-        // Asked for exactly as many items as the set holds: the page is full, so it is
-        // continued even though nothing remains behind it.
+        // Asked for exactly as many items as the set holds: the page is full, but nothing
+        // remains behind it, so it ends the walk.
         let mut exact = read.body.clone();
         exact["MaxResults"] = json!(exact_size);
         let full = ok(&router, read.operation, &exact).await;
@@ -2147,34 +2153,14 @@ async fn a_page_the_service_fills_is_continued_on_a_token() {
             "case {case}/MaxResults={exact_size}: the page must carry the whole set, got \
              {full}"
         );
-        let token = full
-            .get("NextToken")
-            .and_then(Value::as_str)
-            .map(str::to_string);
         assert!(
-            token.is_some(),
-            "case {case}/MaxResults={exact_size}: a page the service filled carries a \
-             NextToken, got {full}"
+            full.get("NextToken").is_none_or(Value::is_null),
+            "case {case}/MaxResults={exact_size}: a page that reaches the end of the set \
+             ends the walk, got {full}"
         );
 
-        // Following it is the end of the walk: a page the service did not fill, with no
-        // token — never a refusal.
-        let mut after = exact.clone();
-        after["NextToken"] = json!(token.expect("the full page's token"));
-        let end = ok(&router, read.operation, &after).await;
-        assert!(
-            list_member(&end, read.items_member).is_empty(),
-            "case {case}/MaxResults={exact_size}: the page after an exhausted set is \
-             empty, got {end}"
-        );
-        assert!(
-            end.get("NextToken").is_none_or(Value::is_null),
-            "case {case}/MaxResults={exact_size}: a page the service did not fill ends \
-             the walk, got {end}"
-        );
-
-        // Asked for one more than the set holds: the page is not full, so it ends the
-        // walk itself.
+        // Asked for one more than the set holds: the page is not full and still ends the
+        // walk.
         let roomy_size = exact_size + 1;
         let mut roomy = read.body.clone();
         roomy["MaxResults"] = json!(roomy_size);
@@ -2187,9 +2173,42 @@ async fn a_page_the_service_fills_is_continued_on_a_token() {
         );
         assert!(
             partial.get("NextToken").is_none_or(Value::is_null),
-            "case {case}/MaxResults={roomy_size}: a page the service did not fill carries \
-             no NextToken, got {partial}"
+            "case {case}/MaxResults={roomy_size}: a page that reaches the end of the set \
+             carries no NextToken, got {partial}"
         );
+
+        // Asked for one FEWER than the set holds: items remain, so the page is continued,
+        // and following it reads the remainder and ends the walk there.
+        if exact_size > 1 {
+            let short_size = exact_size - 1;
+            let mut short = read.body.clone();
+            short["MaxResults"] = json!(short_size);
+            let bounded = ok(&router, read.operation, &short).await;
+            let token = bounded
+                .get("NextToken")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            assert!(
+                token.is_some(),
+                "case {case}/MaxResults={short_size}: a page with an item behind it is \
+                 continued on a NextToken, got {bounded}"
+            );
+            let mut after = short.clone();
+            after["NextToken"] = json!(token.expect("the bounded page's token"));
+            let rest = ok(&router, read.operation, &after).await;
+            let mut walked = list_member(&bounded, read.items_member);
+            walked.extend(list_member(&rest, read.items_member));
+            assert_eq!(
+                walked, whole,
+                "case {case}/MaxResults={short_size}: the token must continue the same \
+                 set, got {rest}"
+            );
+            assert!(
+                rest.get("NextToken").is_none_or(Value::is_null),
+                "case {case}/MaxResults={short_size}: the page holding the last item ends \
+                 the walk, got {rest}"
+            );
+        }
 
         // And the walk still yields that set once, in one order, at any page size.
         for page_size in [1_i64, 2] {
@@ -2209,9 +2228,11 @@ async fn a_page_the_service_fills_is_continued_on_a_token() {
                     .map(str::to_string);
                 assert_eq!(
                     token.is_some(),
-                    served == usize::try_from(page_size).expect("a small page"),
+                    walked.len() < size,
                     "case {case}/MaxResults={page_size} page {pages}: a page of {served} \
-                     of {page_size} carries a NextToken only when it is full, got {answer}"
+                     carries a NextToken only while items remain behind it ({} of {size}), \
+                     got {answer}",
+                    walked.len()
                 );
                 match token {
                     Some(token) => body["NextToken"] = json!(token),
@@ -2229,4 +2250,54 @@ async fn a_page_the_service_fills_is_continued_on_a_token() {
             );
         }
     }
+}
+
+/// Where a token names a boundary of its own selection, over the whole selection: a
+/// boundary with items behind it is continued, the one that reads the last item ends the
+/// walk, and the boundary AT the end of the set answers an empty page rather than the
+/// refusal a token this service never minted draws.
+///
+/// The service mints no token naming the end of a set — it continues a page only while
+/// items remain — so that last boundary is unreachable through the wire and is stated here
+/// against the pagination helper itself, beside a boundary PAST the end, which is refused.
+#[test]
+fn a_token_is_minted_for_every_boundary_with_items_behind_it_and_no_other() {
+    // A selection of three, read two at a time: the boundaries are every offset from the
+    // start of the set to one past its end.
+    let items: Vec<usize> = (0..3).collect();
+    let fingerprint = query_fingerprint(&["GetProducts", "AmazonEC2"]);
+    let limit = Some(2_i32);
+
+    // (the boundary a token names, the items the page must carry, the next boundary it
+    // must be continued on)
+    let cases: &[(usize, &[usize], Option<usize>)] = &[
+        (0, &[0, 1], Some(2)),
+        (1, &[1, 2], None),
+        (2, &[2], None),
+        // The end of the set: nothing is left to read, so the page is empty.
+        (3, &[], None),
+    ];
+
+    for (boundary, expected, continued) in cases.iter().copied() {
+        let token = encode_next_token(&fingerprint, boundary);
+        let (page, next) = paginate(&items, &fingerprint, Some(&token), limit)
+            .unwrap_or_else(|_| panic!("case boundary {boundary}: a token of this query"));
+        assert_eq!(
+            page, expected,
+            "case boundary {boundary}: expected the items at that boundary, got {page:?}"
+        );
+        assert_eq!(
+            next,
+            continued.map(|boundary| encode_next_token(&fingerprint, boundary)),
+            "case boundary {boundary}: expected a token for {continued:?}, got {next:?}"
+        );
+    }
+
+    // One PAST the end names no boundary of this selection at all.
+    let beyond = encode_next_token(&fingerprint, items.len() + 1);
+    assert!(
+        paginate(&items, &fingerprint, Some(&beyond), limit).is_err(),
+        "case boundary past the end: a token naming no boundary of the selection must be \
+         refused"
+    );
 }

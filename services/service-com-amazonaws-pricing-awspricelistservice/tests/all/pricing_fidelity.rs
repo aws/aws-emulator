@@ -900,19 +900,26 @@ async fn a_currency_the_api_does_not_publish_is_an_authorization_refusal() {
     }
 }
 
-/// The members every price dimension of an `aws_v1` offer document states, in whatever
-/// term type, product family or unit it is published: the rate code it is keyed by, the
-/// unit it charges per, the range of that unit it prices, the sentence stating what it
-/// prices, what the rate applies to and the rate itself.
+/// The members every price dimension of an `aws_v1` offer document states, whatever term
+/// type, product family or unit it is published under: the rate code it is keyed by, the
+/// unit it charges per, the sentence stating what it prices, what the rate applies to and
+/// the rate itself. The bounds of a priced RANGE are not among them: only a dimension
+/// that charges per unit of usage prices a range.
 const PUBLISHED_DIMENSION_MEMBERS: &[&str] = &[
     "appliesTo",
-    "beginRange",
     "description",
-    "endRange",
     "pricePerUnit",
     "rateCode",
     "unit",
 ];
+
+/// The unit a dimension charges in when it prices a ONE-OFF amount rather than usage: a
+/// count of what is bought, not a rate per unit consumed.
+const ONE_OFF_CHARGE_UNIT: &str = "Quantity";
+
+/// The decimal places a PER-UNIT rate is published at: the Price List API writes a usage
+/// rate at a fixed scale of this many places (`"0.0104000000"`).
+const PUBLISHED_RATE_DECIMALS: usize = 10;
 
 /// A `TERM_MATCH` filter per `(field, value)` pair: the comparison the `FilterType`
 /// member documents for an exact value.
@@ -926,17 +933,19 @@ fn term_match_filters(pairs: &[(&str, &str)]) -> Value {
 }
 
 #[tokio::test]
-async fn every_price_dimension_of_a_published_offer_document_states_the_range_it_prices() {
+async fn a_dimension_that_prices_usage_states_its_range_and_a_one_off_charge_states_none() {
     let router = router();
 
-    // The rule under test: a price dimension is a rate for a RANGE of its unit, so every
-    // dimension of a published offer document states that range beside its unit, rate
-    // code, sentence and rate — a usage rate and a one-off fee alike.
+    // The rule under test: a dimension that charges per unit of USAGE is a rate for a
+    // RANGE of that unit, so it states the bounds of the range it covers; a dimension
+    // that charges a ONE-OFF amount prices no range and states neither bound, and writes
+    // its amount as a count of whole currency units rather than at the per-unit rate
+    // scale. Both state the members every published dimension carries.
     //
     // The rows span what the rule generalises over: the service, the product family, the
     // term types the product is offered under, the unit each of its dimensions charges
     // per (by the hour, by the month, by the provisioned unit, by the request, and the
-    // one-off Quantity an upfront purchase option pays) and the Region it is priced in.
+    // one-off quantity an upfront purchase option pays) and the Region it is priced in.
     let cases: &[(&str, &str, Value)] = &[
         (
             "a compute instance hour in use",
@@ -1079,18 +1088,6 @@ async fn every_price_dimension_of_a_published_offer_document_states_the_range_it
                             );
                         }
                         assert_eq!(
-                            dimension.get("beginRange").and_then(Value::as_str),
-                            Some("0"),
-                            "case {row}: expected the published begin of the priced range, \
-                             got {dimension}"
-                        );
-                        assert_eq!(
-                            dimension.get("endRange").and_then(Value::as_str),
-                            Some("Inf"),
-                            "case {row}: expected the published end of the priced range, \
-                             got {dimension}"
-                        );
-                        assert_eq!(
                             dimension.get("rateCode").and_then(Value::as_str),
                             Some(rate_code.as_str()),
                             "case {row}: a dimension states the rate code it is keyed by, \
@@ -1112,6 +1109,49 @@ async fn every_price_dimension_of_a_published_offer_document_states_the_range_it
                             "case {row}: a dimension states the unit it charges per, got \
                              {dimension}"
                         );
+                        let amount = dimension
+                            .pointer("/pricePerUnit/USD")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string();
+                        assert!(
+                            amount.parse::<f64>().is_ok(),
+                            "case {row}: a dimension states its rate, got {dimension}"
+                        );
+                        if unit == ONE_OFF_CHARGE_UNIT {
+                            // A one-off charge prices no range of its unit, and is an
+                            // amount of money rather than a per-unit rate.
+                            assert!(
+                                dimension.get("beginRange").is_none()
+                                    && dimension.get("endRange").is_none(),
+                                "case {row}: a one-off charge prices no range, got \
+                                 {dimension}"
+                            );
+                            assert!(
+                                amount.parse::<u64>().is_ok(),
+                                "case {row}: a one-off charge is a count of whole currency \
+                                 units, got {amount:?}"
+                            );
+                        } else {
+                            assert_eq!(
+                                dimension.get("beginRange").and_then(Value::as_str),
+                                Some("0"),
+                                "case {row}: expected the published begin of the priced \
+                                 range, got {dimension}"
+                            );
+                            assert_eq!(
+                                dimension.get("endRange").and_then(Value::as_str),
+                                Some("Inf"),
+                                "case {row}: expected the published end of the priced \
+                                 range, got {dimension}"
+                            );
+                            assert_eq!(
+                                amount.split_once('.').map(|(_, decimals)| decimals.len()),
+                                Some(PUBLISHED_RATE_DECIMALS),
+                                "case {row}: a usage rate is published at the per-unit rate \
+                                 scale, got {amount:?}"
+                            );
+                        }
                         units.insert(unit);
                         assert!(
                             dimension
@@ -1119,13 +1159,6 @@ async fn every_price_dimension_of_a_published_offer_document_states_the_range_it
                                 .and_then(Value::as_str)
                                 .is_some_and(|text| !text.is_empty()),
                             "case {row}: a dimension states what it prices, got {dimension}"
-                        );
-                        assert!(
-                            dimension
-                                .pointer("/pricePerUnit/USD")
-                                .and_then(Value::as_str)
-                                .is_some_and(|rate| rate.parse::<f64>().is_ok()),
-                            "case {row}: a dimension states its rate, got {dimension}"
                         );
                     }
                 }
@@ -1146,7 +1179,7 @@ async fn every_price_dimension_of_a_published_offer_document_states_the_range_it
         "the table must cover both term types, got {term_types:?}"
     );
     assert!(
-        units.contains("Quantity"),
+        units.contains(ONE_OFF_CHARGE_UNIT),
         "the table must cover the one-off fee dimension of an upfront purchase option, \
          got {units:?}"
     );
