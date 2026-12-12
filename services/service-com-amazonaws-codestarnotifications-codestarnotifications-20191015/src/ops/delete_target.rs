@@ -166,14 +166,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(target_still_in_use(subscribed.len())));
         }
 
-        // ONE instant for every rule this call touches: they all stopped carrying the
-        // target at the same moment.
+        // ONE instant for every rule this call CHANGES: the rules that stopped carrying
+        // the target all stopped carrying it at the same moment. Dropping a target
+        // MODIFIES the rule, so a rule left holding different targets moves that instant
+        // — the same step every other mutator of a stored rule in this crate takes — and
+        // a rule whose own target list this call did not change modified nothing, so it
+        // leaves that instant alone too. The loop is driven by the account-wide registry,
+        // which nothing in the crate holds to agreement with a rule's own list, so the
+        // write that decides the instant is the one that changed the list.
         let modified_at = st::now_timestamp();
         for arn in &subscribed {
             if let Some(rule) = store.rule_mut(arn) {
-                rule.targets
-                    .retain(|target| target.target_address != input.target_address);
-                rule.last_modified_timestamp = modified_at;
+                rule.detach_target(&input.target_address, modified_at);
             }
             // The registry keeps the address only while some rule still subscribes to it,
             // so the registration goes with the last subscription dropped here.

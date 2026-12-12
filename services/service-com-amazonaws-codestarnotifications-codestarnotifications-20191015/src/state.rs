@@ -60,6 +60,31 @@ pub struct NotificationRule {
     pub sequence: u64,
 }
 
+impl NotificationRule {
+    /// Drop `address` from this rule's own target list and report whether the list now
+    /// holds something different, moving the instant the rule reports as the one it was
+    /// most recently updated at exactly when it does.
+    ///
+    /// ONE place for the write every path that detaches an address performs
+    /// (`Unsubscribe`, and `DeleteTarget`'s `ForceUnsubscribeAll`), so no path can decide
+    /// the instant differently from the list it wrote: a rule left carrying different
+    /// targets was MODIFIED, and a rule whose list the call did not change modified
+    /// nothing, so it keeps the instant it had. Deciding it from the list itself is what
+    /// makes the answer independent of whichever index named the rule — the account-wide
+    /// target registry does not have to agree with a rule's own list for the instant to
+    /// stay honest.
+    pub fn detach_target(&mut self, address: &str, at: ::aws_smithy_types::DateTime) -> bool {
+        let before = self.targets.len();
+        self.targets
+            .retain(|target| target.target_address != address);
+        let detached = self.targets.len() != before;
+        if detached {
+            self.last_modified_timestamp = at;
+        }
+        detached
+    }
+}
+
 /// A target subscribed to one rule. The target's STATUS is not stored here: it belongs
 /// to the account-wide [`TargetRegistryEntry`], so a rule and `ListTargets` cannot
 /// report two different statuses for one address.
@@ -1601,6 +1626,139 @@ mod tests {
             "NotificationRuleId is len 1..40, got {} for {id}",
             id.len()
         );
+    }
+
+    /// A rule carrying `addresses`, each subscribed with the type the row names, stamped
+    /// with one instant for both of its timestamps.
+    fn rule_holding(addresses: &[(&str, &str)], at: ::aws_smithy_types::DateTime) -> NotificationRule {
+        NotificationRule {
+            id: "ruleid".to_string(),
+            arn: notification_rule_arn("us-east-1", "ruleid"),
+            region: "us-east-1".to_string(),
+            name: "rule".to_string(),
+            resource: "arn:aws:codecommit:us-east-1:123456789012:MyRepo".to_string(),
+            detail_type: "BASIC".to_string(),
+            status: DEFAULT_RULE_STATUS.to_string(),
+            event_type_ids: Vec::new(),
+            targets: addresses
+                .iter()
+                .map(|(target_type, address)| RuleTarget {
+                    target_address: (*address).to_string(),
+                    target_type: (*target_type).to_string(),
+                })
+                .collect(),
+            tags: BTreeMap::new(),
+            created_by: "arn:aws:iam::123456789012:user/AKIDTESTFIXTURE".to_string(),
+            created_timestamp: at,
+            last_modified_timestamp: at,
+            sequence: 0,
+        }
+    }
+
+    /// One row of the detach table: the case, the `(TargetType, TargetAddress)` pairs the
+    /// rule holds, the address detached, and the addresses the rule holds afterwards.
+    type DetachRow<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a [&'a str]);
+
+    /// RULE: detaching an address leaves the rule holding different targets exactly when
+    /// its own list carried that address, and the instant the rule reports as the one it
+    /// was most recently updated at moves exactly then — a call that detached nothing
+    /// modified nothing, so that instant stays where it was. `CreatedTimestamp` never
+    /// moves either way.
+    ///
+    /// The rows differ along what the rule generalises over: how many targets the rule
+    /// holds, whether the named address is among them and where, the type it was
+    /// subscribed with, and the empty list. The row whose list does NOT hold the address
+    /// is what makes the answer independent of whichever index named the rule: the
+    /// account-wide target registry is keyed by address alone and nothing holds it to
+    /// agreement with a rule's own list.
+    #[test]
+    fn detaching_a_target_moves_the_instant_exactly_when_the_rules_list_changed() {
+        let rows: &[DetachRow] = &[
+            (
+                "the only target",
+                &[("SNS", "arn:aws:sns:us-east-1:123456789012:only")],
+                "arn:aws:sns:us-east-1:123456789012:only",
+                &[],
+            ),
+            (
+                "the first of three",
+                &[
+                    ("SNS", "arn:aws:sns:us-east-1:123456789012:first"),
+                    ("AWSChatbotSlack", "arn:aws:chatbot::123456789012:chat-configuration/slack/second"),
+                    ("SNS", "arn:aws:sns:us-east-1:123456789012:third"),
+                ],
+                "arn:aws:sns:us-east-1:123456789012:first",
+                &[
+                    "arn:aws:chatbot::123456789012:chat-configuration/slack/second",
+                    "arn:aws:sns:us-east-1:123456789012:third",
+                ],
+            ),
+            (
+                "the last of three, subscribed as a Microsoft Teams client",
+                &[
+                    ("SNS", "arn:aws:sns:us-east-1:123456789012:first"),
+                    ("SNS", "arn:aws:sns:us-east-1:123456789012:second"),
+                    ("AWSChatbotMicrosoftTeams", "arn:aws:chatbot::123456789012:chat-configuration/teams/third"),
+                ],
+                "arn:aws:chatbot::123456789012:chat-configuration/teams/third",
+                &[
+                    "arn:aws:sns:us-east-1:123456789012:first",
+                    "arn:aws:sns:us-east-1:123456789012:second",
+                ],
+            ),
+            (
+                "an address the rule's own list does not hold",
+                &[("SNS", "arn:aws:sns:us-east-1:123456789012:held")],
+                "arn:aws:sns:us-east-1:123456789012:elsewhere",
+                &["arn:aws:sns:us-east-1:123456789012:held"],
+            ),
+            (
+                "an address that is a prefix of the one held",
+                &[("SNS", "arn:aws:sns:us-east-1:123456789012:held-longer")],
+                "arn:aws:sns:us-east-1:123456789012:held",
+                &["arn:aws:sns:us-east-1:123456789012:held-longer"],
+            ),
+            (
+                "a rule holding no target at all",
+                &[],
+                "arn:aws:sns:us-east-1:123456789012:nothing",
+                &[],
+            ),
+        ];
+
+        for (case, held, detached_address, left) in rows {
+            let created = ::aws_smithy_types::DateTime::from_secs(1_700_000_000);
+            let write = ::aws_smithy_types::DateTime::from_secs(1_700_000_500);
+            let mut rule = rule_holding(held, created);
+
+            let detached = rule.detach_target(detached_address, write);
+
+            let remaining: Vec<&str> = rule
+                .targets
+                .iter()
+                .map(|target| target.target_address.as_str())
+                .collect();
+            assert_eq!(
+                remaining, *left,
+                "case {case:?}: expected the rule to hold {left:?}, got {remaining:?}"
+            );
+            let changed = held.len() != left.len();
+            assert_eq!(
+                detached, changed,
+                "case {case:?}: expected the detach to report {changed}, got {detached}"
+            );
+            let expected_instant = if changed { write } else { created };
+            assert_eq!(
+                rule.last_modified_timestamp, expected_instant,
+                "case {case:?}: expected LastModifiedTimestamp {expected_instant:?}, got {:?}",
+                rule.last_modified_timestamp
+            );
+            assert_eq!(
+                rule.created_timestamp, created,
+                "case {case:?}: CreatedTimestamp never moves, got {:?}",
+                rule.created_timestamp
+            );
+        }
     }
 
     #[test]

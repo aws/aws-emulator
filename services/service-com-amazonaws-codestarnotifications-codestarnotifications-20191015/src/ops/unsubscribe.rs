@@ -176,14 +176,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     &arn,
                 ))));
             };
-            let before = rule.targets.len();
-            rule.targets
-                .retain(|target| target.target_address != input.target_address);
-            let detached = rule.targets.len() != before;
-            if detached {
-                rule.last_modified_timestamp = st::now_timestamp();
-            }
-            detached
+            // Detaching an address MODIFIES the rule, so a rule left holding different
+            // targets moves the instant it reports as the one it was most recently
+            // updated at — the same step every other mutator of a stored rule in this
+            // crate takes. A call that detached nothing modified nothing, so it leaves
+            // that instant alone too. The write lives in `state.rs`, beside the rule, so
+            // the other path that detaches an address (`DeleteTarget`) cannot decide the
+            // instant differently.
+            rule.detach_target(&input.target_address, st::now_timestamp())
         };
         if detached {
             // The account-wide registry keeps the address only while some rule still

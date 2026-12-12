@@ -13,7 +13,9 @@
 //! * an address no rule subscribes to is a success that deletes nothing, whatever
 //!   `ForceUnsubscribeAll` says, so the delete is idempotent;
 //! * a target is an account-wide resource, so the rules a delete resolves are those of
-//!   the whole account, however many regions hold them.
+//!   the whole account, however many regions hold them;
+//! * dropping a target MODIFIES the rule, so the delete moves the instant of every rule
+//!   whose own target list it left holding something different — and of no other rule.
 //!
 //! The harness (`Emulator`, `error_code`, `string`, …) is the one
 //! `notification_rule_lifecycle` already builds: one shared engine behind the same
@@ -459,6 +461,233 @@ async fn an_address_in_use_in_another_region_is_refused_without_the_force_member
                      untouched, got {remaining:?}"
                 );
             }
+        }
+    }
+}
+
+/// The two instants one rule reports, as `DescribeNotificationRule` states them:
+/// `(CreatedTimestamp, LastModifiedTimestamp)`. Both travel as epoch seconds, so one
+/// call's instant compares with another's as a number.
+async fn timestamps(emulator: &Emulator, case: &str, region: &str, arn: &str) -> (f64, f64) {
+    let (status, described) = emulator
+        .post_in(region, "/describeNotificationRule", &json!({ "Arn": arn }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from /describeNotificationRule, got {status} with {described}"
+    );
+    let read = |member: &str| {
+        described
+            .get(member)
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the describe must report {member}, got {described}")
+            })
+    };
+    (read("CreatedTimestamp"), read("LastModifiedTimestamp"))
+}
+
+/// RULE: dropping a target MODIFIES the rule, so a delete moves the instant a rule
+/// reports as the one it was most recently updated at for every rule whose own target
+/// list it left holding something different — and for no other rule of the account.
+/// `CreatedTimestamp` never moves.
+///
+/// The rows differ along what the rule generalises over: how many rules share the deleted
+/// address, the type it was subscribed with, and the region each subscribing rule lives
+/// in. Every row also holds a BYSTANDER rule — one the delete resolves nothing for — so
+/// each row asserts both halves of the rule at once.
+#[tokio::test]
+async fn a_forced_delete_moves_the_instant_of_every_rule_whose_targets_it_changed() {
+    // (case, the regions holding a rule subscribed to the shared address, the type it is
+    // subscribed with)
+    let rows: &[(&str, &[&str], &str)] = &[
+        ("one rule, an SNS topic", &["us-east-1"], TARGET_TYPES[0]),
+        (
+            "two rules of one region, a Slack client",
+            &["us-east-1", "us-east-1"],
+            TARGET_TYPES[1],
+        ),
+        (
+            "three rules across three regions, a Microsoft Teams client",
+            &REGIONS,
+            TARGET_TYPES[2],
+        ),
+    ];
+
+    for (case, holding_regions, target_type) in rows {
+        let emulator = Emulator::new();
+        let shared = address_for("account", "shared-instant", target_type);
+
+        let mut holders: Vec<(&str, String)> = Vec::new();
+        for (index, region) in holding_regions.iter().enumerate() {
+            let arn = create_rule(
+                &emulator,
+                case,
+                region,
+                &format!("instant-holder-{index}-{region}"),
+                &[(target_type, shared.clone())],
+            )
+            .await;
+            holders.push((region, arn));
+        }
+
+        // The bystander carries an address of its own, so the delete resolves nothing for
+        // it and must leave its instant exactly where it was.
+        let bystander_region = holding_regions[0];
+        let bystander_address = address_for(bystander_region, "bystander", TARGET_TYPES[0]);
+        let bystander = create_rule(
+            &emulator,
+            case,
+            bystander_region,
+            "instant-bystander",
+            &[(TARGET_TYPES[0], bystander_address.clone())],
+        )
+        .await;
+
+        let mut before: Vec<(f64, f64)> = Vec::new();
+        for (region, arn) in &holders {
+            before.push(timestamps(&emulator, case, region, arn).await);
+        }
+        let bystander_before = timestamps(&emulator, case, bystander_region, &bystander).await;
+
+        let (status, deleted) = emulator
+            .post_in(
+                holding_regions[0],
+                "/deleteTarget",
+                &json!({ "TargetAddress": shared, "ForceUnsubscribeAll": true }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a forced delete must succeed, got {status} with {deleted}"
+        );
+
+        for ((region, arn), (created_before, modified_before)) in holders.iter().zip(&before) {
+            let (created_after, modified_after) = timestamps(&emulator, case, region, arn).await;
+            assert!(
+                modified_after > *modified_before,
+                "case {case:?}: rule {arn} of {region} lost the target, so its \
+                 LastModifiedTimestamp must move forward, got {modified_before} then \
+                 {modified_after}"
+            );
+            assert_eq!(
+                created_after, *created_before,
+                "case {case:?}: rule {arn} must keep its CreatedTimestamp, got \
+                 {created_before} then {created_after}"
+            );
+        }
+
+        let bystander_after = timestamps(&emulator, case, bystander_region, &bystander).await;
+        assert_eq!(
+            bystander_after, bystander_before,
+            "case {case:?}: a rule the delete changed nothing on must keep both instants, \
+             got {bystander_before:?} then {bystander_after:?}"
+        );
+    }
+}
+
+/// What a row of the no-change table deletes: an address no rule of the account ever
+/// subscribed, one a rule released again, or one a rule still holds — which a request
+/// without the authorisation to drop the associations is refused for.
+#[derive(Clone, Copy, Debug)]
+enum Deleted {
+    NeverSubscribed,
+    Released,
+    StillHeld,
+}
+
+/// RULE: the other half — a delete that left no rule holding different targets modified
+/// nothing, so every rule of the account keeps the instant it reports as the one it was
+/// most recently updated at (and its `CreatedTimestamp`), whether the call succeeded
+/// deleting nothing or was refused.
+///
+/// The rows differ along what the rule generalises over: why the delete changes no rule
+/// (the address was never subscribed, was released by an `Unsubscribe`, or is still held
+/// by a rule so the call is refused) and the value of `ForceUnsubscribeAll` (omitted,
+/// false, true).
+#[tokio::test]
+async fn a_delete_that_changed_no_rules_targets_moves_no_instant() {
+    for deleted in [
+        Deleted::NeverSubscribed,
+        Deleted::Released,
+        Deleted::StillHeld,
+    ] {
+        for force in [None, Some(false), Some(true)] {
+            // A still-held address is deleted only with the authorisation: with it the
+            // call DOES change the rule, which the suite above asserts.
+            if matches!(deleted, Deleted::StillHeld) && force == Some(true) {
+                continue;
+            }
+            let case = format!("{deleted:?} with ForceUnsubscribeAll={force:?}");
+            let emulator = Emulator::new();
+            let region = "us-east-1";
+            let kept = address_for(region, "kept", TARGET_TYPES[0]);
+            let second = address_for(region, "second", TARGET_TYPES[1]);
+            let arn = create_rule(
+                &emulator,
+                &case,
+                region,
+                "no-change-holder",
+                &[
+                    (TARGET_TYPES[0], kept.clone()),
+                    (TARGET_TYPES[1], second.clone()),
+                ],
+            )
+            .await;
+
+            let address = match deleted {
+                Deleted::NeverSubscribed => address_for(region, "never", TARGET_TYPES[2]),
+                Deleted::Released => {
+                    let (status, unsubscribed) = emulator
+                        .post_in(
+                            region,
+                            "/unsubscribe",
+                            &json!({ "Arn": arn, "TargetAddress": second }),
+                        )
+                        .await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: releasing an address must succeed, got {status} \
+                         with {unsubscribed}"
+                    );
+                    second.clone()
+                }
+                Deleted::StillHeld => kept.clone(),
+            };
+
+            // The baseline is taken AFTER the seeding, so a step that legitimately moved
+            // the instant (the `Unsubscribe` of the released row) is not what the
+            // assertion reads.
+            let (created_before, modified_before) =
+                timestamps(&emulator, &case, region, &arn).await;
+
+            let mut request = json!({ "TargetAddress": address });
+            if let Some(value) = force {
+                request["ForceUnsubscribeAll"] = json!(value);
+            }
+            let (status, answered) = emulator.post_in(region, "/deleteTarget", &request).await;
+            let expected_status = if matches!(deleted, Deleted::StillHeld) {
+                400
+            } else {
+                200
+            };
+            assert_eq!(
+                status, expected_status,
+                "case {case:?}: expected {expected_status} from /deleteTarget, got {status} \
+                 with {answered}"
+            );
+
+            let (created_after, modified_after) = timestamps(&emulator, &case, region, &arn).await;
+            assert_eq!(
+                modified_after, modified_before,
+                "case {case:?}: a delete that changed no rule's targets must leave \
+                 LastModifiedTimestamp alone, got {modified_before} then {modified_after}"
+            );
+            assert_eq!(
+                created_after, created_before,
+                "case {case:?}: CreatedTimestamp never moves, got {created_before} then \
+                 {created_after}"
+            );
         }
     }
 }
