@@ -280,10 +280,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .pipeline_display_name
                     .unwrap_or_else(|| input.pipeline_name.clone()),
                 // The one version this create mints carries the definition it was created
-                // with; `UpdatePipeline` mints every later one.
-                definitions: ::std::collections::BTreeMap::from([(
+                // with, this instant as its creation time and — "the aliases to assign to
+                // the first version of the pipeline" — exactly the aliases the request
+                // assigned it; `UpdatePipeline` mints every later one.
+                versions: ::std::collections::BTreeMap::from([(
                     crate::state::PIPELINE_INITIAL_VERSION,
-                    definition,
+                    crate::state::PipelineVersion::new(
+                        definition,
+                        now,
+                        input.pipeline_version_aliases.unwrap_or_default(),
+                    ),
                 )]),
                 description: input.pipeline_description,
                 role_arn: input.role_arn,
@@ -302,12 +308,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 creation_time: now,
                 last_modified_time: now,
                 last_run_time: None,
-                // "The aliases to assign to the first version of the pipeline": the one
-                // version this create mints carries exactly what the request assigned it.
-                version_aliases: ::std::collections::BTreeMap::from([(
-                    crate::state::PIPELINE_INITIAL_VERSION,
-                    input.pipeline_version_aliases.unwrap_or_default(),
-                )]),
             },
         );
         drop(store);

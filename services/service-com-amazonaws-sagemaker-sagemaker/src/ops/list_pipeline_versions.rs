@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListPipelineVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListPipelineVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListPipelineVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports one `PipelineVersionSummary` per VERSION the named pipeline holds
+//! — the version id, the instant the call that minted it recorded, the aliases that call
+//! assigned and the run last started from that version — filtered by the `CreatedAfter` /
+//! `CreatedBefore` bounds, ordered by `SortOrder` and paged by `MaxResults` / `NextToken`.
+//! A pipeline the account does not hold is refused with the modelled `ResourceNotFound`
+//! rather than answered with an empty list. Nothing is written: a version listing reports
+//! what the calls that minted and ran those versions recorded.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -153,18 +152,153 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListPipelineVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListPipelineVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListPipelineVersions"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // The listing is OF one pipeline, and `PipelineName` takes either form of
+        // `PipelineNameOrArn`; the store is keyed by name, so the ARN form is resolved the
+        // way every other `ArnOrName` reader in this service resolves it.
+        let name = crate::state::name_from_arn_or_name(&input.pipeline_name).to_string();
+
+        // `SortOrder` selects one member of its modelled enum and the framework already
+        // refused anything else, so what is left is which member was asked for, falling
+        // back to this service's documented default.
+        let descending = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(crate::state::DEFAULT_SORT_ORDER)
+            == crate::state::ORDER_DESCENDING;
+
+        // "The pipeline versions that were created after / before a specified time",
+        // compared on the same key the reported `CreationTime` carries.
+        let after = input.created_after.map(crate::state::timestamp_key);
+        let before = input.created_before.map(crate::state::timestamp_key);
+
+        let store = state.lock();
+
+        let Some(pipeline) = store.pipelines.get(&name) else {
+            // Never a 200 with an empty list for a pipeline nothing holds: a caller cannot
+            // tell that from a pipeline that exists and holds no version, and a deleted
+            // pipeline is exactly as unresolvable as one nobody created.
+            let arn = crate::state::resource_arn(
+                &crate::state::request_region(ctx),
+                crate::state::PIPELINE_ARN_KIND,
+                &name,
+            );
+            return Err(ListPipelineVersionsErrorModeled::ResourceNotFound(ResourceNotFound {
+                message: Some(crate::state::does_not_exist(
+                    crate::state::PIPELINE_ENTITY,
+                    &arn,
+                )),
+            })
+            .into());
+        };
+
+        // One summary per version the pipeline HOLDS, each read off the version record the
+        // call that minted it wrote. Each version's creation key is computed once, here,
+        // and carried beside the summary: the bounds and the sort below both read it
+        // rather than converting the stored instant again on every comparison.
+        let mut matching: Vec<((i64, u32), i64, PipelineVersionSummary)> = Vec::new();
+        for (id, version) in &pipeline.versions {
+            let created = crate::state::timestamp_key(crate::state::timestamp(
+                version.creation_time,
+            ));
+            // Both bounds are inclusive, so a timestamp copied straight out of a prior
+            // response's `CreationTime` still selects that version.
+            if after.is_some_and(|bound| created < bound)
+                || before.is_some_and(|bound| created > bound)
+            {
+                continue;
+            }
+            matching.push((
+                created,
+                *id,
+                PipelineVersionSummary {
+                    pipeline_arn: Some(pipeline.arn.clone()),
+                    pipeline_version_id: Some(*id),
+                    creation_time: Some(crate::state::timestamp(version.creation_time)),
+                    // "The description" and "the display name of the pipeline version" are
+                    // what `UpdatePipelineVersion` sets, and that operation is not written
+                    // yet, so no version holds either and none is reported — the same
+                    // members `DescribePipeline` leaves absent for the same reason.
+                    pipeline_version_description: None,
+                    pipeline_version_display_name: None,
+                    // "The most recent pipeline execution created from this pipeline
+                    // version", as the start that performed it recorded on the version, so
+                    // a version nothing ran reports none.
+                    last_execution_pipeline_execution_arn: version.last_execution_arn.clone(),
+                    // The aliases this version holds, as the call that minted it assigned
+                    // them; a version with no alias reports none.
+                    pipeline_version_aliases: pipeline.version_aliases_of(*id),
+                },
+            ));
+        }
+        drop(store);
+
+        // A version's id is the order it was minted in, so a version listing reads in
+        // creation order whichever direction was asked for: `SortOrder` reverses the whole
+        // key, and the id breaks a tie between two versions minted inside one timestamp's
+        // resolution so a `NextToken` resolved against a freshly computed result set lands
+        // on the same boundary.
+        matching.sort_by(|(left_created, left_id, _), (right_created, right_id, _)| {
+            let by_key = left_created
+                .cmp(right_created)
+                .then_with(|| left_id.cmp(right_id));
+            if descending {
+                by_key.reverse()
+            } else {
+                by_key
+            }
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                // The token names the version the previous page stopped at, so resuming
+                // lands exactly after it.
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|boundary| boundary.parse::<i64>().ok())
+                    .and_then(|boundary| {
+                        matching.iter().position(|(_, id, _)| *id == boundary)
+                    })
+                    .ok_or_else(|| {
+                        // The crate's one wording for a token it cannot resolve, so every
+                        // paginated listing of this service refuses alike.
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // `MaxResults` caps the page, and so does the service's own ceiling: an absent or
+        // larger `MaxResults` still cannot make one call serialise every version of a
+        // pipeline. The token below is emitted whenever anything is left, so a paginating
+        // client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_PAGE_SIZE, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        // A token only where a further page exists, so a paginating client stops.
+        let next_token = page
+            .last()
+            .filter(|_| end < matching.len())
+            .map(|(_, id, _)| crate::state::encode_page_token(&id.to_string()));
+
+        Ok(ListPipelineVersionsOutput {
+            // "This list can be empty": a filter nothing matches reports the list with no
+            // entry, never an absent member a caller would have to read as "unknown".
+            pipeline_version_summaries: Some(
+                page.iter()
+                    .map(|(_, _, summary)| summary.clone())
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

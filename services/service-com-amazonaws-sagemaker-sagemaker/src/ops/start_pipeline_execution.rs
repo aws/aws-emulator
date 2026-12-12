@@ -645,6 +645,12 @@ fn start_run(
     // this instant: starting a run is what moves it.
     if let Some(pipeline) = store.pipelines.get_mut(&name) {
         pipeline.last_run_time = Some(now);
+        // "The most recent pipeline execution created from this pipeline version": this
+        // start is that run for the version it performs, so that version records it while
+        // the pipeline's other versions keep the run each of them last performed.
+        if let Some(performed) = pipeline.versions.get_mut(&version) {
+            performed.last_execution_arn = Some(arn.clone());
+        }
     }
 
     Ok(StartedRun::Started {

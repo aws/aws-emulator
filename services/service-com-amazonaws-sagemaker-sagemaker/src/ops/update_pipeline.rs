@@ -213,7 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the version this call answers is the one the pipeline already holds.
         let version = match definition {
             Some(definition) => {
-                if pipeline.definitions.len() >= crate::state::PIPELINE_VERSIONS_PER_PIPELINE {
+                if pipeline.versions.len() >= crate::state::PIPELINE_VERSIONS_PER_PIPELINE {
                     return Err(crate::scaffolded::Scaffolded::validation(format!(
                         "Pipeline {} holds the {} pipeline versions one pipeline may hold, so \
                          no further version can be minted for it.",
@@ -222,7 +222,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )));
                 }
                 let version = pipeline.version_id() + 1;
-                pipeline.definitions.insert(version, definition);
+                // The version this call mints carries the definition it supplied and this
+                // instant as its creation time, which is what a version listing reports
+                // the version was created at.
+                pipeline.versions.insert(
+                    version,
+                    crate::state::PipelineVersion::new(definition, now, Vec::new()),
+                );
                 version
             }
             None => pipeline.version_id(),
@@ -247,7 +253,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // assigned to the version this call answers, so a pipeline's older versions keep
         // the aliases they were minted with.
         if let Some(aliases) = input.pipeline_version_aliases {
-            pipeline.version_aliases.insert(version, aliases);
+            if let Some(minted) = pipeline.versions.get_mut(&version) {
+                minted.aliases = aliases;
+            }
         }
         // The identity this call signed with is the last one to have changed the pipeline,
         // and this instant is when it did.

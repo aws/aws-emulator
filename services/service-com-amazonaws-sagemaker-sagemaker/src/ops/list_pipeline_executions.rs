@@ -235,8 +235,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // The aliases the version each summary reports a run of holds, read per version so a
         // run of an older version reports that version's aliases.
-        let version_aliases: ::std::collections::BTreeMap<i64, Vec<String>> =
-            pipeline.version_aliases.clone();
+        let version_aliases: ::std::collections::BTreeMap<i64, Vec<String>> = pipeline
+            .versions
+            .iter()
+            .map(|(id, version)| (*id, version.aliases.clone()))
+            .collect();
 
         // The one write this report may make: each run's own due terminal status, owed at
         // the stored instant whether or not anybody called — the same move

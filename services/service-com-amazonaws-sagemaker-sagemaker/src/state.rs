@@ -98,6 +98,12 @@ pub use binary_json::*;
 pub mod pipeline_run;
 pub use pipeline_run::*;
 
+/// The PIPELINE VERSION slice: one version of a pipeline's definition as the call that
+/// minted it recorded it, and the last run of that version. See
+/// `state/pipeline_version.rs`.
+pub mod pipeline_version;
+pub use pipeline_version::*;
+
 /// The CONDITION slice of a pipeline run: evaluating the conditions a condition step
 /// declares, so the run hands control to the branch they select. See
 /// `state/pipeline_condition.rs`.
@@ -1878,13 +1884,13 @@ pub struct Pipeline {
     /// pipeline displayed under its `PipelineName`, so the member is resolved ONCE where
     /// the record is written and every reader replays the resolved value.
     pub display_name: String,
-    /// Every VERSION of this pipeline's definition, keyed by the version id that minted it.
-    /// `CreatePipeline` mints [`PIPELINE_INITIAL_VERSION`], and each `UpdatePipeline` that
-    /// supplies a definition mints the next one, so a read or a run that names a version id
-    /// resolves it to the definition that version carries
+    /// Every VERSION of this pipeline, keyed by the version id that minted it (see
+    /// [`PipelineVersion`]). `CreatePipeline` mints [`PIPELINE_INITIAL_VERSION`], and each
+    /// `UpdatePipeline` that supplies a definition mints the next one, so a read or a run
+    /// that names a version id resolves it to the definition that version carries
     /// ([`Pipeline::definition_of`]) and one that names none reads the latest
     /// ([`Pipeline::definition`]).
-    pub definitions: BTreeMap<i64, String>,
+    pub versions: BTreeMap<i64, PipelineVersion>,
     pub description: Option<String>,
     pub role_arn: String,
     pub status: String,
@@ -1903,11 +1909,6 @@ pub struct Pipeline {
     /// When an execution of this pipeline last started, which is what
     /// `StartPipelineExecution` stamps; `None` until one has.
     pub last_run_time: Option<SystemTime>,
-    /// The aliases each version of this pipeline holds — "you can use an alias instead
-    /// of a pipeline version ID to start an execution, describe the pipeline, or list its
-    /// executions" — as the call that minted that version assigned them. A version whose
-    /// call assigned none holds none, which has no alias to report or resolve.
-    pub version_aliases: BTreeMap<i64, Vec<String>>,
 }
 
 /// The most versions one pipeline may hold, after which `UpdatePipeline` mints no further
@@ -1924,7 +1925,7 @@ impl Pipeline {
     /// pipeline holds, which is what the last call to mint one minted.
     #[must_use]
     pub fn version_id(&self) -> i64 {
-        self.definitions
+        self.versions
             .keys()
             .next_back()
             .copied()
@@ -1935,7 +1936,9 @@ impl Pipeline {
     /// version id it does not hold.
     #[must_use]
     pub fn definition_of(&self, version: i64) -> Option<&str> {
-        self.definitions.get(&version).map(String::as_str)
+        self.versions
+            .get(&version)
+            .map(|version| version.definition.as_str())
     }
 
     /// The definition of this pipeline's latest version — what a read or a run that names
@@ -1945,14 +1948,16 @@ impl Pipeline {
         self.definition_of(self.version_id()).unwrap_or_default()
     }
 
-    /// The aliases assigned to the version `version` of this pipeline, as a read reports
-    /// them. A version with no alias reports none rather than an empty list.
+    /// The aliases assigned to the version `version` of this pipeline — "you can use an
+    /// alias instead of a pipeline version ID to start an execution, describe the
+    /// pipeline, or list its executions" — as a read reports them. A version with no
+    /// alias reports none rather than an empty list.
     #[must_use]
     pub fn version_aliases_of(&self, version: i64) -> Option<Vec<String>> {
-        self.version_aliases
+        self.versions
             .get(&version)
+            .map(|version| version.aliases.clone())
             .filter(|aliases| !aliases.is_empty())
-            .cloned()
     }
 
     /// Whether `alias` is assigned to a version of this pipeline, which is what resolving
@@ -1966,9 +1971,9 @@ impl Pipeline {
     /// holds it.
     #[must_use]
     pub fn version_of_alias(&self, alias: &str) -> Option<i64> {
-        self.version_aliases
+        self.versions
             .iter()
-            .find(|(_, aliases)| aliases.iter().any(|held| held == alias))
+            .find(|(_, version)| version.aliases.iter().any(|held| held == alias))
             .map(|(version, _)| *version)
     }
 }
