@@ -191,10 +191,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
+        // The listing this page is cut over: the tags of the CA the request names, which
+        // the crate's cursor codec stamps every token of this listing with, so a token is
+        // resumed only against the CA it was issued for. The stamp is the CA's own ARN,
+        // which no sibling listing's stamp can equal — each of those names its operation
+        // too ([`crate::state::listing_of_certificate_authority`]) and an ARN holds no
+        // `@`-joined listing name.
+        let listing = arn.as_str();
+
         // Decoded before the store is reached: a token that is not a continuation of
-        // THIS CA's tag listing is refused whether or not the CA it names still exists.
+        // THIS CA's tag listing — another listing's cursor, and this listing's cursor over
+        // another CA's tags among them — is refused whether or not the CA it names still
+        // exists, never read as "start again from the beginning".
         let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(decode_next_token(token, &arn)?),
+            Some(token) => Some(
+                crate::state::decode_page_token(listing, token).ok_or_else(invalid_next_token)?,
+            ),
             None => None,
         };
 
@@ -231,21 +243,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_deref()
                 .is_some_and(|cursor| tag.key.as_str() <= cursor)
         });
-        // `MaxResults` is `range 1..1000`, refused outside that at the boundary, so a
-        // request that names it asks for at least one item; one that does not asks for
-        // every tag the CA holds (at most `TagList`'s 50). The clamp is defensive rather
-        // than load-bearing: it keeps the page size inside the modelled range without
-        // depending on a validation that happens outside this module.
-        let page_size = input
-            .max_results
-            .map_or(usize::MAX, |max| max.clamp(1, 1_000) as usize);
+        // Page size: the caller's `MaxResults`, else the server-side default, both bounded
+        // by the ceiling this listing publishes — the one rule every listing of this
+        // service cuts a page by ([`crate::state::page_size_within`]) — so one request can
+        // never serialise more than that however many tags the CA holds (at most
+        // `TagList`'s 50, so this listing never reaches the ceiling in practice).
+        let page_size =
+            crate::state::page_size_within(input.max_results, crate::state::MAX_RESULTS_CEILING);
         let mut page: Vec<Tag> = remaining.take(page_size.saturating_add(1)).collect();
         // One item beyond the page was taken: its presence is what says the list is
         // truncated, and the page's own last key is what the next page resumes after.
         let truncated = page.len() > page_size;
         page.truncate(page_size);
         let next_token = if truncated {
-            page.last().map(|tag| encode_next_token(&arn, &tag.key))
+            page.last()
+                .map(|tag| crate::state::encode_page_token(listing, &tag.key))
         } else {
             None
         };
@@ -274,40 +286,11 @@ fn ordered_tags(tags: &[Tag]) -> Vec<Tag> {
     ordered
 }
 
-/// The byte that separates the two fields of a token. Outside the `Arn` pattern
-/// (`^arn:[\w+=/,.@-]+:acm-pca:...`) and outside `TagKey`'s
-/// (`^([\p{L}\p{Z}\p{N}_.:/=+\-@]*)$`), so it cannot occur inside either field.
-const TOKEN_SEPARATOR: char = '\u{1f}';
-
-/// The opaque `NextToken` for the last tag a page emitted.
-///
-/// Hex-encoded so the token is opaque to the caller and stays inside `NextToken`'s
-/// `len 1..43739` whatever the key contains. The CA's ARN travels with the key so a token
-/// cannot resume the listing of a CA other than the one it was issued for. The encoding
-/// carries no integrity protection and claims none: a caller that reverses it can name
-/// any resume key of the CA it is already listing, which selects a page of that CA's own
-/// tags and nothing else.
-fn encode_next_token(arn: &str, key: &str) -> String {
-    ::hex::encode(format!("{arn}{TOKEN_SEPARATOR}{key}"))
-}
-
-/// The tag key inside a `NextToken` for `arn`, or `InvalidNextTokenException` when the
-/// token is not a continuation of this CA's tag listing: one [`encode_next_token`] could
-/// have produced for this ARN.
-///
-/// Every step is fallible on purpose: the token is caller-supplied, so nothing read out of
-/// it may panic the handler.
-fn decode_next_token(token: &str, arn: &str) -> Result<String, ListTagsError> {
-    let invalid = || {
-        ListTagsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
-            message: Some(crate::state::invalid_next_token_message("ListTags")),
-        })
-    };
-    let bytes = ::hex::decode(token).map_err(|_| invalid())?;
-    let decoded = ::std::string::String::from_utf8(bytes).map_err(|_| invalid())?;
-    let (token_arn, key) = decoded.split_once(TOKEN_SEPARATOR).ok_or_else(invalid)?;
-    if token_arn != arn || key.is_empty() {
-        return Err(invalid().into());
-    }
-    Ok(key.to_string())
+/// The refusal for a cursor this listing did not issue, worded the way the service words it
+/// and naming the operation whose tokens resume this listing.
+fn invalid_next_token() -> ListTagsError {
+    ListTagsErrorModeled::InvalidNextTokenException(InvalidNextTokenException {
+        message: Some(crate::state::invalid_next_token_message("ListTags")),
+    })
+    .into()
 }
