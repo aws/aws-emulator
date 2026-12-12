@@ -118,6 +118,11 @@ pub use protected_query_run::*;
 mod id_namespace_associations;
 pub use id_namespace_associations::*;
 
+/// The analysis templates of a COLLABORATION: the stored templates its members created,
+/// projected onto the collaboration-scoped shape and addressed by ARN.
+mod collaboration_analysis_templates;
+pub use collaboration_analysis_templates::*;
+
 /// The in-process emulator this crate's unit tests drive their requests through: one
 /// harness, so no two of them build a router differently.
 #[cfg(test)]
@@ -1045,6 +1050,37 @@ impl ComAmazonawsCleanroomsAwsbastioncontrolplaneservicelambdaState {
         self.analysis_templates
             .get(template_id)
             .filter(|template| template.membership_id == membership_id)
+    }
+
+    /// Update one analysis template's METADATA, as `UpdateAnalysisTemplate` does: each
+    /// member the request carried replaces the stored one, each it omitted is left as it
+    /// was, and the template's `updateTime` moves to `at` — the same rule a
+    /// collaboration's metadata update follows ([`Self::update_collaboration_metadata`]).
+    ///
+    /// The analysis itself is NOT metadata: `UpdateAnalysisTemplate` declares no member
+    /// for the source, the format or the schema, so an update cannot move what the
+    /// template analyses.
+    ///
+    /// Scoped to `membership_id` for the same reason [`Self::analysis_template_in`] is: a
+    /// template is a sub-resource of one membership, so one addressed through another
+    /// membership is not found there and is not updated. `None` when the pair names no
+    /// stored template.
+    pub fn update_analysis_template_metadata(
+        &mut self,
+        membership_id: &str,
+        template_id: &str,
+        description: Option<String>,
+        at: DateTime,
+    ) -> Option<&AnalysisTemplate> {
+        let template = self
+            .analysis_templates
+            .get_mut(template_id)
+            .filter(|template| template.membership_id == membership_id)?;
+        if let Some(description) = description {
+            template.description = Some(description);
+        }
+        template.update_time = at;
+        Some(template)
     }
 
     /// The modelled `Collaboration` as `account_id` sees it, or `None` when that
