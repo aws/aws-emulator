@@ -272,14 +272,20 @@ impl DeclaredShape {
     /// malformed expression it is written as ([`malformed_expressions`]), reported there
     /// and not twice.
     ///
-    /// The sentence a defect is stated by is the one its own value calls for. A STRING at
-    /// such a member is only ever the expression it is written as — a string carrying no
-    /// expression is a literal, which is of none of these shapes — so it is stated as the
-    /// member permitting only such expressions ([`JSONATA_STRING_ONLY_MESSAGE`]), which is
-    /// a different condition from a wrapper the definition opened and did not close
-    /// ([`MALFORMED_JSONATA_STRING_MESSAGE`]); a value of any OTHER JSON type is judged by
-    /// the SHAPE the language declares ([`Self::message`]).
+    /// The sentence a defect is stated by is the one its own value calls for. NULL is no
+    /// value such a member carries at all, so it is stated as the type the field cannot
+    /// hold ([`field_cannot_be_null_message`]) rather than by the shape it must have. A
+    /// STRING at such a member is only ever the expression it is written as — a string
+    /// carrying no expression is a literal, which is of none of these shapes — so it is
+    /// stated as the member permitting only such expressions
+    /// ([`JSONATA_STRING_ONLY_MESSAGE`]), which is a different condition from a wrapper the
+    /// definition opened and did not close ([`MALFORMED_JSONATA_STRING_MESSAGE`]); a value
+    /// of any OTHER JSON type is judged by the SHAPE the language declares
+    /// ([`Self::message`]).
     pub(super) fn unsatisfied(self, member: &str, value: &Value) -> Option<String> {
+        if value.is_null() {
+            return Some(field_cannot_be_null_message(member));
+        }
         if let Some(text) = value.as_str() {
             if crate::state::jsonata::is_expression(text) || is_malformed_expression(text) {
                 return None;
@@ -310,7 +316,13 @@ impl DeclaredShape {
     }
 
     /// What a schema diagnostic says about a member the definition wrote as something
-    /// else: the member, and the two shapes the language declares for it.
+    /// else: the member, and the two forms the language declares for it — the shape
+    /// itself, or the STRING an embedded expression is written as.
+    ///
+    /// RECORDED text: the service opens with the value of the field it is stating
+    /// ([`FIELD_VALUE_OPENING`]), names the field, and then names the shape and the
+    /// JSONata STRING, which is what the language calls the form an expression is written
+    /// in. The member is the caller's own, so it is clipped by [`echoed`].
     pub(super) fn message(self, member: &str) -> String {
         let shape = match self {
             Self::Document => "a JSON object",
@@ -318,10 +330,29 @@ impl DeclaredShape {
             Self::Boolean => "a boolean",
         };
         format!(
-            "'{}' must be {shape} or a JSONata expression",
+            "{FIELD_VALUE_OPENING}{}' must be {shape} or a JSONata string",
             echoed(member)
         )
     }
+}
+
+/// How a schema diagnostic about the VALUE of one named field opens: the value of the
+/// field, and then the field's own name, quoted.
+///
+/// RECORDED text, and the opening of every sentence this module states about what a field
+/// may hold.
+pub(super) const FIELD_VALUE_OPENING: &str = "The value for the field '";
+
+/// What a schema diagnostic says about a member of a declared shape the definition wrote
+/// as NULL: the member, and that the field cannot hold it.
+///
+/// RECORDED text. A null is no value of any of the shapes the language declares and no
+/// string either, so the service states the type the field cannot carry rather than the
+/// shape it must have — exactly as it does for the request document a run could not use
+/// ([`super::super::request_document_unusable`]), which words that family the same way.
+/// The member is the caller's own, so it is clipped by [`echoed`].
+pub(super) fn field_cannot_be_null_message(member: &str) -> String {
+    format!("The value for the '{}' field cannot be null", echoed(member))
 }
 
 /// The shape the language declares for the member `member` of a JSONata state, or

@@ -1665,9 +1665,11 @@ fn diagnose_named_values(
 /// each write.
 ///
 /// A SUBSCRIPT of such a path names a member or a position and never a selector over the
-/// members of a value, so a definition writing one declares a placement no run could
-/// make. It is refused where it is submitted ([`diagnose_reference_paths`]), for the
-/// reason a figure outside its bound is ([`Bounded`]).
+/// members of a value, and the marker it begins at is followed by a step into the data or
+/// by nothing at all, so a definition writing either a selector or a name after the marker
+/// declares a placement no run could make. It is refused where it is submitted
+/// ([`diagnose_reference_paths`]), for the reason a figure outside its bound is
+/// ([`Bounded`]).
 const REFERENCE_PATH_FIELDS: &[&str] = &[RESULT_PATH_MEMBER];
 
 /// The field a state, and each of its catchers, places its result at.
@@ -1749,10 +1751,13 @@ fn reference_path_message(diagnosis: &str) -> String {
 ///   the language declares that member as: the two that take a whole document are worded
 ///   as the PATH they take ([`PATH_FIELDS`]), and every other member names one value and
 ///   is worded as the reference path it is;
-/// * the member a state PLACES its result through ([`REFERENCE_PATH_FIELDS`]) carries no
-///   SELECTOR over the members of a value either, because the path a value is written at
-///   "can identify only a single node"; a path the language READS may select many nodes,
-///   so the subscript rule is read only where a value is placed.
+/// * the member a state PLACES its result through ([`REFERENCE_PATH_FIELDS`]) is written
+///   as a RAW reference path: the marker it begins at is followed by a step into the data
+///   or by nothing at all ([`super::reference_path_opening`]), so the shorthand a variable
+///   is read by names no node any run could place a value at, and it carries no SELECTOR
+///   over the members of a value either, because the path a value is written at "can
+///   identify only a single node"; a path the language READS may name a variable and may
+///   select many nodes, so both rules are read only where a value is placed.
 ///
 /// A field is judged only where the object DECLARES it (`declared`, the object's own
 /// closed field set), exactly as a bounded figure and a named value are, so a field an
@@ -1797,6 +1802,20 @@ fn diagnose_reference_paths(
             continue;
         }
         if !REFERENCE_PATH_FIELDS.contains(&field.as_str()) {
+            continue;
+        }
+        // The OPENING of a raw reference path: the marker it begins at is followed by a
+        // step into the data (`.` or `[`) or by nothing at all, and by anything else the
+        // text names a value of its own rather than a node of the data — the shorthand a
+        // variable is read by is written exactly so. Reported before the subscripts
+        // below, which are about a step the path did write: one field is one problem to
+        // fix, so it earns one diagnostic.
+        if let Some(diagnosis) = super::reference_path_opening(written) {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&at_field, ""),
+                reference_path_message(diagnosis),
+            ));
             continue;
         }
         // The ONE reading of a reference path's subscripts this service has

@@ -13,8 +13,10 @@
 //!
 //! The rows span the member (`Arguments`, `ItemSelector`, `Items`, `Condition`), the
 //! shape each one declares (a document, an array, a boolean), and WHAT was written
-//! instead (a literal string, a number, a value of one of the other shapes) — beside the
-//! controls: the declared shape itself and a whole expression, both of which are served.
+//! instead (a literal string, a number, a boolean, a value of one of the other shapes,
+//! and NULL, which is no value such a member carries at all and is stated as the type the
+//! field cannot hold rather than by the shape it must have) — beside the controls: the
+//! declared shape itself and a whole expression, both of which are served.
 //!
 //! Driven end to end over this service's own wire protocol through the production
 //! router. The harness (`Emulator`, `error_code`, `ROLE_ARN`) is the one
@@ -101,10 +103,18 @@ fn choice_with_condition(condition: Value) -> Value {
 }
 
 /// What a diagnostic says about a member of the declared shape `shape` the definition
-/// wrote a value of another JSON TYPE at: the member, and the two things its value may
-/// be.
+/// wrote a value of another JSON TYPE at: the value of the member, the member, and the
+/// two things its value may be — the shape itself, or the JSONata STRING an embedded
+/// expression is written as.
 fn wrong_shape_message(member: &str, shape: &str) -> String {
-    format!("'{member}' must be {shape} or a JSONata expression")
+    format!("The value for the field '{member}' must be {shape} or a JSONata string")
+}
+
+/// What a diagnostic says about such a member holding NULL: that the field cannot hold
+/// one — the type it was written as, rather than the shape it must have, because a null
+/// is of no shape the language declares and is no expression either.
+fn null_message(member: &str) -> String {
+    format!("The value for the '{member}' field cannot be null")
 }
 
 /// What a diagnostic says about such a member holding a STRING that opens no expression
@@ -132,7 +142,9 @@ struct Row {
 /// where the definition is submitted, stating at the member itself what is wrong with
 /// the value it holds: a STRING is only ever the expression it is written as, so such a
 /// member holding one that opens no expression at all is stated as permitting only those,
-/// and a value of another JSON type by the shape the language declares.
+/// NULL is stated as the type the field cannot hold, and a value of any other JSON type
+/// by the shape the language declares together with the JSONata string an expression is
+/// written as.
 #[tokio::test]
 async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
     let rows: Vec<Row> = vec![
@@ -161,9 +173,33 @@ async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
             location: "/States/T/Arguments",
         },
         Row {
+            case: "Arguments as a boolean",
+            definition: task_with_arguments(json!(true)),
+            sentence: wrong_shape_message("Arguments", "a JSON object"),
+            location: "/States/T/Arguments",
+        },
+        Row {
+            case: "Arguments as null",
+            definition: task_with_arguments(json!(null)),
+            sentence: null_message("Arguments"),
+            location: "/States/T/Arguments",
+        },
+        Row {
             case: "ItemSelector as a literal string",
             definition: map_with("ItemSelector", json!("plain")),
             sentence: not_an_expression_message(),
+            location: "/States/M/ItemSelector",
+        },
+        Row {
+            case: "ItemSelector as a number",
+            definition: map_with("ItemSelector", json!(7)),
+            sentence: wrong_shape_message("ItemSelector", "a JSON object"),
+            location: "/States/M/ItemSelector",
+        },
+        Row {
+            case: "ItemSelector as null",
+            definition: map_with("ItemSelector", json!(null)),
+            sentence: null_message("ItemSelector"),
             location: "/States/M/ItemSelector",
         },
         Row {
@@ -179,6 +215,12 @@ async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
             location: "/States/M/Items",
         },
         Row {
+            case: "Items as null",
+            definition: map_with("Items", json!(null)),
+            sentence: null_message("Items"),
+            location: "/States/M/Items",
+        },
+        Row {
             case: "Condition as a literal string",
             definition: choice_with_condition(json!("plain")),
             sentence: not_an_expression_message(),
@@ -188,6 +230,18 @@ async fn a_member_of_a_declared_shape_holds_that_shape_or_an_expression() {
             case: "Condition as a number",
             definition: choice_with_condition(json!(1)),
             sentence: wrong_shape_message("Condition", "a boolean"),
+            location: "/States/C/Choices[0]/Condition",
+        },
+        Row {
+            case: "Condition as an object",
+            definition: choice_with_condition(json!({ "holds": true })),
+            sentence: wrong_shape_message("Condition", "a boolean"),
+            location: "/States/C/Choices[0]/Condition",
+        },
+        Row {
+            case: "Condition as null",
+            definition: choice_with_condition(json!(null)),
+            sentence: null_message("Condition"),
             location: "/States/C/Choices[0]/Condition",
         },
     ];

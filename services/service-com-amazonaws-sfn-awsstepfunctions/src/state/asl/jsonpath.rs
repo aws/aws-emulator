@@ -554,6 +554,36 @@ pub(super) fn reference_path_subscript(path: &str) -> Option<&'static str> {
 /// carried the path is what the diagnostic's own location names.
 const REFERENCE_PATH_SUBSCRIPT: &str = "'[' must be followed by ' or '['";
 
+/// What a REFERENCE PATH's own parse says about the character `path` writes after the
+/// root marker it opens with, or `None` when the path opens as one.
+///
+/// A reference path selects in the data it is written from, so the only things that may
+/// follow its root marker are the two ways the language steps into a value — a `.`
+/// naming a member and a `[` opening a subscript — or nothing at all, which is the root
+/// itself. Any other character makes the text the NAME it reads as (`$myvar` names a
+/// variable, which is a value of its own and not a node of the data) rather than a step
+/// into the data, so no run could place a value through it.
+///
+/// Read only where the language takes a RAW reference path ([`super::diagnose`]'s
+/// `REFERENCE_PATH_FIELDS`): a member the language RESOLVES a path at may name a variable
+/// instead, so the character after the marker is open there. The counterpart of
+/// [`reference_path_subscript`] and of the root diagnosis
+/// ([`super::REFERENCE_PATH_ROOT_DIAGNOSIS`]): that one is about a path with no opening at
+/// all, this one about what was written after the opening.
+pub(super) fn reference_path_opening(path: &str) -> Option<&'static str> {
+    let rest = path.strip_prefix('$')?;
+    let opens_a_step = rest.is_empty() || rest.starts_with('.') || rest.starts_with('[');
+    (!opens_a_step).then_some(REFERENCE_PATH_OPENING)
+}
+
+/// What the service states about a reference path whose root marker is followed by
+/// something that steps nowhere: the two characters one may be followed by.
+///
+/// RECORDED text, word for word, and the whole of what the diagnosis says — WHICH field
+/// carried the path is what the diagnostic's own location names, and the submitted text
+/// is not quoted into it.
+const REFERENCE_PATH_OPENING: &str = "Initial '$' must be followed by '.' or '['";
+
 /// Where the subscript `tail` opened closes: the `]` that matches it — outside a quoted
 /// string, whose own escapes are read as the string carries them, and outside any
 /// subscript nested in it, which is what a filter's own relative path carries

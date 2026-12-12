@@ -1279,7 +1279,7 @@ async fn an_embedded_expression_is_the_whole_value_of_its_field() {
             "StartAt": "S",
             "States": { "S": state },
         });
-        let detail = format!("'{member}' must be a JSON object or a JSONata expression");
+        let detail = format!("The value for the field '{member}' must be a JSON object or a JSONata string");
         let expected = refusal(&subject(SCHEMA_VALIDATION_FAILED, &detail, location));
         let (status, code, message) = created(
             &emulator,
