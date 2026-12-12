@@ -18,8 +18,12 @@
 //!   retried requests, so `17`, `17.0`, and `17.00` are the same quantity." Usage
 //!   allocations split that quantity, so they must spell their shares in the matching
 //!   member and add up to it.
-//! * A `ClientToken` seen before replays its stored id when every other member
-//!   matches, and is an `IdempotencyConflictException` (HTTP 409) when one does not.
+//! * A `ClientToken` seen before replays its stored id when every member describing the
+//!   reported usage matches, and is an `IdempotencyConflictException` (HTTP 409) when one
+//!   does not. The ledger is only READ there, so the answer does not depend on whether
+//!   this call goes on to write: a `DryRun` retry carrying a consumed token takes those
+//!   same two answers. `DryRun` is the mode the call runs in, not part of the usage the
+//!   token stands for, so it is no part of what a retry is compared against.
 //! * `DryRun` validates and returns without writing anything, so no later dedup or
 //!   `BatchMeterUsage` call can see the dry-run request; with nothing recorded there
 //!   is no record id to report. `MeterUsageRequest$DryRun` reads "Checks whether you
@@ -367,15 +371,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // `DryRun` checks the request and stops: nothing is written, so neither this
-        // operation's de-duplication nor `BatchMeterUsage` can ever see it, and there is
-        // no stored record to name a `MeteringRecordId` for.
-        if input.dry_run.unwrap_or(false) {
-            return Ok(MeterUsageOutput {
-                metering_record_id: None,
-            });
-        }
-
+        // What a `ClientToken` already stands for is READ from the ledger, so it answers
+        // every call carrying one, whatever mode that call runs in: looking a token up
+        // writes nothing, and the token stands for the usage that was reported, which is
+        // what a retry is compared against. `DryRun` only selects whether the reported
+        // usage is carried out, so it is no part of that comparison — hence this runs
+        // ABOVE the dry-run return, and a dry-run retry is refused or replayed exactly as
+        // the retry that would write.
         let fingerprint = crate::state::meter_usage_fingerprint(
             &input.product_code,
             &input.usage_dimension,
@@ -400,6 +402,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             return Ok(MeterUsageOutput {
                 metering_record_id: Some(entry.metering_record_id.clone()),
+            });
+        }
+
+        // `DryRun` checks the request and stops: nothing is written, so neither this
+        // operation's de-duplication nor `BatchMeterUsage` can ever see it, and there is
+        // no stored record to name a `MeteringRecordId` for.
+        if input.dry_run.unwrap_or(false) {
+            return Ok(MeterUsageOutput {
+                metering_record_id: None,
             });
         }
 

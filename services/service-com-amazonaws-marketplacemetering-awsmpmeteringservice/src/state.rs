@@ -527,13 +527,16 @@ pub fn registration_signature(
     )
 }
 
-/// A hash over everything a `MeterUsage` request carries apart from its
-/// `ClientToken`.
+/// A hash over everything a `MeterUsage` request reports, apart from its
+/// `ClientToken` and the mode the call runs in.
 ///
 /// `MeterUsageRequest$ClientToken`: "Passing the same value to a later call to an
 /// operation requires that you also pass the same value for all other parameters" —
 /// so this is what a replay is compared against. Tags within one allocation are
 /// sorted, because a tag set is a set and its wire order carries no meaning.
+/// `DryRun` is no part of it: it selects whether the reported usage is carried out, so
+/// two calls differing only there report the SAME usage, and the token stands for that
+/// usage — which is why a dry-run retry replays the stored id rather than conflicting.
 pub fn meter_usage_fingerprint(
     product_code: &str,
     dimension: &str,

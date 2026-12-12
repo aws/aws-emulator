@@ -1340,6 +1340,170 @@ async fn meter_usage_dry_run_persists_nothing() {
     }
 }
 
+/// A `ClientToken` the ledger already holds answers a retry the same way whether or not
+/// that retry would write: looking the token up only READS, and `DryRun` selects whether
+/// the reported usage is carried out rather than what the token stands for. So a dry-run
+/// retry conflicts when the usage it reports differs and replays the stored id when it
+/// does not — exactly as the same retry without `DryRun`.
+#[tokio::test]
+async fn meter_usage_client_token_answers_a_dry_run_retry_the_same() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+
+    // The rows differ along what the retry changes: a quantity, the dimension, the
+    // reported instant, the allocations — then two that report the SAME usage, one
+    // identical and one respelling the quantity in the decimal member (quantities are
+    // compared by value). Each row reports in its own hour, so no two rows share a
+    // de-duplication bucket; every instant stays inside the six-hour window.
+    type Patch = fn(&mut Value);
+    let rows: &[(&str, i64, Patch, bool)] = &[
+        ("quantity changed", 60, |r| r["UsageQuantity"] = json!(12), true),
+        (
+            "dimension changed",
+            3_700,
+            |r| r["UsageDimension"] = json!("Bandwidth"),
+            true,
+        ),
+        (
+            "reported instant changed",
+            7_340,
+            |r| {
+                let reported = r["Timestamp"].as_i64().expect("the row reports an instant");
+                r["Timestamp"] = json!(reported - 1);
+            },
+            true,
+        ),
+        (
+            "allocations added",
+            10_980,
+            |r| {
+                r["UsageAllocations"] = json!([
+                    {"AllocatedUsageQuantity": 11, "Tags": [{"Key": "team", "Value": "blue"}]}
+                ]);
+            },
+            true,
+        ),
+        ("nothing changed", 14_620, |_| {}, false),
+        (
+            "same quantity respelled as a decimal",
+            18_260,
+            |r| {
+                let request = r.as_object_mut().expect("the row is a JSON object");
+                request.remove("UsageQuantity");
+                request.insert("UsageQuantityAsDecimal".to_string(), json!("11.000"));
+            },
+            false,
+        ),
+    ];
+
+    for (index, (label, age, patch, conflicts)) in rows.iter().enumerate() {
+        let token = format!("e4f0c1a2-0000-4000-8000-0000000{index:05}");
+        let request = json!({
+            "ProductCode": PRODUCT,
+            "UsageDimension": "Users",
+            "UsageQuantity": 11,
+            "Timestamp": now - age,
+            "ClientToken": token,
+        });
+        let first = ok_call(&router, "MeterUsage", &request).await;
+        let stored_id = metering_record_id(label, &first);
+        let stored_records = engine.state::<MeteringState>().lock().metering_records.len();
+
+        // The same retry twice: once as a dry run, once as the call that would write.
+        // Both carry the row's change, so both must take the same answer.
+        for mode in [json!(true), json!(false)] {
+            let mut retry = request.clone();
+            patch(&mut retry);
+            retry["DryRun"] = mode.clone();
+            let case = format!("{label} (DryRun {mode})");
+
+            if *conflicts {
+                expect_error(
+                    &router,
+                    &case,
+                    "MeterUsage",
+                    &retry,
+                    409,
+                    "IdempotencyConflictException",
+                )
+                .await;
+            } else {
+                let replay = ok_call(&router, "MeterUsage", &retry).await;
+                assert_eq!(
+                    metering_record_id(&case, &replay),
+                    stored_id,
+                    "case {case:?}: a token seen before replays its stored id, got {replay}"
+                );
+            }
+
+            // Neither answer stored anything new: a conflict refuses the request, and a
+            // replay reports the record the first call stored.
+            let records = engine.state::<MeteringState>().lock().metering_records.len();
+            assert_eq!(
+                records, stored_records,
+                "case {case:?}: the retry must store no further record, got {records} records"
+            );
+        }
+    }
+}
+
+/// A dry run consumes no `ClientToken`: it writes nothing, so the ledger never learns
+/// the token and the later call that does write is metered afresh under it.
+#[tokio::test]
+async fn meter_usage_dry_run_consumes_no_client_token() {
+    let (router, engine) = seeded();
+    let now = now_secs();
+
+    for (label, token, quantity) in [
+        ("fresh token, zero quantity", "b1d0c0de-0000-4000-8000-000000000001", 0),
+        ("fresh token, non-zero quantity", "b1d0c0de-0000-4000-8000-000000000002", 37),
+    ] {
+        let request = json!({
+            "ProductCode": PRODUCT,
+            "UsageDimension": "Hours",
+            "UsageQuantity": quantity,
+            "Timestamp": now - 90,
+            "ClientToken": token,
+            "DryRun": true,
+        });
+        let dry = ok_call(&router, "MeterUsage", &request).await;
+        assert!(
+            dry.get("MeteringRecordId").is_none(),
+            "case {label:?}: a dry run stores no record, so it names no MeteringRecordId, got {dry}"
+        );
+        assert!(
+            engine
+                .state::<MeteringState>()
+                .lock()
+                .idempotency
+                .get(token)
+                .is_none(),
+            "case {label:?}: a dry run must leave the token unrecorded"
+        );
+
+        // So the same token on the call that DOES write is no conflict, even with a
+        // different quantity than the dry run reported.
+        let mut real = request.clone();
+        real["DryRun"] = json!(false);
+        real["UsageQuantity"] = json!(quantity + 4);
+        let stored = ok_call(&router, "MeterUsage", &real).await;
+        let id = metering_record_id(label, &stored);
+        assert_eq!(
+            engine
+                .state::<MeteringState>()
+                .lock()
+                .idempotency
+                .get(token)
+                .map(|entry| entry.metering_record_id.clone()),
+            Some(id),
+            "case {label:?}: the call that wrote must record its token, got {stored}"
+        );
+
+        engine.state::<MeteringState>().lock().metering_records.clear();
+        engine.state::<MeteringState>().lock().dedup_index.clear();
+    }
+}
+
 /// What `MeterUsage` refuses: the product, the dimension, the backdating window and
 /// the usage allocations are each checked against the rule, not against one request.
 #[tokio::test]
