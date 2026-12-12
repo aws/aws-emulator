@@ -5,14 +5,13 @@
 //! harness in `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: every pair of every `bootstrapBrokerString*` member names a host THIS
-//! emulator answers that access method's Apache Kafka connections at — the broker node's own
-//! name, under the zone this emulator answers its own names in — and never a host of AWS's own
+//! emulator answers that access method's Apache Kafka connections at — the address the core
+//! bound the method's socket on, which a client dials as given — and never a host of AWS's own
 //! naming. A
 //! client of this emulator reads a bootstrap string wherever it runs and hands the pair to its
 //! resolver and then to its socket, so the host has to lead back to this process. The
-//! PORT is the ACCESS METHOD's, shared by every pair of the string, and the HOST is the BROKER
-//! NODE's — one pair per node the cluster holds, so the cluster's nodes are told apart by their
-//! hosts.
+//! PORT is the ACCESS METHOD's, shared by every pair of the string, and so is the HOST: one
+//! pair per broker node the cluster holds, every one of them that one address.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-method port, `bootstrap_endpoints_are_served_here` dials
@@ -217,8 +216,9 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // The METHOD's one port, in every pair of its string, and a HOST per broker node:
-            // a port names the access method and the host names the node it addresses.
+            // The METHOD's one port, in every pair of its string, and the one HOST this
+            // emulator answers that method at: a port names the access method, and the host is
+            // the address a client that took any pair of the string really reaches.
             assert_eq!(
                 ports.len(),
                 1,
@@ -226,7 +226,7 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
                  {ports:?} in {pairs:?}"
             );
             // And a client that takes a pair VERBATIM reaches a broker of this cluster there:
-            // every distinct pair of the method is dialled, which is one per broker node.
+            // every distinct pair of the method is dialled.
             for address in pairs.iter().collect::<BTreeSet<&String>>() {
                 let session = format!("{probe} / {address}");
                 let mut client = match encrypted(member) {
@@ -250,9 +250,9 @@ async fn every_published_pair_is_an_address_this_emulator_accepts_connections_at
         }
         assert_eq!(
             hosts.len(),
-            row.brokers,
-            "case {case:?}: expected a host of its own for every broker node, the same hosts \
-             under every access method, got {hosts:?}"
+            1,
+            "case {case:?}: expected the one host this emulator answers its broker sockets \
+             at, under every access method, got {hosts:?}"
         );
     }
     assert!(

@@ -608,6 +608,30 @@ impl Broker {
         }
     }
 
+    /// Whether this path serves a client that has established NO identity at all.
+    ///
+    /// A path's own CLIENT AUTHENTICATION decides it. Every SASL path requires its exchange
+    /// first, so a connection that has not finished one is served nothing beyond the frames
+    /// that negotiate it. A path carrying no SASL mechanism is the cluster's decision:
+    /// `ClientAuthentication$Unauthenticated` is what admits a client that authenticates
+    /// itself in no way ([`crate::state::Cluster::unauthenticated_access_enabled`]), while a
+    /// cluster that authenticates clients by CERTIFICATE instead keeps its TLS path open to a
+    /// client presenting one — an identity this endpoint establishes for no connection — so a
+    /// client arriving with nothing is served nothing there either, which is what a broker
+    /// does to a connection it has authenticated no one on.
+    ///
+    /// Read under ONE guard, taken and dropped here: the answer is the cluster's stored
+    /// client authentication, which an update changes.
+    fn admits_a_client_presenting_no_credential(&self) -> bool {
+        if !self.path.mechanisms().is_empty() {
+            return false;
+        }
+        self.state
+            .lock()
+            .cluster_in(&self.region, &self.cluster_arn)
+            .is_some_and(|cluster| cluster.unauthenticated_access_enabled())
+    }
+
     /// Record who a completed exchange authenticated the connection as, together with
     /// what it may do.
     ///
@@ -652,7 +676,7 @@ impl Broker {
         // Before the exchange this path requires, only the frames that negotiate it
         // are served; anything else ends the connection, as an unauthenticated
         // connection to a broker does.
-        if !self.path.mechanisms().is_empty() && session.identity.is_none() {
+        if session.identity.is_none() && !self.admits_a_client_presenting_no_credential() {
             match key {
                 ApiKey::ApiVersions | ApiKey::SaslHandshake | ApiKey::SaslAuthenticate => {}
                 _ => return None,

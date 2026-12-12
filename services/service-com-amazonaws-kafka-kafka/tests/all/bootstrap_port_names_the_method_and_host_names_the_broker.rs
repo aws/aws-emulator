@@ -5,20 +5,22 @@
 //! `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: in a bootstrap string, the PORT is a property of the ACCESS METHOD and the
-//! HOST is the identity of the BROKER NODE. So every entry of one `bootstrapBrokerString*`
-//! member carries the SAME port — and two methods of one cluster never share one, which is what
-//! lets a client, a security-group rule or a listener mapping read the method off a port — while
-//! each entry carries a DNS NAME of the form `b-<broker-index>.<cluster DNS name>`: the leading
+//! HOST is the address THIS emulator accepts that method's connections at. So every entry of one
+//! `bootstrapBrokerString*` member carries the SAME port — and two methods of one cluster never
+//! share one, which is what lets a client, a security-group rule or a listener mapping read the
+//! method off a port — and the same host, the one a client that dials the entry as given
+//! reaches. The identity of a BROKER NODE is a DNS NAME of the form
+//! `b-<broker-index>.<cluster DNS name>`, reported by `ListNodes`: the leading
 //! label is that node's broker index and everything behind the first dot is the ONE cluster DNS
-//! name every node of the cluster shares, which is also the name `ListNodes` reports for the
-//! node and the name this emulator answers that node under where it answers names.
+//! name every node of the cluster shares — the name this emulator answers that node under where
+//! it answers names, and not a host a client is sent to dial.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_ports` and
 //! `bootstrap_brokers_multi_auth_endpoints` assert the per-method port and
-//! `bootstrap_hosts_name_each_broker` asserts which node each pair stands for — neither asks
-//! that the published HOST be a per-broker NAME of the documented form with one shared cluster
-//! DNS name behind it, which is what a client that addresses a single broker, derives the
-//! cluster DNS name from a bootstrap entry or follows a broker through DNS depends on.
+//! `bootstrap_hosts_name_each_broker` asserts the pairs are answered — neither asks
+//! that the NAMES the control plane reports be per-broker names of the documented form with one
+//! shared cluster DNS name behind them, which is what a client that addresses a single broker,
+//! derives the cluster DNS name from a node's name or follows a broker through DNS depends on.
 //!
 //! The rows differ along what the rule generalises over: how many broker nodes the cluster holds
 //! (one, two, three, and the model's own maximum of fifteen, where an index label carries two
@@ -115,7 +117,7 @@ fn rows() -> Vec<Row> {
 
 /// RULE: see the module docs.
 #[tokio::test]
-async fn one_port_per_access_method_and_a_broker_index_name_per_entry() {
+async fn one_port_per_access_method_one_answered_host_and_a_broker_index_name_per_node() {
     let emulator = Emulator::new();
     let rows = rows();
     let mut clusters = Vec::new();
@@ -139,9 +141,45 @@ async fn one_port_per_access_method_and_a_broker_index_name_per_entry() {
             "case {case:?}: expected {} to be published, got {members:?}",
             row.awaited
         );
-        // The name the control plane holds for each node, which is what a published host has to
-        // be: `ListNodes` reports it under `BrokerNodeInfo$Endpoints`.
+        // The name the control plane holds for each node: `ListNodes` reports it under
+        // `BrokerNodeInfo$Endpoints`, and it is that node's identity — the broker index label on
+        // the one cluster DNS name every node of the cluster shares.
         let held = reported_names(&emulator, cluster, case).await;
+        let mut node_labels: BTreeSet<String> = BTreeSet::new();
+        let mut node_suffixes: BTreeSet<String> = BTreeSet::new();
+        for (id, name) in &held {
+            let name = name.to_ascii_lowercase();
+            let (label, suffix) = name.split_once('.').unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected broker {id} to be named b-<index>.<cluster DNS \
+                     name>, got {name:?}"
+                )
+            });
+            assert!(
+                !suffix.is_empty(),
+                "case {case:?}: expected a cluster DNS name behind broker {id}'s index label, \
+                 got {name:?}"
+            );
+            node_labels.insert(label.to_string());
+            node_suffixes.insert(suffix.to_string());
+        }
+        // THE LABELS ARE THE BROKER INDEXES, each node once.
+        assert_eq!(
+            node_labels,
+            (1..=row.brokers)
+                .map(|id| format!("b-{id}"))
+                .collect::<BTreeSet<String>>(),
+            "case {case:?}: expected the broker index labels of the cluster's nodes, got \
+             {held:?}"
+        );
+        // AND ONE CLUSTER DNS NAME behind them, which is what a client derives the cluster's
+        // own name from.
+        assert_eq!(
+            node_suffixes.len(),
+            1,
+            "case {case:?}: expected one shared cluster DNS name behind the index labels, got \
+             {node_suffixes:?} in {held:?}"
+        );
 
         let mut port_of_method: BTreeMap<&str, u16> = BTreeMap::new();
         let mut string_of_method: BTreeMap<&str, String> = BTreeMap::new();
@@ -155,33 +193,19 @@ async fn one_port_per_access_method_and_a_broker_index_name_per_entry() {
                 "case {probe:?}: expected one hostname:port pair per broker node, got {pairs:?}"
             );
             let mut ports: BTreeSet<u16> = BTreeSet::new();
-            let mut labels: BTreeSet<String> = BTreeSet::new();
-            let mut suffixes: BTreeSet<String> = BTreeSet::new();
+            let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
                 let (host, port) = split(pair, &probe);
                 let host = host.to_ascii_lowercase();
-                // THE HOST IS A NAME of the documented per-broker form: the broker index label,
-                // then the cluster DNS name every node shares.
-                let (label, suffix) = host.split_once('.').unwrap_or_else(|| {
-                    panic!(
-                        "case {probe:?}: expected a b-<index>.<cluster DNS name> host, got \
-                         {pair:?}"
-                    )
-                });
+                // THE HOST IS AN ADDRESS THIS EMULATOR ANSWERS: a client dials the entry as
+                // given, so a host it cannot resolve is no address at all.
                 assert!(
-                    !suffix.is_empty(),
-                    "case {probe:?}: expected a cluster DNS name behind the index label, got \
-                     {pair:?}"
-                );
-                // And it is the very name the control plane reports for that node.
-                assert!(
-                    held.values().any(|name| name.eq_ignore_ascii_case(&host)),
-                    "case {probe:?}: expected a published host to be one of the node names \
-                     {held:?}, got {pair:?}"
+                    ::service_common::data_plane_addressing::names_the_loopback_interface(&host),
+                    "case {probe:?}: expected the address this emulator answers the method at, \
+                     got {pair:?}"
                 );
                 ports.insert(port);
-                labels.insert(label.to_string());
-                suffixes.insert(suffix.to_string());
+                hosts.insert(host);
             }
             // THE PORT IS THE METHOD'S: one for the whole member, so a client that reads it off
             // one entry and reuses it for the others reaches the same method.
@@ -191,22 +215,12 @@ async fn one_port_per_access_method_and_a_broker_index_name_per_entry() {
                 "case {probe:?}: expected every entry to carry the method's one port, got \
                  {ports:?} in {pairs:?}"
             );
-            // THE LABELS ARE THE BROKER INDEXES, each node once.
+            // AND THE HOST IS ONE: the address the method's socket was bound on.
             assert_eq!(
-                labels,
-                (1..=row.brokers)
-                    .map(|id| format!("b-{id}"))
-                    .collect::<BTreeSet<String>>(),
-                "case {probe:?}: expected the broker index labels of the cluster's nodes, got \
-                 {pairs:?}"
-            );
-            // AND ONE CLUSTER DNS NAME behind them, which is what a client derives the cluster's
-            // own name from.
-            assert_eq!(
-                suffixes.len(),
+                hosts.len(),
                 1,
-                "case {probe:?}: expected one shared cluster DNS name behind the index labels, \
-                 got {suffixes:?} in {pairs:?}"
+                "case {probe:?}: expected every entry to carry the host this emulator answers \
+                 the method at, got {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             let port = ports.iter().copied().next().unwrap_or_default();

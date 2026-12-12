@@ -8,9 +8,9 @@
 //! or more hostname:port pairs" (`GetBootstrapBrokers` output members and documentation)
 //! carrying ONE PAIR PER BROKER NODE the cluster was provisioned with, and every pair of it
 //! is an address THIS emulator answers the Apache Kafka wire protocol on for that access
-//! method — one socket per access method, carrying that method's one port, so the pairs of
-//! one string are DISTINCT in their HOST and each of them addresses the node it names. So the
-//! `Metadata`
+//! method — one socket per access method, so every pair of one string carries that socket's
+//! own `host:port`, the address a client that dials the pair as given reaches a broker at. So
+//! the `Metadata`
 //! the broker behind any published pair answers reports the same addresses: one entry per
 //! broker node, each where the string publishes it.
 //!
@@ -153,7 +153,7 @@ fn rows() -> Vec<Row> {
 }
 
 #[tokio::test]
-async fn every_bootstrap_string_names_one_distinct_pair_per_broker_node() {
+async fn every_bootstrap_string_names_one_pair_per_broker_node() {
     let emulator = Emulator::new();
     let rows = rows();
 
@@ -193,10 +193,10 @@ async fn every_bootstrap_string_names_one_distinct_pair_per_broker_node() {
                 "case {probe:?}: expected one hostname:port pair per broker node, got \
                  {pairs:?}"
             );
-            // Each address is one this emulator serves, and the pairs of one string are
-            // DISTINCT: every entry carries the method's one port and the HOST of the broker
-            // node it stands for, so a client that took one pair is addressing that node
-            // rather than its sibling.
+            // Each address is one this emulator serves: every entry carries the one
+            // `host:port` the method's socket accepts connections at, so a client that took
+            // any pair of the string and dialled it verbatim reaches a broker of this cluster
+            // — which a pair carrying a name only this process resolves would not.
             let mut ports: BTreeSet<u16> = BTreeSet::new();
             let mut hosts: BTreeSet<String> = BTreeSet::new();
             for pair in pairs {
@@ -217,9 +217,9 @@ async fn every_bootstrap_string_names_one_distinct_pair_per_broker_node() {
             );
             assert_eq!(
                 hosts.len(),
-                pairs.len(),
-                "case {probe:?}: every broker node must be published under a host of its own, \
-                 got {hosts:?} in {pairs:?}"
+                1,
+                "case {probe:?}: every entry must carry the host this emulator answers the \
+                 method at, got {hosts:?} in {pairs:?}"
             );
         }
     }

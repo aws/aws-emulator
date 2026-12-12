@@ -655,7 +655,9 @@ async fn published(emulator: &Emulator, cluster: &str, case: &str) -> BTreeMap<S
 /// RULE: every `host:port` `GetBootstrapBrokers` publishes is an address this emulator
 /// accepts an Apache Kafka connection on, and the broker it reports in `Metadata` is
 /// that same address — so a client that re-resolves the cluster from its metadata
-/// keeps talking to the emulator.
+/// keeps talking to the emulator. What it is served THERE is the path's own client
+/// authentication: a SASL path after its exchange, an unauthenticated path straight away,
+/// and a path that authenticates its clients by certificate nothing at all.
 #[tokio::test]
 async fn every_published_bootstrap_address_answers_the_kafka_protocol() {
     // The rows differ along the access paths the cluster enables, which is what
@@ -752,6 +754,18 @@ async fn every_published_bootstrap_address_answers_the_kafka_protocol() {
                     code, 0,
                     "case {probe:?}: the {mechanism} exchange must authenticate the connection"
                 );
+            } else if !request.admits_unauthenticated_clients() {
+                // A path carrying no SASL exchange on a cluster that admits no
+                // unauthenticated traffic authenticates its clients by CERTIFICATE, which
+                // this endpoint establishes for no connection: the client that negotiated
+                // the protocol and presented nothing is served nothing beyond it.
+                let served = client.metadata_or_closed(&probe).await;
+                assert!(
+                    served.is_none(),
+                    "case {probe:?}: a client that established no identity must be served \
+                     nothing on a path whose client authentication requires one, got {served:?}"
+                );
+                continue;
             }
             let metadata = client.metadata(&probe).await;
             let brokers: Vec<String> = metadata
@@ -2220,8 +2234,12 @@ pub(crate) fn epoch_millis() -> i64 {
 
 impl Client {
     /// `Metadata`, or `None` when the broker closed the connection rather than
-    /// answering — which is what an unauthenticated connection to a SASL path gets.
-    async fn metadata_or_closed(&mut self, case: &str) -> Option<String> {
+    /// answering — which is what a connection that has established no identity gets on a
+    /// path whose client authentication requires one.
+    ///
+    /// `pub(crate)` because the suites that assert such a path serves nothing share this one
+    /// reading of it rather than each keeping a copy.
+    pub(crate) async fn metadata_or_closed(&mut self, case: &str) -> Option<String> {
         self.correlation += 1;
         let key = ApiKey::Metadata;
         let version = 9;

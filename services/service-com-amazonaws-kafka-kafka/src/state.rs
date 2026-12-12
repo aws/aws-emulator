@@ -1284,8 +1284,8 @@ const CLUSTER_PAGE_TOKEN_PREFIX: &str = "kafka:clusters:";
 /// One broker node of a provisioned cluster: the DNS name Amazon MSK gives it,
 /// and the placement the service gave it when it joined the cluster.
 /// `ListNodes` reports each node through [`Cluster::to_node_info`], and
-/// `GetBootstrapBrokers` publishes one pair per node — that node's own name on the one port its
-/// access method is published at ([`broker_plane::ClusterEndpoint`]).
+/// `GetBootstrapBrokers` publishes one pair per node — the address this emulator accepts that
+/// node's access method's connections at ([`broker_plane::ClusterEndpoint`]).
 #[derive(Debug, Clone)]
 pub struct BrokerNode {
     /// 1-based broker id, as it appears in the `b-<id>` DNS label.
@@ -1293,11 +1293,11 @@ pub struct BrokerNode {
     /// `b-<id>.<cluster DNS name>`, the name Amazon MSK gives this node: its own `b-<id>`
     /// label on the one name the cluster's nodes share
     /// ([`broker_plane::addressing::broker_endpoint_host`]), composed under the zone this
-    /// emulator ANSWERS its own names in. It is what `ListNodes` reports, what every BOOTSTRAP
-    /// pair published for the node carries
-    /// ([`broker_plane::ComAmazonawsKafkaKafkaState::broker_authorities`]) and what the DNS of
-    /// the cluster's client VPC answers with this node's own interface address
-    /// ([`vpc_broker_names`]).
+    /// emulator ANSWERS its own names in. It is the node's IDENTITY — what `ListNodes` reports
+    /// and what the DNS of the cluster's client VPC answers with this node's own interface
+    /// address ([`vpc_broker_names`]) — and not an address handed to a client to dial: a
+    /// BOOTSTRAP pair carries the address this emulator accepts the method's connections at
+    /// ([`broker_plane::ComAmazonawsKafkaKafkaState::broker_authorities`]).
     pub endpoint_host: String,
     /// The one subnet of `BrokerNodeGroupInfo$ClientSubnets` this broker's
     /// network interface sits in. Stored rather than recomputed per read, so the

@@ -4,11 +4,12 @@
 //! same `MultiServiceRouter` the emulator serves from, through the shared harness in
 //! `tests/all/kafka_harness.rs`.
 //!
-//! RULE under test: an address a cluster publishes for a client to dial names the broker node
-//! it addresses in its HOST and the access method in its PORT. Amazon MSK answers one ACCESS
-//! METHOD on one PORT shared by its broker nodes and tells one node from another by the host it
-//! publishes it under — that node's own `b-<index>` label on the one cluster DNS name every node
-//! shares — and so does this emulator. `GetBootstrapBrokers` therefore answers, for each method
+//! RULE under test: an address a cluster publishes for a client to dial carries the access
+//! method in its PORT and, in its HOST, the address this emulator accepts that method's
+//! connections at. Amazon MSK answers one ACCESS
+//! METHOD on one PORT shared by its broker nodes, and so does this emulator — with the host of
+//! every entry the one the method's socket was bound on, because a client dials a published
+//! pair as given. `GetBootstrapBrokers` therefore answers, for each method
 //! the cluster
 //! enables, a string carrying one `hostname:port` pair per broker node, all on that method's
 //! one port; no two methods of a cluster share a port, so their strings are two different
@@ -220,8 +221,7 @@ async fn one_port_per_access_method_shared_by_its_broker_nodes() {
                 hosts.insert(host.to_ascii_lowercase());
             }
             // THE INVARIANT: ONE port for the whole method, which is what a client reads the
-            // method off, and a host per broker node, which is what addresses one node of it
-            // rather than its sibling.
+            // method off, and ONE host, the address this emulator answers that method at.
             assert_eq!(
                 ports.len(),
                 1,
@@ -230,9 +230,9 @@ async fn one_port_per_access_method_shared_by_its_broker_nodes() {
             );
             assert_eq!(
                 hosts.len(),
-                row.brokers,
-                "case {probe:?}: expected a host of its own for every broker node of the \
-                 method, got {hosts:?} in {pairs:?}"
+                1,
+                "case {probe:?}: expected every entry to carry the host this emulator answers \
+                 the method at, got {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             // Two members of ONE method publish one string: an `Ipv6` member is that
@@ -325,8 +325,8 @@ async fn every_published_pair_answers_and_reports_every_broker_node() {
             .map(|(_, pairs)| pairs)
             .unwrap_or_else(|| panic!("case {case:?}: the cluster published no plaintext string"));
         // Every pair carries the METHOD in its port — shared by every entry of the string —
-        // and the broker node it addresses in its host, which is that node's own name: so
-        // what a client reads off a pair it took is which node it reaches over this method.
+        // and, in its host, the address this emulator accepts that method's connections at: so
+        // what a client reads off a pair it took is an address it can dial as given.
         let split = |pair: &str, case: &str| crate::bootstrap_broker_cardinality::split(pair, case);
         let ports: BTreeSet<u16> = pairs.iter().map(|pair| split(pair, case).1).collect();
         let hosts: BTreeSet<String> = pairs.iter().map(|pair| split(pair, case).0).collect();
@@ -343,9 +343,9 @@ async fn every_published_pair_answers_and_reports_every_broker_node() {
         );
         assert_eq!(
             hosts.len(),
-            usize::try_from(*brokers).unwrap_or_default(),
-            "case {case:?}: expected the cluster's broker nodes to be told apart by their \
-             hosts, got {hosts:?} in {pairs:?}"
+            1,
+            "case {case:?}: expected every entry to carry the host this emulator answers the \
+             method at, got {hosts:?} in {pairs:?}"
         );
         assert!(
             pairs.contains(&dialled),

@@ -6,9 +6,9 @@
 //!
 //! RULE under test: a PORT is a property of the ACCESS METHOD, so every entry of one
 //! `bootstrapBrokerString*` member carries the SAME port — the one socket that method is
-//! answered on — and the per-broker difference lives in the HOST: each entry names the broker
-//! node it stands for, by that node's own `b-<index>` label on the one cluster DNS name every
-//! node of the cluster shares. Across the methods a cluster publishes, the ports are mutually
+//! answered on — and the same HOST: the address the core bound that socket on, which is what a
+//! client that dials the entry as given reaches. Across the methods a cluster publishes, the
+//! ports are mutually
 //! distinct, so what a client dials decides which scheme it is served over and a
 //! security-group rule or client configuration written per port names one method.
 //!
@@ -250,12 +250,13 @@ async fn every_access_method_publishes_one_port_shared_by_its_broker_hosts() {
                 "case {probe:?}: every entry of one access method must carry that method's one \
                  port, got {ports:?} in {pairs:?}"
             );
-            // And the HOST is the broker node's: one distinct host per node.
+            // And the HOST is the one this emulator answers that method at: every entry of the
+            // string carries it, so a client that took any entry dials a socket that answers.
             assert_eq!(
                 hosts.len(),
-                row.brokers,
-                "case {probe:?}: every broker node must carry a host of its own, got {hosts:?} \
-                 in {pairs:?}"
+                1,
+                "case {probe:?}: every entry must carry the host this emulator answers the \
+                 method at, got {hosts:?} in {pairs:?}"
             );
             let method = method_of(member, &probe);
             // Two members of the SAME access method publish the same string: an IPv6
@@ -293,8 +294,8 @@ async fn every_access_method_publishes_one_port_shared_by_its_broker_hosts() {
             "case {case:?}: expected one distinct string per access method, got \
              {string_of_method:?}"
         );
-        // The HOSTS are the same under every method — a broker node is one node whichever
-        // method a client reaches it over, so only the port differs between two methods.
+        // The HOSTS are the same under every method — a cluster's brokers are answered at the
+        // address this emulator is reached on, so only the port differs between two methods.
         let distinct_hosts: BTreeSet<&BTreeSet<String>> = hosts_of_method.values().collect();
         assert_eq!(
             distinct_hosts.len(),

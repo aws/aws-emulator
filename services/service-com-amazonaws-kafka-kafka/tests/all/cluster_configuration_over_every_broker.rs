@@ -203,9 +203,9 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         let distinct: BTreeSet<&String> = pairs.iter().collect();
         assert_eq!(
             distinct.len(),
-            pairs.len(),
-            "case {case:?}: every pair of one string names a broker node of its own, got \
-             {pairs:?}"
+            1,
+            "case {case:?}: every pair of one string is the address this emulator answers the \
+             method at, got {pairs:?}"
         );
 
         // EVERY published pair is dialled: each answers the protocol, reports the whole
@@ -412,9 +412,9 @@ async fn every_published_broker_serves_the_clusters_configuration() {
         );
         assert_eq!(
             hosts.len(),
-            pairs.len(),
-            "case {case:?}: every broker node of the method is published under a host of its \
-             own, got {hosts:?} in {pairs:?}"
+            1,
+            "case {case:?}: every entry of the method carries the host this emulator answers it \
+             at, got {hosts:?} in {pairs:?}"
         );
     }
 }

@@ -4,9 +4,9 @@
 //! emulator's own, taken exactly as the control plane wrote it.
 //!
 //! RULE under test: the `host:port` a service publishes for a caller to connect to leads to
-//! the broker it addresses over THIS emulator — the broker node's own name, under a zone this
-//! process answers names in, at the port the core bound that access method's socket at, never a
-//! name of AWS's own naming and never a name nothing resolves. A client hands the pair it was
+//! the broker it addresses over THIS emulator — the address the core bound that access
+//! method's socket at, taken exactly as written, never a name of AWS's own naming and never a
+//! name nothing outside this process resolves. A client hands the pair it was
 //! given to
 //! its resolver and its socket, so a host that leads anywhere but back here is an address
 //! nothing serves.
@@ -203,10 +203,10 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
                 negotiated.error_code
             );
         }
-        // No two access METHODS are published on one port, and no two broker NODES at one
-        // address: a port says which method a client reached and the host which node of it. So
-        // what is counted here is the distinct PORTS against the methods published, and the
-        // distinct pairs against every pair published.
+        // No two access METHODS are published on one port: a port says which method a client
+        // reached, and the host is the one address this emulator answers those sockets at. So
+        // what is counted here is the distinct PORTS against the methods published, and every
+        // pair of one method against the one address it is answered at.
         let every_port: BTreeSet<u16> = members
             .iter()
             .flat_map(|(_, pairs)| pairs)
@@ -228,9 +228,9 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             let distinct: BTreeSet<&String> = pairs.iter().collect();
             assert_eq!(
                 distinct.len(),
-                pairs.len(),
-                "case {case:?}: every pair of {member} must name a broker node of its own, got \
-                 {pairs:?}"
+                1,
+                "case {case:?}: every pair of {member} must be the address this emulator \
+                 answers that method at, got {pairs:?}"
             );
         }
     }

@@ -12,7 +12,10 @@
 //! the control plane about where the cluster's brokers are reached. A client does the one
 //! thing these members exist for: it takes the string verbatim as `bootstrap.servers` and
 //! connects, so an announced address that leads anywhere but back to this process is
-//! unusable wherever it is returned.
+//! unusable wherever it is returned. What the broker then serves such a client is the
+//! path's own CLIENT AUTHENTICATION: an unauthenticated path answers it, and a path whose
+//! clients authenticate with SASL or by certificate serves it nothing beyond the frames
+//! that negotiate the protocol.
 //!
 //! `bootstrap_broker_entitlement` decides WHICH members a cluster publishes and
 //! `bootstrap_addresses_dialled_as_published` reaches the plaintext, TLS and SASL ones;
@@ -45,10 +48,15 @@ pub(crate) fn encrypted(member: &str) -> bool {
 
 /// Assert every pair of every member `arn` publishes is an address this emulator answers
 /// the Apache Kafka protocol on, and hand back the addresses that were dialled.
+///
+/// `admits_unauthenticated` is whether the cluster accepts a client that authenticates
+/// itself in no way, which is what decides whether a path carrying no SASL exchange serves
+/// this suite's client anything past the protocol negotiation.
 async fn assert_every_published_pair_answers(
     emulator: &Emulator,
     arn: &str,
     expected_members: &[&str],
+    admits_unauthenticated: bool,
     case: &str,
 ) -> BTreeSet<String> {
     let members = published(emulator, arn, case).await;
@@ -98,11 +106,13 @@ async fn assert_every_published_pair_answers(
             // The broker there agrees with the control plane about where this cluster is
             // reached: every broker it reports is an address the SAME member publishes, so
             // a client that re-resolves the cluster from its metadata stays on the method
-            // it bootstrapped over. Asked only where the method carries no SASL exchange:
-            // a connection to a SASL path is served nothing but the frames that negotiate
-            // that exchange until it has finished, as an unauthenticated connection to a
-            // broker is.
-            if !member.contains("Sasl") {
+            // it bootstrapped over. Asked only where the path serves a client that
+            // established no identity: a connection to a SASL path is served nothing but
+            // the frames that negotiate that exchange until it has finished, and a path
+            // whose clients authenticate by CERTIFICATE — which this endpoint establishes
+            // for no connection — serves such a client nothing either, as an
+            // unauthenticated connection to a broker is.
+            if !member.contains("Sasl") && admits_unauthenticated {
                 let reported: BTreeSet<String> = client
                     .metadata(&probe)
                     .await
@@ -118,6 +128,14 @@ async fn assert_every_published_pair_answers(
                     reported.iter().all(|address| pairs.contains(address)),
                     "case {probe:?}: expected every broker reported to be one the member \
                      publishes {pairs:?}, got {reported:?}"
+                );
+            } else if !member.contains("Sasl") {
+                let served = client.metadata_or_closed(&probe).await;
+                assert!(
+                    served.is_none(),
+                    "case {probe:?}: a client that established no identity must be served \
+                     nothing on a path whose client authentication requires one, got \
+                     {served:?}"
                 );
             }
             dialled.insert(pair.clone());
@@ -228,7 +246,15 @@ async fn every_published_bootstrap_pair_is_an_address_this_emulator_answers() {
             .first()
             .expect("every row names the members it entitles");
         emulator.published_bootstrap(arn, first, case).await;
-        for pair in assert_every_published_pair_answers(&emulator, arn, row.members, case).await {
+        for pair in assert_every_published_pair_answers(
+            &emulator,
+            arn,
+            row.members,
+            row.created.admits_unauthenticated_clients(),
+            case,
+        )
+        .await
+        {
             // No address is announced for two clusters: each cluster's brokers are its
             // own, so a client dialling a pair reaches the cluster it read it from.
             assert!(
@@ -250,7 +276,8 @@ async fn the_serverless_bootstrap_string_is_an_address_this_emulator_answers() {
         .create_serverless_ok("served-serverless", &[vec!["subnet-0a1b2c3d"]], Some(true))
         .await;
     emulator.published_bootstrap(&cluster, members[0], case).await;
-    let dialled = assert_every_published_pair_answers(&emulator, &cluster, &members, case).await;
+    let dialled =
+        assert_every_published_pair_answers(&emulator, &cluster, &members, false, case).await;
     assert!(
         !dialled.is_empty(),
         "case {case:?}: a serverless cluster must publish an address to bootstrap at"

@@ -1200,6 +1200,23 @@ impl ClusterRequest {
         }
     }
 
+    /// Whether the cluster this request creates admits a client that authenticates itself in
+    /// NO way, which is what decides whether its non-SASL access paths serve a connection
+    /// that established no identity.
+    ///
+    /// `ClientAuthentication$Unauthenticated$Enabled` where the request states it, and
+    /// otherwise the reading the service itself takes: a cluster that names none accepts
+    /// unauthenticated traffic exactly when it requires no other client authentication, so
+    /// turning a SASL mechanism or certificate authentication on is what closes those paths
+    /// to a client arriving with nothing.
+    pub fn admits_unauthenticated_clients(&self) -> bool {
+        self.unauthenticated.unwrap_or(
+            !(self.sasl_scram == Some(true)
+                || self.sasl_iam == Some(true)
+                || self.tls_auth == Some(true)),
+        )
+    }
+
     /// A cluster Amazon MSK admits a VPC connection to: every client
     /// authentication a connection may ask for
     /// (`VPC_CONNECTION_AUTHENTICATION_TYPES`) is turned on for the cluster's

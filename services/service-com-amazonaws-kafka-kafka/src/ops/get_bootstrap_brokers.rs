@@ -7,15 +7,15 @@
 //! method — "a list of brokers that a client application can use to bootstrap", so what
 //! every pair of it has to be is an address a client can really reach. ONE PAIR PER BROKER
 //! NODE the cluster holds, which is what a client that splits the string to size its
-//! connection pool, fan out per broker or pin a replication factor counts — each pair naming
-//! that NODE: Amazon MSK gives every broker node its own `b-<index>` label on the one cluster
-//! DNS name the cluster's nodes share and shares ONE PORT per method across them, and so does
-//! this emulator. So the pairs of one string carry the method's one port — a port names the
-//! ACCESS METHOD, which is what a security-group rule or a client configuration written per
-//! port reads off it — and differ in their HOST, each host being the name of the node it
-//! stands for: the name `ListNodes` reports, which the DNS of the cluster's client VPC
-//! answers with that node's own interface address and which the register of the planes this
-//! emulator serves in process answers as that node.
+//! connection pool, fan out per broker or pin a replication factor counts — and every one of
+//! them the ADDRESS this emulator answers that method at, on the method's ONE PORT: a
+//! published pair is dialled exactly as given, by a client that may resolve no name of this
+//! emulator's own, and the socket the core bound for the method accepts connections at that
+//! one address and at no other. Amazon MSK also gives every broker node its own `b-<index>`
+//! label on the one cluster DNS name the cluster's nodes share, and so does this emulator —
+//! as the node's IDENTITY: it is what `ListNodes` reports and what the DNS of the cluster's
+//! client VPC and the register of the planes this emulator serves in process answer as that
+//! node, never a host a client is sent to dial.
 //! A method the
 //! cluster does not enable has no string at all — a member is populated exactly when
 //! the cluster's encryption-in-transit setting AND its client authentication admit a
@@ -359,10 +359,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The ADDRESSES each access method is announced at lead to the brokers the emulator
         // ANSWERS Apache Kafka connections as: the core binds ONE socket per ACCESS METHOD of
         // the cluster on this emulator's own interface and this service serves the Kafka wire
-        // protocol there ([`crate::state::broker_plane`]), with every broker node of the
-        // cluster published on that one port under its own name — answered as that node in the
-        // DNS of the cluster's client VPC and in the register of the planes this emulator
-        // serves in process. So a client that takes any pair of a bootstrap string reaches a
+        // protocol there ([`crate::state::broker_plane`]), and every pair the method publishes
+        // carries the address that socket accepts connections at — the address this emulator
+        // is reached on, which is the one a client that resolves nothing of this process's own
+        // naming can dial. So a client that takes any pair of a bootstrap string reaches a
         // broker of the cluster over the method that pair's port names. A method whose
         // socket could not be opened is reported as a server fault rather than announced
         // as an address nothing serves.
@@ -429,7 +429,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // "A string containing one or more hostname:port pairs", comma-separated: one
             // pair per broker node the cluster holds, which is what a client splits the
             // string into to bootstrap against them, each of them the address this emulator
-            // answers that node on for the method.
+            // accepts that method's connections at.
             announced.push((path, Some(authorities.join(","))));
         }
         let endpoint = |path: Method| -> Option<String> {
@@ -460,8 +460,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // One string per access method the cluster enables, each naming every broker
-        // node of the cluster by name at that method's own port. A method the cluster does not
-        // enable has no endpoint at all, so its member is absent rather than empty.
+        // node of the cluster at the address the method is answered at. A method the cluster
+        // does not enable has no endpoint at all, so its member is absent rather than empty.
         let when = |enabled: bool, path: Method| enabled.then(|| endpoint(path)).flatten();
 
         Ok(GetBootstrapBrokersOutput {

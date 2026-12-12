@@ -5,16 +5,16 @@
 //! `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: a bootstrap string is DIALLED, so every pair of it is an address THIS
-//! emulator accepts connections at, and each pair addresses ONE broker node of the cluster.
+//! emulator accepts connections at, and the string carries one pair per broker node of the
+//! cluster.
 //! Amazon MSK publishes its nodes by NAME — each node's own `b-<index>` label on the one
 //! cluster DNS name every node shares, the name `ListNodes` reports — and shares one PORT per
-//! access method across them, and so does this emulator: the pairs of one string carry the
-//! method's one port and differ in their HOST, which is the name of the node that pair stands
-//! for. A client reads broker identity off the pair it dialled — it reconnects to the
-//! address the broker metadata hands back for a node, derives per-broker health checks and
-//! partition-leader affinity from it — and each of those names is ANSWERED as that node: in
-//! the DNS of the cluster's client VPC and in the register of the planes this emulator serves
-//! in process. The boundary is the cluster
+//! access method across them. This emulator reports the same names, as each node's IDENTITY,
+//! and publishes the ADDRESS it answers the method at: a client reads broker identity off
+//! `ListNodes` and off the broker metadata, and resolves a node's name where this emulator
+//! answers names — in the DNS of the cluster's client VPC and in the register of the planes it
+//! serves in process — while the pair it dials is one the socket really accepts. The boundary
+//! is the cluster
 //! kind that holds no broker node of its OWN (MSK Serverless provisions them itself): it has
 //! one endpoint and no per-node name, so it publishes one pair, at the address that endpoint
 //! is answered at.
@@ -22,8 +22,8 @@
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-method port, `bootstrap_endpoints_are_served_here` dials
 //! them and `broker_endpoint_names` asserts each pair is held in the register of the planes this
-//! emulator serves — none of them asks WHICH broker node of the cluster each pair stands for,
-//! which is what every client and operator tool reads off a bootstrap string.
+//! emulator serves — none of them asks whether the string and `ListNodes` agree about the nodes
+//! a cluster holds while every published pair stays an address a client can dial.
 //!
 //! The rows differ along what the rule generalises over: the number of broker nodes a string
 //! carries (one, two, three, and the model's own maximum), the number of client subnets they are
@@ -34,7 +34,8 @@
 //!
 //! Each published pair is also ANSWERED: the register of the planes this emulator serves in
 //! process holds a record under the pair as published — the vantage point of the client a
-//! VPC-only bootstrap address is reachable from — and a Kafka session opened on it reports the
+//! VPC-only bootstrap address is reachable from — each node's own name is a record of its own
+//! there, and a Kafka session opened on a published pair reports the
 //! same broker set, which is what a client that re-resolves the cluster from its metadata reads.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,12 +160,12 @@ pub(crate) async fn reported_names(
         .collect()
 }
 
-/// RULE: every pair of every bootstrap member addresses one broker node of the cluster — under
-/// that node's own name, on the one port its access method is published at — one pair per node,
-/// every pair answered as the node it stands for, and that name the one `ListNodes` reports for
-/// it.
+/// RULE: every pair of every bootstrap member is the address this emulator accepts that access
+/// method's connections at — one pair per broker node, on the method's one port, every pair
+/// answered by a broker of the cluster — while each node's own name, the one `ListNodes`
+/// reports, is answered as THAT node where this emulator answers names.
 #[tokio::test]
-async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
+async fn every_published_pair_is_an_address_this_emulator_answers_a_broker_at() {
     let emulator = Emulator::new();
     let rows = rows();
     let mut clusters = Vec::new();
@@ -257,7 +258,7 @@ async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
                 );
                 // And it is ANSWERED: the register of the planes this emulator serves holds a
                 // record under the pair exactly as published, so the client a VPC-only address
-                // is reachable from reaches that node there.
+                // is reachable from reaches a broker of this cluster there.
                 let dialed = planes.dialable(&host, port).unwrap_or_else(|| {
                     panic!(
                         "case {probe:?}: {pair:?} must resolve to a plane this emulator serves"
@@ -273,9 +274,8 @@ async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
                 ports.insert(port);
                 hosts.insert(host.to_ascii_lowercase());
             }
-            // ONE PORT, the method's, and a host per node: a port names the access method and
-            // the host names the broker node, which is what addresses broker N rather than its
-            // sibling.
+            // ONE PORT, the method's, and ONE HOST, the address this emulator answers that
+            // method at: a port names the access method, and the host is what a client dials.
             assert_eq!(
                 ports.len(),
                 1,
@@ -284,30 +284,20 @@ async fn every_published_pair_addresses_the_broker_node_it_stands_for() {
             );
             assert_eq!(
                 hosts.len(),
-                usize::try_from(row.brokers).unwrap_or_default(),
-                "case {probe:?}: expected a host of its own for every broker node, got \
-                 {hosts:?} in {pairs:?}"
+                1,
+                "case {probe:?}: expected every entry to carry the host this emulator answers \
+                 the method at, got {hosts:?} in {pairs:?}"
             );
-            // WHICH node each pair stands for: the string lists the nodes in id order, and the
-            // host of the pair listed for a node is the NAME the control plane reports for that
-            // node — so the string and `ListNodes` agree about the broker behind each pair.
-            for (index, pair) in pairs.iter().enumerate() {
-                let id = i32::try_from(index + 1).unwrap_or(1);
-                let (host, port) = split(pair, &probe);
-                let name = held
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| panic!("case {probe:?}: ListNodes reported no broker {id}"));
-                assert_eq!(
-                    host.to_ascii_lowercase(),
-                    name.to_ascii_lowercase(),
-                    "case {probe:?}: the pair {pair:?} listed for broker {id} must carry that \
-                     node's own name {name:?}"
-                );
+            // And every NODE of the cluster is reachable under its OWN name at that method's
+            // port, in the register of the planes this emulator serves in process: that is
+            // where a client inside the cluster's network that resolved broker `n` lands, so
+            // the identity `ListNodes` reports is answered as that node.
+            let port = ports.iter().next().copied().unwrap_or_default();
+            for (id, name) in &held {
                 assert!(
-                    planes.dialable(&name, port).is_some(),
-                    "case {probe:?}: the pair {pair:?} listed for broker {id} must be answered \
-                     as that node, which is the node {name:?} resolves to at that port"
+                    planes.dialable(name, port).is_some(),
+                    "case {probe:?}: broker {id}'s own name {name:?} must be answered as that \
+                     node at the method's port {port}"
                 );
             }
         }

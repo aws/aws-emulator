@@ -1,37 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! WHERE a cluster's BROKERS are published: the DNS name one broker node of a cluster answers
-//! at, the name the whole cluster's nodes share, and the address the core bound their socket on.
+//! WHERE a cluster's BROKERS are published, and how its broker nodes are NAMED: the address
+//! every published pair carries, the DNS name one broker node answers at, and the name the
+//! whole cluster's nodes share.
 //!
-//! Amazon MSK gives each broker node a host of its OWN under one name the cluster's nodes share
-//! — `b-<id>.<cluster>.<suffix>.kafka.<region>.…`, the name `ListNodes` reports under
-//! `BrokerNodeInfo$Endpoints` — and publishes the whole cluster's brokers for one ACCESS METHOD
-//! on a single PORT: a bootstrap string lists one `host:port` pair per broker node
-//! ([`super::AccessPath`]), the method in the port. So the FIRST LABEL of a node's name is that
-//! node's `b-<id>` label, never repeated inside one cluster, and everything behind it is the one
-//! cluster DNS name ([`cluster_dns_name`]) every node of the cluster is named under.
+//! An address a cluster PUBLISHES is DIALLED AS GIVEN by whatever client read it, which may
+//! resolve nothing of this emulator's own naming — so every published `host:port` carries the
+//! address this emulator ACCEPTS that access method's connections at
+//! ([`published_broker_host`], the one shared reading of a core listener's published address),
+//! on the one PORT the method is answered on ([`super::AccessPath`]). A name nothing outside
+//! this process resolves is no address to hand out, however well it is formed.
 //!
-//! Those names are composed in a zone this process may announce its own names in
-//! ([`announced_zone`]) rather than in one of Amazon Web Services' own, and the names are
-//! ANSWERED where this emulator answers names at all: in the DNS of the VPC the cluster's client
-//! subnets sit in, out of the register this service records them in
-//! ([`crate::state::vpc_broker_names`]) — the per-node name with that node's own interface
-//! address and the cluster DNS name with every node's — and in the register of the planes this
-//! emulator serves in process.
-//!
-//! What a cluster PUBLISHES as an address to dial is that NAME: a client reads a bootstrap
-//! string and dials it, and the names composed here are answered where this emulator answers
-//! names — in the DNS of the cluster's client VPC and in the register of the planes it serves
-//! in process — each of them at the port of the ACCESS METHOD it was published for, which is a
-//! socket this process really accepts connections at ([`served_broker_host`] is the interface
-//! the core bound it on — see
-//! [`crate::state::broker_plane::ComAmazonawsKafkaKafkaState::broker_authorities`]). So a
-//! client that resolves a node's name reaches that node, and a client that dials the interface
-//! the core bound reaches the cluster over that method.
-//!
-//! The PORT published for a cluster's brokers is the ACCESS METHOD's, shared by every node of
-//! it, exactly as Amazon MSK shares one port per method: what tells one node of a method from
-//! another is the HOST, which is that node's own name.
+//! The NAMES are the other half, and they are an IDENTITY rather than an address. Amazon MSK
+//! gives each broker node a host of its OWN under one name the cluster's nodes share —
+//! `b-<id>.<cluster>.<suffix>.kafka.<region>.…`, the name `ListNodes` reports under
+//! `BrokerNodeInfo$Endpoints` — so the FIRST LABEL of a node's name is that node's `b-<id>`
+//! label, never repeated inside one cluster, and everything behind it is the one cluster DNS
+//! name ([`cluster_dns_name`]) every node is named under. Those names are composed in a zone
+//! this process may announce its own names in ([`announced_zone`]) rather than in one of Amazon
+//! Web Services' own, and they are ANSWERED where this emulator answers names at all: in the
+//! DNS of the VPC the cluster's client subnets sit in, out of the register this service records
+//! them in ([`crate::state::vpc_broker_names`]) — the per-node name with that node's own
+//! interface address and the cluster DNS name with every node's — and in the register of the
+//! planes this emulator serves in process. A client that resolves a node's name there reaches
+//! that node; a client that reads a bootstrap string dials the address above.
 
 use ::service_common::data_plane_addressing as addressing;
 
@@ -66,11 +58,12 @@ pub fn cluster_dns_name(region: &str, name: &str, dns_suffix: &str, zone: &str) 
 /// here. Two nodes of one cluster therefore differ in that first label and in nothing else,
 /// and no two clusters share a name.
 ///
-/// The pair a client is handed to dial for this node is this NAME on the port of the access
-/// method it was published for, and this emulator answers the name as that node where a name
-/// can be told apart: in the DNS of the cluster's client VPC and in the register of the planes
-/// it serves in process. The address the core bound the method's socket on
-/// ([`served_broker_host`]) answers the same method too, as the cluster's leading node.
+/// This emulator answers the name as that node where a name can be told apart: in the DNS of
+/// the cluster's client VPC and in the register of the planes it serves in process. It is the
+/// node's IDENTITY and not an address to hand out: what a client is given to dial for this
+/// node's access method is the address that method is answered at
+/// ([`published_broker_host`]), since a published pair is dialled as given by a client that
+/// may resolve no name of this emulator's own.
 #[must_use]
 pub fn broker_endpoint_host(cluster_dns_name: &str, id: i32) -> String {
     format!("b-{id}.{cluster_dns_name}")
@@ -115,18 +108,36 @@ pub fn announced_zone_of_base(served_base: &str) -> String {
     addressing::announced_zone_of_authority(&served)
 }
 
-/// The host this emulator ANSWERS a cluster's brokers at, read off the `host:port` the core bound
-/// a broker socket at: the interface the core is accepting on, which is where every name a cluster
-/// publishes leads back to, and the host a cluster holding no broker node of its own — which has
-/// no per-node name — is published under.
+/// The host this emulator ANSWERS a cluster's brokers at, read off a `host:port` one of its
+/// broker sockets is dialled at: the interface it is accepting on, which is the host EVERY pair
+/// the access method publishes carries.
 ///
 /// Read through the one shared reading of a listener's address
-/// ([`::service_common::data_plane_addressing::host_only`]), so a wildcard bind is published as
-/// the loopback address the core says the socket is dialable at and an IPv6 bind keeps the
-/// brackets its own colons live in.
+/// ([`::service_common::data_plane_addressing::host_only`]), so an IPv6 bind keeps the brackets
+/// its own colons live in.
 #[must_use]
 pub fn served_broker_host(listener_authority: &str) -> String {
     ::service_common::data_plane_addressing::host_only(listener_authority).to_string()
+}
+
+/// The host every pair of one access method is PUBLISHED at: the address the socket the core
+/// bound for it accepts connections at, for the caller whose request opened it.
+///
+/// The workspace's one reading of that question
+/// ([`::service_common::data_plane_addressing::published_listener_authority`]): a socket bound
+/// on ONE address accepts a connection at that address alone and is published there, and a bind
+/// that took every address of the machine is published at the address the caller reached this
+/// emulator at. Either way the pair is dialable by the client that read it, which is the whole
+/// point of publishing it — and the PORT is this listener's own, never the control plane's.
+#[must_use]
+pub fn published_broker_host(
+    listener: &::emulator_server::ResourceListener,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+) -> String {
+    served_broker_host(&addressing::published_listener_authority(
+        listener,
+        ctx.parts(),
+    ))
 }
 
 #[cfg(test)]

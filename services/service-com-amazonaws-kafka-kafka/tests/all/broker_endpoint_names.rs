@@ -5,14 +5,15 @@
 //! `tests/all/kafka_harness.rs`).
 //!
 //! RULE under test: a `host:port` a cluster PUBLISHES is an address this emulator ANSWERS — the
-//! broker node's own DNS NAME on the one port its access method is published at — so a
-//! bootstrap string carries one pair per broker node, the pairs differ in their host, and the
-//! register of the planes this emulator serves in process holds a record under each published
+//! address the core bound this access method's socket on, on the one port it assigned — so a
+//! bootstrap string carries one pair per broker node, every pair is that address, and the
+//! register of the planes this emulator serves in process holds a record under the published
 //! pair. The node's own `b-<index>` DNS NAME, its index label on the ONE cluster DNS name every
-//! node of the cluster shares, is its identity everywhere the control plane reports it:
-//! `ListNodes` reports it, every bootstrap pair of that node carries it, the register holds a
-//! record under it at the method's port, and the DNS of the cluster's client VPC answers it with
-//! the address of the interface the node holds there.
+//! node of the cluster shares, is its IDENTITY rather than an address to dial:
+//! `ListNodes` reports it, the register holds a record under it at the method's port, and the
+//! DNS of the cluster's client VPC answers it with the address of the interface the node holds
+//! there — so a client that can resolve it reaches that one node, and a client that cannot
+//! still reaches the cluster at the published pair.
 //!
 //! What this adds to the suites beside it: `bootstrap_broker_cardinality` counts the pairs,
 //! `bootstrap_broker_ports` pins the per-method port, `bootstrap_host_is_resolved_and_answered`
@@ -142,8 +143,8 @@ async fn listed_nodes(emulator: &Emulator, arn: &str, case: &str) -> BTreeMap<i6
 }
 
 /// RULE: every pair of every bootstrap member a cluster publishes is the address this emulator
-/// answers one of the cluster's broker nodes at over that method, one pair per node and a port
-/// per node — and each published pair is a dialable record in the register of the planes this
+/// answers the cluster's brokers at over that method, one pair per node and one port per
+/// method — and that published pair is a dialable record in the register of the planes this
 /// emulator serves. The node's own `b-<index>` name under the cluster's one DNS name is what
 /// `ListNodes` reports for it, and that name is a record of its own in the same register, at the
 /// port that node's pair carries.
@@ -174,14 +175,14 @@ async fn every_published_pair_is_the_address_this_emulator_answers_the_node_at()
             row.awaited
         );
         // The hosts every published pair of the cluster carries, across every member of every
-        // method: one per broker node of the cluster.
+        // method: the ONE address this emulator answers its broker sockets at.
         let mut published_hosts: BTreeSet<String> = BTreeSet::new();
         // The ports each member is published on, which cover the cluster's node ids.
         let mut ports_by_member: BTreeMap<String, Vec<u16>> = BTreeMap::new();
         for (member, pairs) in &members {
             let probe = format!("{case} / {member}");
-            // One pair per broker node the cluster holds, each naming that node on the port the
-            // core bound this method's socket at.
+            // One pair per broker node the cluster holds, each the address the core bound this
+            // method's socket at.
             assert_eq!(
                 pairs.len(),
                 usize::try_from(row.brokers).unwrap_or_default(),
@@ -225,8 +226,8 @@ async fn every_published_pair_is_the_address_this_emulator_answers_the_node_at()
         }
         assert_eq!(
             published_hosts.len(),
-            usize::try_from(row.brokers).unwrap_or_default(),
-            "case {case:?}: expected a host of its own for every broker node, the same hosts \
+            1,
+            "case {case:?}: expected the one host this emulator answers its broker sockets at, \
              under every access method, got {published_hosts:?}"
         );
 
