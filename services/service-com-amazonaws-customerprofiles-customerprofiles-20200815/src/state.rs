@@ -37,6 +37,14 @@ pub mod tagged_resources;
 /// profile, written by the operations that take those actions.
 pub mod profile_history;
 
+/// The attributes of a profile object type: the fields its definition declares, and the
+/// distinct values the objects ingested under it carry for one of them.
+pub mod object_type_attributes;
+
+pub use object_type_attributes::{
+    attribute_source, attribute_values, object_type_attribute_not_found, AttributeValue,
+};
+
 /// The upload target of an upload job: the address and data key `GetUploadJobPath` reports,
 /// and the file a write to that address leaves on the job.
 pub mod upload_job_file;
@@ -2174,19 +2182,26 @@ pub fn read_profile_object(
 
 /// The value one field of an object type selects out of an ingested object.
 ///
-/// `ObjectTypeField$Source` is the path the data sits at ("_source.FirstName, where
-/// “_source” is a ProfileObjectType"); a field reference the type defines no field for is
-/// read as the object member of that name, which is the only path the reference itself
-/// spells.
+/// The path is the field's own, resolved by [`field_source`].
 fn field_value(
     field_name: &str,
     field: Option<&ObjectTypeField>,
     object: &::serde_json::Value,
 ) -> Option<String> {
-    let source = field
+    source_value(object, field_source(field_name, field))
+}
+
+/// The `Source` path one field of an object type reads its data at.
+///
+/// `ObjectTypeField$Source` is the path the data sits at ("_source.FirstName, where
+/// “_source” is a ProfileObjectType"); a field reference the type defines no field for, or
+/// a field that states no `Source`, is read as the object member of that name, which is the
+/// only path the reference itself spells. One definition, so the INGEST and every read of a
+/// field's values resolve the same path for the same field.
+pub fn field_source<'a>(field_name: &'a str, field: Option<&'a ObjectTypeField>) -> &'a str {
+    field
         .and_then(|field| field.source.as_deref())
-        .unwrap_or(field_name);
-    source_value(object, source)
+        .unwrap_or(field_name)
 }
 
 /// The value a `Source` path selects out of an ingested object.

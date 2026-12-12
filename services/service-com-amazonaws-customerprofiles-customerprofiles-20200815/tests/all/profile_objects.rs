@@ -86,7 +86,12 @@ fn contact_keys() -> Value {
 }
 
 /// `PutProfileObjectType` over the wire, asserting it succeeded.
-async fn put_object_type(emulator: &Emulator, domain: &str, name: &str, definition: Value) {
+pub(crate) async fn put_object_type(
+    emulator: &Emulator,
+    domain: &str,
+    name: &str,
+    definition: Value,
+) {
     let (status, body) = emulator
         .send(
             "PUT",

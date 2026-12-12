@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListObjectTypeAttributeValues
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListObjectTypeAttributeValues`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListObjectTypeAttributeValues::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports each DISTINCT value the objects ingested under one profile object type carry
+//! for one attribute of that type, most recently updated first, one page at a time. The
+//! attributes of an object type are the fields its definition declares, so a name the
+//! type declares no field for is `BadRequestException` (400); a domain, or an object type
+//! within it, the store does not hold is `ResourceNotFoundException` (404).
 //!
 //! ## Shape of an operation
 //!
@@ -160,18 +156,118 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListObjectTypeAttributeValues` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListObjectTypeAttributeValuesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListObjectTypeAttributeValues"))
+        // A domain is a regional resource, so it is read only through the Region it was
+        // created in.
+        let region = crate::state::request_region(ctx);
+        let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
+
+        let now = ::std::time::SystemTime::now();
+        // Everything that needs the store happens inside this block, so the shared state
+        // lock is released before the response is built.
+        let (items, next_token) = {
+            let mut store = state.lock();
+            // A `NextToken` names a position inside itself, so this read resumes only at a
+            // position it ISSUED: the token carries an authenticator over its cursor under
+            // this store's own secret.
+            let page_tokens = store.page_tokens;
+            let resume = match input.next_token.as_deref() {
+                Some(token) => {
+                    Some(crate::state::page_cursor(page_tokens, token).ok_or_else(invalid_page)?)
+                }
+                None => None,
+            };
+            let domain = store
+                .domain_mut(&region, &input.domain_name)
+                .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            // The retention the clock has already run out is materialised before the
+            // values are read, so this read never reports a value carried only by data the
+            // domain should no longer hold.
+            domain.expire_profile_objects(now);
+
+            let object_type = domain
+                .object_types
+                .get(&input.object_type_name)
+                .ok_or_else(|| {
+                    not_found(crate::state::object_type_not_found(&input.object_type_name))
+                })?;
+            // An object type's attributes are the fields its definition declares, so a
+            // name it declares no field for names no attribute of it, and the request is
+            // refused rather than answered with a permanently empty page. That field also
+            // says WHERE the attribute's data sits inside an ingested object.
+            let source = crate::state::attribute_source(object_type, &input.attribute_name)
+                .ok_or_else(|| {
+                    bad_request(crate::state::object_type_attribute_not_found(
+                        &input.attribute_name,
+                        &input.object_type_name,
+                        &input.domain_name,
+                    ))
+                })?;
+
+            let values = crate::state::attribute_values(domain, &input.object_type_name, &source);
+            let listed = values.iter().map(|value| (value.cursor(), value.as_item()));
+            // `MaxResults` documents this operation's OWN default: "Valid Range: Minimum
+            // value of 1. Maximum value of 100. If not provided default as 100"
+            // (`smithy_query(query="doc", shape="ListObjectTypeAttributeValuesRequest",
+            // member="MaxResults")`), so a request that states none is served that many
+            // rather than the page size the service applies where it documents no default.
+            let limit = input.max_results.unwrap_or(DEFAULT_MAX_RESULTS);
+            let (page, cursor) = crate::state::paginate(listed, resume.as_deref(), Some(limit));
+            // The cursor the page stopped at travels back as a token this store can
+            // recognise when it is handed the next call.
+            (
+                page,
+                cursor.map(|cursor| crate::state::page_token(page_tokens, &cursor)),
+            )
+        };
+
+        Ok(ListObjectTypeAttributeValuesOutput {
+            items: Some(items),
+            next_token,
+        })
     }
+}
+
+/// The page size this operation applies when a request states no `MaxResults` — the
+/// default its own documentation states, which is also the maximum the member admits.
+const DEFAULT_MAX_RESULTS: i32 = 100;
+
+/// The request named a page this listing cannot resume: a `NextToken` it did not issue.
+///
+/// One sentence for the whole pagination argument — the token and the page size together —
+/// because that is how the service words it; the page size's own modelled bounds are
+/// refused ahead of any handler, so what reaches this is the token.
+fn invalid_page() -> ListObjectTypeAttributeValuesError {
+    ListObjectTypeAttributeValuesErrorModeled::BadRequestException(BadRequestException {
+        message: Some(format!(
+            "{} failed due to the nextToken or the maxResults is invalid",
+            <ListObjectTypeAttributeValues<()> as smithy_server_runtime::Operation>::NAME
+        )),
+    })
+    .into()
+}
+
+/// The request is invalid — HTTP 400, the error code a client branches on.
+fn bad_request(message: String) -> ListObjectTypeAttributeValuesError {
+    ListObjectTypeAttributeValuesErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// A domain or object type the request names is not stored.
+fn not_found(message: String) -> ListObjectTypeAttributeValuesError {
+    ListObjectTypeAttributeValuesErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
+}
+
+/// The store is unreachable — a server fault, not a bad request.
+fn unavailable() -> ListObjectTypeAttributeValuesError {
+    ListObjectTypeAttributeValuesErrorModeled::InternalServerException(
+        crate::state::store_unavailable(),
+    )
+    .into()
 }
