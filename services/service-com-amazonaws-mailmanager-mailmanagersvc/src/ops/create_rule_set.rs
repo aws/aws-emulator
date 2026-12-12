@@ -152,6 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // models no retryable error, so the refusal says the request was not served.
             return Err(CreateRuleSetErrorModeled::ValidationException(ValidationException {
                 message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                reason: None,
             })
             .into());
         };

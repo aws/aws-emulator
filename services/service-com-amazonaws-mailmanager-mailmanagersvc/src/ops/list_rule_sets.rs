@@ -47,6 +47,10 @@
 //!
 //! ## Input
 //!
+//! * `Filter` (RuleSetFilter) — The filters to apply to the list. Each key is a filter name
+//!   and each value is a filter value. The only supported key is CONTAINS_ACTION_TYPE. For
+//!   example, the key CONTAINS_ACTION_TYPE with the value REPLY returns only the rule sets
+//!   that contain at least one Reply action.
 //! * `NextToken` (PaginationToken, len 1..2048) — If you received a pagination token from a
 //!   previous call to this API, you can provide it here to continue paginating through the
 //!   next page of results.
@@ -148,6 +152,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // retryable error, so the refusal says the request was not served.
             return Err(ListRuleSetsErrorModeled::ValidationException(ValidationException {
                 message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                reason: None,
             })
             .into());
         };
@@ -179,6 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(format!(
                             "NextToken {token} is not a valid pagination token."
                         )),
+                        reason: None,
                     },
                 )
                 .into());
@@ -188,12 +194,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The rule sets are keyed by `RuleSetId` in a `BTreeMap`, so this walk is in one
         // stable order and `NextToken` is simply the id to resume at — the range starts
         // directly at that key rather than rescanning from the front. One extra record is
-        // taken to decide whether a further page exists, and is not reported.
+        // taken to decide whether a further page exists, and is not reported. The filter is
+        // applied to the WALK, so a page holds `PageSize` rule sets the filter admits and the
+        // token resumes at the next one it admits.
         let resume_from = input.next_token.clone().unwrap_or_default();
         let mut page: Vec<&crate::state::RuleSetRecord> = store
             .rule_sets
             .range(resume_from..)
             .map(|(_, record)| record)
+            .filter(|record| record.admitted_by(input.filter.as_ref()))
             .take(page_size.saturating_add(1))
             .collect();
 

@@ -14,6 +14,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mailmanager-mailmanager
 #[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#ListRuleSetsRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct ListRuleSetsInput {
+    pub filter: Option<std::collections::HashMap<String, String>>,
     pub next_token: Option<String>,
     pub page_size: Option<i32>,
 }

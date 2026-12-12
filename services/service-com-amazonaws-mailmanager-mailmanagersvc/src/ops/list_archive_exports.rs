@@ -196,6 +196,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ArchiveJobRefusal::NotActive => {
                     ListArchiveExportsErrorModeled::ValidationException(ValidationException {
                         message: Some(crate::state::ARCHIVE_JOB_NOT_ACTIVE.to_string()),
+                        reason: None,
                     })
                     .into()
                 }
@@ -218,6 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(ListArchiveExportsErrorModeled::ValidationException(
                         ValidationException {
                             message: Some("NextToken is not a valid pagination token.".to_string()),
+                            reason: None,
                         },
                     )
                     .into());

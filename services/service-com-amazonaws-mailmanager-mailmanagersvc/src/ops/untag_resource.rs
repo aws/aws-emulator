@@ -142,6 +142,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // 501, which would claim the operation is unwritten.
             return Err(UntagResourceErrorModeled::ValidationException(ValidationException {
                 message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                reason: None,
             })
             .into());
         };

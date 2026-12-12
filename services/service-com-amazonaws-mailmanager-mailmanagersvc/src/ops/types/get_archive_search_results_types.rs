@@ -37,6 +37,8 @@ pub struct Row {
     pub has_attachments: Option<bool>,
     pub received_headers: Option<Vec<String>>,
     pub in_reply_to: Option<String>,
+    pub reply_to: Option<Vec<String>>,
+    pub references: Option<Vec<String>>,
     pub x_mailer: Option<String>,
     pub x_original_mailer: Option<String>,
     pub x_priority: Option<String>,

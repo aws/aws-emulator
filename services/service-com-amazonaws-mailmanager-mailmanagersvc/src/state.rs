@@ -569,9 +569,9 @@ impl ExportJobRecord {
 /// `crate::ops::types::ARCHIVE_STRING_OPERATOR_VALUES`, generated from that enum.
 pub const ARCHIVE_STRING_OPERATOR_CONTAINS: &str = "CONTAINS";
 
-/// One of the six `ArchiveStringEmailAttribute` values the model declares; see
+/// One of the ten `ArchiveStringEmailAttribute` values the model declares; see
 /// `crate::ops::types::ARCHIVE_STRING_EMAIL_ATTRIBUTE_VALUES`, generated from that enum.
-/// The six of them are what a string filter condition can be evaluated over.
+/// The ten of them are what a string filter condition can be evaluated over.
 pub const ARCHIVE_STRING_ATTRIBUTE_TO: &str = "TO";
 /// See [`ARCHIVE_STRING_ATTRIBUTE_TO`].
 pub const ARCHIVE_STRING_ATTRIBUTE_FROM: &str = "FROM";
@@ -579,6 +579,16 @@ pub const ARCHIVE_STRING_ATTRIBUTE_FROM: &str = "FROM";
 pub const ARCHIVE_STRING_ATTRIBUTE_CC: &str = "CC";
 /// See [`ARCHIVE_STRING_ATTRIBUTE_TO`].
 pub const ARCHIVE_STRING_ATTRIBUTE_SUBJECT: &str = "SUBJECT";
+/// See [`ARCHIVE_STRING_ATTRIBUTE_TO`].
+pub const ARCHIVE_STRING_ATTRIBUTE_MESSAGE_ID: &str = "MESSAGE_ID";
+/// See [`ARCHIVE_STRING_ATTRIBUTE_TO`].
+pub const ARCHIVE_STRING_ATTRIBUTE_IN_REPLY_TO: &str = "IN_REPLY_TO";
+/// See [`ARCHIVE_STRING_ATTRIBUTE_TO`]: the message ids of `Row$References`, each of which is
+/// evaluated.
+pub const ARCHIVE_STRING_ATTRIBUTE_REFERENCES: &str = "REFERENCES";
+/// See [`ARCHIVE_STRING_ATTRIBUTE_TO`]: the addresses of `Row$ReplyTo`, each of which is
+/// evaluated.
+pub const ARCHIVE_STRING_ATTRIBUTE_REPLY_TO: &str = "REPLY_TO";
 /// See [`ARCHIVE_STRING_ATTRIBUTE_TO`]: read off the SMTP envelope rather than a header.
 pub const ARCHIVE_STRING_ATTRIBUTE_ENVELOPE_FROM: &str = "ENVELOPE_FROM";
 /// See [`ARCHIVE_STRING_ATTRIBUTE_ENVELOPE_FROM`].
@@ -723,8 +733,9 @@ impl ArchivedMessageRecord {
     ///
     /// The envelope attributes read the SMTP envelope rather than the headers, and the
     /// envelope carries every recipient, so `ENVELOPE_TO` evaluates each of them. An
-    /// attribute this message does not carry evaluates nothing, so no condition over it
-    /// holds.
+    /// attribute whose field carries a LIST of values (`REPLY_TO`, `REFERENCES`) evaluates
+    /// each entry of it, the same way. An attribute this message does not carry evaluates
+    /// nothing, so no condition over it holds.
     fn string_values(&self, attribute: &str) -> Vec<&str> {
         let envelope = self.metadata.envelope.as_ref();
         let header = match attribute {
@@ -732,21 +743,34 @@ impl ArchivedMessageRecord {
             ARCHIVE_STRING_ATTRIBUTE_FROM => self.metadata.from.as_deref(),
             ARCHIVE_STRING_ATTRIBUTE_CC => self.metadata.cc.as_deref(),
             ARCHIVE_STRING_ATTRIBUTE_SUBJECT => self.metadata.subject.as_deref(),
+            ARCHIVE_STRING_ATTRIBUTE_MESSAGE_ID => self.metadata.message_id.as_deref(),
+            ARCHIVE_STRING_ATTRIBUTE_IN_REPLY_TO => self.metadata.in_reply_to.as_deref(),
+            ARCHIVE_STRING_ATTRIBUTE_REFERENCES => {
+                return string_list(self.metadata.references.as_deref())
+            }
+            ARCHIVE_STRING_ATTRIBUTE_REPLY_TO => {
+                return string_list(self.metadata.reply_to.as_deref())
+            }
             ARCHIVE_STRING_ATTRIBUTE_ENVELOPE_FROM => {
                 envelope.and_then(|envelope| envelope.from.as_deref())
             }
             ARCHIVE_STRING_ATTRIBUTE_ENVELOPE_TO => {
-                return envelope
-                    .and_then(|envelope| envelope.to.as_deref())
-                    .unwrap_or_default()
-                    .iter()
-                    .map(String::as_str)
-                    .collect()
+                return string_list(envelope.and_then(|envelope| envelope.to.as_deref()))
             }
             _ => None,
         };
         header.into_iter().collect()
     }
+}
+
+/// Every entry of one list-valued attribute, for the condition evaluated over it; a member the
+/// message does not carry evaluates nothing.
+fn string_list(entries: Option<&[String]>) -> Vec<&str> {
+    entries
+        .unwrap_or_default()
+        .iter()
+        .map(String::as_str)
+        .collect()
 }
 
 /// How `GetArchiveSearchResults` words the refusal of a search job that has not completed.
@@ -838,6 +862,59 @@ pub struct RuleSetRecord {
     pub last_modified_at_millis: i64,
     pub rules: Vec<Rule>,
     pub tags: Vec<Tag>,
+}
+
+impl RuleSetRecord {
+    /// Whether `filter` — a `ListRuleSets` request's `RuleSetFilter` — admits this rule set.
+    ///
+    /// "The filters to apply to the list. Each key is a filter name and each value is a filter
+    /// value" (`ListRuleSetsRequest$Filter`), so a rule set is listed only when EVERY entry
+    /// admits it, and a request carrying no filter lists every rule set.
+    ///
+    /// The one filter name the service supports is `CONTAINS_ACTION_TYPE`, which admits a rule
+    /// set that "contains at least one" action of the kind its value names — over all the rules
+    /// of the set, since an action belongs to a rule and the filter speaks about the set. A
+    /// filter name outside the modelled `RuleSetFilterKey` enum admits nothing, the same way a
+    /// search condition this service cannot evaluate holds for no message
+    /// ([`ArchivedMessageRecord::matches`]), rather than being ignored and reporting rule sets
+    /// the caller asked to narrow away.
+    pub fn admitted_by(&self, filter: Option<&std::collections::HashMap<String, String>>) -> bool {
+        let Some(filter) = filter else {
+            return true;
+        };
+        filter.iter().all(|(name, value)| {
+            name == RULE_SET_FILTER_KEY_CONTAINS_ACTION_TYPE && self.contains_action_type(value)
+        })
+    }
+
+    /// Whether any action of any rule of this set is of the action kind `action_type` names.
+    ///
+    /// The kind is the modelled `RuleAction` member name
+    /// ([`rule_set_execution::action_kind`]), and a filter value names it in the spelling the
+    /// filter documents — `REPLY` for a `Reply` action — so the two are compared with the `_`
+    /// separators and the case folded away: one action kind, not two.
+    fn contains_action_type(&self, action_type: &str) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.actions.iter().any(|action| {
+                folded_enum_value(rule_set_execution::action_kind(action))
+                    == folded_enum_value(action_type)
+            })
+        })
+    }
+}
+
+/// The one `RuleSetFilterKey` value the model declares: "the only supported key is
+/// `CONTAINS_ACTION_TYPE`" (`ListRuleSetsRequest$Filter`).
+pub const RULE_SET_FILTER_KEY_CONTAINS_ACTION_TYPE: &str = "CONTAINS_ACTION_TYPE";
+
+/// `value` with the `_` separators and the case folded away, so one name spelled as a modelled
+/// member (`WriteToS3`) and as the token a filter states it in (`WRITE_TO_S3`) compare equal.
+fn folded_enum_value(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| *character != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// How a rule-set operation words the refusal of a `RuleSetId` that resolves to no stored

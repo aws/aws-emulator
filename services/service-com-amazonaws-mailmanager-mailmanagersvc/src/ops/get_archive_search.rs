@@ -174,6 +174,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Err(refusal) => {
                 return Err(GetArchiveSearchErrorModeled::ValidationException(ValidationException {
                     message: Some(refusal.message().to_string()),
+                    reason: None,
                 })
                 .into());
             }

@@ -168,6 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(GetMemberOfAddressListErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::ADDRESS_NOT_AN_ADDRESS.to_string()),
+                    reason: None,
                 },
             )
             .into());

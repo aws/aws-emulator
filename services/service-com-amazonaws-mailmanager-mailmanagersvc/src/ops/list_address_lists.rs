@@ -184,6 +184,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(format!(
                             "NextToken {token} is not a valid pagination token."
                         )),
+                        reason: None,
                     },
                 )
                 .into());

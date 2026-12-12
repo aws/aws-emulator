@@ -190,6 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 GetAddressListImportJobErrorModeled::ValidationException(ValidationException {
                     message: Some(crate::state::IMPORT_JOB_ID_INVALID.to_string()),
+                    reason: None,
                 })
                 .into(),
             );

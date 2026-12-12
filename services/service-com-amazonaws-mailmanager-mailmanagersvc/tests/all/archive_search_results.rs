@@ -148,6 +148,14 @@ struct Message {
     from: &'static str,
     cc: &'static str,
     subject: &'static str,
+    /// The `Message-ID` header value, which `MESSAGE_ID` evaluates.
+    message_id: &'static str,
+    /// The `In-Reply-To` header value, or `""` for a message that carries none.
+    in_reply_to: &'static str,
+    /// The addresses of the `Reply-To` field, which `REPLY_TO` evaluates one by one.
+    reply_to: &'static [&'static str],
+    /// The message ids of the `References` field, which `REFERENCES` evaluates one by one.
+    references: &'static [&'static str],
     envelope_from: &'static str,
     envelope_to: &'static [&'static str],
     has_attachments: bool,
@@ -163,6 +171,10 @@ const ARCHIVE_MAIL: &[Message] = &[
         from: "alice@Example.com",
         cc: "audit@example.com",
         subject: "Quarterly report",
+        message_id: "<report-q3@example.com>",
+        in_reply_to: "",
+        reply_to: &["alice-desk@example.com"],
+        references: &[],
         envelope_from: "alice@example.com",
         envelope_to: &["ops@example.com"],
         has_attachments: true,
@@ -174,6 +186,10 @@ const ARCHIVE_MAIL: &[Message] = &[
         from: "bob@example.net",
         cc: "",
         subject: "Lunch plans",
+        message_id: "<lunch-1@example.net>",
+        in_reply_to: "",
+        reply_to: &[],
+        references: &[],
         envelope_from: "bounce@example.net",
         envelope_to: &["team@example.net", "cc-list@example.net"],
         has_attachments: false,
@@ -185,6 +201,10 @@ const ARCHIVE_MAIL: &[Message] = &[
         from: "erin@example.net",
         cc: "",
         subject: "Lunch plans follow-up",
+        message_id: "<lunch-2@example.net>",
+        in_reply_to: "<lunch-1@example.net>",
+        reply_to: &["erin@example.net", "erin-desk@example.net"],
+        references: &["<lunch-0@example.net>", "<lunch-1@example.net>"],
         envelope_from: "noreply@example.net",
         envelope_to: &["team@example.net"],
         has_attachments: true,
@@ -196,6 +216,10 @@ const ARCHIVE_MAIL: &[Message] = &[
         from: "carol@example.org",
         cc: "legal@example.org",
         subject: "Invoice 4521",
+        message_id: "<invoice-4521@example.org>",
+        in_reply_to: "",
+        reply_to: &["billing@example.org"],
+        references: &[],
         envelope_from: "carol@example.org",
         envelope_to: &["ops@example.com"],
         has_attachments: false,
@@ -207,6 +231,10 @@ const ARCHIVE_MAIL: &[Message] = &[
         from: "alice@example.com",
         cc: "",
         subject: "Invoice 4520",
+        message_id: "<invoice-4520@example.org>",
+        in_reply_to: "",
+        reply_to: &[],
+        references: &[],
         envelope_from: "alice@example.com",
         envelope_to: &["ops@example.com"],
         has_attachments: true,
@@ -218,6 +246,10 @@ const ARCHIVE_MAIL: &[Message] = &[
         from: "carol@example.org",
         cc: "legal@example.org",
         subject: "Invoice 4522",
+        message_id: "<invoice-4522@example.org>",
+        in_reply_to: "",
+        reply_to: &[],
+        references: &[],
         envelope_from: "carol@example.org",
         envelope_to: &["ops@example.com"],
         has_attachments: false,
@@ -234,6 +266,10 @@ const OTHER_ARCHIVE_MAIL: &[Message] = &[Message {
     from: "alice@Example.com",
     cc: "legal@example.org",
     subject: "Invoice 4521",
+    message_id: "<invoice-4521@example.org>",
+    in_reply_to: "<lunch-1@example.net>",
+    reply_to: &["alice-desk@example.com"],
+    references: &["<lunch-0@example.net>", "<lunch-1@example.net>"],
     envelope_from: "bounce@example.net",
     envelope_to: &["cc-list@example.net"],
     has_attachments: true,
@@ -255,6 +291,10 @@ fn archive_mail(harness: &Harness, archive_id: &str, mail: &[Message]) {
                     from: Some(message.from.to_string()),
                     cc: Some(message.cc.to_string()),
                     subject: Some(message.subject.to_string()),
+                    message_id: Some(message.message_id.to_string()),
+                    in_reply_to: stated(message.in_reply_to),
+                    reply_to: stated_entries(message.reply_to),
+                    references: stated_entries(message.references),
                     has_attachments: Some(message.has_attachments),
                     envelope: Some(Envelope {
                         helo: Some("mail.example.net".to_string()),
@@ -275,6 +315,16 @@ fn archive_mail(harness: &Harness, archive_id: &str, mail: &[Message]) {
             },
         );
     }
+}
+
+/// `value` as a `Row` member carries it: absent where the fixture states none.
+fn stated(value: &str) -> Option<String> {
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+/// `entries` as a `Row` list member carries them: absent where the fixture states none.
+fn stated_entries(entries: &[&str]) -> Option<Vec<String>> {
+    (!entries.is_empty()).then(|| entries.iter().map(|entry| (*entry).to_string()).collect())
 }
 
 /// A `StartArchiveSearch` request body.
@@ -530,6 +580,45 @@ async fn completed_search_results_report_the_mail_the_range_and_filters_admit() 
             1000,
             Some(filters(vec![contains("SUBJECT", "invoice")], vec![])),
             vec!["am-at-the-upper-bound"],
+        ),
+        (
+            "an include on MESSAGE_ID",
+            &archive_id,
+            RANGE_FROM_MILLIS,
+            RANGE_TO_MILLIS,
+            1000,
+            Some(filters(
+                vec![contains("MESSAGE_ID", "invoice-4521@")],
+                vec![],
+            )),
+            vec!["am-at-the-upper-bound"],
+        ),
+        (
+            "an include on IN_REPLY_TO reads the message this one answers",
+            &archive_id,
+            RANGE_FROM_MILLIS,
+            RANGE_TO_MILLIS,
+            1000,
+            Some(filters(vec![contains("IN_REPLY_TO", "lunch-1@")], vec![])),
+            vec!["am-second-of-the-shared-instant"],
+        ),
+        (
+            "an include on REFERENCES evaluates every message id the field lists",
+            &archive_id,
+            RANGE_FROM_MILLIS,
+            RANGE_TO_MILLIS,
+            1000,
+            Some(filters(vec![contains("REFERENCES", "lunch-1@")], vec![])),
+            vec!["am-second-of-the-shared-instant"],
+        ),
+        (
+            "an include on REPLY_TO evaluates every address the field lists",
+            &archive_id,
+            RANGE_FROM_MILLIS,
+            RANGE_TO_MILLIS,
+            1000,
+            Some(filters(vec![contains("REPLY_TO", "erin-desk@")], vec![])),
+            vec!["am-second-of-the-shared-instant"],
         ),
         (
             "an include on ENVELOPE_FROM reads the envelope, not the From header",

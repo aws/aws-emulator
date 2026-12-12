@@ -148,6 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(GetArchiveMessageContentErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
                 },
             )
             .into());
@@ -170,6 +171,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: Some(crate::state::invalid_identifier_message(
                         ARCHIVED_MESSAGE_ID_MEMBER,
                     )),
+                    reason: None,
                 },
             )
             .into());

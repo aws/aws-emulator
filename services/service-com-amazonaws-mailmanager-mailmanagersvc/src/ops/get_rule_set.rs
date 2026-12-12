@@ -149,6 +149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // than a 501, which would claim the operation is unwritten.
             return Err(GetRuleSetErrorModeled::ValidationException(ValidationException {
                 message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                reason: None,
             })
             .into());
         };

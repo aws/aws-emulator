@@ -20,8 +20,9 @@
 //! it once.
 //!
 //! An action this emulator does NOT perform — one that relays, sends, bounces, writes to S3,
-//! publishes to SNS, delivers to a mailbox or to Q Business, invokes Lambda, adds a header or
-//! replaces the recipients — performs nothing and is reported as such on a log line. Nothing
+//! publishes to SNS, delivers to a mailbox or to Q Business, invokes Lambda, replies through an
+//! engine, adds a header or replaces the recipients — performs nothing and is reported as such
+//! on a log line. Nothing
 //! here claims it ran: the message is still accepted, exactly as a rule set whose action failed
 //! with the `CONTINUE` failure policy leaves it accepted, and an action naming a resource that
 //! is not there is handled by its own `ActionFailurePolicy` ("a policy that states what to do in
@@ -36,7 +37,7 @@
 
 use std::collections::BTreeSet;
 
-use super::received_message::{DeliveredMessage, ReadMessage};
+use super::received_message::{header_addresses, DeliveredMessage, ReadMessage};
 use super::*;
 use crate::ops::types::{
     ArchiveAction, Rule, RuleAction, RuleBooleanToEvaluate, RuleCondition, RuleNumberToEvaluate,
@@ -422,24 +423,6 @@ fn attribute_addresses(
     }
 }
 
-/// The addresses a header field lists, read with `mailparse::addrparse`; a field this reader
-/// cannot read names no address.
-fn header_addresses(value: &str) -> Vec<String> {
-    let Ok(parsed) = ::mailparse::addrparse(value) else {
-        return Vec::new();
-    };
-    let mut addresses = Vec::new();
-    for entry in parsed.iter() {
-        match entry {
-            ::mailparse::MailAddr::Single(single) => addresses.push(single.addr.clone()),
-            ::mailparse::MailAddr::Group(group) => {
-                addresses.extend(group.addrs.iter().map(|single| single.addr.clone()));
-            }
-        }
-    }
-    addresses
-}
-
 /// The value of one `RuleBooleanEmailAttribute` for this delivery, or `None` for one this
 /// emulator cannot answer.
 ///
@@ -466,8 +449,10 @@ fn boolean_attribute(
 }
 
 /// The name of the action kind `action` is, for the log line that says this emulator performed
-/// nothing for it. The modelled member name of each `RuleAction` variant.
-fn action_kind(action: &RuleAction) -> &'static str {
+/// nothing for it, and for the `CONTAINS_ACTION_TYPE` filter of `ListRuleSets`
+/// ([`super::RuleSetRecord::admitted_by`]). The modelled member name of each `RuleAction`
+/// variant.
+pub fn action_kind(action: &RuleAction) -> &'static str {
     match action {
         RuleAction::Drop(_) => "Drop",
         RuleAction::Relay(_) => "Relay",
@@ -481,6 +466,7 @@ fn action_kind(action: &RuleAction) -> &'static str {
         RuleAction::PublishToSns(_) => "PublishToSns",
         RuleAction::Bounce(_) => "Bounce",
         RuleAction::InvokeLambda(_) => "InvokeLambda",
+        RuleAction::Reply(_) => "Reply",
     }
 }
 

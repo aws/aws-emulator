@@ -149,6 +149,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(ListTrafficPoliciesErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
                 },
             )
             .into());
@@ -181,6 +182,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: Some(format!(
                             "NextToken {token} is not a valid pagination token."
                         )),
+                        reason: None,
                     },
                 )
                 .into());

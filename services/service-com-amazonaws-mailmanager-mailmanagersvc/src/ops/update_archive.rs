@@ -175,6 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if current.archive_state != crate::state::ARCHIVE_STATE_ACTIVE {
             return Err(UpdateArchiveErrorModeled::ValidationException(ValidationException {
                 message: Some(crate::state::ARCHIVE_NOT_ACTIVE.to_string()),
+                reason: None,
             })
             .into());
         }

@@ -181,6 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !store.archives.contains_key(token) {
                 return Err(ListArchivesErrorModeled::ValidationException(ValidationException {
                     message: Some(format!("NextToken {token} is not a valid pagination token.")),
+                    reason: None,
                 })
                 .into());
             }

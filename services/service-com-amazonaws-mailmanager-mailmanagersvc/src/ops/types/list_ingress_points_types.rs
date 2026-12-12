@@ -33,5 +33,7 @@ pub struct IngressPoint {
     pub status: String,
     pub r#type: String,
     pub a_record: Option<String>,
+    pub rule_set_id: Option<String>,
+    pub traffic_policy_id: Option<String>,
 }
 

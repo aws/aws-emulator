@@ -23,6 +23,7 @@ pub struct GetArchiveMessageOutput {
     pub message_download_link: Option<String>,
     pub metadata: Option<Metadata>,
     pub envelope: Option<Envelope>,
+    pub thread: Option<ArchiveMessageThread>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#Metadata")]
@@ -41,5 +42,21 @@ pub struct Metadata {
     pub sending_pool: Option<String>,
     pub configuration_set: Option<String>,
     pub source_arn: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#ArchiveMessageThread")]
+#[derive(Debug, Clone, Default)]
+pub struct ArchiveMessageThread {
+    pub status: String,
+    pub messages: Vec<ArchiveThreadMessage>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#ArchiveThreadMessage")]
+#[derive(Debug, Clone)]
+pub struct ArchiveThreadMessage {
+    pub archived_message_id: String,
+    pub parent_archived_message_id: Option<String>,
+    pub received_timestamp: ::aws_smithy_types::DateTime,
+    pub link_state: String,
 }
 

@@ -258,6 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(ListAddressListImportJobsErrorModeled::ValidationException(
                         ValidationException {
                             message: Some("NextToken is not a valid pagination token.".to_string()),
+                            reason: None,
                         },
                     )
                     .into());

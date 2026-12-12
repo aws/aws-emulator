@@ -13,11 +13,11 @@
 //! Both halves are what the model asks a reader of the archive for: `Row$Envelope` is "the SMTP
 //! envelope information of the email" with the `Helo`, `From` and `To` the sender stated, while
 //! `Row$To`, `Row$From`, `Row$Cc`, `Row$Subject`, `Row$MessageId`, `Row$Date`,
-//! `Row$ReceivedHeaders`, `Row$InReplyTo`, `Row$XMailer`, `Row$XOriginalMailer` and
-//! `Row$XPriority` are header fields of the document, and `Row$HasAttachments` is "a flag
-//! indicating if the email has attachments". The reading happens ONCE, when the message is
-//! archived, and what it produces is owned: a stored record borrows nothing from the bytes the
-//! sender sent.
+//! `Row$ReceivedHeaders`, `Row$InReplyTo`, `Row$ReplyTo`, `Row$References`, `Row$XMailer`,
+//! `Row$XOriginalMailer` and `Row$XPriority` are header fields of the document, and
+//! `Row$HasAttachments` is "a flag indicating if the email has attachments". The reading happens
+//! ONCE, when the message is archived, and what it produces is owned: a stored record borrows
+//! nothing from the bytes the sender sent.
 //!
 //! BOUNDED, because a sender chooses the document: the bytes read are capped by the wire that
 //! accepted them (`super::ingress_smtp::MAX_MESSAGE_BYTES`), a document declaring more MIME
@@ -256,6 +256,36 @@ impl ReadMessage {
             .collect()
     }
 
+    /// The addresses the `Reply-To` field names, as `Row$ReplyTo` reports them ("the email
+    /// addresses in the Reply-To header").
+    ///
+    /// A field that names ADDRESSES is read with the workspace's one reader of an address list
+    /// field ([`header_addresses`]) rather than reported as text, and a document that names
+    /// none carries no such member.
+    fn reply_to(&self) -> Option<Vec<String>> {
+        bounded_list(
+            self.header(REPLY_TO_HEADER)
+                .map(header_addresses)
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The message ids the `References` field names, as `Row$References` reports them ("the
+    /// message IDs in the References header").
+    ///
+    /// The field is "a list of msg-id" separated by folding white space (RFC 5322 section
+    /// 3.6.4), so each id is one whitespace-delimited token, spelled as the document states it
+    /// — the same spelling `Row$MessageId` reports its own id in.
+    fn references(&self) -> Option<Vec<String>> {
+        bounded_list(
+            self.header(REFERENCES_HEADER)
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
     /// Whether the document carries an attachment, as `Row$HasAttachments` reports it.
     pub fn has_attachments(&self) -> bool {
         self.has_attachments
@@ -285,6 +315,8 @@ impl ReadMessage {
             has_attachments: Some(self.has_attachments),
             received_headers: Some(self.header_values(RECEIVED_HEADER)),
             in_reply_to: self.header(IN_REPLY_TO_HEADER).map(str::to_string),
+            reply_to: self.reply_to(),
+            references: self.references(),
             x_mailer: self.header(X_MAILER_HEADER).map(str::to_string),
             x_original_mailer: self.header(X_ORIGINAL_MAILER_HEADER).map(str::to_string),
             x_priority: self.header(X_PRIORITY_HEADER).map(str::to_string),
@@ -300,6 +332,39 @@ impl ReadMessage {
         }
     }
 }
+
+/// The addresses a header field lists, read with `mailparse::addrparse`; a field this reader
+/// cannot read names no address.
+///
+/// The one address-list reading of this crate: both what an archived `Row` reports of an
+/// address field and what a rule condition over one evaluates come through here.
+pub fn header_addresses(value: &str) -> Vec<String> {
+    let Ok(parsed) = ::mailparse::addrparse(value) else {
+        return Vec::new();
+    };
+    let mut addresses = Vec::new();
+    for entry in parsed.iter() {
+        match entry {
+            ::mailparse::MailAddr::Single(single) => addresses.push(single.addr.clone()),
+            ::mailparse::MailAddr::Group(group) => {
+                addresses.extend(group.addrs.iter().map(|single| single.addr.clone()));
+            }
+        }
+    }
+    addresses
+}
+
+/// `entries` as a `Row` list member reports them: absent where the document names none, and
+/// cut at [`MAX_ROW_LIST_ENTRIES`], which both such members are modelled `length(max 100)`.
+fn bounded_list(mut entries: Vec<String>) -> Option<Vec<String>> {
+    entries.truncate(MAX_ROW_LIST_ENTRIES);
+    (!entries.is_empty()).then_some(entries)
+}
+
+/// The most entries one `Row` list member read off a header field carries: `Row$ReplyTo` and
+/// `Row$References` are both modelled `length(max 100)`, and a sender chooses how many a
+/// document states, so what is kept is the first that many in the order the field states them.
+const MAX_ROW_LIST_ENTRIES: usize = 100;
 
 /// Whether one MIME part is an attachment rather than a body: "attachment" is the
 /// `Content-Disposition` RFC 2183 defines for a part "separate from the main body", and a part
@@ -351,6 +416,10 @@ const MESSAGE_ID_HEADER: &str = "Message-ID";
 const RECEIVED_HEADER: &str = "Received";
 /// See [`DATE_HEADER`].
 const IN_REPLY_TO_HEADER: &str = "In-Reply-To";
+/// See [`DATE_HEADER`].
+const REPLY_TO_HEADER: &str = "Reply-To";
+/// See [`DATE_HEADER`].
+const REFERENCES_HEADER: &str = "References";
 /// See [`DATE_HEADER`].
 const X_MAILER_HEADER: &str = "X-Mailer";
 /// See [`DATE_HEADER`].

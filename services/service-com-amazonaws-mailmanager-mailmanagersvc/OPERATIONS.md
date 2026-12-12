@@ -55,7 +55,7 @@ contents — read that shape in the model above when you need its own members.
 
 - **Traits:** @readonly
 - **Input:** `ArchivedMessageId` (string, required)
-- **Output:** `MessageDownloadLink` (string), `Metadata` (Metadata), `Envelope` (Envelope)
+- **Output:** `MessageDownloadLink` (string), `Metadata` (Metadata), `Envelope` (Envelope), `Thread` (ArchiveMessageThread)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `ThrottlingException (HTTP 429)`, `ValidationException (HTTP 400)`
 
 ## GetArchiveMessageContent
@@ -400,7 +400,7 @@ contents — read that shape in the model above when you need its own members.
 ## ListRuleSets
 
 - **Traits:** @paginated(inputToken=NextToken, outputToken=NextToken, items=RuleSets), @readonly
-- **Input:** `NextToken` (string, len 1..2048), `PageSize` (integer, range 1..50)
+- **Input:** `Filter` (map<RuleSetFilterKey,string>), `NextToken` (string, len 1..2048), `PageSize` (integer, range 1..50)
 - **Output:** `RuleSets` (list<RuleSet>, required), `NextToken` (string, len 1..2048)
 - **Errors:** `ValidationException (HTTP 400)`
 

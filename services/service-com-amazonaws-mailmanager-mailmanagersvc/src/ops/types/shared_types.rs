@@ -39,6 +39,7 @@ pub struct ThrottlingException {
 #[derive(Debug, Clone, Default)]
 pub struct ValidationException {
     pub message: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#ConflictException")]
@@ -344,6 +345,7 @@ pub enum RuleAction {
     PublishToSns(SnsAction),
     Bounce(BounceAction),
     InvokeLambda(InvokeLambdaAction),
+    Reply(ReplyAction),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#DropAction")]
@@ -443,6 +445,46 @@ pub struct InvokeLambdaAction {
     pub invocation_type: String,
     pub role_arn: String,
     pub retry_time_minutes: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#ReplyAction")]
+#[derive(Debug, Clone)]
+pub struct ReplyAction {
+    pub action_failure_policy: Option<String>,
+    pub role_arn: String,
+    pub engine: ReplyEngine,
+    pub from_email_address: String,
+    pub retry_time_minutes: Option<i32>,
+    pub configuration_set_name: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mailmanager#ReplyEngine")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ReplyEngine {
+    Lambda(LambdaReplyEngine),
+    AgentCoreRuntime(AgentCoreRuntimeReplyEngine),
+    AgentCoreHarness(AgentCoreHarnessReplyEngine),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#LambdaReplyEngine")]
+#[derive(Debug, Clone, Default)]
+pub struct LambdaReplyEngine {
+    pub function_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#AgentCoreRuntimeReplyEngine")]
+#[derive(Debug, Clone, Default)]
+pub struct AgentCoreRuntimeReplyEngine {
+    pub agent_runtime_arn: String,
+    pub runtime_qualifier: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#AgentCoreHarnessReplyEngine")]
+#[derive(Debug, Clone, Default)]
+pub struct AgentCoreHarnessReplyEngine {
+    pub agent_harness_arn: String,
+    pub harness_qualifier: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mailmanager#PolicyStatement")]
@@ -574,11 +616,19 @@ pub const ARCHIVE_STATE_VALUES: &[&str] = &["ACTIVE", "PENDING_DELETION"];
 
 
 /// The values `ArchiveStringEmailAttribute` accepts on the wire.
-pub const ARCHIVE_STRING_EMAIL_ATTRIBUTE_VALUES: &[&str] = &["CC", "ENVELOPE_FROM", "ENVELOPE_TO", "FROM", "SUBJECT", "TO"];
+pub const ARCHIVE_STRING_EMAIL_ATTRIBUTE_VALUES: &[&str] = &["CC", "ENVELOPE_FROM", "ENVELOPE_TO", "FROM", "IN_REPLY_TO", "MESSAGE_ID", "REFERENCES", "REPLY_TO", "SUBJECT", "TO"];
 
 
 /// The values `ArchiveStringOperator` accepts on the wire.
 pub const ARCHIVE_STRING_OPERATOR_VALUES: &[&str] = &["CONTAINS"];
+
+
+/// The values `ArchiveThreadLinkState` accepts on the wire.
+pub const ARCHIVE_THREAD_LINK_STATE_VALUES: &[&str] = &["CONFLICT", "LINKED", "ROOT", "UNLINKED"];
+
+
+/// The values `ArchiveThreadStatus` accepts on the wire.
+pub const ARCHIVE_THREAD_STATUS_VALUES: &[&str] = &["COMPLETE", "TRUNCATED"];
 
 
 /// The values `ExportState` accepts on the wire.
@@ -701,6 +751,10 @@ pub const RULE_NUMBER_EMAIL_ATTRIBUTE_VALUES: &[&str] = &["MESSAGE_SIZE"];
 pub const RULE_NUMBER_OPERATOR_VALUES: &[&str] = &["EQUALS", "GREATER_THAN", "GREATER_THAN_OR_EQUAL", "LESS_THAN", "LESS_THAN_OR_EQUAL", "NOT_EQUALS"];
 
 
+/// The values `RuleSetFilterKey` accepts on the wire.
+pub const RULE_SET_FILTER_KEY_VALUES: &[&str] = &["CONTAINS_ACTION_TYPE"];
+
+
 /// The values `RuleStringEmailAttribute` accepts on the wire.
 pub const RULE_STRING_EMAIL_ATTRIBUTE_VALUES: &[&str] = &["CC", "FROM", "HELO", "MAIL_FROM", "RECIPIENT", "SENDER", "SUBJECT", "TO"];
 
@@ -739,5 +793,9 @@ pub const TLS_POLICY_VALUES: &[&str] = &["FIPS", "OPTIONAL", "REQUIRED"];
 
 /// The values `TrustStoreResponseOption` accepts on the wire.
 pub const TRUST_STORE_RESPONSE_OPTION_VALUES: &[&str] = &["EXCLUDE", "INCLUDE"];
+
+
+/// The values `ValidationExceptionReason` accepts on the wire.
+pub const VALIDATION_EXCEPTION_REASON_VALUES: &[&str] = &["CANNOT_ACCESS_SECRET", "CANNOT_DECRYPT_SECRET", "SECRET_HAS_INCORRECT_FORMAT", "SECRET_NOT_FOUND"];
 
 

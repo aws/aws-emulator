@@ -168,6 +168,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateIngressPointErrorModeled::ValidationException(
                 ValidationException {
                     message: Some(crate::state::STORE_UNAVAILABLE.to_string()),
+                    reason: None,
                 },
             )
             .into());
@@ -357,6 +358,7 @@ fn accepted(
         return Err(CreateIngressPointErrorModeled::ValidationException(
             ValidationException {
                 message: Some(crate::state::rule_set_not_found_message(&input.rule_set_id)),
+                reason: None,
             },
         )
         .into());
@@ -367,6 +369,7 @@ fn accepted(
                 message: Some(crate::state::traffic_policy_not_found_message(
                     &input.traffic_policy_id,
                 )),
+                reason: None,
             },
         )
         .into());
@@ -389,6 +392,7 @@ fn accepted(
                      either an SMTP password or a secret ARN."
                         .to_string(),
                 ),
+                reason: None,
             },
         )
         .into());
@@ -406,6 +410,7 @@ fn accepted(
         return Err(CreateIngressPointErrorModeled::ValidationException(
             ValidationException {
                 message: Some("The FIPS value is only valid in US and Canada regions.".to_string()),
+                reason: None,
             },
         )
         .into());
