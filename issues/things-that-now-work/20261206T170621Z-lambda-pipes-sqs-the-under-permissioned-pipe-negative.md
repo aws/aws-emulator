@@ -51,3 +51,39 @@ What this establishes and does not: it establishes that no end-to-end delivery t
 5. sqs:SendMessage to SourceQueueBad with body {"marker": "<m2>"}; drain ResultQueueBad for the full window -> expect <m2> NEVER to appear.
 6. sqs:GetQueueAttributes(QueueUrl=SourceQueueBad, AttributeNames=['ApproximateNumberOfMessages']) -> expect >= 1 (the message never left the source queue).
 Replay the check id in trace_ids to confirm a fix.
+
+## Resolution
+
+SERVED, and the non-delivery this report names was NOT REPRODUCIBLE in any configuration the
+scenario can be driven in. A later reader must NOT take the pipes data plane or the
+`AWS::Pipes::Pipe` provider as having been repaired here: no handler changed. What changed is that
+the one configuration of this scenario no suite drove — the whole sequence, including the
+under-permissioned leg, against the emulator a client STARTS, with the under-permissioned pipe's
+execution role written through IAM's OWN `CreateRole`/`PutRolePolicy` rather than declared in the
+template — is now driven and asserted green in
+`core/router/tests/all/pipes_deployed_sqs_source_lambda_target_diag.rs`.
+
+What each leg of the report answers, on the started binary over TLS with SigV4-signed calls:
+
+1. The deployment the report states — four queues, one function execution role granting
+   `sqs:SendMessage` on both result queues beside the log calls, two inline-`ZipFile` python3.12
+   forwarders reading `RESULT_QUEUE_URL` from `{"Ref": <result queue>}`, a role trusting
+   `pipes.amazonaws.com`, and the well-permissioned `AWS::Pipes::Pipe` — reaches `CREATE_COMPLETE`
+   and publishes the four queue urls.
+2. The marker sent to `SourceQueueGood` reaches the Lambda target and the body the handler forwards
+   reads back off `ResultQueueGood` (the positive control).
+3. `CreatePipe` for the under-permissioned pipe is ACCEPTED, and the pipe comes to rest in a
+   startup state of the model's own `PipeState` (`RUNNING`, `START_FAILED` or `CREATE_FAILED`).
+4. Its marker NEVER appears on `ResultQueueBad`, however long that queue is watched.
+5. Its source still reports `ApproximateNumberOfMessages` 1 with `…NotVisible` 0, and hands that
+   record to the next consumer that receives.
+
+Why the replay key is unchanged: the harness `Timeout` grades nothing, and the frames the keys
+carry say where the cap lands. This check's key is a `receive_message` at the 18th statement of its
+own `run` — past the positive control, which the earlier filings of this same check localised to
+its `_drain_for_marker` helper — and the sibling negative check under the same heading
+(`sqs-esm-disabled-mapping-no-invocation-negative`) carries `time.sleep(2)` at the 30th statement
+of `run`, inside the 45 s drain window that issue's own text documents. The 60 s cap is reached
+inside the checks' own unconditional collection windows (90 s for the `deploy-pipes-filter-pattern`
+sibling, per its report), not at a delivery that never happened: the whole sequence above runs in a
+few seconds on this emulator.
