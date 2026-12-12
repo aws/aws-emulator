@@ -4,16 +4,20 @@
 //! be sent at.
 //!
 //! The rule: a continuation token is held to the length its shape declares (`NextTokenType`,
-//! `@length` 1..4096, this service's Smithy model) like every other member — a value outside
-//! that length, at either end, earns the constraint refusal (HTTP 400, `ValidationException`)
-//! stating the member, the value as submitted and the bound it broke — while a token the length
-//! ADMITS that this read cannot resume from is refused as that: HTTP 400 under the invalid-token
-//! class every paginated operation of this model declares (`InvalidNextTokenException`), carrying
-//! the one fixed sentence that class states. A refusal changes nothing a later caller sees, so
-//! the same read still serves the same secrets afterwards.
+//! `@length` 1..4096, this service's Smithy model) like every other member AT THE OPERATIONS whose
+//! refusal states that bound — a value outside that length, at either end, earns the constraint
+//! refusal (HTTP 400, `ValidationException`) stating the member, the value as submitted and the
+//! bound it broke — while a token the length ADMITS that a read cannot resume from is refused as
+//! that: HTTP 400 under the invalid-token class every paginated operation of this model declares
+//! (`InvalidNextTokenException`), carrying the one fixed sentence that class states. The BATCHED
+//! READ answers that same invalid-token refusal for a token PAST the declared maximum too: a
+//! pagination token is opaque to its holder, so for that read an over-long one is one more cursor
+//! it cannot resume from rather than a bound it reports. A refusal changes nothing a later caller
+//! sees, so the same read still serves the same secrets afterwards.
 //!
 //! The rows differ along what the rule generalises over: the operation that pages (all four
-//! this model declares a token on), the length of the token relative to each published bound
+//! this model declares a token on, so the batched read is read beside the three listings), the
+//! length of the token relative to each published bound
 //! (inside it, at each bound, one past the maximum, far past it, and the empty value below the
 //! minimum), and the characters the token is built from — including a multi-byte one, where the
 //! bound counts characters while the clause's echo is held to a character boundary. The last
@@ -112,10 +116,15 @@ async fn create(router: &MultiServiceRouter, name: &str, case: &str) {
     .await;
 }
 
-/// The refusal a `NextToken` carrying `sent` earns: the constraint clause stating the bound it
-/// broke for a value outside the declared length at either end, and the modelled invalid-token
-/// refusal for a token that length ADMITS and this read cannot resume from.
-fn expected_refusal(sent: &str) -> (&'static str, String) {
+/// The read whose refusal for a token PAST the declared maximum is the invalid-token one rather
+/// than the constraint clause: that read states nothing about a cursor's length.
+const OPAQUE_TOKEN_READ: &str = "BatchGetSecretValue";
+
+/// The refusal a `NextToken` carrying `sent` earns at `operation`: the constraint clause stating
+/// the bound it broke for a value outside the declared length, and the modelled invalid-token
+/// refusal for a token that read cannot resume from — which for the batched read includes one past
+/// the declared maximum.
+fn expected_refusal(operation: &str, sent: &str) -> (&'static str, String) {
     // `@length` on a string counts CHARACTERS, which is what the shape declares a bound on.
     let length = sent.chars().count();
     if length < NEXT_TOKEN_MIN {
@@ -127,7 +136,7 @@ fn expected_refusal(sent: &str) -> (&'static str, String) {
             ),
         );
     }
-    if length > NEXT_TOKEN_MAX {
+    if length > NEXT_TOKEN_MAX && operation != OPAQUE_TOKEN_READ {
         return (
             CONSTRAINT,
             format!(
@@ -253,7 +262,7 @@ async fn a_token_no_read_can_resume_from_is_refused_as_an_invalid_cursor() {
                     .expect("a request body is an object")
                     .insert("NextToken".to_string(), json!(sent.clone()));
                 let (status, parsed) = call(&router, operation, &body).await;
-                let (code, message) = expected_refusal(&sent);
+                let (code, message) = expected_refusal(operation, &sent);
                 refused_as(&case, status, &parsed, code, &message);
             }
         }

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That the TWO readers which answer in the `ItemResponse` envelope both answer on the one slot
-//! rule that envelope keeps, driven end to end over the wire.
+//! That the TWO readers which answer in the `ItemResponse` envelope each answer on the slot rule
+//! that reader keeps, driven end to end over the wire.
 //!
 //! RULE under test: `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item`
-//! member and nothing else, and which reads answer with that member is the same rule on both
-//! readers: each answers with it wherever its read came to at least one PAIR, so an item whose
-//! projection named no location of it and a key that held no item alike are the object with no
-//! member in it. The two readers therefore
-//! agree on the pairs, on the found-but-unprojected read, and on the key that holds nothing.
+//! member and nothing else, and WHICH reads answer with that member is NOT one rule for both
+//! readers: `TransactGetItems` answers with it wherever its get came to at least one PAIR, so an
+//! item whose projection named no location of it and a key that held no item alike are the object
+//! with no member in it, while the PartiQL read transaction answers with it wherever the
+//! statement's key RESOLVED, so the item whose projection named nothing of it is the member
+//! present and EMPTY. The two therefore agree on the pairs and on the key that holds nothing, and
+//! differ on the found-but-unprojected read.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -47,14 +49,17 @@ async fn seeded() -> MultiServiceRouter {
     router
 }
 
-/// One row: the case, the attributes both readers are asked for, the partition they address,
-/// and the whole `ItemResponse` object each must report — one object, because both slot rules are
-/// the same one.
+/// One row: the case, the attributes both readers are asked for, the partition they address, and
+/// the whole `ItemResponse` object each must report — one per reader, because the two slot rules
+/// are not one rule.
 struct Row {
     case: &'static str,
     attributes: &'static str,
     partition: &'static str,
-    envelope: Value,
+    /// What `TransactGetItems` answers for this read.
+    got: Value,
+    /// What the PartiQL read transaction answers for the same read.
+    selected: Value,
 }
 
 /// The rows, over how many of the named attributes the addressed item holds.
@@ -64,37 +69,42 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            envelope: json!({}),
+            got: json!({}),
+            selected: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            envelope: json!({}),
+            got: json!({}),
+            selected: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
             attributes: "note",
             partition: "nothing",
-            envelope: json!({}),
+            got: json!({}),
+            selected: json!({}),
         },
         Row {
             case: "one of two named attributes",
             attributes: "note, absent",
             partition: "seed",
-            envelope: json!({"Item": {"note": {"S": "hello"}}}),
+            got: json!({"Item": {"note": {"S": "hello"}}}),
+            selected: json!({"Item": {"note": {"S": "hello"}}}),
         },
         Row {
             case: "both named attributes",
             attributes: "note, tally",
             partition: "seed",
-            envelope: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
+            got: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
+            selected: json!({"Item": {"note": {"S": "hello"}, "tally": {"N": "3"}}}),
         },
     ]
 }
 
 #[tokio::test]
-async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
+async fn each_reader_of_the_item_response_envelope_reports_its_own_object() {
     let router = seeded().await;
 
     for row in rows() {
@@ -118,8 +128,8 @@ async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
         )
         .await;
         for (reader, answered, expected) in [
-            ("TransactGetItems", &got, row.envelope.clone()),
-            ("ExecuteTransaction", &selected, row.envelope.clone()),
+            ("TransactGetItems", &got, row.got.clone()),
+            ("ExecuteTransaction", &selected, row.selected.clone()),
         ] {
             assert_eq!(
                 answered["Responses"],

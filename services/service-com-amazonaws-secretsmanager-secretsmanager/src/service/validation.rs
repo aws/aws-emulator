@@ -35,12 +35,14 @@
 //!   itself ([`STATED_GRAMMARS`]), states that operation's own modelled refusal instead of a
 //!   constraint clause \u2014 as does a `SecretId` past the size a `SecretId` may be
 //!   ([`crate::state::SECRET_ID_TOO_LONG_MESSAGE`]);
-//!   A PAGINATION TOKEN is held to the bounds its shape declares like every other member: a
-//!   value longer than the maximum `NextTokenType` declares broke a bound the model states,
-//!   so the boundary states it in the shared constraint clause, and the invalid-token refusal
-//!   its model binds ([`INVALID_TOKEN_CODE`], [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) is
-//!   the answer its HANDLER gives a token INSIDE that length it cannot resume from
-//!   ([`crate::state::decode_next_token`]);
+//!   A PAGINATION TOKEN is held to the bounds its shape declares like every other member at the
+//!   operations whose recordings state those bounds as a clause — a value longer than the maximum
+//!   `NextTokenType` declares broke a bound the model states, so the boundary states it in the
+//!   shared constraint clause — while the BATCHED READ answers a token it cannot resume from with
+//!   the invalid-token refusal its model binds ([`INVALID_TOKEN_CODE`],
+//!   [`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]) whatever that token's length, which is also the
+//!   answer every one of those operations' HANDLERS gives a token inside that length it cannot
+//!   resume from ([`crate::state::decode_next_token`]);
 //! * a constraint one of a LIST member's elements broke is stated at that member, carrying
 //!   the element shape's whole declared constraint set ([`element_set`]) and the list the
 //!   REQUEST held there, where the framework reports the offending element alone and the one
@@ -186,9 +188,10 @@ const SECRET_ID_PATH: &str = "secretId";
 ///
 /// Stated by the HANDLER that decodes a cursor: a token inside the length `NextTokenType`
 /// declares that names no page the read can resume from is refused under this code
-/// ([`crate::state::decode_next_token`]). A token OUTSIDE that declared length never reaches
-/// a handler at all — it broke a bound the model declares on the member, so the boundary
-/// states it in the shared constraint clause, as it does every other declared bound.
+/// ([`crate::state::decode_next_token`]). The BATCHED READ states it for a token OUTSIDE that
+/// declared length too ([`STATED_MAXIMUMS`]), which never reaches a handler at all: that read
+/// treats an over-long token as one more cursor it cannot resume from, where the listings state
+/// the shared constraint clause for it as they do for every other declared bound.
 const INVALID_TOKEN_CODE: &str = "InvalidNextTokenException";
 
 /// Whether `violation` is a `SecretId` past the size a `SecretId` may be.
@@ -289,11 +292,29 @@ const STATED_MAXIMUMS: &[StatedMaximum] = &[
         code: PARAMETER_CODE,
         message: crate::state::filter_value_too_long_message,
     },
-    // A pagination token is deliberately absent from this table: its ceiling is not a limit
-    // stated as a sentence of its own but a cursor the read cannot resume from, so it is
-    // answered with the invalid-token refusal the operation's model binds
-    // ([`unresumable_pagination_token`]).
+    // The BATCHED READ's pagination token: this operation answers a token it cannot resume from
+    // with its own modelled invalid-token refusal whatever that token's LENGTH, so a token past
+    // the maximum `NextTokenType` declares is one more cursor it cannot resume from rather than a
+    // bound stated as a clause ([`INVALID_TOKEN_CODE`]). A pagination token is opaque to the
+    // client, so its length is not a contract this read states anything about. The LISTINGS are
+    // deliberately absent: their own recordings state the shared constraint clause for a token
+    // past that maximum, which is why this row is keyed to one operation like every other.
+    StatedMaximum {
+        operation: "BatchGetSecretValue",
+        path: "nextToken",
+        code: INVALID_TOKEN_CODE,
+        message: unresumable_pagination_token,
+    },
+    // A pagination token of the LISTINGS is deliberately absent from this table: their recorded
+    // refusal for a token past that maximum is the shared constraint clause naming the member and
+    // the bound it broke.
 ];
+
+/// The sentence a pagination token this service cannot resume from is refused with, as a function
+/// so [`STATED_MAXIMUMS`] can name it beside the ones that state a bound.
+fn unresumable_pagination_token() -> String {
+    crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string()
+}
 
 /// The sentence a document past [`crate::state::RESOURCE_POLICY_CHARS`] is refused with,
 /// as a function so [`STATED_MAXIMUMS`] can name it beside the ones that state a bound.
@@ -1177,10 +1198,12 @@ mod tests {
         }
     }
 
-    /// RULE: a continuation token is held to the bounds its shape declares like every other
-    /// member — a value past the maximum, as much as one below the minimum, is stated in the
-    /// shared constraint clause naming the member and the bound it broke, at every operation
-    /// that pages and where the seam does not know which operation it is.
+    /// RULE: a continuation token past the maximum its shape declares is refused by the
+    /// operation's OWN rule for a cursor it cannot resume from where that operation states one —
+    /// the batched read answers its modelled invalid-token refusal, whatever the token's length —
+    /// and is held to the declared bound like every other member everywhere else, where the
+    /// shared constraint clause names the member and the bound it broke. A token below the
+    /// MINIMUM is past no ceiling, so it keeps that clause at every operation.
     ///
     /// The rows run over both ends of the declared bound, over every operation that pages (and
     /// over the seam that does not know which one it is, and an operation that does not page),
@@ -1224,12 +1247,30 @@ mod tests {
                 echoed(&value)
             )
         };
-        for operation in [
-            "BatchGetSecretValue",
-            "ListSecrets",
-            "ListSecretVersionIds",
-            "ListResourcePolicies",
-        ] {
+        // The BATCHED READ states its own refusal for a cursor it cannot resume from, which an
+        // over-long token is one of: its modelled invalid-token code and that refusal's one
+        // sentence, which carries nothing of the request.
+        for (case, broken) in past_the_ceiling.clone() {
+            let stated = answered("BatchGetSecretValue", broken);
+            assert_eq!(
+                (stated.code.as_str(), stated.message.as_str()),
+                (
+                    INVALID_TOKEN_CODE,
+                    crate::state::INVALID_NEXT_TOKEN_MESSAGE
+                ),
+                "case {case:?} at BatchGetSecretValue: expected the invalid-token refusal, got \
+                 {stated:?}"
+            );
+        }
+        let (case, broken, clause) = below_the_floor.clone();
+        let stated = answered("BatchGetSecretValue", broken);
+        let expected = format!("1 validation error detected: {clause}");
+        assert_eq!(
+            (stated.code.as_str(), stated.message.as_str()),
+            (CONSTRAINT_CODE, expected.as_str()),
+            "case {case:?} at BatchGetSecretValue: expected the constraint clause, got {stated:?}"
+        );
+        for operation in ["ListSecrets", "ListSecretVersionIds", "ListResourcePolicies"] {
             for (case, broken) in past_the_ceiling.clone() {
                 let expected = ceiling_clause(&broken);
                 let stated = answered(operation, broken);

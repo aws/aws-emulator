@@ -10,7 +10,9 @@
 //! pairs reports exactly those pairs, and a get that came to none is the `ItemResponse` with no
 //! member in it, whether its projection named no location of the item it FOUND or its key held no
 //! item at all. The PartiQL read transaction answers the same
-//! envelope under that same slot rule.
+//! envelope on a slot rule of its OWN: it carries the member wherever the statement's key
+//! RESOLVED, so a row that exists without the projected attribute reports the member present and
+//! EMPTY and only a key that holds no item reports no member.
 //!
 //! What is pinned here is the INVARIANT, over rows that differ along what the rule
 //! generalises over: why the read came to no pair (an attribute the item does not hold, a
@@ -87,10 +89,13 @@ fn item_at(responses: &Value, at: usize) -> Option<Value> {
 enum Slot {
     /// The pairs the read projected to.
     Pairs,
-    /// No member at all: the `ItemResponse` object with nothing in it, which is what either reader
-    /// reports for a read that came to no pair — a key that holds no item, a statement that
-    /// matched no row, and a projection that named no location of the item it did retrieve.
+    /// No member at all: the `ItemResponse` object with nothing in it — what `TransactGetItems`
+    /// reports for a get that came to no pair, and what either reader reports for a key that holds
+    /// no item or a statement that matched no row.
     NoMember,
+    /// The member PRESENT and holding no pair: what the PartiQL read transaction reports for a row
+    /// it MATCHED whose projection named no location of it.
+    EmptyMember,
 }
 
 /// Every slot of `responses` carries at most the one member the shape declares, and says
@@ -115,14 +120,8 @@ fn assert_pair_backed(case: &str, responses: &Value, shapes: &[Slot]) {
         );
         let got = match members.get("Item").and_then(Value::as_object) {
             None => Slot::NoMember,
-            Some(pairs) => {
-                assert!(
-                    !pairs.is_empty(),
-                    "case {case:?}: slot {at} carries the Item member, so it holds at least one \
-                     pair, got {slot}"
-                );
-                Slot::Pairs
-            }
+            Some(pairs) if pairs.is_empty() => Slot::EmptyMember,
+            Some(_) => Slot::Pairs,
         };
         assert_eq!(
             got, *shape,
@@ -278,19 +277,19 @@ async fn every_slot_of_a_transaction_is_decided_by_its_own_read() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_decides_the_member_the_same_way() {
+async fn the_partiql_read_transaction_decides_the_member_its_own_way() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on the same slot rule: a statement that came to no
-    // pair carries no member, whether its projection named nothing of the row it MATCHED or its key
-    // held no item.
+    // The other reader of this envelope answers on a slot rule of its own: a statement whose key
+    // RESOLVED carries the member even where its projection named nothing of the row it MATCHED,
+    // and only a key that holds no item carries none.
     for (case, projection, partition, expected, shapes) in [
         (
             "an attribute the item does not hold",
             "absent",
             "seed",
-            json!([{}]),
-            &[Slot::NoMember][..],
+            json!([{"Item": {}}]),
+            &[Slot::EmptyMember][..],
         ),
         (
             "a key that holds no item",

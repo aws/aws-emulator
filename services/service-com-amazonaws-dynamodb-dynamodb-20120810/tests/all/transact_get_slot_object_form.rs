@@ -4,10 +4,12 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and both readers of that envelope state when there is no member at all the
-//! same way: a slot carries it only where its read has an attribute to report, so a slot whose
+//! read projected to, and WHEN there is no member at all is decided per reader of that envelope:
+//! `TransactGetItems` carries it only where its get has an attribute to report, so a get whose
 //! projection named no location of the item it FOUND and one whose key held no item alike are the
-//! object with no member there. One transaction answers both slot shapes at once.
+//! object with no member there, while the PartiQL read transaction carries it wherever the
+//! statement's key RESOLVED, so only the key that held no item is that object. One transaction
+//! answers every slot shape at once.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -85,12 +87,16 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
-    // The slot each reader reports for an item that was FOUND and projected to no pair, and for a
-    // key that holds no item: neither has an attribute to report, so neither carries the member.
-    let no_member = json!({});
-    // Each row: the reads and the whole body each reader must answer with — one rule, read over one
-    // set of reads through both readers.
-    let rows: Vec<(&str, Vec<Read>, Value)> = vec![
+    // The slot each reader reports for an item that was FOUND and projected to no pair: the get
+    // has no attribute to report, while the statement's key resolved, so the two differ.
+    let unprojected_get = json!({});
+    let unprojected_statement = json!({"Item": {}});
+    // The slot BOTH readers report for a key that holds no item: nothing resolved, so neither
+    // carries the member.
+    let no_item = json!({});
+    // Each row: the reads, the whole body `TransactGetItems` must answer with, and the whole body
+    // the PartiQL read transaction must answer with — one set of reads through both readers.
+    let rows: Vec<(&str, Vec<Read>, Value, Value)> = vec![
         (
             "pairs, an empty projection and a key that holds nothing",
             vec![
@@ -98,7 +104,8 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), no_member.clone(), no_member.clone()]),
+            json!([pairs.clone(), unprojected_get.clone(), no_item.clone()]),
+            json!([pairs.clone(), unprojected_statement.clone(), no_item.clone()]),
         ),
         (
             "a key that holds nothing, an empty projection and pairs",
@@ -107,7 +114,8 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([no_member.clone(), no_member.clone(), pairs.clone()]),
+            json!([no_item.clone(), unprojected_get.clone(), pairs.clone()]),
+            json!([no_item.clone(), unprojected_statement.clone(), pairs.clone()]),
         ),
         (
             "an empty projection between two keys that hold nothing",
@@ -116,19 +124,29 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([no_member.clone(), no_member.clone(), no_member]),
+            json!([no_item.clone(), unprojected_get, no_item.clone()]),
+            json!([no_item.clone(), unprojected_statement, no_item]),
         ),
         (
             "one read alone, which came to its pair",
             vec![Read { partition: "seed", projection: "note" }],
+            json!([pairs.clone()]),
             json!([pairs]),
         ),
     ];
 
-    for (case, reads, expected) in &rows {
-        for (reader, answered) in [
-            ("TransactGetItems", transacted(&router, reads).await),
-            ("ExecuteTransaction", selected(&router, reads).await),
+    for (case, reads, transacted_body, selected_body) in &rows {
+        for (reader, answered, expected) in [
+            (
+                "TransactGetItems",
+                transacted(&router, reads).await,
+                transacted_body,
+            ),
+            (
+                "ExecuteTransaction",
+                selected(&router, reads).await,
+                selected_body,
+            ),
         ] {
             assert_eq!(
                 answered, *expected,

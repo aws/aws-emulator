@@ -2248,10 +2248,12 @@ async fn a_listing_filter_value_outside_its_declared_set_is_the_constraint_refus
 }
 
 /// THE RULE: a continuation token is held to the length its shape declares like every other
-/// member — a value outside that length, at either end, earns the constraint refusal naming the
-/// member, the value as sent and the bound it broke — while a token the length ADMITS that the
-/// read cannot resume from is refused as that: the invalid-pagination-token class every
-/// paginated operation of this service models, carrying the one fixed sentence it states.
+/// member AT THE OPERATIONS whose refusal states that bound — a value outside that length earns
+/// the constraint refusal naming the member, the value as sent and the bound it broke — while a
+/// token a read cannot resume from is refused as that: the invalid-pagination-token class every
+/// paginated operation of this service models, carrying the one fixed sentence it states. The
+/// BATCHED READ states nothing about a cursor's length, so for it an over-long token is one more
+/// cursor it cannot resume from.
 ///
 /// The rows run over every operation that pages and over the published floor and ceiling of
 /// `NextTokenType` from either side: inside the bound, at each bound, one past the maximum,
@@ -2288,16 +2290,17 @@ async fn a_pagination_token_no_read_can_resume_from_is_refused_as_a_cursor() {
                 .expect("a request body is an object")
                 .insert("NextToken".to_string(), json!(sent.clone()));
             let answered = err(&router, operation, body, &case).await;
-            let (code, message) = expected_token_refusal(&sent);
+            let (code, message) = expected_token_refusal(operation, &sent);
             refused(&case, answered, code, &message);
         }
     }
 }
 
-/// The refusal a `NextToken` of `sent` earns: the constraint clause stating the bound it broke
-/// for a value outside the declared length at either end, and the modelled invalid-token refusal
-/// for a token that length admits and the read cannot resume from.
-fn expected_token_refusal(sent: &str) -> (&'static str, String) {
+/// The refusal a `NextToken` of `sent` earns at `operation`: the constraint clause stating the
+/// bound it broke for a value outside the declared length, and the modelled invalid-token refusal
+/// for a token the read cannot resume from — which for the batched read, whose cursor is opaque
+/// and whose refusal states no length, includes one past the declared maximum.
+fn expected_token_refusal(operation: &str, sent: &str) -> (&'static str, String) {
     let length = sent.chars().count();
     if length < NEXT_TOKEN_MIN {
         return (
@@ -2308,7 +2311,7 @@ fn expected_token_refusal(sent: &str) -> (&'static str, String) {
             )),
         );
     }
-    if length > NEXT_TOKEN_MAX {
+    if length > NEXT_TOKEN_MAX && operation != "BatchGetSecretValue" {
         return (
             CONSTRAINT,
             one_violation(&format!(

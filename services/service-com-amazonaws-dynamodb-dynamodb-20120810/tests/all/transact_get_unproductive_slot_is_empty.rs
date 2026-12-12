@@ -22,9 +22,9 @@
 //! they sit (alone, two of them together, mixed with productive ones, in either order) — because
 //! each `ItemResponse` "corresponds to the TransactGetItem object in the same position".
 //!
-//! The PartiQL read transaction answers the same envelope under the same slot rule — a statement
-//! that selected no pair carries no member, whether it matched a row or none — so the last test
-//! below reads that reader on the same rule.
+//! The PartiQL read transaction answers the same envelope on a slot rule of its OWN — it carries
+//! the member wherever the statement's key RESOLVED, so a row it matched and selected nothing of
+//! carries the member present and empty — so the last test below reads that reader on that rule.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -273,17 +273,18 @@ async fn a_mixed_transaction_keeps_every_slot_in_request_order() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_answers_on_the_same_slot_rule() {
+async fn the_partiql_read_transaction_answers_on_its_own_slot_rule() {
     let router = seeded().await;
 
-    // The other reader of this envelope reports no member for a statement that selected no pair,
-    // whether it matched a row or matched none, which is the same rule the gets above are read on.
+    // The other reader of this envelope reports the member wherever the statement's key RESOLVED,
+    // so a row it matched and selected nothing of carries the member present and empty, and only
+    // a key that matched no row carries none — which is NOT the rule the gets above are read on.
     for (case, projection, partition, expected) in [
         (
             "a row that matched and selected nothing",
             "absent",
             "seed",
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "a key that matched no row",

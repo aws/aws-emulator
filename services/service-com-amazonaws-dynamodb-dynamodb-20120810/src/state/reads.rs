@@ -16,11 +16,13 @@
 //! with nothing in it, when it names no location of the item it was applied to.
 //!
 //! The `ItemResponse` a TRANSACTIONAL read hands each read back through states what it reports in
-//! ONE optional member, and both readers that answer in that envelope — `TransactGetItems` and the
-//! PartiQL read transaction — state it the same way: the member is there for every slot that has an
-//! attribute to report, and absent for a slot that has none — a key that held no item, or an item
-//! whose projection named no location of it ([`item_response_item`]). The map itself is never
-//! transformed on the way out.
+//! ONE optional member, and the two readers that answer in that envelope do NOT decide that member
+//! the same way: `TransactGetItems` carries it only where its get came to a pair
+//! ([`item_response_item`]), while a PartiQL read transaction carries it wherever the statement's
+//! key RESOLVED, the map with nothing in it included ([`selected_item_response_item`]).
+//!
+//! Neither reader transforms the map itself on the way out: what differs between them is only
+//! whether the member is carried at all for a read that came to no pair.
 //!
 //! A file of its own beside the item store rather than inside it, for the reason the
 //! other read modules are: this is about what one REQUEST reports, not about what the
@@ -69,12 +71,35 @@ pub fn reported_item(item: Option<Item>, projection: Option<&[DocumentPath]>) ->
 ///
 /// `projected` is what a single-item read reports for the same key and projection: nothing at all
 /// for a key that held no item, and the map it projected to for one that did
-/// ([`reported_item`]). This envelope reports the member only for a NON-empty map, which is the one
-/// place that slot rule is written down — both readers of it name this function rather than each
-/// deciding the member for itself, which is how the two came to answer the same condition
-/// differently before. A caller that inlines it away takes the rule out of the tree with it.
+/// ([`reported_item`]). THIS reader reports the member only for a NON-empty map, which is the one
+/// place `TransactGetItems`'s slot rule is written down; a caller that inlines it away takes the
+/// rule out of the tree with it.
+///
+/// The PartiQL read transaction answers the SAME envelope under a rule of its own
+/// ([`selected_item_response_item`]): the two operations report a key that resolved to an item
+/// whose projection named nothing of it differently, so neither may be served by the other's
+/// function.
 #[inline]
 pub fn item_response_item(projected: Option<Item>) -> Option<Item> {
     projected.filter(|item| !item.is_empty())
+}
+
+/// The `Item` member of the `ItemResponse` a PartiQL READ TRANSACTION reports for one statement,
+/// over the map `projected` holds: that map — the one with nothing in it included — wherever the
+/// statement's key RESOLVED to an item, and `None` only where it resolved to none.
+///
+/// So this envelope's member reports whether the statement MATCHED an item rather than how many
+/// pairs its projection came to, which is what makes a read transaction an existence probe: a
+/// `SELECT` of one attribute answers the member present and empty for a row that exists without
+/// that attribute, and no member at all for a row that does not exist. Reported behaviour of this
+/// surface; the model contributes the member's optionality
+/// (`smithy_query(query="shape", shape="ItemResponse")`), which is what makes present-and-empty
+/// and absent two different answers to a caller.
+///
+/// A function of its own beside [`item_response_item`] because the two readers of this envelope
+/// decide the member on two different facts, and one shared rule can serve only one of them.
+#[inline]
+pub fn selected_item_response_item(projected: Option<Item>) -> Option<Item> {
+    projected
 }
 

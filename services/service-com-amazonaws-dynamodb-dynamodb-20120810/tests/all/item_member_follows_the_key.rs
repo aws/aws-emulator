@@ -5,10 +5,12 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
-//! projected to, and when there is no member at all is one rule for both readers of that envelope:
-//! a slot carries the member wherever its read came to at least one PAIR, and is the object with
-//! no member there wherever it came to none — a key that held no item, or an item whose projection
-//! named no location of it. The single-item
+//! projected to, and WHEN there is no member at all is decided per reader of that envelope:
+//! `TransactGetItems` carries the member wherever its get came to at least one PAIR and is the
+//! object with no member wherever it came to none (a key that held no item, or an item whose
+//! projection named no location of it), while the PartiQL read transaction carries it wherever
+//! the statement's key RESOLVED — the empty map included — and omits it only for a key that held
+//! no item. The single-item
 //! reader states what each read came TO in its own member ("If there is
 //! no matching item, GetItem does not return any data and there will be no Item element in the
 //! response"), so it is the reference the map in every slot is held to.
@@ -67,15 +69,23 @@ struct Row {
 }
 
 impl Row {
-    /// The `Item` member a slot of either transactional reader must report for this row: the map
-    /// the read projected to wherever that map holds a PAIR, and nothing at all wherever the read
-    /// came to none — a key that held no item, or a projection that named no location of the item
-    /// it did retrieve. The single-item reader reports the map itself for both, so this is that
-    /// member held to the slot rule of this envelope.
+    /// The `Item` member a slot of `TransactGetItems` must report for this row: the map the read
+    /// projected to wherever that map holds a PAIR, and nothing at all wherever the read came to
+    /// none — a key that held no item, or a projection that named no location of the item it did
+    /// retrieve. The single-item reader reports the map itself for both, so this is that member
+    /// held to THAT reader's slot rule.
     fn in_envelope(&self) -> Option<Value> {
         self.reported
             .clone()
             .filter(|map| map.as_object().is_some_and(|pairs| !pairs.is_empty()))
+    }
+
+    /// The `Item` member a slot of the PartiQL READ TRANSACTION must report for this row: the map
+    /// the read projected to wherever the key RESOLVED, which is the single-item reader's own
+    /// member unchanged — the empty map is reported as the empty map, and only a key that held no
+    /// item reports no member.
+    fn in_selected_envelope(&self) -> Option<Value> {
+        self.reported.clone()
     }
 }
 
@@ -260,11 +270,12 @@ async fn a_slot_reports_its_own_member_whatever_its_neighbours_report() {
 }
 
 #[tokio::test]
-async fn the_partiql_read_transaction_reports_the_same_slot_rule() {
+async fn the_partiql_read_transaction_reports_its_own_slot_rule() {
     let router = seeded().await;
 
-    // The other reader of this envelope answers on that same slot rule: a statement that came to no
-    // pair carries no member at all, while one that selected pairs carries the map it selected.
+    // The other reader of this envelope answers on a slot rule of its own: a statement whose key
+    // RESOLVED carries the member it projected to, the empty map included, and only a key that
+    // held no item carries no member at all.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(
@@ -278,10 +289,10 @@ async fn the_partiql_read_transaction_reports_the_same_slot_rule() {
         .await;
         assert_eq!(
             answered["Responses"][0].get("Item").cloned(),
-            row.in_envelope(),
+            row.in_selected_envelope(),
             "case {:?} (ExecuteTransaction): expected Item {:?}, got {answered}",
             row.case,
-            row.in_envelope()
+            row.in_selected_envelope()
         );
     }
 }

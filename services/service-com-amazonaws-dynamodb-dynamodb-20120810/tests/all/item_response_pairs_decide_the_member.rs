@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The two readers that report an `ItemResponse` are pinned on the one slot rule they share: a
+//! The two readers that report an `ItemResponse` are pinned on the slot rule EACH of them keeps: a
 //! transactional get and a PartiQL read transaction, driven end to end over the wire.
 //!
 //! RULE under test: what an `ItemResponse` carries is one optional `Item` member and nothing
 //! else (`smithy_query(query="shape", shape="ItemResponse")`), holding the MAP the read
-//! projected to — and WHEN the member is there is the same rule on both readers: a slot carries it
-//! wherever its read came to at least one name-value PAIR, and a read that came to none is the
-//! slot with no member at all, whether its key held no item or the projection named no location of
-//! the item it did retrieve. So the two readers AGREE on the pairs, on
-//! the row that matched and projected nothing, and on the key that holds nothing — which is what
-//! this suite pins, so neither reader can drift off that rule.
+//! projected to — and WHEN the member is there is decided per reader: `TransactGetItems` carries it
+//! wherever its get came to at least one name-value PAIR, so a get that came to none is the slot
+//! with no member at all, while the PartiQL read transaction carries it wherever the statement's
+//! key RESOLVED, so a row it matched whose projection named no location of it is the member present
+//! and EMPTY. The two therefore AGREE on the pairs and on the key that holds nothing, and DIFFER on
+//! the row that matched and projected nothing — which is what
+//! this suite pins, so neither reader can drift onto the other's rule.
 //!
 //! Each half is pinned on its own beside this file — `transactional_item_response_presence`
 //! over every reason a GET comes to no pair and every position such a get can take, and
@@ -97,7 +98,7 @@ async fn each_reader_reports_the_item_response_the_rule_calls_for() {
             "seed",
             "absent",
             json!([{}]),
-            json!([{}]),
+            json!([{"Item": {}}]),
         ),
         (
             "a key the table holds no item for",

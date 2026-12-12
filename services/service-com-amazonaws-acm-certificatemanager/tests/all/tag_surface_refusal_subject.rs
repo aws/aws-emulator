@@ -5,10 +5,12 @@
 //!
 //! RULE: a constraint clause about an input position that carries TAG METADATA — a pair's
 //! key, a pair's value, an entry of a key list, the collection itself — names that
-//! position and states nothing of the text the request carried there
-//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`),
-//! exactly as a clause about any other member does: a tag's text is a caller's own value,
-//! and no refusal of this service echoes one back.
+//! position and states the text the request carried there as the LAYER serving that operation
+//! words it: nothing of it for the certificate and tag operations
+//! (`Value of the input at '<member path>' failed to satisfy constraint: <requirement>`), and
+//! the text as submitted for the ACME operations (`Value '<the text>' at '<member path>' …`) —
+//! exactly as a clause about any other member of those operations does. A tag position is not a
+//! class of its own.
 //!
 //! The tables below span what the rule generalises over rather than the one request a
 //! trace recorded:
@@ -38,8 +40,18 @@ use crate::certificate_lifecycle::{
 };
 use crate::resource_tagging::{create_endpoint, stored_tags, tag_resource};
 
-/// How ACM names the subject of a clause about a position the request carried a value at.
+/// How ACM names the subject of a clause about a position the request carried a value at, in the
+/// layer serving its certificate and tag operations.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
+
+/// The word ACM's ACME operations carry in their names: an operation of that surface is refused
+/// by the layer whose clause QUOTES the value, and no certificate or tag operation carries it.
+const ACME: &str = "Acme";
+
+/// Whether `operation` is refused by the layer that quotes the rejected value.
+fn quotes_the_value(operation: &str) -> bool {
+    operation.contains(ACME)
+}
 
 /// The `@pattern` both tag shapes declare, as a clause reports it: the expression
 /// without the `^` / `$` the model anchors it with
@@ -73,7 +85,7 @@ fn out_of_charset_texts() -> Vec<(&'static str, String)> {
 
 /// One row: what it exercises, the operation, the request body, the member path the
 /// clause names, the requirement it states, and the text the request submitted at that
-/// position — which no clause states ([`expected_message`]).
+/// position — which a clause states only in the layer that quotes it ([`expected_message`]).
 struct Row {
     what: String,
     operation: &'static str,
@@ -93,12 +105,17 @@ fn max_length_requirement(max: usize) -> String {
     format!("Member must have length less than or equal to {max}")
 }
 
-/// The whole single-clause envelope a row must answer with: the position alone, whichever
-/// tag position it is.
+/// The whole single-clause envelope a row must answer with: the position, and the text the
+/// request carried there as that operation's own layer states it — whichever tag position it is.
 fn expected_message(row: &Row) -> String {
+    let subject = if quotes_the_value(row.operation) {
+        format!("Value '{}' at '{}'", row.submitted, row.path)
+    } else {
+        format!("{WITHHOLDING_SUBJECT} '{}'", row.path)
+    };
     format!(
-        "1 validation error detected: {WITHHOLDING_SUBJECT} '{}' failed to satisfy constraint: {}",
-        row.path, row.requirement
+        "1 validation error detected: {subject} failed to satisfy constraint: {}",
+        row.requirement
     )
 }
 
@@ -303,8 +320,8 @@ fn rows(endpoint: &str, certificate: &str) -> Vec<Row> {
     rows
 }
 
-/// RULE: a clause about a position on ACM's tag surface names the position and states no
-/// value of the request's at it.
+/// RULE: a clause about a position on ACM's tag surface names the position and states the
+/// request's text at it as that operation's own layer does.
 #[tokio::test]
 async fn a_tag_surface_clause_names_the_position_and_the_text_it_states() {
     let router = router();
@@ -338,19 +355,28 @@ async fn a_tag_surface_clause_names_the_position_and_the_text_it_states() {
         assert_eq!(
             stated,
             expected_message(&row),
-            "case {:?} ({}): expected the ACM constraint envelope, got {stated:?}",
+            "case {:?} ({}): expected the ACM constraint envelope its layer states, got \
+             {stated:?}",
             row.what,
             row.operation
         );
-        // The position is stated WITHOUT any rendering of the value: neither the text
-        // submitted, nor the walk's count summary, nor its elision marker.
-        assert!(
-            !stated.contains(&row.submitted) && !stated.contains(" bytes]"),
-            "case {:?} ({}): the submitted text {:?} must not appear in the message, \
+        // The submitted text is stated by the ACME layer and by no other, and neither layer
+        // states a rendering the walk holds in place of a value.
+        assert_eq!(
+            stated.contains(&row.submitted),
+            quotes_the_value(row.operation),
+            "case {:?} ({}): expected the submitted text {:?} to appear in the message = {}, \
              got {stated:?}",
             row.what,
             row.operation,
-            row.submitted
+            row.submitted,
+            quotes_the_value(row.operation)
+        );
+        assert!(
+            !stated.contains(" bytes]"),
+            "case {:?} ({}): no clause may state the walk's own elision, got {stated:?}",
+            row.what,
+            row.operation
         );
     }
 

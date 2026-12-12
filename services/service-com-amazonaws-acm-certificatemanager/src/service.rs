@@ -91,11 +91,13 @@ pub mod acme_http;
 pub mod acme_jws;
 pub mod acme_role_trust;
 pub mod authorization;
+mod acme_refusals;
 mod clause_values;
 mod enum_value_sets;
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service, Violation, ViolationKind,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service, Violation,
+    ViolationKind,
 };
 use std::sync::Arc;
 
@@ -110,18 +112,20 @@ use ::aws_smithy_schema_server::constraints::{
 /// and a message without its matching code is worse than leaving both alone.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
 
-/// How ACM names the subject of a constraint clause about a position the request carried
-/// a value at: the POSITION in the input that failed, and nothing else.
+/// How the layer serving ACM's CERTIFICATE and tag operations names the subject of a
+/// constraint clause about a position the request carried a value at: the POSITION in the
+/// input that failed, and nothing else.
 ///
 /// The phrase is FIXED text — the member path is the only part of such a clause that comes
-/// from the request, so a refusal of this service reports WHICH position failed and never
-/// echoes the text that arrived there, whichever member carried it (an identifier, a
+/// from the request, so a refusal of one of those operations reports WHICH position failed
+/// and never echoes the text that arrived there, whichever member carried it (an identifier, a
 /// token, a tag key or value, a value outside an enum's set) and whether the walk kept the
 /// caller's bytes or a bounded rendering of its own (a collection's element count, a
 /// document, a value past its echo ceiling). A position with no text rendering at all
 /// states no value ([`VALUELESS_SUBJECT`], [`clause_values`]), and a member the request
 /// never sent reads as absent ([`ABSENT_SUBJECT`]), there being no position in the request
-/// to report on.
+/// to report on. The ACME operations are served by the OTHER layer, whose clause quotes that
+/// text ([`StatedBy`], [`quoted_subject`]).
 const SUBJECT: &str = "Value of the input at";
 
 /// How the subject reads when the member was ABSENT, which is the cross-service
@@ -145,6 +149,34 @@ const ABSENT_SUBJECT: &str = "Value null at";
 /// carried a value there, so stating `null` of it would report a different request than
 /// the one that was made.
 const VALUELESS_SUBJECT: &str = "Value at";
+
+/// WHICH of this service's two validation layers is wording a clause, which is what decides
+/// whether that clause states the value the request carried at the position it names.
+///
+/// ACM's surface is served by two of them, and their refusals are not worded alike. The
+/// CERTIFICATE and tag operations state the position alone ([`SUBJECT`]) — their recorded
+/// refusals carry no part of the value, whichever member it arrived at (a certificate or
+/// resource ARN, an idempotency token, a tag key or value, a value outside an enum's set, a
+/// collection past its bound). The ACME operations — the managed-ACME-server surface added
+/// beside them, which this crate serves through the same codegen — are validated by the
+/// standard server-side layer in front of them, whose clause QUOTES the rejected value in
+/// single quotes ([`quoted_subject`]). So which layer refused, and not which member carried
+/// the value or what type it has, is what the two forms discriminate; the positions with no
+/// submitted text to state ([`VALUELESS_SUBJECT`]) and the members the request never sent
+/// ([`ABSENT_SUBJECT`]) read the same under both, there being no value to quote.
+///
+/// A refusal reaches the wording seam with the violations alone and NOT the operation they
+/// came from, so the layer is chosen where the operation IS known: an ACME operation is
+/// served wrapped ([`acme_refusals`]), which words its own refusals before the centralized
+/// walk is reached, and everything else keeps [`Service::override_refusal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StatedBy {
+    /// The certificate and tag operations' layer: the position alone ([`SUBJECT`]).
+    CertificateSurface,
+    /// The ACME operations' layer: the position and the value that arrived there
+    /// ([`quoted_subject`]).
+    AcmeSurface,
+}
 
 /// The requirement one violation states, as ACM phrases it.
 ///
@@ -222,6 +254,11 @@ fn enum_value_set<S: AsRef<str>>(allowed: &[S]) -> String {
 /// the value that arrived there ([`withheld_subject`]), and the value set in the order
 /// this service states it in ([`enum_value_set`]).
 ///
+/// The withheld subject because the one handler that words this refusal is a CERTIFICATE
+/// operation's (`SearchCertificates`' filter statement), whose layer states the position
+/// alone ([`StatedBy::CertificateSurface`]); an ACME operation's refusals are worded by the
+/// other layer ([`acme_refusals`]) and never reach here.
+///
 /// `path` is the member path of the position that failed, in the wire spelling a clause
 /// names it with ([`lower_camel`] per step, dot-joined from the input root), which is
 /// the spelling the framework's own walk writes.
@@ -286,7 +323,7 @@ pub(crate) fn cross_account_arn_in_request_refusal() -> String {
 /// framework's and is not undone here — it reads as the valueless subject
 /// ([`VALUELESS_SUBJECT`]) rather than as an absent member, since the request did carry a
 /// value there.
-fn clause_subject(path: &str, violation: &Violation) -> String {
+fn clause_subject(path: &str, violation: &Violation, stated_by: StatedBy) -> String {
     if violation.sensitive {
         return valueless_subject(path);
     }
@@ -295,7 +332,10 @@ fn clause_subject(path: &str, violation: &Violation) -> String {
     };
     match clause_values::stated_value(path, stored) {
         clause_values::StatedValue::Valueless => valueless_subject(path),
-        clause_values::StatedValue::PositionOnly => withheld_subject(path),
+        clause_values::StatedValue::PositionOnly => match stated_by {
+            StatedBy::CertificateSurface => withheld_subject(path),
+            StatedBy::AcmeSurface => quoted_subject(path, stored),
+        },
     }
 }
 
@@ -315,9 +355,22 @@ fn valueless_subject(path: &str) -> String {
     format!("{VALUELESS_SUBJECT} '{path}'")
 }
 
-/// Render one constraint violation the way this service states it: the input position
-/// that failed and the requirement it failed ([`clause_subject`]).
-fn constraint_clause(violation: &Violation) -> Option<String> {
+/// The subject of a clause that states the position AND the value the request carried there,
+/// in single quotes — the form the layer serving this service's ACME operations words a clause
+/// in ([`StatedBy::AcmeSurface`]).
+///
+/// `value` is the text the validating walk recorded for that position, which for a member with
+/// a submitted text of its own is the bytes the caller sent: the whole of them, since a value
+/// that broke a bound this service declares is shorter than the ceiling one clause may quote
+/// (`service_common::validation::MAX_RESTORED_ECHO`, far above every `@length` maximum this
+/// model declares on a member with a text rendering).
+fn quoted_subject(path: &str, value: &str) -> String {
+    format!("Value '{value}' at '{path}'")
+}
+
+/// Render one constraint violation the way the layer `stated_by` names states it: the input
+/// position that failed and the requirement it failed ([`clause_subject`]).
+fn constraint_clause(violation: &Violation, stated_by: StatedBy) -> Option<String> {
     let requirement = requirement(&violation.kind)?;
     // A failure of the collection's own ELEMENT is reported against the
     // collection member, with the element's constraint SET nested — the position a
@@ -328,9 +381,10 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
     // (a list nested inside a structure, an element with no constraints of its own)
     // keeps the single violated requirement, which is never wrong.
     //
-    // Such a clause states the position alone: the position it names is the COLLECTION,
-    // which the request carried many values at rather than the one this violation was
-    // recorded for, so there is no submitted text of that position's own to quote.
+    // Such a clause states the position alone, under EITHER layer: the position it names is
+    // the COLLECTION, which the request carried many values at rather than the one this
+    // violation was recorded for, so there is no submitted text of that position's own to
+    // quote.
     let (subject, requirement) = match collection_element(&violation.path) {
         Some(collection) => (
             match (violation.sensitive, &violation.value) {
@@ -345,7 +399,10 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
                 element_constraint_set(collection).unwrap_or(requirement)
             ),
         ),
-        None => (clause_subject(&violation.path, violation), requirement),
+        None => (
+            clause_subject(&violation.path, violation, stated_by),
+            requirement,
+        ),
     };
     Some(format!(
         "{subject} failed to satisfy constraint: {requirement}"
@@ -569,7 +626,8 @@ fn one_error_envelope(clause: &str) -> String {
 
 /// The `ValidationException` message for a refusal: the AWS envelope
 /// (`N validation error(s) detected: `) over one clause per violation, in the
-/// order the validating walk found them.
+/// order the validating walk found them, each clause worded by the layer `stated_by` names
+/// ([`StatedBy`]).
 ///
 /// Two violations on the ELEMENTS of one collection member state the SAME clause — the
 /// member's whole element constraint set, reported at the member — so that clause is
@@ -577,10 +635,10 @@ fn one_error_envelope(clause: &str) -> String {
 /// the elements tripped over.
 ///
 /// `None` declines the whole refusal — see [`requirement`].
-fn constraint_envelope(violations: &[Violation]) -> Option<String> {
+fn constraint_envelope(violations: &[Violation], stated_by: StatedBy) -> Option<String> {
     let mut clauses: Vec<String> = Vec::new();
     for violation in violations {
-        let clause = constraint_clause(violation)?;
+        let clause = constraint_clause(violation, stated_by)?;
         if !clauses.contains(&clause) {
             clauses.push(clause);
         }
@@ -608,6 +666,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// operations, and it owns the shared engine so every answer is computed from the
     /// same store the control-plane handlers write.
     acme_http: acme_http::AcmeHttpSurface<Eng>,
+    /// The modelled ACME operations the generated table already holds, each wrapped so a
+    /// request it refuses is worded by the layer that serves THAT surface
+    /// ([`acme_refusals`], [`StatedBy::AcmeSurface`]). Keyed by the routing key the protocol
+    /// resolves — the key the generated table uses — and built from the SAME shared engine, so
+    /// a wrapped operation reads the one store. Every other operation is served from the
+    /// generated table and keeps [`Service::override_refusal`].
+    stated_acme: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -617,6 +682,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             acme_http: acme_http::AcmeHttpSurface::new(Arc::clone(&engine)),
+            stated_acme: acme_refusals::stated_acme_operations(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -662,6 +728,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if acme_http::carries_sigv4_credential(req) && self.acme_http.claims(req) {
             return Some(&self.acme_http);
         }
+        // A request naming one of the modelled ACME operations is served by the SAME
+        // operation the generated table holds — the key is that table's own, resolved by that
+        // table's own protocol — wrapped so a request it refuses is worded by the layer that
+        // serves the ACME surface ([`acme_refusals`]). This is not a re-route: a key the model
+        // does not name, and every key naming a certificate or tag operation, resolves to
+        // `None` here exactly as it would in the generated table, so the router's routing-error
+        // path is unchanged.
+        if let Ok(key) = self.entry.protocol().routing_key(req) {
+            if let Some(stated) = self.stated_acme.get(key) {
+                return Some(stated);
+            }
+        }
         // Everything else resolves through the generated routing table.
         None
     }
@@ -671,10 +749,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // required member, or a value outside a declared bound) to let this
         // service reword it.
         //
-        // ACM states a member-constraint failure against the INPUT POSITION that
-        // failed and the constraint it failed, with nothing of the value that
-        // arrived there ([`SUBJECT`]) — a member the request did not send reads as
-        // absent instead ([`ABSENT_SUBJECT`]) and a position with no text rendering
+        // It is reached for the CERTIFICATE and tag operations: an ACME operation is served
+        // wrapped ([`acme_refusals`]), which words its own refusals — quoting the value the
+        // request carried — before this walk is reached. So the layer this states is the
+        // certificate surface's ([`StatedBy::CertificateSurface`]): a member-constraint failure
+        // against the INPUT POSITION that failed and the constraint it failed, with nothing of
+        // the value that arrived there ([`SUBJECT`]) — a member the request did not send reads
+        // as absent instead ([`ABSENT_SUBJECT`]) and a position with no text rendering
         // of its own states no value ([`VALUELESS_SUBJECT`],
         // [`clause_values`]). A `@pattern`
         // requirement names the expression without the model's `^` / `$`
@@ -688,7 +769,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(violations)?,
+                message: constraint_envelope(violations, StatedBy::CertificateSurface)?,
             }),
             _ => None,
         }

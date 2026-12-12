@@ -6,16 +6,19 @@
 //! Three rules, each asserted over a TABLE rather than the one request a trace
 //! happened to record:
 //!
-//! 1. A constraint clause names THE POSITION in the input that failed and states nothing
-//!    of the value the request carried there — `Value of the input at '<member path>'
-//!    failed to satisfy constraint: <requirement>`, and never a rendering the validating
+//! 1. A constraint clause names THE POSITION in the input that failed and states the value the
+//!    request carried there as the LAYER that refused words it — `Value of the input at
+//!    '<member path>' failed to satisfy constraint: <requirement>` for the certificate and tag
+//!    operations, `Value '<the value as submitted>' at '<member path>' …` for the ACME
+//!    operations — and never a rendering the validating
 //!    walk holds in place of a value either (a collection's element count, an elision past
 //!    its echo cap). The rows span
 //!    the constraint kinds (`@length` minimum and maximum, `@pattern`, `@range`), the
 //!    member depth (a top-level member, a member of a structure under a UNION member, a
 //!    collection element), the member classes (a plain string, a resource identifier, a
-//!    request token, tag content) and the value forms (empty, short, out of charset, at a
-//!    bound, past a bound, far past the echo cap). A refused create writes nothing and a
+//!    request token, tag content), the value forms (empty, short, out of charset, at a
+//!    bound, past a bound, far past the echo cap) and both layers. A refused create writes
+//!    nothing and a
 //!    well-formed one is still served, so such a clause is the modelled constraint's
 //!    refusal rather than a handler turning requests away.
 //! 2. A tag whose key or value begins with the `aws:` prefix AWS reserves is refused
@@ -72,8 +75,28 @@ const DOMAIN_NAME_PATTERN: &str = r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([
 /// The `@pattern` of `com.amazonaws.acm#TagValue`, unanchored, as a clause reports it.
 const TAG_VALUE_PATTERN: &str = r"([\p{L}\p{Z}\p{N}_.:/=+\-@]*)";
 
-/// How a clause reads at a position the request carried a value at: the position alone.
+/// How a clause reads at a position the request carried a value at, in the layer serving the
+/// certificate and tag operations: the position alone.
 const WITHHOLDING_SUBJECT: &str = "Value of the input at";
+
+/// The word ACM's ACME operations carry in their names: an operation of that surface is refused
+/// by the layer whose clause QUOTES the value, and no certificate or tag operation carries it.
+const ACME: &str = "Acme";
+
+/// Whether `operation` is refused by the layer that quotes the rejected value.
+fn quotes_the_value(operation: &str) -> bool {
+    operation.contains(ACME)
+}
+
+/// The subject a clause of `operation` about `path` opens with, over the value `submitted` the
+/// request carried there — read off the operation, so the rows below assert the RULE.
+fn subject(operation: &str, path: &str, submitted: &str) -> String {
+    if quotes_the_value(operation) {
+        format!("Value '{submitted}' at '{path}'")
+    } else {
+        format!("{WITHHOLDING_SUBJECT} '{path}'")
+    }
+}
 
 /// How the validating walk renders a value it has no text for: a list's element count
 /// (`<n> items`) and, past the echo cap, a prefix plus `... [<n> bytes]`. Neither is
@@ -82,7 +105,7 @@ const WALK_RENDERINGS: [&str; 2] = [" items", " bytes]"];
 
 /// One subject row: what it exercises, the operation, the request body, the member path
 /// the clause names, the requirements it states in order, and the text the request
-/// submitted there — which no clause states.
+/// submitted there — which a clause states only in the layer that quotes it.
 struct SubjectCase<'a> {
     what: &'a str,
     operation: &'a str,
@@ -143,7 +166,7 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
 
     vec![
         // The position the issue recorded: a top-level string outside its `@pattern`, whose
-        // clause names the position and states nothing of the domain the request sent.
+        // clause names the position and quotes the domain the request sent.
         SubjectCase {
             what: "a domain name carrying an underscore",
             operation: "CreateAcmeDomainValidation",
@@ -171,7 +194,8 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             submitted: "status-\u{2705}.example.com".to_string(),
         },
         // An EMPTY domain name, which trips both of the member's constraints: every clause
-        // of a many-clause envelope names the position and none states the value.
+        // of a many-clause envelope names the position and states the same value, which here
+        // renders as the empty quotes.
         SubjectCase {
             what: "an empty domain name, under its minimum length and outside its pattern",
             operation: "CreateAcmeDomainValidation",
@@ -293,8 +317,8 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
             requirements: vec![min_length(1)],
             submitted: String::new(),
         },
-        // A value far past the walk's echo cap, which holds only an elision of it — no text
-        // the caller sent survives for a clause to quote.
+        // A value far past the walk's echo cap, which the restoring walk puts back in full:
+        // the clause quotes the text the caller sent and never the walk's elision of it.
         SubjectCase {
             what: "a domain name far past the walk's echo cap",
             operation: "CreateAcmeDomainValidation",
@@ -311,8 +335,9 @@ fn subject_cases(endpoint: &str) -> Vec<SubjectCase<'static>> {
 }
 
 /// RULE: a constraint clause names the position that failed and the requirement it
-/// failed, and states nothing of the value the request carried there — neither that value
-/// nor a rendering the validating walk holds in its place.
+/// failed, and states the value the request carried there as its own layer words it — the
+/// value as submitted, or nothing of it — and never a rendering the validating walk holds in
+/// its place.
 #[tokio::test]
 async fn a_clause_names_the_position_and_the_text_it_states() {
     let router = router();
@@ -335,22 +360,26 @@ async fn a_clause_names_the_position_and_the_text_it_states() {
              {response}"
         );
         let stated = error_message(&response);
-        let subject = format!("{WITHHOLDING_SUBJECT} '{path}'");
+        let subject = subject(operation, path, &submitted);
         assert_eq!(
             stated,
             envelope(&subject, &requirements),
-            "case {what:?} ({operation}): expected the ACM constraint envelope, got {stated:?}"
+            "case {what:?} ({operation}): expected the ACM constraint envelope its layer \
+             states, got {stated:?}"
         );
-        // The position is stated WITHOUT any rendering of the value: neither the text
-        // submitted (where there is any to confuse it with), nor the walk's count summary,
-        // nor its elision marker.
+        // The value the request submitted is stated by the ACME layer and by no other: a
+        // clause of the certificate and tag operations names the position alone.
         if !submitted.is_empty() {
-            assert!(
-                !stated.contains(&submitted),
-                "case {what:?} ({operation}): the submitted value {submitted:?} must not be \
-                 stated, got {stated:?}"
+            assert_eq!(
+                stated.contains(&submitted),
+                quotes_the_value(operation),
+                "case {what:?} ({operation}): expected the submitted value {submitted:?} to be \
+                 stated = {}, got {stated:?}",
+                quotes_the_value(operation)
             );
         }
+        // Neither layer states a rendering the walk holds in place of a value: not its count
+        // summary, and not its elision marker.
         for rendering in WALK_RENDERINGS {
             assert!(
                 !stated.contains(rendering),

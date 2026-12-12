@@ -3,9 +3,12 @@
 //! What a constraint clause STATES in place of the value at the position it names, over
 //! the wire (`POST /`, `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE: a clause names the input POSITION that failed and states nothing of the value the
-//! request carried there — `Value of the input at '<member path>' failed to satisfy
-//! constraint: <requirement>` — whichever member that is, an identifier among them; and
+//! RULE: a clause names the input POSITION that failed and states the value the request carried
+//! there as the LAYER that refused words it — `Value of the input at '<member path>' failed to
+//! satisfy constraint: <requirement>` from the layer serving the certificate and tag operations,
+//! and `Value '<the value as submitted>' at '<member path>' failed to satisfy constraint:
+//! <requirement>` from the layer serving the ACME operations — whichever member that is, an
+//! identifier among them; and
 //! for a member whose value has no text rendering at all, a BLOB, it states the position
 //! with nothing standing in for the value (`Value at '<member path>' failed to satisfy
 //! constraint: <requirement>`), whether or not that blob member is `@sensitive`.
@@ -94,20 +97,38 @@ fn binding_arn_of_length(length: usize) -> String {
     format!("{prefix}{}", "b".repeat(padding))
 }
 
-/// One scalar row: what it exercises, the operation, the body, the member path and the
-/// requirements the clauses state in order.
+/// How the word ACM's ACME operations carry in their names reads: an operation of that surface
+/// is refused by the layer whose clause QUOTES the value, and no certificate or tag operation
+/// carries it.
+const ACME: &str = "Acme";
+
+/// The subject a clause of `operation` about `path` opens with, over the value `submitted` the
+/// request carried there: read off the operation so the rows below assert the RULE rather than a
+/// per-row expectation.
+fn subject(operation: &str, path: &str, submitted: &str) -> String {
+    if operation.contains(ACME) {
+        format!("Value '{submitted}' at '{path}'")
+    } else {
+        format!("Value of the input at '{path}'")
+    }
+}
+
+/// One scalar row: what it exercises, the operation, the body, the member path, the value the
+/// request carries there and the requirements the clauses state in order.
 struct Quoted<'a> {
     what: &'a str,
     operation: &'a str,
     body: Value,
     path: &'a str,
+    submitted: String,
     requirements: Vec<String>,
 }
 
-/// The rows the position-only half of the rule is asserted over.
+/// The rows the clause-subject half of the rule is asserted over.
 fn quoted_rows() -> Vec<Quoted<'static>> {
     let over_limit = binding_arn_of_length(BINDING_ARN_MAX + 1);
     let malformed = format!("arn:aws:acm:{REGION}:{ACCOUNT}:acme-endpoint/endpoint-1/binding/b-1");
+    let endpoint_arn = format!("arn:aws:acm:{REGION}:{ACCOUNT}:endpoint/x");
 
     vec![
         // The recorded position: an identifier one character past its maximum, and
@@ -115,8 +136,9 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
         Quoted {
             what: "a binding ARN one character past its maximum length",
             operation: "DeleteAcmeExternalAccountBinding",
-            body: json!({ "AcmeExternalAccountBindingArn": over_limit }),
+            body: json!({ "AcmeExternalAccountBindingArn": over_limit.clone() }),
             path: "acmeExternalAccountBindingArn",
+            submitted: over_limit,
             requirements: vec![max_length(BINDING_ARN_MAX)],
         },
         // The other recorded position: an identifier outside the shape's pattern.
@@ -125,40 +147,46 @@ fn quoted_rows() -> Vec<Quoted<'static>> {
             operation: "DeleteAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": malformed.clone() }),
             path: "acmeExternalAccountBindingArn",
+            submitted: malformed.clone(),
             requirements: vec![pattern(BINDING_ARN_PATTERN)],
         },
         // The EMPTY identifier, which breaks both of the shape's constraints: every clause
-        // of a many-clause envelope names the position and none of them states the value.
+        // of a many-clause envelope names the position and states the same value, which here
+        // renders as the empty quotes.
         Quoted {
             what: "an empty binding ARN, under its minimum length and outside its pattern",
             operation: "DeleteAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": "" }),
             path: "acmeExternalAccountBindingArn",
+            submitted: String::new(),
             requirements: vec![min_length(1), pattern(BINDING_ARN_PATTERN)],
         },
-        // The same member on another operation: the clause is the member's, not the
-        // operation's.
+        // The same member on another operation of the same surface.
         Quoted {
             what: "the same malformed binding ARN on the read operation",
             operation: "DescribeAcmeExternalAccountBinding",
             body: json!({ "AcmeExternalAccountBindingArn": malformed.clone() }),
             path: "acmeExternalAccountBindingArn",
+            submitted: malformed,
             requirements: vec![pattern(BINDING_ARN_PATTERN)],
         },
-        // A second ARN shape, on a certificate operation.
+        // A second ARN shape, on a certificate operation — the OTHER layer, which states the
+        // position alone.
         Quoted {
             what: "a malformed certificateArn",
             operation: "DeleteCertificate",
             body: json!({ "CertificateArn": "arn:aws:acm:not-an-arn" }),
             path: "certificateArn",
+            submitted: "arn:aws:acm:not-an-arn".to_string(),
             requirements: vec![pattern(ARN_PATTERN)],
         },
         // A third ARN shape, on an ACME operation.
         Quoted {
             what: "a malformed acmeEndpointArn on the delete",
             operation: "DeleteAcmeEndpoint",
-            body: json!({ "AcmeEndpointArn": "arn:aws:acm:us-west-2:000000000000:endpoint/x" }),
+            body: json!({ "AcmeEndpointArn": endpoint_arn.clone() }),
             path: "acmeEndpointArn",
+            submitted: endpoint_arn,
             requirements: vec![pattern(ENDPOINT_ARN_PATTERN)],
         },
     ]
@@ -240,10 +268,11 @@ fn blob_rows() -> Vec<Blob<'static>> {
     ]
 }
 
-/// RULE (position-only half): a clause about a scalar member names the position that
-/// failed and states nothing of the value that arrived there, for every row of the table.
+/// RULE (clause-subject half): a clause about a scalar member names the position that
+/// failed and states the value that arrived there as the layer serving that operation words
+/// it, for every row of the table.
 #[tokio::test]
-async fn a_scalar_clause_states_the_position_and_no_value() {
+async fn a_scalar_clause_states_the_position_and_its_layers_value_form() {
     let router = router();
 
     for row in quoted_rows() {
@@ -252,6 +281,7 @@ async fn a_scalar_clause_states_the_position_and_no_value() {
             operation,
             body,
             path,
+            submitted,
             requirements,
         } = row;
         let (status, response) = call(&router, operation, &body).await;
@@ -265,7 +295,8 @@ async fn a_scalar_clause_states_the_position_and_no_value() {
             .iter()
             .map(|requirement| {
                 format!(
-                    "Value of the input at '{path}' failed to satisfy constraint: {requirement}"
+                    "{} failed to satisfy constraint: {requirement}",
+                    subject(operation, path, &submitted)
                 )
             })
             .collect();
@@ -273,7 +304,7 @@ async fn a_scalar_clause_states_the_position_and_no_value() {
         assert_eq!(
             stated,
             envelope(&clauses),
-            "case {what:?} ({operation}): expected the position-only clause envelope, got \
+            "case {what:?} ({operation}): expected the clause envelope its layer states, got \
              {stated:?}"
         );
     }
