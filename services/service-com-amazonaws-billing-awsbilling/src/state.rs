@@ -2558,9 +2558,64 @@ const PAGE_TOKEN_SCOPE_SEPARATOR: char = '\u{0}';
 ///
 /// Hex keeps the token inside the modeled `PageToken` pattern
 /// (`^[-a-zA-Z0-9+=/_]+$`) and length (1..4095) for every payload and read name
-/// the service mints, and carries no meaning a client could construct one from.
+/// a read of short modeled values mints, and carries no meaning a client could
+/// construct one from. It is the spelling of this pair; a read whose longest
+/// payload it would not hold goes through the very same minting and acceptance
+/// rule under [`PageTokenSpelling::Base64`], which is the ONLY thing such a
+/// read decides for itself.
 pub fn encode_page_token(key: &PageTokenKey, minted_by: &str, last: &str) -> String {
-    ::hex::encode(key.mint(&format!(
+    encode_page_token_spelled(PageTokenSpelling::Hex, key, minted_by, last)
+}
+
+/// How a read SPELLS the authenticated bytes of its tokens on the wire.
+///
+/// The ONE thing a read chooses about its `nextToken`: the binding to the read
+/// that minted it, the binding to the sequence it is a cut point of, the
+/// authentication under the store's key and the refusal of everything else are
+/// the same whichever spelling carries them. Both spellings stay inside the
+/// modeled `PageToken` pattern (`^[-a-zA-Z0-9+=/_]+$`, which admits the hex
+/// digits and the whole standard base64 alphabet alike), so what decides
+/// between them is the modeled `PageToken` LENGTH (1..4095) against the longest
+/// payload the read can mint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageTokenSpelling {
+    /// Lower-case hexadecimal, two characters per byte: what a read whose
+    /// payload is built from short modeled values (a `BillingMonth`, an
+    /// `AccountId`, an ARN, a position) takes.
+    Hex,
+    /// Standard base64, four characters per three bytes: the denser of the two,
+    /// which a read whose longest payload hex would not hold inside the modeled
+    /// `PageToken` length takes.
+    Base64,
+}
+
+impl PageTokenSpelling {
+    /// `bytes` as the string that travels on the wire.
+    fn spell(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Hex => ::hex::encode(bytes),
+            Self::Base64 => ::aws_smithy_types::base64::encode(bytes),
+        }
+    }
+
+    /// The bytes `token` spells, or `None` when it is not this spelling at all.
+    fn read(self, token: &str) -> Option<Vec<u8>> {
+        match self {
+            Self::Hex => ::hex::decode(token).ok(),
+            Self::Base64 => ::aws_smithy_types::base64::decode(token).ok(),
+        }
+    }
+}
+
+/// [`encode_page_token`] with the transcoding chosen by the read, for the one
+/// read whose payload the hex every other read spells would not hold.
+fn encode_page_token_spelled(
+    spelling: PageTokenSpelling,
+    key: &PageTokenKey,
+    minted_by: &str,
+    last: &str,
+) -> String {
+    spelling.spell(&key.mint(&format!(
         "{minted_by}{PAGE_TOKEN_SCOPE_SEPARATOR}{last}"
     )))
 }
@@ -2576,7 +2631,19 @@ pub fn encode_page_token(key: &PageTokenKey, minted_by: &str, last: &str) -> Str
 /// [`PAGE_TOKEN_REFUSAL`] and [`PAGE_TOKEN_FIELD_REFUSAL`] so the refusal reads
 /// the same whichever read answered it.
 pub fn decode_page_token(key: &PageTokenKey, read_by: &str, token: &str) -> Option<String> {
-    let cursor = key.cursor_of(&::hex::decode(token).ok()?)?;
+    decode_page_token_spelled(PageTokenSpelling::Hex, key, read_by, token)
+}
+
+/// [`decode_page_token`] with the transcoding chosen by the read, the mirror of
+/// [`encode_page_token_spelled`]: a token spelled any other way is not one this
+/// read minted, so it names no cut point.
+fn decode_page_token_spelled(
+    spelling: PageTokenSpelling,
+    key: &PageTokenKey,
+    read_by: &str,
+    token: &str,
+) -> Option<String> {
+    let cursor = key.cursor_of(&spelling.read(token)?)?;
     let (minted_by, payload) = cursor.split_once(PAGE_TOKEN_SCOPE_SEPARATOR)?;
     (minted_by == read_by).then(|| payload.to_string())
 }
@@ -2616,6 +2683,20 @@ pub fn encode_scoped_page_token(
     scope: &[(&str, &str)],
     last: &str,
 ) -> String {
+    encode_scoped_page_token_spelled(PageTokenSpelling::Hex, key, minted_by, scope, last)
+}
+
+/// [`encode_scoped_page_token`] with the transcoding chosen by the read: the
+/// spelling is the one decision a read takes about its own tokens, so a read
+/// whose cursor is a long modeled value mints through this very minting rule
+/// rather than carrying a codec of its own.
+pub fn encode_scoped_page_token_spelled(
+    spelling: PageTokenSpelling,
+    key: &PageTokenKey,
+    minted_by: &str,
+    scope: &[(&str, &str)],
+    last: &str,
+) -> String {
     let mut payload = String::new();
     for (names, value) in scope {
         // A scope field is read back by POSITION, so a value that spelled the
@@ -2631,7 +2712,7 @@ pub fn encode_scoped_page_token(
         payload.push(PAGE_TOKEN_FIELD_SEPARATOR);
     }
     payload.push_str(last);
-    encode_page_token(key, minted_by, &payload)
+    encode_page_token_spelled(spelling, key, minted_by, &payload)
 }
 
 /// What a `nextToken` offered to a scoped paginated read names.
@@ -2663,7 +2744,22 @@ pub fn decode_scoped_page_token<'scope>(
     token: &str,
     scope: &'scope [(&str, &str)],
 ) -> ScopedPageToken<'scope> {
-    let Some(payload) = decode_page_token(key, read_by, token) else {
+    decode_scoped_page_token_spelled(PageTokenSpelling::Hex, key, read_by, token, scope)
+}
+
+/// [`decode_scoped_page_token`] with the transcoding chosen by the read, the
+/// mirror of [`encode_scoped_page_token_spelled`]: one acceptance rule, whose
+/// four decisions — the spelling, the read that minted the token, the sequence
+/// it is a cut point of, and the authenticator over all of it — are taken here
+/// for every paginated read of this crate.
+pub fn decode_scoped_page_token_spelled<'scope>(
+    spelling: PageTokenSpelling,
+    key: &PageTokenKey,
+    read_by: &str,
+    token: &str,
+    scope: &'scope [(&str, &str)],
+) -> ScopedPageToken<'scope> {
+    let Some(payload) = decode_page_token_spelled(spelling, key, read_by, token) else {
         return ScopedPageToken::Unusable;
     };
     // The scope fields come first, one per member, and everything behind them is

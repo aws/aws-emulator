@@ -174,10 +174,24 @@ fn invalid_field(member: &str, why: &str) -> GetBillingPreferencesError {
     .into()
 }
 
-/// The separator between the fields a `nextToken` carries. The cursor is the
-/// LAST field, so a preference key — whose modeled pattern
-/// (`^[a-zA-Z0-9-\/\*: ]+$`) admits this character — reads back whole.
-const PAGE_TOKEN_SEPARATOR: char = ':';
+/// How this read spells the authenticated bytes of its `nextToken`, the one
+/// decision about its tokens that is its own: base64 keeps the token inside the
+/// modeled `PageToken` pattern (`^[-a-zA-Z0-9+=/_]+$`, which admits the whole
+/// standard base64 alphabet) and length (1..4095) for every `PreferenceKey` the
+/// model admits — up to 2148 characters, which the hex this service's shorter
+/// walks spell their tokens in would not hold once the read's name, the scope
+/// and the authenticator travel with it.
+const PAGE_TOKEN_SPELLING: crate::state::PageTokenSpelling =
+    crate::state::PageTokenSpelling::Base64;
+
+/// What the first member that chooses the SEQUENCE this read walks names, as
+/// the refusal of a token minted for another one words it: the feature whose
+/// preferences are paged.
+const SCOPE_FEATURE: &str = "feature";
+
+/// What the second such member names: the filters that narrow which of the
+/// feature's keys the walk holds, carried as [`Selection::scope`].
+const SCOPE_FILTERS: &str = "set of filters";
 
 /// What the scope digests for a request whose filters narrow nothing — a value
 /// no preference key can spell, so "every key" is never the scope of a request
@@ -193,91 +207,63 @@ const SCOPE_KEY_TERMINATOR: &[u8] = b"\0";
 /// benefit are never the scope of a request that named keys.
 const SCOPE_ONE_BENEFIT: &[u8] = b"\0benefit";
 
-/// The opaque `nextToken` for a page of `feature` taken under the filter scope
-/// `scope`, whose last entry was `cursor`.
+/// The members a `nextToken` of this walk is scoped by, each paired with the
+/// value this request carries for it: the feature whose preferences are paged
+/// and the digest of the filters that narrow them.
 ///
-/// All three fields travel in it, because all three decide which entry the next
-/// page resumes after: the feature and the filters select the sequence, and the
-/// cursor names the entry within it (`state::PreferenceEntry::cursor`) — not a
+/// Both decide which entry the next page resumes after, so both travel in the
+/// token beside the cursor (`state::PreferenceEntry::cursor`, a VALUE and not a
 /// count of entries already delivered, which a write between two pages would
-/// move.
-///
-/// Those three fields are the cursor AUTHENTICATED under `key`, the secret the
-/// store drew from the system's randomness
-/// ([`crate::state::ComAmazonawsBillingAwsbillingState::page_token_key`], the
-/// workspace's one reading of that): the fields stay readable — a continuation
-/// token is opaque, not confidential — but no caller can produce the
-/// authenticator for a page boundary of its own, so a token this store did not
-/// mint is refused rather than honoured, exactly as it is for this service's
-/// other paginated reads.
-///
-/// base64 keeps the token inside the modeled `PageToken` pattern
-/// (`^[-a-zA-Z0-9+=/_]+$`, which admits the whole standard base64 alphabet) and
-/// length (1..4095) for every `PreferenceKey` the model admits — up to 2148
-/// characters, which the hex the other reads spell their tokens in would not
-/// hold once the authenticator travels with it — and it is the codec
-/// `aws_smithy_types` already carries, so no second one is introduced for it.
-fn encode_page_token(
-    key: &crate::state::PageTokenKey,
-    feature: &str,
-    scope: &str,
-    cursor: &str,
-) -> String {
-    ::aws_smithy_types::base64::encode(key.mint(&format!(
-        "{feature}{PAGE_TOKEN_SEPARATOR}{scope}{PAGE_TOKEN_SEPARATOR}{cursor}"
-    )))
+/// move) and both are compared with the resuming request's.
+fn token_scope<'request>(
+    feature: &'request str,
+    scope: &'request str,
+) -> [(&'request str, &'request str); 2] {
+    [(SCOPE_FEATURE, feature), (SCOPE_FILTERS, scope)]
 }
 
 /// The entry a `nextToken` resumes strictly after, or a `ValidationException`
 /// when the token is not one this service issued for this very walk: one it did
-/// not mint at all — one that is not base64, one whose authenticator does not
-/// match the fields it travels with, so a value a caller assembled — one minted
+/// not mint at all — one that is not this read's spelling, one whose
+/// authenticator does not match the fields it travels with, so a value a caller
+/// assembled, and one minted for another of this service's reads — one minted
 /// for another feature, and one minted under filters that select other entries
 /// than this request's do.
-fn decode_page_token(
+///
+/// Every one of those decisions is the crate's one acceptance rule in
+/// `crate::state`, shared with this service's other paginated reads so a client
+/// sees the same refusals whichever read answered it; only the SPELLING of the
+/// token bytes is this read's own ([`PAGE_TOKEN_SPELLING`]).
+fn cut_point(
     key: &crate::state::PageTokenKey,
+    read_by: &str,
     token: &str,
-    feature: &str,
-    scope: &str,
+    scope: &[(&str, &str)],
 ) -> Result<String, GetBillingPreferencesError> {
-    let decoded = ::aws_smithy_types::base64::decode(token)
-        .ok()
-        .and_then(|bytes| key.cursor_of(&bytes))
-        .and_then(|text| {
-            let (stored_feature, rest) = text.split_once(PAGE_TOKEN_SEPARATOR)?;
-            let (stored_scope, cursor) = rest.split_once(PAGE_TOKEN_SEPARATOR)?;
-            Some((
-                stored_feature.to_string(),
-                stored_scope.to_string(),
-                cursor.to_string(),
-            ))
-        });
-    let Some((stored_feature, stored_scope, cursor)) = decoded else {
-        return Err(GetBillingPreferencesErrorModeled::ValidationException(
-            ValidationException {
+    match crate::state::decode_scoped_page_token_spelled(
+        PAGE_TOKEN_SPELLING,
+        key,
+        read_by,
+        token,
+        scope,
+    ) {
+        crate::state::ScopedPageToken::Cursor(cursor) => Ok(cursor),
+        crate::state::ScopedPageToken::OtherSequence(names) => Err(invalid_field(
+            "nextToken",
+            &format!("the pagination token was issued for another {names}"),
+        )),
+        crate::state::ScopedPageToken::Unusable => Err(
+            GetBillingPreferencesErrorModeled::ValidationException(ValidationException {
                 message: crate::state::PAGE_TOKEN_REFUSAL.to_string(),
                 reason: crate::state::VALIDATION_REASON_CANNOT_PARSE.to_string(),
                 field_list: Some(vec![ValidationExceptionField {
                     name: "nextToken".to_string(),
                     message: crate::state::PAGE_TOKEN_FIELD_REFUSAL.to_string(),
                 }]),
-            },
-        )
-        .into());
-    };
-    if stored_feature != feature {
-        return Err(invalid_field(
-            "nextToken",
-            "the pagination token was issued for another feature",
-        ));
+            })
+            .into(),
+        ),
     }
-    if stored_scope != scope {
-        return Err(invalid_field(
-            "nextToken",
-            "the pagination token was issued for another set of filters",
-        ));
-    }
-    Ok(cursor)
 }
 
 /// Whether `filter` is the `PREFERENCE_KEY` filter — the one filter this
@@ -556,6 +542,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The scope of the selection every token of this walk is bound to.
         let scope = selection.scope();
+        let token_scope = token_scope(feature, &scope);
 
         // The page resumes strictly AFTER the entry the previous page ended on,
         // so a preference written or removed between two pages cannot make the
@@ -565,7 +552,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store by value so the walk below can borrow the entries it reports.
         let page_key = state.page_token_key();
         let resume_after = match input.next_token.as_deref() {
-            Some(token) => Some(decode_page_token(&page_key, token, feature, &scope)?),
+            Some(token) => Some(cut_point(&page_key, Self::NAME, token, &token_scope)?),
             None => None,
         };
 
@@ -605,10 +592,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page.push(entry);
         }
         let next_token = match (more_to_come, page.last()) {
-            (true, Some(last)) => Some(encode_page_token(
+            (true, Some(last)) => Some(crate::state::encode_scoped_page_token_spelled(
+                PAGE_TOKEN_SPELLING,
                 &page_key,
-                feature,
-                &scope,
+                Self::NAME,
+                &token_scope,
                 &last.cursor,
             )),
             _ => None,
