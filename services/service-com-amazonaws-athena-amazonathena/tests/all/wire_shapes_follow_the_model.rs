@@ -5,9 +5,9 @@
 //! THE RULE UNDER TEST: the wire form of a structure IS the model's own member list — one
 //! member per member the model declares on that shape, under the model's name for it, at a
 //! position of its own — plus the members this service reports that the model does not declare,
-//! each of which sits in a namespace of its own rather than claiming to be modelled. A shape
-//! the model declares nothing of at all is wholly this service's, and every member of it sits
-//! in that same namespace.
+//! each of which sits in a namespace of its own rather than claiming to be modelled, and each of
+//! which comes AFTER every member the model declares. A shape the model declares nothing of at
+//! all is wholly this service's, and every member of it sits in that same namespace.
 //!
 //! WHY THAT IS PINNED HERE. Most of this service's shapes are declared through
 //! `#[smithy_macros::smithy(shape = ...)]`, which derives the member list FROM the model and
@@ -20,12 +20,23 @@
 //! this service has been reporting as recorded behaviour, which is the signal to move that member
 //! into the model's own place in the list and put the derive back.
 //!
-//! The rows span the class the rule generalises over: a shape with one recorded member and shapes
-//! with two; a recorded member that is a scalar, a structure and a list; shapes that are wholly
-//! recorded, which the model declares no shape for; and — as the contrast the rule holds for just
-//! the same — shapes declared through the derive, which carry no recorded member at all. Every
-//! row's expectation is read from `smithy-model/com-amazonaws-athena-amazonathena.json`, the model
-//! this crate is compiled against, and none of it is written out here.
+//! WHICH MEMBERS ARE THIS SERVICE'S OWN IS READ OFF THE SCHEMA, never restated here. A member the
+//! model does not declare is exactly the one whose shape id sits in [`RECORDED_NAMESPACE`] — the
+//! `recorded(...)` form of the member declaration is what puts it there — so each row below names
+//! a shape and the schema the codec drives it through, and every expectation this suite measures
+//! against comes from the model on disk or from that schema. A hand-written second copy of those
+//! member names here would restate, in a file nobody declaring one is editing, a fact the schema
+//! already carries: the two copies then disagree the moment a shape legitimately gains a member
+//! this service reports, and this suite fails for a wire form that is right. What such a member
+//! CARRIES is recorded behaviour, pinned on the wire where that behaviour is pinned
+//! (`work_group_upgrade_agent_state.rs`, `query_execution_detail.rs`), not against the model.
+//!
+//! The rows span the class the rule generalises over: shapes with one member this service reports
+//! and shapes with two; such a member that is a scalar, a structure and a list; shapes that are
+//! wholly recorded, which the model declares no shape for; and — as the contrast the rule holds
+//! for just the same — shapes declared through the derive, which carry no such member at all.
+//! Every row's expectation is read from `smithy-model/com-amazonaws-athena-amazonathena.json`,
+//! the model this crate is compiled against, and none of it is written out here.
 
 use std::collections::BTreeSet;
 
@@ -52,16 +63,13 @@ const MODEL_PATH: &str = concat!(
 /// The namespace the model declares this service's own shapes in.
 const SERVICE_NAMESPACE: &str = "com.amazonaws.athena";
 
-/// One shape under test: the schema this service reads and writes it through, and the members
-/// it reports that the model does not declare.
+/// One shape under test: the schema this service reads and writes it through, which is what
+/// carries the shape's member list, the wire names and the positions an answer carries.
 struct Case {
     /// The shape's local name, which is also the name the model declares it under.
     local: &'static str,
-    /// The schema the codec drives the shape through — the member list, the wire names and the
-    /// positions that answer carries.
+    /// The schema the codec drives the shape through.
     schema: &'static Schema,
-    /// The members the service reports that the model does not declare, in any order.
-    recorded: &'static [&'static str],
 }
 
 /// The model, parsed.
@@ -100,152 +108,128 @@ fn member_names(case: &Case) -> Vec<&'static str> {
         .collect()
 }
 
+/// The members of `case` this service reports beyond the model: the ones whose shape id sits in
+/// [`RECORDED_NAMESPACE`], read off the schema itself rather than restated here.
+fn reported_members(case: &Case) -> BTreeSet<String> {
+    case.schema
+        .members()
+        .iter()
+        .copied()
+        .filter(|member| member.shape_id().namespace() == RECORDED_NAMESPACE)
+        .map(|member| {
+            member
+                .member_name()
+                .expect("a struct member names a member")
+                .to_string()
+        })
+        .collect()
+}
+
 /// The shapes the model declares, as this service writes them: each one's hand-written or derived
-/// member list, with the members the service reports beyond the model's own.
+/// member list.
 ///
 /// The hand-written ones are the `ath_schema_and_codec!` blocks of `ops::types`
 /// (`capacity_reservation_wire`, `engine_version_wire`, `managed_query_results_wire`,
-/// `work_group_configuration_wire`, `get_query_results_types`, `get_query_execution_types`); the
-/// rest are declared through the derive and carry no recorded member, and are here because the
-/// rule holds for them just the same.
+/// `work_group_configuration_wire`, `work_group_summary_wire`, `get_query_results_types`,
+/// `get_query_execution_types`); the rest are declared through the derive and carry no member
+/// beyond the model's own, and are here because the rule holds for them just the same.
 fn modelled_cases() -> Vec<Case> {
     vec![
         Case {
             local: "EngineVersion",
             schema: ENGINE_VERSION_SCHEMA,
-            recorded: &["Category"],
         },
         Case {
             local: "WorkGroupConfiguration",
             schema: WORK_GROUP_CONFIGURATION_SCHEMA,
-            recorded: &["QuerySchedulingType"],
         },
         Case {
             local: "CapacityReservation",
             schema: CAPACITY_RESERVATION_SCHEMA,
-            recorded: &["CapacityLockTime", "LastCapacityAllocation"],
         },
         Case {
             local: "CapacityAllocation",
             schema: CAPACITY_ALLOCATION_SCHEMA,
-            recorded: &["LastAllocationStatus", "SubmissionTime"],
         },
         Case {
             local: "ManagedQueryResultsConfiguration",
             schema: MANAGED_QUERY_RESULTS_CONFIGURATION_SCHEMA,
-            recorded: &["TimeToLive"],
         },
         Case {
             local: "GetQueryResultsOutput",
             schema: GET_QUERY_RESULTS_OUTPUT_SCHEMA,
-            recorded: &["Output"],
         },
         Case {
             local: "ResultSet",
             schema: RESULT_SET_SCHEMA,
-            recorded: &["ColumnInfos", "ResultRows"],
         },
         Case {
             local: "GetQueryExecutionOutput",
             schema: GET_QUERY_EXECUTION_OUTPUT_SCHEMA,
-            recorded: &["QueryExecutionDetail"],
         },
         Case {
             local: "QueryExecution",
             schema: QUERY_EXECUTION_SCHEMA,
-            recorded: &[],
         },
         Case {
             local: "QueryExecutionStatus",
             schema: QUERY_EXECUTION_STATUS_SCHEMA,
-            recorded: &[],
         },
         Case {
             local: "WorkGroupSummary",
             schema: WORK_GROUP_SUMMARY_SCHEMA,
-            // The upgrade-agent configuration a listing reports on every summary, which the
-            // model declares no member for
-            // (`crate::ops::types::work_group_summary_wire`).
-            recorded: &["UpgradeAgentConfiguration"],
         },
         Case {
             local: "SystemTableStatus",
             schema: SYSTEM_TABLE_STATUS_SCHEMA,
-            recorded: &[],
         },
         Case {
             local: "ResultSetMetadata",
             schema: RESULT_SET_METADATA_SCHEMA,
-            recorded: &[],
         },
         Case {
             local: "ColumnInfo",
             schema: COLUMN_INFO_SCHEMA,
-            recorded: &[],
         },
     ]
 }
 
-/// The shapes that are wholly this service's: the flattened views and the retention it reports
-/// beside the modelled ones, which the model declares no shape for.
+/// The shapes that are wholly this service's: the flattened views, the retention and the
+/// upgrade-agent state it reports beside the modelled ones, which the model declares no shape
+/// for.
 fn recorded_cases() -> Vec<Case> {
     vec![
         Case {
             local: "ManagedQueryResultsTimeToLive",
             schema: MANAGED_QUERY_RESULTS_TIME_TO_LIVE_SCHEMA,
-            recorded: &["Unit", "Value"],
         },
         Case {
             local: "QueryExecutionDetail",
             schema: QUERY_EXECUTION_DETAIL_SCHEMA,
-            recorded: &[
-                "QueryExecutionId",
-                "Query",
-                "QueryExecutionContext",
-                "ResultConfiguration",
-                "OutputLocation",
-                "WorkGroup",
-                "Status",
-                "Stats",
-            ],
         },
         Case {
             local: "QueryExecutionDetailStatus",
             schema: QUERY_EXECUTION_DETAIL_STATUS_SCHEMA,
-            recorded: &[
-                "State",
-                "StateChangeReason",
-                "SubmissionDateTime",
-                "CompletionDateTime",
-            ],
         },
         Case {
             local: "QueryExecutionDetailStats",
             schema: QUERY_EXECUTION_DETAIL_STATS_SCHEMA,
-            recorded: &[
-                "EngineExecutionTimeInMillis",
-                "ProcessedBytes",
-                "ProcessedInputBytes",
-                "ProcessedInputRows",
-                "ProcessedRows",
-                "ResultReuseInformation",
-            ],
         },
         Case {
             local: "ResultRow",
             schema: RESULT_ROW_SCHEMA,
-            recorded: &["Data"],
         },
         Case {
             local: "UpgradeAgentConfiguration",
             schema: UPGRADE_AGENT_CONFIGURATION_SCHEMA,
-            recorded: &["Status"],
         },
     ]
 }
 
 /// RULE: a shape the model declares carries exactly the members the model declares on it, under
-/// the model's names, plus the members this service reports beyond them.
+/// the model's names, plus the members this service reports beyond them — which are the ones the
+/// schema names in [`RECORDED_NAMESPACE`], so the members named in the model's own namespace are
+/// exactly the model's own.
 #[test]
 fn a_modelled_shape_carries_exactly_the_members_the_model_declares() {
     let model = model();
@@ -255,23 +239,26 @@ fn a_modelled_shape_carries_exactly_the_members_the_model_declares() {
             panic!("case {local:?}: the model must declare {SERVICE_NAMESPACE}#{local}")
         });
         let names = member_names(&case);
+        let reported = reported_members(&case);
 
-        let expected: BTreeSet<String> = modelled
-            .iter()
-            .cloned()
-            .chain(case.recorded.iter().map(|name| (*name).to_string()))
-            .collect();
+        let expected: BTreeSet<String> = modelled.iter().cloned().chain(reported.clone()).collect();
         let actual: BTreeSet<String> = names.iter().map(|name| (*name).to_string()).collect();
         assert_eq!(
             actual, expected,
             "case {local:?}: expected the model's members {modelled:?} plus the members this \
-             service reports {:?}, got {actual:?}",
-            case.recorded
+             service reports {reported:?}, got {actual:?}"
         );
         assert_eq!(
             names.len(),
             actual.len(),
             "case {local:?}: expected one member per name, got {names:?}"
+        );
+
+        let claimed_modelled: BTreeSet<String> = actual.difference(&reported).cloned().collect();
+        assert_eq!(
+            claimed_modelled, modelled,
+            "case {local:?}: expected the members named in {SERVICE_NAMESPACE:?} to be exactly \
+             the model's {modelled:?}, got {claimed_modelled:?}"
         );
     }
 }
@@ -321,6 +308,35 @@ fn a_recorded_member_is_the_only_one_outside_the_models_namespace() {
     }
 }
 
+/// RULE: on a shape the model declares, every member this service reports beyond the model comes
+/// AFTER every member the model declares — the model's own members keep the positions its order
+/// gives them, so a model refresh that declares one more member appends it at the next position
+/// instead of renumbering a member the codec already dispatches reads on.
+#[test]
+fn a_member_beyond_the_model_comes_after_every_member_the_model_declares() {
+    for case in modelled_cases() {
+        let local = case.local;
+        let names = member_names(&case);
+        let beyond_the_model: Vec<bool> = case
+            .schema
+            .members()
+            .iter()
+            .copied()
+            .map(|member| member.shape_id().namespace() == RECORDED_NAMESPACE)
+            .collect();
+        let first_reported = beyond_the_model.iter().position(|reported| *reported);
+        let last_modelled = beyond_the_model.iter().rposition(|reported| !*reported);
+        if let (Some(first), Some(last)) = (first_reported, last_modelled) {
+            assert!(
+                first > last,
+                "case {local:?}: expected every member this service reports beyond the model \
+                 after every member the model declares, got one it reports at position {first} \
+                 and one the model declares at position {last} in {names:?}"
+            );
+        }
+    }
+}
+
 /// RULE: a shape the model declares nothing of is wholly this service's — the model declares no
 /// shape of that name, and the shape and every member of it are named in the namespace this
 /// service reports its own in.
@@ -347,16 +363,16 @@ fn a_wholly_recorded_shape_is_not_one_the_model_declares() {
         );
 
         let names = member_names(&case);
+        assert!(
+            !names.is_empty(),
+            "case {local:?}: expected a shape this service answers through to carry members, \
+             got {names:?}"
+        );
         let actual: BTreeSet<String> = names.iter().map(|name| (*name).to_string()).collect();
-        let expected: BTreeSet<String> = case
-            .recorded
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect();
         assert_eq!(
-            actual, expected,
-            "case {local:?}: expected the members this service reports {expected:?}, got \
-             {actual:?}"
+            names.len(),
+            actual.len(),
+            "case {local:?}: expected one member per name, got {names:?}"
         );
         for member in case.schema.members() {
             let name = member.member_name().expect("a struct member names a member");
