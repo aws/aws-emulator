@@ -1,15 +1,9 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListHyperParameterTuningJobs
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListHyperParameterTuningJobs`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListHyperParameterTuningJobs::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: filters, sorts and pages the hyperparameter tuning jobs stored in
+//! `crate::state`, after materialising the terminal status the clock already owes. This
+//! is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,6 +134,31 @@ impl<Eng> ListHyperParameterTuningJobs<Eng> {
     }
 }
 
+/// `MaxResults`' documented default for this operation ("The maximum number of tuning jobs
+/// to return. The default value is 10."), applied when the caller sends none. An explicit
+/// `MaxResults` is still capped by [`crate::state::MAX_PAGE_SIZE`].
+const DEFAULT_MAX_RESULTS: i32 = 10;
+
+/// `SortBy`'s documented default for THIS operation ("The field to sort results by. The
+/// default is Name.") — named apart from [`crate::state::DEFAULT_SORT_BY`], which is the
+/// `CreationTime` default most of this service's listings document, so the two cannot be
+/// conflated.
+const DOCUMENTED_DEFAULT_SORT_BY: &str = SORT_BY_NAME;
+
+/// `SortOrder`'s documented default for THIS operation ("The sort order for results. The
+/// default is Ascending.").
+const DOCUMENTED_DEFAULT_SORT_ORDER: &str = crate::state::ORDER_ASCENDING;
+
+/// `HyperParameterTuningJobSortByOptions`' member that orders by the tuning job's name,
+/// spelled once so the default above and the comparison below carry no bare literal. The
+/// accepted set itself is the generated
+/// [`HYPER_PARAMETER_TUNING_JOB_SORT_BY_OPTIONS_VALUES`], so a refusal stays in step with
+/// the model rather than with a transcription of it.
+const SORT_BY_NAME: &str = "Name";
+
+/// See [`SORT_BY_NAME`]: the member that orders by the job's status.
+const SORT_BY_STATUS: &str = "Status";
+
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for ListHyperParameterTuningJobs<Eng>
 {
@@ -157,18 +176,189 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListHyperParameterTuningJobs` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListHyperParameterTuningJobsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListHyperParameterTuningJobs"))
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::validation(crate::state::NO_STATE))?;
+
+        // `SortBy` and `SortOrder` each name exactly one member of their modelled enum, so
+        // a value that is neither — including a member the model may add later — is REFUSED
+        // rather than silently ordered by another key. The messages list the generated value
+        // sets, so they cannot drift from the enums.
+        let sort_by = input.sort_by.as_deref().unwrap_or(DOCUMENTED_DEFAULT_SORT_BY);
+        if !HYPER_PARAMETER_TUNING_JOB_SORT_BY_OPTIONS_VALUES.contains(&sort_by) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortBy must be one of {}; got \"{sort_by}\".",
+                HYPER_PARAMETER_TUNING_JOB_SORT_BY_OPTIONS_VALUES.join(", ")
+            )));
+        }
+        let sort_order = input
+            .sort_order
+            .as_deref()
+            .unwrap_or(DOCUMENTED_DEFAULT_SORT_ORDER);
+        if !SORT_ORDER_VALUES.contains(&sort_order) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "SortOrder must be one of {}; got \"{sort_order}\".",
+                SORT_ORDER_VALUES.join(", ")
+            )));
+        }
+        let descending = sort_order == crate::state::ORDER_DESCENDING;
+
+        // `StatusEquals` selects on exactly one member of the modelled enum; anything else
+        // is refused rather than quietly matching nothing and reporting an empty page as "no
+        // such tuning jobs".
+        if let Some(status) = input.status_equals.as_deref() {
+            if !HYPER_PARAMETER_TUNING_JOB_STATUS_VALUES.contains(&status) {
+                return Err(crate::scaffolded::Scaffolded::validation(format!(
+                    "StatusEquals must be one of {}; got \"{status}\".",
+                    HYPER_PARAMETER_TUNING_JOB_STATUS_VALUES.join(", ")
+                )));
+            }
+        }
+
+        let created_after = input.creation_time_after.map(crate::state::timestamp_key);
+        let created_before = input.creation_time_before.map(crate::state::timestamp_key);
+        let modified_after = input
+            .last_modified_time_after
+            .map(crate::state::timestamp_key);
+        let modified_before = input
+            .last_modified_time_before
+            .map(crate::state::timestamp_key);
+
+        let mut store = state.lock();
+
+        // The one write a reporting call makes: every terminal status the clock already
+        // owed. Each was due at its stored instant whether or not anybody listed the jobs,
+        // so this listing reports the status a `DescribeHyperParameterTuningJob` at the same
+        // instant reports — which is what makes `StatusEquals` and a `Status` sort agree
+        // with the reader instead of selecting on a status the job has already left.
+        let now = ::std::time::SystemTime::now();
+        let mut settled: Vec<String> = Vec::new();
+        for job in store.tuning_jobs.values_mut() {
+            if job.settle_status(now) {
+                settled.push(job.arn.clone());
+            }
+        }
+
+        let mut matching: Vec<&crate::state::HyperParameterTuningJob> = store
+            .tuning_jobs
+            .values()
+            .filter(|job| {
+                // "This filter returns only tuning jobs whose name contains the specified
+                // string" (`NameContains`), so the needle is matched anywhere in the name.
+                input
+                    .name_contains
+                    .as_deref()
+                    .is_none_or(|needle| job.name.contains(needle))
+            })
+            .filter(|job| {
+                input
+                    .status_equals
+                    .as_deref()
+                    .is_none_or(|status| job.status == status)
+            })
+            .filter(|job| {
+                // Every bound of both ranges is inclusive, as the service's other listings
+                // apply them, so a bound landing exactly on a stored instant still selects
+                // the job carrying it.
+                let created =
+                    crate::state::timestamp_key(crate::state::timestamp(job.creation_time));
+                let modified =
+                    crate::state::timestamp_key(crate::state::timestamp(job.last_modified_time));
+                created_after.is_none_or(|bound| created >= bound)
+                    && created_before.is_none_or(|bound| created <= bound)
+                    && modified_after.is_none_or(|bound| modified >= bound)
+                    && modified_before.is_none_or(|bound| modified <= bound)
+            })
+            .collect();
+        // `SortOrder` reverses the SORT KEY only. The tie-break stays
+        // `HyperParameterTuningJobName` ascending in both directions, so two jobs sharing a
+        // sort key keep one order whichever way the page is sorted — and a `NextToken`
+        // resolved against a freshly computed result set lands on the same boundary.
+        matching.sort_by(|left, right| {
+            let by_key = match sort_by {
+                SORT_BY_NAME => left.name.cmp(&right.name),
+                // AWS documents no order within the status field, so the stored status
+                // string compares lexicographically.
+                SORT_BY_STATUS => left.status.cmp(&right.status),
+                _ => crate::state::timestamp_key(crate::state::timestamp(left.creation_time)).cmp(
+                    &crate::state::timestamp_key(crate::state::timestamp(right.creation_time)),
+                ),
+            };
+            let by_key = if descending { by_key.reverse() } else { by_key };
+            by_key.then_with(|| left.name.cmp(&right.name))
+        });
+
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let resumed_after = crate::state::decode_page_token(token)
+                    .and_then(|name| matching.iter().position(|job| job.name == name))
+                    .ok_or_else(|| {
+                        crate::scaffolded::Scaffolded::validation(crate::state::STALE_PAGE_TOKEN)
+                    })?;
+                resumed_after + 1
+            }
+        };
+
+        // An absent `MaxResults` takes this operation's documented default of 10; an
+        // explicit one is capped by the service's own ceiling, so no single call can
+        // serialise the whole store. The token below is emitted whenever anything is left,
+        // so a paginating client walks the full result set exactly once either way.
+        let start = start.min(matching.len());
+        let page_size = input
+            .max_results
+            .map_or(DEFAULT_MAX_RESULTS, |max| {
+                max.clamp(1, crate::state::MAX_PAGE_SIZE)
+            })
+            .unsigned_abs() as usize;
+        let end = start.saturating_add(page_size).min(matching.len());
+        let page = &matching[start..end];
+
+        let next_token = match page.last() {
+            // A token only where a further page exists, so a paginating client stops.
+            Some(last) if end < matching.len() => Some(crate::state::encode_page_token(&last.name)),
+            _ => None,
+        };
+
+        let output = ListHyperParameterTuningJobsOutput {
+            hyper_parameter_tuning_job_summaries: page
+                .iter()
+                .map(|job| {
+                    // What the job's run produced, as every reader of a tuning job reports
+                    // it: nothing until the clock has settled the job, because the training
+                    // jobs it launched ARE its work.
+                    let run = job.reported_run();
+                    HyperParameterTuningJobSummary {
+                        hyper_parameter_tuning_job_name: job.name.clone(),
+                        hyper_parameter_tuning_job_arn: job.arn.clone(),
+                        hyper_parameter_tuning_job_status: job.status.clone(),
+                        // "Specifies the search strategy hyperparameter tuning uses"
+                        // (`HyperParameterTuningJobSummary$Strategy`): the one the stored
+                        // configuration carries.
+                        strategy: job.config.strategy.clone(),
+                        creation_time: crate::state::timestamp(job.creation_time),
+                        hyper_parameter_tuning_end_time: job
+                            .end_time
+                            .map(crate::state::timestamp),
+                        last_modified_time: Some(crate::state::timestamp(job.last_modified_time)),
+                        training_job_status_counters:
+                            crate::state::training_job_status_counters(run),
+                        objective_status_counters: crate::state::objective_status_counters(run),
+                        // "The ResourceLimits object that specifies the maximum number of
+                        // training jobs and parallel training jobs allowed for this tuning
+                        // job": the stored configuration's own limits.
+                        resource_limits: Some(job.config.resource_limits.clone()),
+                    }
+                })
+                .collect(),
+            next_token,
+        };
+        drop(store);
+
+        for arn in &settled {
+            // A transition is a state change, so it leaves the same record a create does
+            // rather than happening unobservably on a read path.
+            crate::state::record_state_change(Self::NAME, arn, ctx);
+        }
+        Ok(output)
     }
 }

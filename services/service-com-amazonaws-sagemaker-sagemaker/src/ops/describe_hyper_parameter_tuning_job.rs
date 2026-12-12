@@ -214,8 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // What the job's run produced is reported once the clock has SETTLED the job: the
         // training jobs it launched are its own work, so until that work is over the counters
         // report a job that has launched nothing yet and no best job is named — the same way
-        // every other reader here reveals only what the clock has already made due.
-        let run = job.is_terminal().then(|| job.run.clone()).flatten();
+        // every other reader here reveals only what the clock has already made due. The
+        // reading and both counter sets are the record's own
+        // (`crate::state::HyperParameterTuningJob::reported_run`), so this reader and
+        // `ListHyperParameterTuningJobs` report one job alike.
+        let run = job.reported_run().cloned();
         let output = DescribeHyperParameterTuningJobOutput {
             hyper_parameter_tuning_job_name: job.name.clone(),
             hyper_parameter_tuning_job_arn: job.arn.clone(),
@@ -226,29 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time: crate::state::timestamp(job.creation_time),
             hyper_parameter_tuning_end_time: job.end_time.map(crate::state::timestamp),
             last_modified_time: Some(crate::state::timestamp(job.last_modified_time)),
-            // One counter per status the launched training jobs reached. Nothing is retried
-            // here, so a job that failed is counted as the non-retryable error it is, and no
-            // job is still in progress once the tuning job's own work is over.
-            training_job_status_counters: TrainingJobStatusCounters {
-                completed: Some(run.as_ref().map_or(0, crate::state::TuningRunResult::completed)),
-                in_progress: Some(0),
-                retryable_error: Some(0),
-                non_retryable_error: Some(
-                    run.as_ref().map_or(0, crate::state::TuningRunResult::failed),
-                ),
-                stopped: Some(run.as_ref().map_or(0, crate::state::TuningRunResult::stopped)),
-            },
-            objective_status_counters: ObjectiveStatusCounters {
-                succeeded: Some(
-                    run.as_ref()
-                        .map_or(0, crate::state::TuningRunResult::objective_succeeded),
-                ),
-                pending: Some(0),
-                failed: Some(
-                    run.as_ref()
-                        .map_or(0, crate::state::TuningRunResult::objective_failed),
-                ),
-            },
+            training_job_status_counters: crate::state::training_job_status_counters(
+                run.as_ref(),
+            ),
+            objective_status_counters: crate::state::objective_status_counters(run.as_ref()),
             // "Returns the training job that results in either the highest or lowest value
             // for this metric" (`HyperParameterTuningJobObjective`): the child the objective
             // picked, once the job's work is over and when any child evaluated the objective

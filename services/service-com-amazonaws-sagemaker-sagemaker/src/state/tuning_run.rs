@@ -56,7 +56,8 @@ use super::*;
 use crate::ops::types::{
     AlgorithmSpecification, CreateTrainingJobInput, FinalHyperParameterTuningJobObjectiveMetric,
     HyperParameterTrainingJobDefinition, HyperParameterTrainingJobSummary,
-    HyperParameterTuningJobObjective, MetricData, ParameterRanges,
+    HyperParameterTuningJobObjective, MetricData, ObjectiveStatusCounters, ParameterRanges,
+    TrainingJobStatusCounters,
 };
 
 /// The most training jobs ONE create launches, across every training job definition the
@@ -174,6 +175,42 @@ impl TuningRunResult {
                 .count(),
         )
         .unwrap_or(i32::MAX)
+    }
+}
+
+/// `TrainingJobStatusCounters` for a tuning job whose REPORTED run is `run`
+/// ([`super::HyperParameterTuningJob::reported_run`]): one counter per status the training
+/// jobs it launched reached.
+///
+/// Nothing is retried here, so a child that failed is counted as the non-retryable error it
+/// is, and no child is still in progress once the tuning job's own work is over. A job whose
+/// run has not been revealed yet has launched nothing a reader may count, which is every
+/// counter at zero.
+///
+/// Shared by every reader of a tuning job, so one job's counters do not depend on which call
+/// reported them.
+#[must_use]
+pub fn training_job_status_counters(run: Option<&TuningRunResult>) -> TrainingJobStatusCounters {
+    TrainingJobStatusCounters {
+        completed: Some(run.map_or(0, TuningRunResult::completed)),
+        in_progress: Some(0),
+        retryable_error: Some(0),
+        non_retryable_error: Some(run.map_or(0, TuningRunResult::failed)),
+        stopped: Some(run.map_or(0, TuningRunResult::stopped)),
+    }
+}
+
+/// `ObjectiveStatusCounters` for a tuning job whose REPORTED run is `run`: how many of the
+/// training jobs it launched evaluated the objective metric and how many did not.
+///
+/// None of them is left pending once the tuning job's own work is over. See
+/// [`training_job_status_counters`] for why both counter sets live here.
+#[must_use]
+pub fn objective_status_counters(run: Option<&TuningRunResult>) -> ObjectiveStatusCounters {
+    ObjectiveStatusCounters {
+        succeeded: Some(run.map_or(0, TuningRunResult::objective_succeeded)),
+        pending: Some(0),
+        failed: Some(run.map_or(0, TuningRunResult::objective_failed)),
     }
 }
 

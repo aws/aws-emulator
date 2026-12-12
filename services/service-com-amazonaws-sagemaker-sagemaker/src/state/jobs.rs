@@ -1107,6 +1107,17 @@ impl HyperParameterTuningJob {
         )
     }
 
+    /// What the job's run produced, as any reader REPORTS it.
+    ///
+    /// The training jobs the tuning job launched are its own work, so until the clock has
+    /// settled the job that work is not over and a reader reveals nothing of it: the counters
+    /// report a job that has launched nothing yet and no best job is named. Shared by every
+    /// reader of a tuning job, so one job reports alike whichever call read it.
+    #[must_use]
+    pub fn reported_run(&self) -> Option<&crate::state::TuningRunResult> {
+        self.is_terminal().then_some(self.run.as_ref()).flatten()
+    }
+
     /// Record that the caller asked this job to stop: it moves to `Stopping` now, and the
     /// clock owes it `Stopped`. The span is never zero, so the transient status is
     /// observable.
