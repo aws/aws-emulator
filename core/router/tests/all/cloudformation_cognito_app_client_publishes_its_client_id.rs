@@ -431,7 +431,11 @@ fn drive(wire: &Wire<'_>, row: &Row) {
     }
 
     // The TEARDOWN: the stack's delete removes the pool, so the handle stops resolving there
-    // with the modelled 404 and the message that operation words for a pool it does not hold.
+    // with the modelled 404 and the message that operation words for the app client it was
+    // asked about. The read is addressed by the PAIR `UserPoolId` + `ClientId` and resolves one
+    // resource, the app client, so a pool it no longer holds fails that single lookup and is
+    // reported with both ids the request carried (the cognito-idp crate's
+    // `identifier_resolved_rather_than_refused.rs` holds that rule's rows).
     let deleted = wire.cloudformation(region, "DeleteStack", &[("StackName", row.stack)]);
     assert_eq!(
         deleted.status,
@@ -469,10 +473,10 @@ fn drive(wire: &Wire<'_>, row: &Row) {
             .is_some_and(|code| code.ends_with("ResourceNotFoundException")),
         "case {case:?}: expected ResourceNotFoundException for the deleted pool, got {refusal}"
     );
-    let worded = format!("User pool {pool} does not exist.");
+    let worded = format!("User pool client {client} does not exist in user pool {pool}.");
     assert_eq!(
         refusal["message"].as_str().or(refusal["Message"].as_str()),
         Some(worded.as_str()),
-        "case {case:?}: expected the refusal to name the pool of the request, got {refusal}"
+        "case {case:?}: expected the refusal to name the pair of the request, got {refusal}"
     );
 }

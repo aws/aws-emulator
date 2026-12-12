@@ -399,6 +399,89 @@ const TAGGING_OPERATIONS: [&str; 3] = ["TagResource", "UntagResource", "ListTags
 /// framework spells a member path.
 const RESOURCE_ARN_MEMBER_PATH: &str = "resourceArn";
 
+/// One identifier member of one operation that Amazon Cognito RESOLVES against its stored
+/// resources rather than holding to the form the member's shape declares: see
+/// [`resolved_rather_than_refused`].
+#[derive(Debug)]
+struct ResolvedIdentifier {
+    /// The operation, as the framework names one.
+    operation: &'static str,
+    /// The validation path of the member, as the framework spells one.
+    member: &'static str,
+}
+
+/// The identifier members this API resolves rather than refuses, each with the operation it
+/// is resolved on.
+///
+/// Keyed by the operation AND the member, like the expressions one operation publishes
+/// ([`published_constraints`]), because this API's validation layer is per operation: the
+/// SAME member name is held to its declared form on one operation and resolved on another,
+/// so neither the member nor the operation alone can express a row, and every member of
+/// every other operation keeps the constraint report it earned before.
+///
+/// The rows are the `UserPoolId` of the operations that address an app client INSIDE a named
+/// pool — the three writes and the read of an app client, the two operations that work on its
+/// secrets, and the branding create and read that address it
+/// (`smithy_query(query="operation",operation="CreateManagedLoginBranding,DeleteUserPoolClient,\
+/// DeleteUserPoolClientSecret,DescribeManagedLoginBrandingByClient,DescribeUserPoolClient,\
+/// ListUserPoolClientSecrets,UpdateUserPoolClient")`, each modelling
+/// `ResourceNotFoundException`). Such a request is addressed by the PAIR, and a pool id
+/// outside the form `UserPoolIdType` declares is recorded failing that pair's lookup rather
+/// than refusing the request.
+///
+/// A `ClientId` of those operations is NOT here: this API publishes a wider EXPRESSION for
+/// that member on them ([`published_constraints`]), which is what admits a value the
+/// modelled text refuses, and a value outside the published text is refused for its form.
+const IDENTIFIERS_RESOLVED_BY_OPERATION: &[ResolvedIdentifier] = &[
+    ResolvedIdentifier {
+        operation: "CreateManagedLoginBranding",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+    ResolvedIdentifier {
+        operation: "DeleteUserPoolClient",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+    ResolvedIdentifier {
+        operation: "DeleteUserPoolClientSecret",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+    ResolvedIdentifier {
+        operation: "DescribeManagedLoginBrandingByClient",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+    ResolvedIdentifier {
+        operation: "DescribeUserPoolClient",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+    ResolvedIdentifier {
+        operation: "ListUserPoolClientSecrets",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+    ResolvedIdentifier {
+        operation: "UpdateUserPoolClient",
+        member: USER_POOL_ID_MEMBER_PATH,
+    },
+];
+
+/// Whether `violation` reports the FORM of an identifier `operation` resolves rather than
+/// refuses ([`IDENTIFIERS_RESOLVED_BY_OPERATION`]), which is a request this service serves
+/// through to the handler (see [`served_despite`]).
+///
+/// Two reports are served, and they are the two that say the submitted value is one no
+/// stored resource could be named by: the expression it did not match, and the maximum it
+/// ran past. A value under the member's MINIMUM — the empty string, which is no identifier
+/// either — keeps its clause, because this endpoint is recorded stating that one as the
+/// empty value it is; and so does a request that carries no identifier at all, which has no
+/// value to resolve.
+fn resolved_rather_than_refused(operation: &str, violation: &Violation) -> bool {
+    matches!(
+        violation.kind,
+        ViolationKind::Pattern(_) | ViolationKind::MaxLength(_)
+    ) && IDENTIFIERS_RESOLVED_BY_OPERATION
+        .iter()
+        .any(|resolved| resolved.operation == operation && resolved.member == violation.path)
+}
+
 /// The `com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -1525,8 +1608,16 @@ const NEXT_TOKEN_MEMBER_MODELLED: &str = "NextToken";
 /// maximum is not what decides such a request. A request past it is served through, and the
 /// token it earns authorizes the DISTINCT scopes asked for, a scope named twice being one
 /// scope in a token.
+///
+/// A tenth is an IDENTIFIER one operation resolves against stored resources rather than
+/// holding to its declared form ([`IDENTIFIERS_RESOLVED_BY_OPERATION`],
+/// [`resolved_rather_than_refused`]): such a value names no stored resource, which is a
+/// lookup that resolves nothing rather than a request this API reads as malformed, so it is
+/// served through to the handler and answered by that lookup's own
+/// `ResourceNotFoundException`.
 fn served_despite(operation: &str, violation: &Violation, echo: &SubmittedEcho) -> bool {
     satisfies_the_published_expression(violation, echo)
+        || resolved_rather_than_refused(operation, violation)
         || published_constraints::published_expression_admits_the_submitted_value(
             operation, violation, echo,
         )

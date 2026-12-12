@@ -156,7 +156,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mutable one taken after it.
         let pool = guard
             .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id, &input.client_id))?;
         if !pool.clients.contains_key(&input.client_id) {
             return Err(client_not_found(guard.app_client_lookup_refusal(
                 &input.user_pool_id,
@@ -207,10 +207,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's `ResourceNotFoundException` for an absent user pool.
-fn user_pool_not_found(user_pool_id: &str) -> DeleteUserPoolClientSecretError {
+/// This operation's `ResourceNotFoundException` for a `UserPoolId` that resolves no
+/// stored pool, worded as
+/// [`crate::state::absent_pool_for_app_client_message`] words that lookup: the
+/// absent pool for an id that could name one, and the app-client lookup naming
+/// both ids for an id no pool could ever have.
+fn user_pool_not_found(user_pool_id: &str, client_id: &str) -> DeleteUserPoolClientSecretError {
     DeleteUserPoolClientSecretErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!("User pool {user_pool_id} does not exist.")),
+        message: Some(crate::state::absent_pool_for_app_client_message(
+            user_pool_id,
+            client_id,
+        )),
     })
     .into()
 }

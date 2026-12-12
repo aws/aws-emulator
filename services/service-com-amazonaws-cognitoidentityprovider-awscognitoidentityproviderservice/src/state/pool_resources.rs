@@ -598,6 +598,24 @@ pub fn app_client_not_found_in_pool_message(client_id: &str, user_pool_id: &str)
     format!("User pool client {client_id} does not exist in user pool {user_pool_id}.")
 }
 
+/// How an operation addressed by the PAIR `UserPoolId` + `ClientId` reports a `UserPoolId`
+/// that resolves no stored pool.
+///
+/// A value that COULD be a pool id and simply names none is reported as the absent pool it
+/// is: [`user_pool_not_found_message`], the sentence every operation that works on a pool
+/// answers for a pool nothing created. A value no `UserPoolId` could ever be
+/// ([`is_user_pool_id_shaped`] — outside the form `UserPoolIdType` declares) names no pool
+/// to report at all, so the lookup that failed is the APP CLIENT's, asked for in a pool that
+/// is not one holding it: [`app_client_not_found_in_pool_message`], which words it with the
+/// two ids the request carried.
+pub fn absent_pool_for_app_client_message(user_pool_id: &str, client_id: &str) -> String {
+    if is_user_pool_id_shaped(user_pool_id) {
+        user_pool_not_found_message(user_pool_id)
+    } else {
+        app_client_not_found_in_pool_message(client_id, user_pool_id)
+    }
+}
+
 /// The `ClientType` an app client minted through `CreateUserPoolClient` carries: "The
 /// app client wasn't created through dynamic client registration. For example, you created
 /// it with `CreateUserPoolClient`" (`ClientTypeType.REGULAR`, this service's model), as

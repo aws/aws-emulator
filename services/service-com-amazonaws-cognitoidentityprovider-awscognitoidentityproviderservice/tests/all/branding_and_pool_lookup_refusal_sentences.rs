@@ -13,8 +13,12 @@
 //!   `CreateUserPoolDomain` and `CreateUserPoolReplica` join `UserPool with ID: `
 //!   to `does not exist.` with no separator at all, while
 //!   `CreateManagedLoginBranding` words the same lookup `User pool <UserPoolId>
-//!   does not exist.` A `UserPoolId` past the modelled length is refused by that
-//!   constraint instead, so the lookup sentence is never reached.
+//!   does not exist.` A `UserPoolId` past the modelled length names no pool
+//!   either, and which refusal answers that belongs to the operation as well: the
+//!   two operations that ask a pool FOR something report the modelled constraint,
+//!   while the branding create resolves the app client its request is addressed by
+//!   and reports THAT lookup
+//!   (`identifier_resolved_rather_than_refused.rs` holds that rule's rows).
 //! * A `CreateManagedLoginBranding` that asks for the service-managed default
 //!   style and supplies customizations as well is refused with ONE sentence that
 //!   is fixed text in full: it interpolates nothing, whatever the request names
@@ -53,6 +57,12 @@ const MAX_ASSETS: usize = 40;
 /// `UserPoolId` no create minted, so the POOL lookup is what the request fails
 /// on rather than the app-client one.
 const SOME_CLIENT_ID: &str = "neverminted1234";
+
+/// The branding create, whose request is addressed by the PAIR `UserPoolId` +
+/// `ClientId`: a pool id outside the form `UserPoolIdType` declares is resolved
+/// by it rather than refused for its form, so it reports the app-client lookup
+/// that pair fails.
+const BRANDING_CREATE: &str = "CreateManagedLoginBranding";
 
 /// How an operation words a `UserPoolId` no stored pool answers to: the sentence
 /// belongs to the operation that answers it, not to the resource kind.
@@ -126,7 +136,7 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
             Some("ap-south-1"),
         ),
         (
-            "CreateManagedLoginBranding",
+            BRANDING_CREATE,
             Sentence::WithId,
             json!({ "ClientId": SOME_CLIENT_ID, "UseCognitoProvidedValues": true }),
             Some(SOME_CLIENT_ID),
@@ -183,8 +193,11 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
         }
     }
 
-    // One character past the published maximum: the modelled constraint is what
-    // refuses it, so no lookup sentence is reached.
+    // One character past the published maximum: a pool id that can name no pool,
+    // which each operation answers its own way. The two operations that ask a pool
+    // FOR something report the modelled constraint, so no lookup sentence is
+    // reached; the branding create resolves the app client its request is
+    // addressed by and reports that unresolved pair, naming both ids.
     let over_long = format!(
         "us-west-2_{}",
         "a".repeat(MAX_USER_POOL_ID_LENGTH + 1 - "us-west-2_".len())
@@ -192,16 +205,32 @@ async fn a_pool_lookup_refusal_interpolates_only_the_pool_id_the_request_carried
     for (operation, _, beside, _) in operations {
         let case = format!("{operation} asked for an id past the modelled maximum");
         let (status, payload) = call(&router, operation, &request(&over_long, beside)).await;
+        let resolved = *operation == BRANDING_CREATE;
+        let expected_code = if resolved {
+            "ResourceNotFoundException"
+        } else {
+            "InvalidParameterException"
+        };
         assert_eq!(
             (status, error_code(&payload)),
-            (400, "InvalidParameterException"),
-            "case {case:?}: expected a 400 InvalidParameterException, got {status} with {payload}"
+            (400, expected_code),
+            "case {case:?}: expected a 400 {expected_code}, got {status} with {payload}"
         );
         let message = error_message(&payload);
-        assert!(
-            !message.contains("does not exist"),
-            "case {case:?}: the constraint is reported, not a lookup, got {message:?}"
-        );
+        if resolved {
+            let expected = format!(
+                "User pool client {SOME_CLIENT_ID} does not exist in user pool {over_long}."
+            );
+            assert_eq!(
+                message, expected,
+                "case {case:?}: expected {expected:?}, got {message:?}"
+            );
+        } else {
+            assert!(
+                !message.contains("does not exist"),
+                "case {case:?}: the constraint is reported, not a lookup, got {message:?}"
+            );
+        }
     }
 
     // None of those refusals configured anything: the stored pool still takes the

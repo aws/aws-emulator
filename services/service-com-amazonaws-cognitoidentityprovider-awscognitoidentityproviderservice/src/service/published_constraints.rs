@@ -89,13 +89,17 @@ const USERNAME_CLASS_PUBLISHED: &str = concat!(
 /// refused by them for its FORM rather than carried through to the handler.
 const ATTRIBUTE_NAME_CLASS_PUBLISHED: &str = r"[\p{L}\p{M}\p{S}\p{N}\p{P}]+";
 
-/// The character class Amazon Cognito publishes, and admits, in the APP CLIENT ID of an
-/// administrative sign-in: the word characters and the plus sign `ClientIdType` declares
+/// The character class Amazon Cognito publishes, and admits, in the APP CLIENT ID of the
+/// operations below: the word characters and the plus sign `ClientIdType` declares
 /// (`smithy_query(query="shape",shape="ClientIdType")`) and the HYPHEN beside them.
 ///
-/// Recorded on that operation, whose refusal of an empty client id quotes this class: a
-/// hyphen-bearing app client id is admissible there, so it is answered by the client lookup
-/// rather than refused as malformed.
+/// Recorded both ways on those operations: the administrative sign-in's refusal of an empty
+/// client id quotes this class, the self-service password reset's refusal of a client id
+/// carrying a full stop quotes it, and a HYPHEN-bearing client id is admissible on each of
+/// them — answered by the client lookup each performs rather than refused as malformed. The
+/// operations that hold the member to the modelled class instead have no row, and a read of
+/// one app client is one of those: its refusal of a hyphen-bearing client id quotes
+/// `[\w+]+`.
 const CLIENT_ID_CLASS_PUBLISHED: &str = r"[\w+-]+";
 
 /// One member of one operation whose grammar this API publishes itself, with what that
@@ -160,6 +164,69 @@ const PATTERN_PUBLISHED_BY_OPERATION: &[PublishedExpression] = &[
     // hyphen-admitting class.
     PublishedExpression {
         operation: "AdminInitiateAuth",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    // The self-service password reset, whose recorded refusal of a client id carrying a full
+    // stop quotes the hyphen-admitting class, and which answers a hyphen-bearing one with the
+    // lookup of the username and client id together.
+    PublishedExpression {
+        operation: "ForgotPassword",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    // The operations that resolve an app client of a NAMED pool and are recorded answering a
+    // hyphen-bearing client id with that lookup: the update and the delete of an app client,
+    // the branding create and the branding read that address one, and the two operations that
+    // work on an app client's secrets.
+    PublishedExpression {
+        operation: "UpdateUserPoolClient",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    PublishedExpression {
+        operation: "DeleteUserPoolClient",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    PublishedExpression {
+        operation: "CreateManagedLoginBranding",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    PublishedExpression {
+        operation: "DescribeManagedLoginBrandingByClient",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    PublishedExpression {
+        operation: "ListUserPoolClientSecrets",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    PublishedExpression {
+        operation: "DeleteUserPoolClientSecret",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    // The two operations that read and write an app client's hosted-UI branding, recorded
+    // answering a hyphen-bearing client id with the app-client lookup each performs.
+    PublishedExpression {
+        operation: "GetUICustomization",
+        member: "clientId",
+        expression: CLIENT_ID_CLASS_PUBLISHED,
+        value_withheld: true,
+    },
+    PublishedExpression {
+        operation: "SetUICustomization",
         member: "clientId",
         expression: CLIENT_ID_CLASS_PUBLISHED,
         value_withheld: true,
@@ -349,7 +416,17 @@ pub(super) fn refused_by_the_published_expression<O: Operation>(
             Some(Violation {
                 path,
                 kind: ViolationKind::Pattern(published.expression.to_string()),
-                value: (!published.value_withheld).then_some(submitted),
+                // The submitted text is carried whatever the member's mark, and the mark is
+                // stated beside it: which of the two a CLAUSE states is the refusal seam's
+                // to decide ([`super::withholds_the_submitted_value`], and
+                // [`super::VALUE_STATED_DESPITE_THE_MARK`] for the one marked member whose
+                // value this endpoint quotes anyway), exactly as it decides it for a
+                // violation the walk itself recorded — which carries the submitted text in
+                // its ECHO. Dropping the text here instead would both state a withheld
+                // member's clause as though the request had submitted no text at all, and
+                // leave a value the MODELLED pattern refused too reported twice, once with
+                // the text and once without.
+                value: Some(submitted),
                 sensitive: published.value_withheld,
             })
         })

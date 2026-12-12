@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // mutably. The mutable borrow is taken once nothing can refuse.
         let pool = guard
             .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+            .ok_or_else(|| user_pool_not_found(&input.user_pool_id, &input.client_id))?;
 
         // "The app client that you want to create the branding style for"
         // (`CreateManagedLoginBranding.ClientId`): the style is assigned to an
@@ -290,10 +290,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's `ResourceNotFoundException` for an absent user pool.
-fn user_pool_not_found(user_pool_id: &str) -> CreateManagedLoginBrandingError {
+/// This operation's `ResourceNotFoundException` for a `UserPoolId` that resolves no
+/// stored pool, worded as
+/// [`crate::state::absent_pool_for_app_client_message`] words that lookup: the
+/// absent pool for an id that could name one, and the app-client lookup naming
+/// both ids for an id no pool could ever have.
+fn user_pool_not_found(user_pool_id: &str, client_id: &str) -> CreateManagedLoginBrandingError {
     CreateManagedLoginBrandingErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!("User pool {user_pool_id} does not exist.")),
+        message: Some(crate::state::absent_pool_for_app_client_message(
+            user_pool_id,
+            client_id,
+        )),
     })
     .into()
 }

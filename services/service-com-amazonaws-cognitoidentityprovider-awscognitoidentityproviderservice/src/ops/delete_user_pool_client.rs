@@ -181,10 +181,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // client has to be one the NAMED pool holds. A client id is minted per app
         // client and lives in exactly one pool, so an id another pool holds names
         // nothing here — reported as the client that pool is not configured with.
-        let pool = guard
+        //
+        // The request is addressed by the PAIR `UserPoolId` + `ClientId` and names ONE
+        // resource to delete, so the pool is not reported as a missing resource of its
+        // own: a pool this emulator does not hold fails the same single app-client lookup.
+        if !guard
             .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
-        if !pool.clients.contains_key(&input.client_id) {
+            .is_some_and(|pool| pool.clients.contains_key(&input.client_id))
+        {
             return Err(client_not_found(guard.app_client_lookup_refusal(
                 &input.user_pool_id,
                 &input.client_id,
@@ -223,14 +227,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DeleteUserPoolClientOutput)
     }
-}
-
-/// This operation's `ResourceNotFoundException` for an absent user pool.
-fn user_pool_not_found(user_pool_id: &str) -> DeleteUserPoolClientError {
-    DeleteUserPoolClientErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!("User pool {user_pool_id} does not exist.")),
-    })
-    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for an app client the named pool

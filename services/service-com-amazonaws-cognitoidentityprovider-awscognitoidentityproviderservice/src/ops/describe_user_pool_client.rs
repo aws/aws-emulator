@@ -162,29 +162,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // A read: this handler takes the lock to READ and writes nothing.
+        //
+        // This operation is addressed by the PAIR `UserPoolId` + `ClientId` and reports ONE
+        // resource: the app client of that pool. So the pool is not reported as a missing
+        // resource of its own — a `ClientId` that names a client of ANOTHER pool, and a pool
+        // this emulator does not hold, both fail the same single lookup, which
+        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]
+        // words.
         let guard = state.lock();
-        let pool = guard
+        let client = guard
             .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
-        let client = pool.clients.get(&input.client_id).ok_or_else(|| {
-            client_not_found(guard.app_client_lookup_refusal(
-                &input.user_pool_id,
-                &input.client_id,
-                crate::state::APP_CLIENT_NOT_FOUND_MESSAGE,
-            ))
-        })?;
+            .and_then(|pool| pool.clients.get(&input.client_id))
+            .ok_or_else(|| {
+                client_not_found(guard.app_client_lookup_refusal(
+                    &input.user_pool_id,
+                    &input.client_id,
+                    crate::state::APP_CLIENT_NOT_FOUND_MESSAGE,
+                ))
+            })?;
         Ok(DescribeUserPoolClientOutput {
             user_pool_client: Some(client.to_user_pool_client_type()),
         })
     }
-}
-
-/// This operation's `ResourceNotFoundException` for an absent user pool.
-fn user_pool_not_found(user_pool_id: &str) -> DescribeUserPoolClientError {
-    DescribeUserPoolClientErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(format!("User pool {user_pool_id} does not exist.")),
-    })
-    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for a `ClientId` the named pool

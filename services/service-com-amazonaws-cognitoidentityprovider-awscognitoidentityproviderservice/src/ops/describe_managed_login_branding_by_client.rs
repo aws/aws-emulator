@@ -164,15 +164,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let guard = state.lock();
-        let pool = guard
-            .pool(&input.user_pool_id)
-            .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
+        // The request is addressed by the PAIR `UserPoolId` + `ClientId`, which resolves
+        // the app client whose branding style is read, so the pool is not reported as a
+        // missing resource of its own: a pool this emulator does not hold fails that same
+        // app-client lookup, which
+        // [`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::app_client_lookup_refusal`]
+        // words.
+        //
         // "The app client that's assigned to the branding style that you want
         // more information about" (this operation's `ClientId`): a style is
         // linked to one app client of the named pool, so an app client of this
-        // pool that has none names nothing to read.
+        // pool that has none names nothing to read — which is the branding, not
+        // the client, that resolved nothing.
+        let pool = guard.pool(&input.user_pool_id);
+        if pool.is_none_or(|pool| !pool.clients.contains_key(&input.client_id)) {
+            return Err(client_not_found(guard.app_client_lookup_refusal(
+                &input.user_pool_id,
+                &input.client_id,
+                &crate::state::app_client_not_found_message(&input.client_id),
+            )));
+        }
         let branding = pool
-            .branding_for_client(&input.client_id)
+            .and_then(|pool| pool.branding_for_client(&input.client_id))
             .ok_or_else(|| branding_for_client_not_found(&input.client_id))?;
 
         // "When true, returns values for branding options that are unchanged
@@ -192,11 +205,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// This operation's `ResourceNotFoundException` for an absent user pool.
-fn user_pool_not_found(user_pool_id: &str) -> DescribeManagedLoginBrandingByClientError {
+/// This operation's `ResourceNotFoundException` for a `ClientId` the named pool holds no
+/// app client for, carrying the sentence the store's shared app-client lookup refusal words
+/// for it: [`crate::state::app_client_not_found_message`] for a `ClientId` that names no app
+/// client of a pool this emulator holds, and
+/// [`crate::state::app_client_not_found_in_pool_message`] for one asked for in a pool that
+/// is not the one holding it.
+fn client_not_found(message: String) -> DescribeManagedLoginBrandingByClientError {
     DescribeManagedLoginBrandingByClientErrorModeled::ResourceNotFoundException(
         ResourceNotFoundException {
-            message: Some(format!("User pool {user_pool_id} does not exist.")),
+            message: Some(message),
         },
     )
     .into()
