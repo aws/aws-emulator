@@ -225,8 +225,9 @@ mod tests {
     use super::*;
 
     /// RULE: one score is published under the measure its evaluator names, into the job's
-    /// namespace, as the evaluator's series over the whole namespace, the series of the session
-    /// it is the score of, and the series of the job that measured it.
+    /// namespace, under every projection a reader of those scores takes them by — the whole
+    /// namespace, the session it is the score of, the evaluated service, and the job that
+    /// measured it.
     #[test]
     fn one_score_is_published_under_the_measure_its_evaluator_names() {
         let score = EvaluationScore {
@@ -313,14 +314,14 @@ mod tests {
              dimensions, got {of_the_job:?}"
         );
 
-        // A run that knows neither the service it evaluated nor the job it belongs to has no job
-        // series to publish, rather than one dimensioned by nothing.
+        // A run that knows neither the service it evaluated nor the job it belongs to publishes
+        // neither of their series, rather than ones dimensioned by nothing.
         let anonymous = score_series("acme/evaluations", &ScoredJob::default(), &score);
         assert_eq!(
             anonymous.len(),
             2,
-            "case \"a job naming no service\": expected no series of the job itself, got \
-             {anonymous:?}"
+            "case \"a job naming no service\": expected the namespace's and the session's series \
+             alone, got {anonymous:?}"
         );
 
         // A run that knows the service it evaluated but holds no ARN to be told apart by has the

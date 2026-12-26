@@ -42,21 +42,25 @@ use ::serde_json::{Map, Value};
 pub const TOOL_NAME_ATTRIBUTES: [&str; 2] = ["gen_ai.tool.name", "tool.name"];
 
 /// The attributes carrying the text a span ANSWERED with, in the spellings of the same two
-/// conventions.
-pub const RESPONSE_ATTRIBUTES: [&str; 6] = [
+/// conventions — `gen_ai.task.output` among them, the spelling an agent span records the answer of
+/// the TASK it ran under, which is what an `invoke_agent` span of a session carries.
+pub const RESPONSE_ATTRIBUTES: [&str; 7] = [
     "gen_ai.completion",
     "gen_ai.output.messages",
     "gen_ai.content.completion",
+    "gen_ai.task.output",
     "output.value",
     "llm.output_messages",
     "llm.completions",
 ];
 
-/// The attributes carrying what a span was GIVEN, in the spellings of the same two conventions.
-pub const REQUEST_ATTRIBUTES: [&str; 6] = [
+/// The attributes carrying what a span was GIVEN, in the spellings of the same two conventions —
+/// `gen_ai.task.input` among them, the request half of the same agent span.
+pub const REQUEST_ATTRIBUTES: [&str; 7] = [
     "gen_ai.prompt",
     "gen_ai.input.messages",
     "gen_ai.content.prompt",
+    "gen_ai.task.input",
     "input.value",
     "llm.input_messages",
     "llm.prompts",
@@ -362,6 +366,16 @@ mod tests {
                 }}),
                 Some(PROMPT),
                 None,
+            ),
+            (
+                "the task attributes of an agent span",
+                ::serde_json::json!({"attributes": {
+                    "session.id": "s",
+                    "gen_ai.task.input": PROMPT,
+                    "gen_ai.task.output": ANSWER,
+                }}),
+                Some(PROMPT),
+                Some(ANSWER),
             ),
             (
                 "a log record carrying the prompt in its body",

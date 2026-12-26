@@ -311,6 +311,9 @@ async fn score_series_over_the_sdk_wire(
 /// What one score series holds, read the way a client reads a published score:
 /// `GetMetricStatistics` over a window the whole suite falls in, on the series of `of_session` —
 /// or, with no session named, on the evaluator's own series over the whole namespace.
+///
+/// The two series this suite names by hand; [`published_score_of`] is the same read for ANY
+/// dimension set, and is the one place the question is put.
 async fn published_score(
     router: &MultiServiceRouter,
     case: &str,
@@ -318,35 +321,10 @@ async fn published_score(
     evaluator: &str,
     of_session: Option<&str>,
 ) -> Vec<Value> {
-    let now = ::std::time::SystemTime::now()
-        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
-        .expect("an instant after the epoch")
-        .as_secs_f64();
     let dimensions: Vec<Value> = of_session
         .map(|session_id| vec![json!({"Name": SESSION_ID_DIMENSION, "Value": session_id})])
         .unwrap_or_default();
-    let (status, payload) = cloudwatch(
-        router,
-        "GetMetricStatistics",
-        &json!({
-            "Namespace": namespace,
-            "MetricName": evaluator,
-            "Dimensions": dimensions,
-            // An hour back and a minute on, so a datapoint published by now is inside the read
-            // whatever minute it was published in.
-            "StartTime": now - 3_600.0,
-            "EndTime": now + 60.0,
-            "Period": 60,
-            "Statistics": ["SampleCount", "Maximum"],
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: expected 200 from CloudWatch GetMetricStatistics, got {status} with \
-         {payload}"
-    );
-    payload["Datapoints"].as_array().cloned().unwrap_or_default()
+    published_score_of(router, case, namespace, evaluator, dimensions).await
 }
 
 /// The values one score series holds, read the OTHER way a client reads a published score:
@@ -1123,5 +1101,261 @@ async fn a_filter_matching_no_logged_session_publishes_no_score() {
     assert!(
         events.is_empty(),
         "case {case:?}: expected no result from a job that evaluated no session, got {events:?}"
+    );
+}
+
+/// The dimension naming the SERVICE whose sessions a score belongs to, and the one naming the
+/// JOB that measured it, spelled as a client reading a published evaluation score names them.
+const SERVICE_NAME_DIMENSION: &str = "service.name";
+const EVALUATION_JOB_DIMENSION: &str = "evaluationJobId";
+
+/// What `GetMetricStatistics` answers for the series of `namespace` that carries exactly
+/// `dimensions`, over a window the whole suite falls in — the one place this suite puts that
+/// question, whichever projection of a score it is asking about ([`published_score`] names the
+/// two the rows above read).
+async fn published_score_of(
+    router: &MultiServiceRouter,
+    case: &str,
+    namespace: &str,
+    evaluator: &str,
+    dimensions: Vec<Value>,
+) -> Vec<Value> {
+    let now = ::std::time::SystemTime::now()
+        .duration_since(::std::time::SystemTime::UNIX_EPOCH)
+        .expect("an instant after the epoch")
+        .as_secs_f64();
+    let (status, payload) = cloudwatch(
+        router,
+        "GetMetricStatistics",
+        &json!({
+            "Namespace": namespace,
+            "MetricName": evaluator,
+            "Dimensions": dimensions,
+            // An hour back and a minute on, so a datapoint published by now is inside the read
+            // whatever minute it was published in.
+            "StartTime": now - 3_600.0,
+            "EndTime": now + 60.0,
+            "Period": 60,
+            "Statistics": ["SampleCount", "Sum", "Maximum"],
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected 200 from CloudWatch GetMetricStatistics, got {status} with \
+         {payload}"
+    );
+    payload["Datapoints"].as_array().cloned().unwrap_or_default()
+}
+
+/// Look again until the series of `dimensions` holds a datapoint, or the deadline passes: the
+/// run that publishes it is the clock's, so the condition is polled for rather than slept on.
+async fn published_score_of_once_published(
+    router: &MultiServiceRouter,
+    case: &str,
+    namespace: &str,
+    evaluator: &str,
+    dimensions: Vec<Value>,
+) -> Vec<Value> {
+    let giving_up_at = Instant::now() + DEADLINE;
+    loop {
+        let found =
+            published_score_of(router, case, namespace, evaluator, dimensions.clone()).await;
+        if !found.is_empty() || Instant::now() >= giving_up_at {
+            return found;
+        }
+        ::tokio::time::sleep(POLL).await;
+    }
+}
+
+/// One agent span recording the task it ran under the GenAI conventions' TASK attributes, which
+/// is how an `invoke_agent` span of a session carries what it was given and what it answered.
+fn task_span(service_name: &str, session_id: &str, input: &str, output: &str) -> String {
+    json!({
+        "resource": {"attributes": {"service.name": service_name}},
+        "name": "invoke_agent",
+        "attributes": {
+            "session.id": session_id,
+            "gen_ai.task.input": input,
+            "gen_ai.task.output": output,
+        },
+    })
+    .to_string()
+}
+
+/// One row of the table below: the case, the service the job evaluates, and the sessions it
+/// rates with the score each must come to.
+type PublishedRow = (&'static str, &'static str, Vec<(&'static str, f64)>);
+
+/// RULE: a completed batch evaluation's score reaches the metrics namespace its output
+/// configuration resolved to under every projection a reader takes those scores by — the whole
+/// namespace, the session, the evaluated SERVICE and the job that measured it — and the score
+/// itself measures what the session's spans record under every spelling the GenAI conventions
+/// give the input and the answer.
+///
+/// The rows differ along what the rule generalises over: which service the evaluated sessions
+/// belong to (two of them publishing into ONE namespace, so a projection that mixed them up
+/// would be caught), how many sessions each job rated, and what its spans record — the task
+/// attributes of an `invoke_agent` span, and a span that records nothing of what happened inside
+/// it.
+#[tokio::test]
+async fn a_published_score_is_readable_by_the_service_and_the_job_it_belongs_to() {
+    let router = build_router();
+    let case = "two services evaluated into one namespace";
+    let log_group = "/acme/agents/published";
+    given_source_group(
+        &router,
+        case,
+        log_group,
+        &[
+            // Two sessions of the agent under evaluation: one whose span records the task it ran
+            // and one whose span records nothing of what happened inside it.
+            task_span(AGENT, "session-rho", "where is my order", "it ships today"),
+            span(AGENT, "session-sigma", "invoke_agent"),
+            // And one session of ANOTHER agent writing to the same group.
+            task_span(OTHER_AGENT, "session-tau", "refund please", "refunded"),
+        ],
+    )
+    .await;
+
+    // (case, the service the job evaluates, the sessions it rates and the score each must come
+    // to: a session that recorded its task is complete, one that recorded nothing is not)
+    let rows: Vec<PublishedRow> = vec![
+        (
+            "the agent under evaluation",
+            AGENT,
+            vec![("session-rho", 1.0), ("session-sigma", 0.0)],
+        ),
+        (
+            "the other agent writing to the same group",
+            OTHER_AGENT,
+            vec![("session-tau", 1.0)],
+        ),
+    ];
+    // One namespace for both jobs, so each service's own series must hold only its own scores.
+    let namespace = "acme/published-scores";
+    for (row, (row_case, service, sessions)) in rows.iter().enumerate() {
+        let request = json!({
+            "batchEvaluationName": format!("published_{row}"),
+            "dataSourceConfig": {"cloudWatchLogs": {
+                "serviceNames": [service],
+                "logGroupNames": [log_group],
+            }},
+            "evaluators": [{"evaluatorId": EVALUATOR}],
+            "outputConfig": {"cloudWatchConfig": {
+                "logGroupName": "/acme/published-results",
+                "metricsNamespace": namespace,
+            }},
+        });
+        let (status, started) = agentcore(
+            &router,
+            "POST",
+            "/evaluations/batch-evaluate",
+            Some(&request),
+        )
+        .await;
+        assert_eq!(
+            status, 202,
+            "case {row_case:?}: expected 202 from StartBatchEvaluation, got {status} with {started}"
+        );
+        let id = text(&started, "batchEvaluationId").to_string();
+        let arn = text(&started, "batchEvaluationArn").to_string();
+        let rated = i64::try_from(sessions.len()).expect("a small count");
+        let settled = once_settled(&router, row_case, &id, rated).await;
+        assert_eq!(
+            text(&settled, "status"),
+            "COMPLETED",
+            "case {row_case:?}: expected the job to settle as COMPLETED, got {settled}"
+        );
+
+        // Each session's own score, measured from what its spans record.
+        for (session, expected) in sessions {
+            let datapoints = published_score_of_once_published(
+                &router,
+                row_case,
+                namespace,
+                EVALUATOR,
+                vec![json!({"Name": SESSION_ID_DIMENSION, "Value": session})],
+            )
+            .await;
+            let maximum = datapoints
+                .first()
+                .and_then(|point| point["Maximum"].as_f64());
+            assert_eq!(
+                maximum,
+                Some(*expected),
+                "case {row_case:?}: expected the score of {session} to be {expected}, got \
+                 {datapoints:?}"
+            );
+        }
+
+        // The series of the SERVICE whose sessions were evaluated: one observation per score of
+        // that service, and none of the other service's.
+        let of_the_service = published_score_of_once_published(
+            &router,
+            row_case,
+            namespace,
+            EVALUATOR,
+            vec![json!({"Name": SERVICE_NAME_DIMENSION, "Value": service})],
+        )
+        .await;
+        let samples: f64 = of_the_service
+            .iter()
+            .map(|point| point["SampleCount"].as_f64().unwrap_or_default())
+            .sum();
+        assert_eq!(
+            samples,
+            sessions.len() as f64,
+            "case {row_case:?}: expected the series of {service} to carry one observation per \
+             session it rated, got {of_the_service:?}"
+        );
+        let total: f64 = of_the_service
+            .iter()
+            .map(|point| point["Sum"].as_f64().unwrap_or_default())
+            .sum();
+        let expected_total: f64 = sessions.iter().map(|(_, score)| score).sum();
+        assert!(
+            (total - expected_total).abs() < 1e-9,
+            "case {row_case:?}: expected the series of {service} to total the scores it rated \
+             ({expected_total}), got {of_the_service:?}"
+        );
+
+        // And the series of the JOB that measured them, which is how a reader takes the scores of
+        // ONE run of a namespace several jobs publish into.
+        let of_the_job = published_score_of_once_published(
+            &router,
+            row_case,
+            namespace,
+            EVALUATOR,
+            vec![
+                json!({"Name": SERVICE_NAME_DIMENSION, "Value": service}),
+                json!({"Name": EVALUATION_JOB_DIMENSION, "Value": arn}),
+            ],
+        )
+        .await;
+        let job_samples: f64 = of_the_job
+            .iter()
+            .map(|point| point["SampleCount"].as_f64().unwrap_or_default())
+            .sum();
+        assert_eq!(
+            job_samples,
+            sessions.len() as f64,
+            "case {row_case:?}: expected the job's own series to carry one observation per session \
+             it rated, got {of_the_job:?}"
+        );
+    }
+
+    // A service nothing was evaluated for has no series of its own in the namespace at all.
+    let absent = published_score_of(
+        &router,
+        case,
+        namespace,
+        EVALUATOR,
+        vec![json!({"Name": SERVICE_NAME_DIMENSION, "Value": "no-such-agent"})],
+    )
+    .await;
+    assert!(
+        absent.is_empty(),
+        "case {case:?}: expected no series for a service nothing was evaluated for, got {absent:?}"
     );
 }
