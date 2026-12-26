@@ -194,14 +194,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every modelled constraint on this input — `Name`'s and `Host`'s length and
         // pattern, the `@sensitive` `Username` / `Password`, `KmsKeyArn`'s ARN pattern —
         // is refused by the boundary validator before `handle` runs. What the model does
-        // NOT express is the tag rules, which `tag_map` states and refuses.
+        // NOT express is the tag rules, which `tag_map` states and refuses. The sentence is
+        // that rule's; the ANSWER around it — the common `ValidationException` with no
+        // `ErrorCode` member, at the 400 that shape's `@httpError` declares — is the one
+        // every uncoded refusal of this service is composed by
+        // (`crate::state::uncoded_validation_refusal`), so this handler decides nothing
+        // about the shape or the absent member.
         let tags = crate::state::tag_map(input.tags.as_deref().unwrap_or(&[])).map_err(
             |message| {
-                ImportHypervisorConfigurationErrorModeled::ValidationException(
-                    ValidationException {
-                        error_code: None,
-                        message: Some(message),
-                    },
+                crate::state::uncoded_validation_refusal(
+                    message,
+                    ImportHypervisorConfigurationErrorModeled::ValidationException,
                 )
             },
         )?;

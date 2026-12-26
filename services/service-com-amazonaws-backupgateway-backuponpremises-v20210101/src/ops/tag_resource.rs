@@ -189,11 +189,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // for a create's `Tags` and `crate::state::validate_tag_mappings` for a put's
         // mappings. A pair this service may not persist is refused for being that pair,
         // whether or not the ARN beside it names a record this store holds.
+        //
+        // The sentence is this rule's; the ANSWER around it — the common
+        // `ValidationException` with no `ErrorCode` member, at the 400 that shape's
+        // `@httpError` declares — is the one every uncoded refusal of this service is
+        // composed by (`crate::state::uncoded_validation_refusal`), so this handler decides
+        // nothing about the shape or the absent member.
         crate::state::validate_tags(&input.tags).map_err(|message| {
-            TagResourceErrorModeled::ValidationException(ValidationException {
-                error_code: None,
-                message: Some(message),
-            })
+            crate::state::uncoded_validation_refusal(
+                message,
+                TagResourceErrorModeled::ValidationException,
+            )
         })?;
 
         // Every resource this service tags is REGIONAL, and this one `ResourceARN` member
@@ -246,10 +252,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ceiling, which can only be judged against the tags the resource already carries.
         // Nothing is written when it refuses.
         let resource_arn = merged.map_err(|message| {
-            TagResourceErrorModeled::ValidationException(ValidationException {
-                error_code: None,
-                message: Some(message),
-            })
+            crate::state::uncoded_validation_refusal(
+                message,
+                TagResourceErrorModeled::ValidationException,
+            )
         })?;
 
         Ok(TagResourceOutput {

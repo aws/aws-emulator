@@ -4001,8 +4001,11 @@ pub fn invalid_request_parameters<E>(
 /// The service-common `ValidationException` with NO `ErrorCode` member, carrying
 /// `message`, in the error channel of whichever operation refused the request.
 ///
-/// The shape half of every refusal this service states no code for — a `NextToken` no
-/// listing of this service issued
+/// The shape half of every refusal this service states no code for — the prose-only AWS
+/// tag-pair rules on a request's `Tags` ([`validate_tags`], [`tag_map`]) and on the AWS half
+/// of a property mapping ([`validate_tag_mappings`]), the per-resource tag ceiling a merge is
+/// judged against ([`merged_tags`], [`MAX_TAGS_PER_RESOURCE`]), a `NextToken` no listing of
+/// this service issued
 /// ([`ComAmazonawsBackupgatewayBackuponpremisesV20210101State::resume_page_after`]) and a
 /// store that already holds every record it keeps ([`BoundedStore::admits_another`]) — so
 /// the shape, the ABSENCE of the member and the status the shape's own `@httpError`
@@ -4011,9 +4014,14 @@ pub fn invalid_request_parameters<E>(
 /// constructor of that condition ([`invalid_request_parameters`],
 /// [`resolve_resource_arn`], [`MissingResource::refusal`]).
 ///
+/// The conditions whose sentence is read off the REQUEST reach this from the handler that
+/// judged it — each of those rules answers `Err(message)` and nothing more, the handler
+/// turning that sentence into the answer — exactly as the two conditions whose sentence is a
+/// fact of the store reach it from the constructors that decide them.
+///
 /// `into_modeled` is the caller's own `ValidationException` variant — each operation has
 /// its own generated error enum, which is the only part of a refusal that is per operation.
-fn uncoded_validation_refusal<E>(
+pub fn uncoded_validation_refusal<E>(
     message: String,
     into_modeled: impl FnOnce(ValidationException) -> E,
 ) -> crate::scaffolded::Scaffolded<E> {
