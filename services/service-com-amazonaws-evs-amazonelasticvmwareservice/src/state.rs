@@ -970,6 +970,45 @@ impl StoredConnector {
         self.state != CONNECTOR_DELETING && self.state != CONNECTOR_DELETED
     }
 
+    /// Start this connector's teardown: the record moves to `DELETING`, is dated at the
+    /// instant the change was applied, and owes `pending` — the terminal state the clock
+    /// still has to bring it to.
+    ///
+    /// ONE state change made of three inseparable steps, so it is stated once, on the
+    /// record that carries all three fields, rather than per call site: a delete addressed
+    /// to this connector ([`crate::ops::delete_environment_connector`]) and the deletion of
+    /// the environment that holds it ([`StoredEnvironment::start_dependent_deletions`])
+    /// start the SAME teardown, and differ only in the owed change they hand in — the
+    /// connector's own transition for the first, the environment's shared one for the
+    /// second, which settles the environment and its connectors together.
+    ///
+    /// The stamp goes through the guard every change a handler APPLIES to a record of its
+    /// own goes through ([`applied_change_at_ms`]): this is that change, so the stamp it
+    /// leaves STATES it, even when the connector's own transition came due inside the
+    /// millisecond the change was applied in or left its stamp a millisecond ahead of the
+    /// wall clock.
+    ///
+    /// A record whose teardown has already started is left exactly as it stands and
+    /// `None` is returned: the line is the one predicate every reader and writer of a
+    /// connector resolves records by ([`Self::is_live`]), asked here so no caller can
+    /// start a teardown a second time. Otherwise the instant the owed change becomes due
+    /// is returned, which is what the caller registers the transition with
+    /// ([`ComAmazonawsEvsAmazonelasticvmwareserviceState::note_transition_due`]).
+    pub fn start_teardown(
+        &mut self,
+        pending: PendingConnectorState,
+        applied_at_ms: i64,
+    ) -> Option<Instant> {
+        if !self.is_live() {
+            return None;
+        }
+        let due_at = pending.due_at;
+        self.state = CONNECTOR_DELETING.to_string();
+        self.modified_at_ms = applied_change_at_ms(self.modified_at_ms, applied_at_ms);
+        self.pending = Some(pending);
+        Some(due_at)
+    }
+
     /// The `CheckResult` this connector's own stored record decides for every check of
     /// it, or `None` while the record decides nothing.
     ///
@@ -1441,6 +1480,32 @@ impl StoredHost {
     /// [`FinishedRecord::is_finished`], `DELETED` alone.
     pub fn is_live(&self) -> bool {
         self.state != HOST_DELETING && self.state != HOST_DELETED
+    }
+
+    /// Start this host's removal from its environment — the host counterpart of
+    /// [`StoredConnector::start_teardown`], and the same one state change: the record
+    /// moves to `DELETING`, is dated through [`applied_change_at_ms`] at the instant the
+    /// change was applied, and owes `pending`, the terminal state the clock still has to
+    /// bring it to.
+    ///
+    /// Stated once on the record, for the same reason the connector's is: the three steps
+    /// are one change to one record, so no call site can leave one of them out. A record
+    /// whose removal has already started is left exactly as it stands and `None` is
+    /// returned ([`Self::is_live`] is that line); otherwise the instant the owed change
+    /// becomes due is returned.
+    pub fn start_teardown(
+        &mut self,
+        pending: PendingStatus,
+        applied_at_ms: i64,
+    ) -> Option<Instant> {
+        if !self.is_live() {
+            return None;
+        }
+        let due_at = pending.due_at;
+        self.state = HOST_DELETING.to_string();
+        self.modified_at_ms = applied_change_at_ms(self.modified_at_ms, applied_at_ms);
+        self.pending = Some(pending);
+        Some(due_at)
     }
 
     /// This host as the modelled `Host` shape.
@@ -2138,39 +2203,33 @@ impl StoredEnvironment {
     /// Records already finished with are left exactly as they stand, so nothing moves a
     /// second time.
     ///
-    /// The connector's `modifiedAt` is dated the way every other change this service
-    /// APPLIES to a connector is ([`applied_change_at_ms`]): the deletion is a change to
-    /// that record, so its stamp states it rather than being pinned to `now_ms` — a
-    /// connector whose own transition came due inside the millisecond the deletion was
-    /// accepted would otherwise report the change it has just served as no change at all,
-    /// and one whose stamp already stands past that millisecond would see it move
-    /// backwards. `stoppedAt` is not that member: it is the instant usage tracking
-    /// stopped, and only an entitlement that was still tracking is stopped at all.
+    /// Each connector is moved by the one step that starts a connector's teardown
+    /// ([`StoredConnector::start_teardown`]) — the same step the per-connector delete
+    /// applies, so the cascade cannot date, move or owe a connector differently from the
+    /// delete addressed to it. All this call decides is the owed change it hands in (the
+    /// environment's own transition, so the two settle together) and the instant the
+    /// change was applied, `now_ms`, the instant the deletion was accepted.
+    ///
+    /// `stoppedAt` is not that member: it is the instant usage tracking stopped, and only
+    /// an entitlement that was still tracking is stopped at all.
     ///
     /// The hosts need nothing here: "Amazon EVS environments will only be enabled for
     /// deletion once the hosts are deleted" (`DeleteEnvironment` doc), so an accepted
     /// deletion leaves no host that is not already terminal ([`Self::live_hosts`]).
     pub fn start_dependent_deletions(&mut self, deletion: &PendingTransition, now_ms: i64) {
         for connector in self.connectors.values_mut() {
-            // The same one predicate every reader and writer of a connector resolves
-            // records by ([`StoredConnector::is_live`]): a record whose teardown has
-            // already started is left exactly as it stands.
-            if !connector.is_live() {
-                continue;
-            }
-            connector.state = CONNECTOR_DELETING.to_string();
-            // The connector's own stamp, written through the guard every change a handler
-            // APPLIES to a record of its own goes through ([`applied_change_at_ms`]): this
-            // is that change — the same move to `DELETING` the per-connector delete
-            // applies, dated at the instant the deletion was accepted — so the stamp it
-            // leaves STATES it, even when the connector's own transition came due inside
-            // that millisecond or left its stamp a millisecond ahead of the wall clock.
-            connector.modified_at_ms = applied_change_at_ms(connector.modified_at_ms, now_ms);
-            connector.pending = Some(PendingConnectorState {
-                due_at: deletion.due_at,
-                due_at_ms: deletion.due_at_ms,
-                state: CONNECTOR_DELETED,
-            });
+            // The environment's own transition is what this connector's move to `DELETED`
+            // is owed at, which settles the environment and its connectors together. A
+            // record whose teardown has already started is left exactly as it stands —
+            // the step itself asks that line, so nothing moves a second time.
+            connector.start_teardown(
+                PendingConnectorState {
+                    due_at: deletion.due_at,
+                    due_at_ms: deletion.due_at_ms,
+                    state: CONNECTOR_DELETED,
+                },
+                now_ms,
+            );
         }
         for entitlement in self.entitlements.values_mut() {
             // The same one predicate every reader and writer of an entitlement resolves

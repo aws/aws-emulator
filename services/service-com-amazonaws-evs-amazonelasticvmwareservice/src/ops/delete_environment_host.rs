@@ -256,28 +256,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `@idempotent`: a host whose removal has already started is reported as it
         // stands, so a repeated call neither restarts the removal nor moves `modifiedAt`.
         //
-        // "Already going away" is exactly the negation of the predicate the state module
-        // single-homes ([`crate::state::StoredHost::is_live`]), the host counterpart of
-        // the one the sibling child-record delete asks: asking it here keeps this delete
-        // and every other reading of a host's lifecycle on ONE definition of the line, so
-        // a `HostState` moved to either side of it moves for all of them.
-        let already_going_away = !host.is_live();
-
         // Removing the ESX host from the environment has started but is not finished: the
-        // host is DELETING and the clock owes it DELETED. The EC2 instance the host IS is
-        // terminated by the call that starts the removal, so a repeat terminates nothing
-        // a second time.
-        let mut due_at = None;
-        let mut terminated_instance = None;
-        if !already_going_away {
-            let pending = crate::state::PendingStatus::starting_now(crate::state::HOST_DELETED);
-            due_at = Some(pending.due_at);
-            host.state = crate::state::HOST_DELETING.to_string();
-            host.modified_at_ms =
-                crate::state::applied_change_at_ms(host.modified_at_ms, modified_at_ms);
-            host.pending = Some(pending);
-            terminated_instance = host.ec2.as_ref().map(|ec2| ec2.instance_id.clone());
-        }
+        // host is DELETING and the clock owes it DELETED — the one step the record itself
+        // owns ([`crate::state::StoredHost::start_teardown`]), which asks the predicate the
+        // state module single-homes ([`crate::state::StoredHost::is_live`]) and so leaves a
+        // host already going away exactly as it stands, owing it nothing. The EC2 instance
+        // the host IS is terminated by the call that starts the removal, so a repeat
+        // terminates nothing a second time.
+        let due_at = host.start_teardown(
+            crate::state::PendingStatus::starting_now(crate::state::HOST_DELETED),
+            modified_at_ms,
+        );
+        let terminated_instance = due_at
+            .and(host.ec2.as_ref())
+            .map(|ec2| ec2.instance_id.clone());
         let deleted = host.to_wire();
         if let Some(due_at) = due_at {
             // Removing a host changes the environment's host inventory, which is part of

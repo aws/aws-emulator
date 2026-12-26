@@ -297,19 +297,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Tearing the connection to the appliance down has started but is not finished:
-        // the connector is DELETING and the clock owes it DELETED.
-        let due_at = if already_going_away {
-            None
-        } else {
-            let pending =
-                crate::state::PendingConnectorState::starting_now(crate::state::CONNECTOR_DELETED);
-            let due_at = pending.due_at;
-            connector.state = crate::state::CONNECTOR_DELETING.to_string();
-            connector.modified_at_ms =
-                crate::state::applied_change_at_ms(connector.modified_at_ms, modified_at_ms);
-            connector.pending = Some(pending);
-            Some(due_at)
-        };
+        // the connector is DELETING and the clock owes it DELETED. That one state change
+        // is the step the record itself owns ([`crate::state::StoredConnector::start_teardown`]),
+        // the same one the deletion of the whole environment applies to each connector it
+        // takes with it, so this delete and that cascade cannot date, move or owe a
+        // connector differently. All this call decides is the owed change — the
+        // connector's OWN transition, because a connector runs on its own clock — and the
+        // instant the change is applied; a record already going away is left exactly as it
+        // stands and nothing is owed.
+        let due_at = connector.start_teardown(
+            crate::state::PendingConnectorState::starting_now(crate::state::CONNECTOR_DELETED),
+            modified_at_ms,
+        );
         let deleted = connector.to_wire(&environment_id);
         if let Some(due_at) = due_at {
             // Removing a connector changes the environment's connector inventory, which

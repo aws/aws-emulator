@@ -294,10 +294,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // deletion takes with it: its connectors and its entitlements are
             // sub-resources of this environment too, so none of them is live once this
             // deletion is accepted. They settle on the environment's own clock, and each
-            // connector's own stamp is dated at this instant through the guard every
-            // change a handler applies to a record of its own goes through
-            // ([`crate::state::applied_change_at_ms`]), so a record that already stood at
-            // or past this millisecond still reports the change.
+            // connector is moved by the ONE step that starts a connector's teardown
+            // ([`crate::state::StoredConnector::start_teardown`]) — the same step the
+            // delete addressed to one connector applies, which dates the change through
+            // the guard every change a handler applies to a record of its own goes
+            // through, so a record that already stood at or past this millisecond still
+            // reports the change.
             environment.start_dependent_deletions(&deletion, accepted_at_ms);
             environment.pending = Some(deletion);
             vlan_subnet_ids = environment
