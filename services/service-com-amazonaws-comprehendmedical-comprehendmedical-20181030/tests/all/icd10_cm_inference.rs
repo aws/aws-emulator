@@ -437,7 +437,7 @@ async fn a_modifier_beside_a_mention_is_reported_as_its_attribute() {
             vec![
                 ("DIRECTION", "Left"),
                 ("DIRECTION", "lower"),
-                ("SYSTEM_ORGAN_SITE", "lung"),
+                ("SYSTEM_ORGAN_SITE", "Left lower lung"),
             ],
         ),
         (

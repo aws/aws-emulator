@@ -106,11 +106,11 @@ use std::sync::OnceLock;
 // The generic clinical-text pass, stated once for every ontology-linking operation of
 // this service. See the module docs of `infer_icd10_cm` for why it lives there.
 use crate::ops::infer_icd10_cm::{
-    candidate_scores, catalogue_of, character_offset, character_starts, completed_candidates,
-    cue_governs, cue_trait_names, first_family_cues, is_count, lexicon_matches, linked_candidates,
-    object, span_confidence, span_ids, term_confidence, tokenize, Candidate, Catalogued, Span,
-    Token, FIRST_ID, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
-    WEIGHT_RELATIONSHIP,
+    age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
+    completed_candidates, cue_governs, cue_trait_names, first_family_cues, is_count,
+    lexicon_matches, linked_candidates, object, span_confidence, span_ids, term_confidence,
+    tokenize, Candidate, Catalogued, Span, Token, FIRST_ID, RELATIONSHIP_DISTANCE_PENALTY,
+    WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
 };
 // Two more rules of that pass that the SNOMED CT operation states: the distance between
 // two spans, and the cue vocabulary behind the `PAST_HISTORY` trait that both ontologies'
@@ -976,6 +976,14 @@ pub fn infer_rx_norm(text: &str) -> Vec<RxNormEntity> {
         return Vec::new();
     }
 
+    // The ages are placed before the prescription pass: an age counts how old the person
+    // is, so the tokens it covers are not read as an amount of a medication. A medication
+    // analysis reports no entity for it — it is the `AGE` identifier class of this crate's
+    // protected-health-information pass — and the response-wide id sequence counts it like
+    // every other span the one analysis of this document placed, exactly as the sibling
+    // ontology-linking passes count it.
+    let ages = age_spans(text, &tokens, &mut covered);
+
     // The parts of a prescription, placed from the text and attached to the medication
     // each one belongs to. A part written in a clause that names no medication belongs to
     // no mention and is not reported.
@@ -999,19 +1007,25 @@ pub fn infer_rx_norm(text: &str) -> Vec<RxNormEntity> {
     let starts = character_starts(text);
 
     // `Id` is a monotonically increasing id unique within this response: the spans this
-    // pass placed are numbered in the order they are WRITTEN, entities and their
-    // attributes sharing the one sequence (see [`span_ids`]), so a part of a prescription
-    // written in front of the medication it belongs to carries the lower id.
-    let ids = span_ids(entities.iter().flat_map(|entity| {
-        std::iter::once((entity.span.start, entity.span.end))
-            .chain(
-                entity
-                    .attributes
-                    .iter()
-                    .map(|attribute| (attribute.span.start, attribute.span.end)),
-            )
-            .collect::<Vec<_>>()
-    }));
+    // pass placed are numbered in the order they are WRITTEN — entities, their attributes
+    // and the spans this operation reports no entity for sharing the one sequence (see
+    // [`span_ids`]) — so a part of a prescription written in front of the medication it
+    // belongs to carries the lower id, and the id of a reported entity can skip.
+    let ids = span_ids(
+        entities
+            .iter()
+            .flat_map(|entity| {
+                std::iter::once((entity.span.start, entity.span.end))
+                    .chain(
+                        entity
+                            .attributes
+                            .iter()
+                            .map(|attribute| (attribute.span.start, attribute.span.end)),
+                    )
+                    .collect::<Vec<_>>()
+            })
+            .chain(ages.iter().map(|age| (age.start, age.end))),
+    );
     let id_of = |span: &Span| ids.get(&(span.start, span.end)).copied().unwrap_or(FIRST_ID);
     let mut reported = Vec::with_capacity(entities.len());
     for entity in entities {

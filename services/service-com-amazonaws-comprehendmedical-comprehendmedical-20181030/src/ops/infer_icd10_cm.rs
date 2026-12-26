@@ -400,6 +400,52 @@ pub(crate) fn words_covered(written: &[String], description: &[String]) -> f32 {
     shared_words(written, description) as f32 / written.len() as f32
 }
 
+/// The words a clinical vocabulary writes a NUMBERED SUBTYPE of a condition with — the
+/// number written after one of them is what tells one subtype of that condition from
+/// another.
+///
+/// Source: the fully specified names and tabular-list descriptions of the ontologies this
+/// crate carries, which spell a subtype this way ("Diabetes mellitus type 2 (disorder)",
+/// "Chronic kidney disease, stage 3").
+pub(crate) const SUBTYPE_WORDS: &[&str] = &["type", "stage", "grade", "class"];
+
+/// The numbered subtypes a written form or an ontology description states: each number
+/// written after a word a subtype is named with ([`SUBTYPE_WORDS`]), in the order they
+/// are written.
+///
+/// A number written anywhere else is part of the NAME of what the text names — a disease
+/// named after the year it was first described, a dose, a measured value — and tells no
+/// subtype of a condition from another, so it is not one of these.
+pub(crate) fn subtype_numbers(text: &str) -> Vec<String> {
+    let mut numbers: Vec<String> = Vec::new();
+    let mut after_subtype_word = false;
+    for run in written_runs(text) {
+        let word = run.to_lowercase();
+        let is_number = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit());
+        if after_subtype_word && is_number {
+            numbers.push(word);
+            after_subtype_word = false;
+            continue;
+        }
+        after_subtype_word = SUBTYPE_WORDS.contains(&word.as_str());
+    }
+    numbers
+}
+
+/// Whether an ontology description names ANOTHER condition than the written form: both
+/// state a numbered subtype ([`subtype_numbers`]) and the numbers they state have nothing
+/// in common.
+///
+/// A clinical vocabulary tells one numbered subtype of a condition from another by the
+/// NUMBER its name carries, so a description stating a subtype number the written form does
+/// not is a concept for a different condition however many of the form's other words it
+/// repeats. A side stating no subtype number contradicts nothing: the parent concept of a
+/// subtype, and a concept whose own name numbers nothing, are both concepts the mention
+/// could refer to.
+pub(crate) fn names_another_subtype(form: &[String], named: &[String]) -> bool {
+    !form.is_empty() && !named.is_empty() && form.iter().all(|number| !named.contains(number))
+}
+
 /// How well the ontology description `description` names the written form `written`, in
 /// 0..=1.
 ///
@@ -469,13 +515,15 @@ pub(crate) struct Candidate {
 }
 
 /// One concept of an ontology this crate carries, as the candidate completion below reads
-/// it: its code, its own description, and the words of that description prepared for
-/// comparison ([`concept_words`]) once per process rather than on every comparison.
+/// it: its code, its own description, the words of that description prepared for
+/// comparison ([`concept_words`]) and the numbered subtypes it states
+/// ([`subtype_numbers`]) — both once per process rather than on every comparison.
 #[derive(Debug)]
 pub(crate) struct Catalogued {
     code: &'static str,
     description: &'static str,
     words: Vec<String>,
+    subtypes: Vec<String>,
 }
 
 impl Catalogued {
@@ -485,6 +533,7 @@ impl Catalogued {
             code,
             description,
             words: concept_words(description),
+            subtypes: subtype_numbers(description),
         }
     }
 }
@@ -554,21 +603,34 @@ pub(crate) fn linked_candidates(
 /// not hold. Nor is a list the data already ranks the full limit for searched at all:
 /// which concepts a release holds for a form is the release's content, so the completion
 /// only fills what the links leave unanswered.
+///
+/// A concept that CONTRADICTS the written form is no candidate of it, whichever side of
+/// that line it came from — the data's own ranking included: a candidate list answers what
+/// this stretch of text could refer to, and a concept naming another numbered subtype of
+/// the condition ([`names_another_subtype`]) names something the text says it is not.
 pub(crate) fn completed_candidates(
     written: &str,
-    mut candidates: Vec<Candidate>,
+    candidates: Vec<Candidate>,
     catalogue: &'static [Catalogued],
 ) -> Vec<Candidate> {
+    let words = concept_words(written);
+    let subtypes = subtype_numbers(written);
+    let mut candidates: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|candidate| {
+            !names_another_subtype(&subtypes, &subtype_numbers(candidate.description))
+        })
+        .collect();
     if candidates.is_empty() || candidates.len() >= CONCEPT_CANDIDATE_LIMIT {
         return candidates;
     }
-    let words = concept_words(written);
     // A concept that names more than half the words of the form shares at least one of
     // them, so every neighbour here already reports a likelihood above zero.
     let mut neighbours: Vec<(&'static Catalogued, f32)> = catalogue
         .iter()
         .filter(|concept| candidates.iter().all(|placed| placed.code != concept.code))
         .filter(|concept| words_covered(&words, &concept.words) > CONCEPT_SEARCH_COVERAGE)
+        .filter(|concept| !names_another_subtype(&subtypes, &concept.subtypes))
         .map(|concept| (concept, words_match(&words, &concept.words)))
         .collect();
     // `sort_by` keeps the order the ontology data declares them in, so two concepts whose
@@ -2401,14 +2463,16 @@ pub(crate) fn age_spans(text: &str, tokens: &[Token], covered: &mut [bool]) -> V
 /// A span is the stretch of text it covers rather than the character it begins at, so an
 /// attribute written INSIDE the mention it modifies — a body site a condition's own written
 /// form names — is numbered on its own rather than sharing that entity's id.
+///
+/// Two spans that BEGIN at the same character are ordered by where they END, the nearer
+/// end first: the analysis numbers the spans of one document by the pair of offsets it
+/// reports them with, both ascending, so the shorter of two spans written from the same
+/// character carries the lower id.
 pub(crate) fn span_ids(
     spans: impl IntoIterator<Item = (usize, usize)>,
 ) -> HashMap<(usize, usize), i32> {
     let mut spans: Vec<(usize, usize)> = spans.into_iter().collect();
-    // Written order is where a span BEGINS; where two spans begin at the same character,
-    // the one that reaches further is numbered first, since the shorter of the two is
-    // written inside it.
-    spans.sort_unstable_by(|left, right| left.0.cmp(&right.0).then(right.1.cmp(&left.1)));
+    spans.sort_unstable_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
     spans.dedup();
     spans
         .into_iter()
@@ -2656,6 +2720,35 @@ where
     }
 }
 
+/// Where a body-site span BEGINS, as a token index: the run of tokens in front of `index`
+/// that state which side or part of the body the structure `index` names is on, and
+/// `index` itself where no such word is written with it.
+///
+/// A record states the site of a finding as the segment that NAMES the structure, and the
+/// laterality or part written immediately in front of the structure is part of that name —
+/// the site of a finding that radiates to the left arm is the left arm, not an arm. Each of
+/// those words is still reported as the `DIRECTION` attribute it is in its own right, so
+/// the site and the laterality it opens with are written from the same character and the
+/// shorter of the two is numbered first (see [`span_ids`]).
+pub(crate) fn site_start<Classify>(
+    tokens: &[Token],
+    index: usize,
+    modifier_type: &Classify,
+) -> usize
+where
+    Classify: Fn(&Token) -> Option<&'static str>,
+{
+    let clause = tokens[index].clause;
+    let mut start = index;
+    while start > 0
+        && tokens[start - 1].clause == clause
+        && modifier_type(&tokens[start - 1]) == Some(ATTRIBUTE_DIRECTION)
+    {
+        start -= 1;
+    }
+    start
+}
+
 /// The modifiers of the mention at `span`, as the ONE modifier rule of this service reads
 /// them — `modifier_type` is the pass's own modifier vocabulary, which answers which
 /// modelled attribute type a word reports.
@@ -2690,8 +2783,15 @@ where
     if span.tokens.len() > 1 {
         for index in span.tokens.clone() {
             if let Some(attribute_type) = modifier_type(&tokens[index]) {
+                // A site written inside the mention takes the laterality written with it,
+                // as far back as the mention's own first token.
+                let start = if attribute_type == ATTRIBUTE_SYSTEM_ORGAN_SITE {
+                    site_start(tokens, index, &modifier_type).max(span.tokens.start)
+                } else {
+                    index
+                };
                 modifiers.push(Modifier {
-                    span: Span::of(tokens, index..index + 1),
+                    span: Span::of(tokens, start..index + 1),
                     attribute_type,
                     // The modifier is written inside the mention, so no token stands
                     // between the two.
@@ -2723,8 +2823,21 @@ where
         } else {
             index + 1
         };
+        // A site takes the laterality written with it, unless that word is part of the
+        // mention itself: a span of the mention is the mention's, not its site's.
+        let start = match attribute_type {
+            ATTRIBUTE_SYSTEM_ORGAN_SITE => {
+                let laterality = site_start(tokens, index, &modifier_type);
+                if span.tokens.contains(&laterality) {
+                    index
+                } else {
+                    laterality
+                }
+            }
+            _ => index,
+        };
         modifiers.push(Modifier {
-            span: Span::of(tokens, index..end),
+            span: Span::of(tokens, start..end),
             attribute_type,
             distance,
         });
@@ -2736,8 +2849,15 @@ where
                 continue;
             };
             covered[inside] = true;
+            // A site written inside the phrase takes the laterality written with it, as
+            // far back as the phrase's own first word.
+            let start = if inside_type == ATTRIBUTE_SYSTEM_ORGAN_SITE {
+                site_start(tokens, inside, &modifier_type).max(index + 1)
+            } else {
+                inside
+            };
             modifiers.push(Modifier {
-                span: Span::of(tokens, inside..inside + 1),
+                span: Span::of(tokens, start..inside + 1),
                 attribute_type: inside_type,
                 distance,
             });

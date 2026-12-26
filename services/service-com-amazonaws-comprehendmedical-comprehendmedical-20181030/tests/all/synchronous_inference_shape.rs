@@ -46,11 +46,13 @@ const TARGET_PREFIX: &str = "ComprehendMedical_20181030";
 
 /// The semantic tags a SNOMED CT fully specified name can end with, as the release writes
 /// them. Source: the semantic tags of the SNOMED CT hierarchies this service's concept
-/// tables draw on (disorder, finding, body structure, observable entity, procedure,
-/// regime/therapy, substance, qualifier value).
+/// tables draw on (disorder, finding, situation, body structure, observable entity,
+/// procedure, regime/therapy, substance, qualifier value) — "situation" is the tag of the
+/// situation-with-explicit-context hierarchy a recorded history of a condition lives in.
 const SEMANTIC_TAGS: &[&str] = &[
     "disorder",
     "finding",
+    "situation",
     "body structure",
     "observable entity",
     "procedure",
@@ -953,7 +955,7 @@ async fn a_body_site_is_reported_as_the_site_of_a_mention_by_every_pass_that_mod
         ("Edema from cardiac disease.", "cardiac", true),
         ("Cerebral edema on the scan.", "Cerebral", true),
         ("Rash on the chest.", "chest", true),
-        ("Rash on the right foot.", "foot", true),
+        ("Rash on the right foot.", "right foot", true),
         ("Reports pain in the ankle.", "ankle", false),
         ("Reports pain in the wrist.", "wrist", false),
     ];
@@ -1531,19 +1533,19 @@ async fn a_quality_modifier_is_reported_over_the_phrase_it_governs() {
             "Reports chest pain radiating to the left arm.",
             "chest pain",
             "radiating to the left arm",
-            &[("DIRECTION", "left"), ("SYSTEM_ORGAN_SITE", "arm")],
+            &[("DIRECTION", "left"), ("SYSTEM_ORGAN_SITE", "left arm")],
         ),
         (
             "Reports chest pain radiating into the right shoulder.",
             "chest pain",
             "radiating into the right shoulder",
-            &[("DIRECTION", "right"), ("SYSTEM_ORGAN_SITE", "shoulder")],
+            &[("DIRECTION", "right"), ("SYSTEM_ORGAN_SITE", "right shoulder")],
         ),
         (
             "Reports chest pain radiating down the left leg.",
             "chest pain",
             "radiating down the left leg",
-            &[("DIRECTION", "left"), ("SYSTEM_ORGAN_SITE", "leg")],
+            &[("DIRECTION", "left"), ("SYSTEM_ORGAN_SITE", "left leg")],
         ),
         (
             "Reports chest pain radiating since yesterday.",
@@ -1593,6 +1595,125 @@ fn modifier_attribute(
                  got {entity}"
             )
         })
+}
+
+/// One laterality row: the text, the mention the site belongs to, the laterality the
+/// record writes the site with (none where it writes the bare structure), and the site as
+/// the record writes it.
+type LateralSiteRow = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    &'static str,
+);
+
+/// RULE: a record states the site of a finding as the segment that NAMES the structure, so
+/// the words stating which side or part of the body the structure is on, written in front
+/// of it, are part of the `SYSTEM_ORGAN_SITE` span — while each of them is reported as a
+/// `DIRECTION` attribute of the same mention in its own right. Of two spans of one response
+/// written from the SAME character, the shorter carries the lower `Id`: the analysis
+/// numbers the spans of one document by the pair of offsets it reports them with, both
+/// ascending.
+///
+/// `ICD10CMAttributeType` and `SNOMEDCTAttributeType` both carry `DIRECTION` and
+/// `SYSTEM_ORGAN_SITE` (`smithy_query(query="shape",shape="ICD10CMAttribute")`), so both
+/// passes that read a site answer to this rule.
+///
+/// The rows span what the rule generalises over: both lateralities and a part of the body
+/// (upper/lower) as well, one and two such words in front of the structure, a site written
+/// inside a phrase and one written on its own, four body systems, and — the other polarity
+/// — a structure written with no such word, whose site span is the bare structure.
+#[tokio::test]
+async fn a_site_spans_the_laterality_written_with_the_structure_and_is_numbered_after_it() {
+    let router = router();
+    let rows: &[LateralSiteRow] = &[
+        (
+            "Reports chest pain radiating to the left arm.",
+            "chest pain",
+            Some("left"),
+            "left arm",
+        ),
+        ("Rash on the right foot.", "Rash", Some("right"), "right foot"),
+        (
+            "Left lower lung pneumonia.",
+            "pneumonia",
+            Some("Left"),
+            "Left lower lung",
+        ),
+        ("Edema of the left leg.", "Edema", Some("left"), "left leg"),
+        ("Rash on the chest.", "Rash", None, "chest"),
+    ];
+
+    for operation in LINKING_OPERATIONS {
+        for (text, mention, laterality, site) in rows {
+            let case = format!("{operation} {text:?}");
+            let answer = infer(&router, operation, text).await;
+            let entity = mention_entity(&case, &answer, mention);
+            let placed = modifier_attribute(&case, &entity, "SYSTEM_ORGAN_SITE", site);
+            let (site_begin, site_end, site_id) = placement(&placed);
+            match laterality {
+                Some(written) => {
+                    let direction = modifier_attribute(&case, &entity, "DIRECTION", written);
+                    let (begin, end, id) = placement(&direction);
+                    assert_eq!(
+                        begin, site_begin,
+                        "case {case}: the site opens with the laterality {written:?}, so the \
+                         two are written from the same character, got {begin} against \
+                         {site_begin} in {placed}"
+                    );
+                    assert!(
+                        end < site_end,
+                        "case {case}: the laterality {written:?} reaches no further than the \
+                         site it opens, got {end} against {site_end} in {placed}"
+                    );
+                    assert!(
+                        id < site_id,
+                        "case {case}: of two spans written from one character the shorter is \
+                         numbered first, got {id} for {written:?} and {site_id} for {site:?}"
+                    );
+                }
+                None => assert!(
+                    attributes(&entity).iter().all(|attribute| {
+                        attribute["Type"].as_str() != Some("DIRECTION")
+                            || placement(attribute).0 != site_begin
+                    }),
+                    "case {case}: nothing states a laterality of {site:?}, so no DIRECTION \
+                     opens its span, got {entity}"
+                ),
+            }
+            assert_spans_are_placed_and_numbered(&case, text, &answer);
+            assert_shorter_spans_are_numbered_first(&case, &answer);
+        }
+    }
+}
+
+/// Of two spans of one response written from the same character, the shorter carries the
+/// lower `Id`.
+fn assert_shorter_spans_are_numbered_first(case: &str, answer: &Value) {
+    let mut spans: Vec<(usize, usize, i64)> = Vec::new();
+    for entity in entities(case, answer) {
+        spans.push(placement(&entity));
+        spans.extend(attributes(&entity).iter().map(placement));
+    }
+    for (index, one) in spans.iter().enumerate() {
+        for other in &spans[index + 1..] {
+            if one.0 != other.0 {
+                continue;
+            }
+            let (shorter, longer) = if one.1 <= other.1 {
+                (one, other)
+            } else {
+                (other, one)
+            };
+            assert!(
+                shorter.2 < longer.2,
+                "case {case}: the span {shorter:?} is written inside {longer:?} from the same \
+                 character, so it is numbered first, got the ids {} and {}",
+                shorter.2,
+                longer.2
+            );
+        }
+    }
 }
 
 /// A span's reported `BeginOffset`, `EndOffset` and `Id`.

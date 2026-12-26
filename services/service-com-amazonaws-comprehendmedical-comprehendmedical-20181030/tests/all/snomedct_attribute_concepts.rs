@@ -173,7 +173,7 @@ async fn an_attribute_links_the_concepts_of_its_own_written_form() {
         ),
         (
             "Left lung pneumonia.",
-            "lung",
+            "Left lung",
             "39607008",
             "Lung structure (body structure)",
         ),

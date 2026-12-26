@@ -553,7 +553,7 @@ async fn a_word_beside_a_mention_is_reported_as_its_attribute() {
             vec![
                 ("DIRECTION", "Left", "ANATOMY"),
                 ("DIRECTION", "lower", "ANATOMY"),
-                ("SYSTEM_ORGAN_SITE", "lung", "ANATOMY"),
+                ("SYSTEM_ORGAN_SITE", "Left lower lung", "ANATOMY"),
             ],
         ),
         (
@@ -633,7 +633,7 @@ async fn a_body_structure_is_the_site_of_the_mention_it_stands_beside() {
     let router = router();
     // (text, the mention the site belongs to, the site as written, its concept id)
     let attached: Vec<(&str, &str, &str, &str)> = vec![
-        ("Left lung pneumonia.", "pneumonia", "lung", "39607008"),
+        ("Left lung pneumonia.", "pneumonia", "Left lung", "39607008"),
         ("Rash on the skin of the arm.", "Rash", "skin", "39937001"),
         ("Biopsy of the liver.", "Biopsy", "liver", "10200004"),
     ];

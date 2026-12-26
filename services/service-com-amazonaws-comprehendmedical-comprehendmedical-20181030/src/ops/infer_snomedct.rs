@@ -117,10 +117,11 @@ use crate::ops::infer_icd10_cm::{
     age_spans, candidate_scores, catalogue_of, character_offset, character_starts,
     completed_candidates, cue_governs, cue_trait_names, expand_synonyms, first_family_cues,
     is_count, lexicon_matches, linked_candidates, lowered, modifier_spans, object, site_modifiers,
-    span_confidence, span_ids, split_leading, subtype_qualifier_tokens, term_confidence, tokenize,
-    Candidate, Catalogued, Span, Token, ACUITY_MODIFIERS, ATTRIBUTE_WINDOW_TOKENS,
-    DIRECTION_MODIFIERS, FIRST_ID, QUALITY_MODIFIERS, RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE,
-    WEIGHT_MODIFIER, WEIGHT_PATTERN, WEIGHT_RELATIONSHIP,
+    site_start, span_confidence, span_ids, split_leading, subtype_qualifier_tokens,
+    term_confidence, tokenize, Candidate, Catalogued, Span, Token, ACUITY_MODIFIERS,
+    ATTRIBUTE_WINDOW_TOKENS, DIRECTION_MODIFIERS, FIRST_ID, QUALITY_MODIFIERS,
+    RELATIONSHIP_DISTANCE_PENALTY, WEIGHT_CUE, WEIGHT_MODIFIER, WEIGHT_PATTERN,
+    WEIGHT_RELATIONSHIP,
 };
 
 /// The version of the model THIS operation's analysis came from, which is what the
@@ -203,8 +204,13 @@ struct Term {
 // The candidate lists. Source: the concept ids and FULLY SPECIFIED NAMES of the SNOMED CT
 // release named by `DETAILS_*` above, which is what the modelled `SNOMEDCTConcept`
 // reports. Each list is ordered most-likely-first: the concept a bare mention names, then
-// the nearby concepts the same mention could be refined to. Lists are shared by the
-// synonyms and abbreviations that name one concept.
+// the nearby concepts the same mention could be refined to — a disorder DUE TO it, the
+// situation a recorded history of it is, the form it is treated in. A sibling subtype is
+// NOT among them: it names another condition than the one the form states, which is why
+// the ranking a numbered form reports carries that number throughout (see
+// `crate::ops::infer_icd10_cm::names_another_subtype`). Lists are shared by the synonyms
+// and abbreviations that name one concept, and are cut at the length a candidate list
+// reports, so a list may rank more than one response carries.
 
 const CONCEPTS_DIABETES: &[Concept] = &[
     Concept {
@@ -239,16 +245,20 @@ const CONCEPTS_DIABETES_TYPE_2: &[Concept] = &[
         description: "Diabetes mellitus (disorder)",
     },
     Concept {
+        code: "422014003",
+        description: "Disorder due to type 2 diabetes mellitus (disorder)",
+    },
+    Concept {
+        code: "472969004",
+        description: "History of diabetes mellitus type 2 (situation)",
+    },
+    Concept {
         code: "237599002",
         description: "Insulin treated type 2 diabetes mellitus (disorder)",
     },
     Concept {
         code: "422034002",
         description: "Diabetic retinopathy associated with type 2 diabetes mellitus (disorder)",
-    },
-    Concept {
-        code: "46635009",
-        description: "Diabetes mellitus type 1 (disorder)",
     },
 ];
 
@@ -265,10 +275,6 @@ const CONCEPTS_DIABETES_TYPE_1: &[Concept] = &[
         code: "420868002",
         description: "Disorder due to type 1 diabetes mellitus (disorder)",
     },
-    Concept {
-        code: "44054006",
-        description: "Diabetes mellitus type 2 (disorder)",
-    },
 ];
 
 const CONCEPTS_KETOACIDOSIS: &[Concept] = &[Concept {
@@ -280,6 +286,10 @@ const CONCEPTS_HYPERTENSION: &[Concept] = &[
     Concept {
         code: "38341003",
         description: "Hypertensive disorder, systemic arterial (disorder)",
+    },
+    Concept {
+        code: "161501007",
+        description: "History of hypertension (situation)",
     },
     Concept {
         code: "59621000",
@@ -2724,7 +2734,13 @@ pub fn infer_snomedct(text: &str) -> Vec<SNOMEDCTEntity> {
             Some((owner, distance)) if distance <= ATTRIBUTE_WINDOW_TOKENS => {
                 let score = term_confidence(term.term.split(' ').count());
                 entities[owner].attributes.push(Attribute {
-                    span: span.clone(),
+                    // The site of a finding is the segment that names the structure, so a
+                    // laterality written with the structure is part of the site span (see
+                    // `crate::ops::infer_icd10_cm::site_start`).
+                    span: Span::of(
+                        &tokens,
+                        site_start(&tokens, span.tokens.start, &modifier_type)..span.tokens.end,
+                    ),
                     attribute_type: ATTRIBUTE_SYSTEM_ORGAN_SITE,
                     category: CATEGORY_ANATOMY,
                     score,

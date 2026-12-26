@@ -514,14 +514,14 @@ async fn reported_spans(
     spans
 }
 
-/// An age is how old the person is, not the time course of a condition: a
-/// medical-condition analysis reports it as neither entity nor attribute, while a time
-/// expression written beside a condition is still reported. The age span is still placed,
-/// so it takes its place in the response-wide `Id` sequence.
+/// An age is how old the person is, not the time course of a condition or an amount of a
+/// medication: an ontology-linking analysis reports it as neither entity nor attribute,
+/// while a time expression written beside a condition is still reported. The age span is
+/// still placed, so it takes its place in the response-wide `Id` sequence.
 ///
-/// The rows are the written forms an age takes ("65-year-old", "Age: 72", "45 yo") in
-/// both operations that place time expressions, plus the opposite polarity: a duration
-/// that really is the time course of the condition.
+/// The rows are the written forms an age takes ("65-year-old", "Age: 72", "45 yo") in all
+/// three ontology-linking operations, plus the opposite polarity: a duration that really is
+/// the time course of the condition.
 #[tokio::test]
 async fn an_age_is_not_the_time_course_of_a_condition() {
     let router = router();
@@ -547,6 +547,14 @@ async fn an_age_is_not_the_time_course_of_a_condition() {
         (
             "InferSNOMEDCT",
             "Patient is a 65-year-old male with type 2 diabetes mellitus.",
+            "65",
+            None,
+        ),
+        (
+            // The medication analysis places the age too, so the one rule reaches every
+            // ontology-linking operation: a dose is not how old the person is.
+            "InferRxNorm",
+            "Patient is a 65-year-old male taking metformin 500 mg orally twice daily.",
             "65",
             None,
         ),
@@ -861,7 +869,7 @@ async fn a_candidate_reports_how_well_its_own_description_names_the_span() {
         ),
         (
             "InferSNOMEDCT",
-            "Left lung pneumonia.",
+            "Pneumonia of the lung.",
             Level::Attribute,
             "lung",
             "SNOMEDCTConcepts",
@@ -1306,6 +1314,150 @@ async fn a_searched_candidate_that_names_the_span_more_fully_is_ranked_ahead() {
             near.is_some_and(|near| far.is_none_or(|far| near < far)),
             "case {case:?}: {nearer} names {written:?} more fully than {further}, so it is \
              ranked ahead of it, got {nearer} at {near:?} and {further} at {far:?} in {span}"
+        );
+    }
+}
+
+/// One subtype row: the operation, the text, the level the span is reported at, the span as
+/// written, the member its candidate list is carried under, the subtype the written form
+/// states, and the sibling subtype of the same condition.
+type SubtypeRow = (
+    &'static str,
+    &'static str,
+    Level,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+);
+
+/// RULE: a candidate list answers what the stretch of text it is reported on could refer
+/// to, and a clinical vocabulary tells one NUMBERED subtype of a condition from another by
+/// that number — so no candidate of a form stating one subtype names another: a concept
+/// carrying a different number is a concept of a different condition, however many of the
+/// form's other words its name repeats.
+///
+/// The rows span what the rule generalises over: both numbered subtypes of one condition,
+/// both ontologies that rank candidates for a condition, the digit and the roman-numeral
+/// spelling of a subtype, and the attribute level as well as the entity level — the
+/// qualifier split off a condition's name states the subtype in its own right. The last
+/// block is the other polarity: a number written as part of a condition's NAME rather than
+/// as a subtype of it tells nothing from anything, so a form carrying one is still ranked
+/// against the whole ontology.
+#[tokio::test]
+async fn no_candidate_of_a_numbered_subtype_names_another_subtype() {
+    let router = router();
+    let rows: &[SubtypeRow] = &[
+        (
+            "InferSNOMEDCT",
+            "Patient has type 2 diabetes mellitus.",
+            Level::Entity,
+            "diabetes mellitus",
+            "SNOMEDCTConcepts",
+            "type 2",
+            "type 1",
+        ),
+        (
+            "InferSNOMEDCT",
+            "Patient has type 1 diabetes mellitus.",
+            Level::Entity,
+            "diabetes mellitus",
+            "SNOMEDCTConcepts",
+            "type 1",
+            "type 2",
+        ),
+        (
+            "InferSNOMEDCT",
+            "Patient has type II diabetes mellitus.",
+            Level::Entity,
+            "diabetes mellitus",
+            "SNOMEDCTConcepts",
+            "type 2",
+            "type 1",
+        ),
+        (
+            "InferSNOMEDCT",
+            "Patient has type 2 diabetes mellitus.",
+            Level::Attribute,
+            "type 2",
+            "SNOMEDCTConcepts",
+            "type 2",
+            "type 1",
+        ),
+        (
+            "InferICD10CM",
+            "Patient has type 2 diabetes mellitus.",
+            Level::Entity,
+            "diabetes mellitus",
+            "ICD10CMConcepts",
+            "type 2",
+            "type 1",
+        ),
+        (
+            "InferICD10CM",
+            "Patient has type 1 diabetes.",
+            Level::Entity,
+            "diabetes",
+            "ICD10CMConcepts",
+            "type 1",
+            "type 2",
+        ),
+    ];
+
+    for (operation, text, level, written, member, stated, sibling) in rows {
+        let case = format!("{operation} {text:?} {written:?}");
+        let answer = infer(&router, operation, text).await;
+        let span = level_span(&case, &answer, *level, written);
+        let list = candidates(&case, &span, member);
+        let names: Vec<String> = list
+            .iter()
+            .map(|concept| {
+                concept["Description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+            })
+            .collect();
+        assert!(
+            !names.is_empty(),
+            "case {case:?}: a linked mention reports its candidates, got {span}"
+        );
+        assert!(
+            names.iter().any(|name| name.contains(stated)),
+            "case {case:?}: the text states {stated:?}, so the ontology ranks a concept of \
+             it, got {names:?}"
+        );
+        assert!(
+            names.iter().all(|name| !name.contains(sibling)),
+            "case {case:?}: {sibling:?} is another condition than {stated:?}, so no \
+             candidate names it, got {names:?}"
+        );
+    }
+
+    // A number a condition's own NAME carries is no subtype of it, so the form is ranked
+    // against the whole ontology as any other is.
+    for (operation, text, mention, member) in [
+        (
+            "InferSNOMEDCT",
+            "Diagnosed with COVID-19.",
+            "COVID-19",
+            "SNOMEDCTConcepts",
+        ),
+        (
+            "InferICD10CM",
+            "Diagnosed with COVID-19.",
+            "COVID-19",
+            "ICD10CMConcepts",
+        ),
+    ] {
+        let case = format!("{operation} {text:?} {mention:?}");
+        let answer = infer(&router, operation, text).await;
+        let entity = mention_entity(&case, &answer, mention);
+        let list = candidates(&case, &entity, member);
+        assert!(
+            !list.is_empty(),
+            "case {case:?}: the number in the mention's own name rules no concept out, got \
+             {entity}"
         );
     }
 }
