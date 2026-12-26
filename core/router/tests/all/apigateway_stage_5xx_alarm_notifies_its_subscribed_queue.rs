@@ -37,6 +37,13 @@
 //! different ones, because the CLASS is what counts), how many errors the threshold takes to cross
 //! (one, and several), and a control row whose traffic is a success and a client error, which is
 //! what tells an alarm that crossed on server errors from one that crosses on any traffic at all.
+//!
+//! Nothing here is timed: every wait looks again for the CONDITION it waits on, and the two things
+//! the clock decides for itself are taken out of the outcome — a burst is driven until the period
+//! the alarm grades really holds what the row's threshold needs
+//! ([`drive_until_the_newest_period_breaches`]), and what a crossing owes is read straight after
+//! the burst that caused it, while the datapoint that decided it is still inside the range the
+//! evaluation reaches back over.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -115,9 +122,24 @@ const PERIOD: i64 = 60;
 /// request was answered at, and the traffic takes as long as the machine takes.
 const WINDOW_MARGIN_PERIODS: f64 = 3.0;
 
-/// How long the suite keeps driving a row's burst until one period of the watched series really
-/// holds what the row's threshold needs. See [`drive_until_a_period_breaches`].
+/// How long the suite keeps driving a row's burst until the newest period of the watched series
+/// really holds what the row's threshold needs. See [`drive_until_the_newest_period_breaches`].
 const BREACH_DEADLINE: Duration = Duration::from_secs(120);
+
+/// The latest second of a period a burst may begin in.
+///
+/// The periods an alarm grades are anchored on the minute, so a burst split across two of them
+/// leaves each holding only part of it: the part that lands in the newer one can be short of the
+/// threshold while the whole burst is well past it, and the alarm is decided by that newer period
+/// alone ([`newest_period_sum`]). Beginning the burst before this second leaves all of it — in
+/// process requests answered in milliseconds — inside one period, with the rest of the period as
+/// room for a host that serves those requests slowly. A precaution rather than the property under
+/// test: the wait asserts nothing, and what the burst really left behind is read back for itself.
+const LATEST_BURST_SECOND: f64 = 40.0;
+
+/// How long the wait for that point in the period may take before the burst is driven anyway: the
+/// alignment is a precaution, so it never fails a row.
+const ALIGNMENT_DEADLINE: Duration = Duration::from_secs(30);
 
 /// The two alarm states a row expects to read.
 const OK: &str = "OK";
@@ -692,10 +714,18 @@ async fn crossed_out_of_ok(router: &MultiServiceRouter, case: &str, name: &str) 
         })
 }
 
-/// The largest `Sum` any one period of `row`'s watched series holds over the whole window, read
-/// through CloudWatch's own reader — which is the number the alarm's threshold is compared
-/// against.
-async fn widest_period_sum(router: &MultiServiceRouter, row: &Row, since: f64) -> f64 {
+/// The `Sum` the NEWEST period of `row`'s watched series holds — the datapoint of the whole
+/// window carrying the greatest time stamp — read through CloudWatch's own reader, or `None`
+/// while the window holds no datapoint at all.
+///
+/// The `Sum` over that ONE period is the number the alarm's threshold is compared against: an
+/// evaluation grades "all real data points in the evaluation range", at most `EvaluationPeriods`
+/// of them and the most recent ones where the range holds more, so an alarm over a single period
+/// is decided by the newest period its series holds a value for and by no older one. A read grades
+/// the same grid as that evaluation, since a `Period` of a whole minute rounds a start time "down
+/// to the nearest whole minute" (`GetMetricStatisticsInput$StartTime`) and the datapoint folded
+/// out of a window carries that window's own start.
+async fn newest_period_sum(router: &MultiServiceRouter, row: &Row, since: f64) -> Option<f64> {
     let margin = WINDOW_MARGIN_PERIODS * PERIOD as f64;
     let dimensions: Vec<Value> = row
         .dimensions()
@@ -723,8 +753,11 @@ async fn widest_period_sum(router: &MultiServiceRouter, row: &Row, since: f64) -
         .cloned()
         .unwrap_or_default()
         .iter()
-        .filter_map(|datapoint| datapoint["Sum"].as_f64())
-        .fold(0.0, f64::max)
+        .filter_map(|datapoint| {
+            Some((datapoint["Timestamp"].as_f64()?, datapoint["Sum"].as_f64()?))
+        })
+        .max_by(|(one, _), (other, _)| one.total_cmp(other))
+        .map(|(_, sum)| sum)
 }
 
 /// Drive `row`'s burst once at `api`, asserting each request is answered with the status its leg
@@ -747,27 +780,49 @@ async fn drive(router: &MultiServiceRouter, row: &Row, api: &str) {
     }
 }
 
-/// Drive `row`'s burst until ONE period of the series its alarm watches holds at least the
+/// Wait until the clock is early enough in its own period that a burst cannot straddle a period
+/// boundary ([`LATEST_BURST_SECOND`]). Best effort: it looks again until that holds or
+/// [`ALIGNMENT_DEADLINE`] has passed, and asserts nothing.
+async fn within_one_period() {
+    let started = Instant::now();
+    while now_secs() % (PERIOD as f64) > LATEST_BURST_SECOND
+        && started.elapsed() < ALIGNMENT_DEADLINE
+    {
+        ::tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
+/// Drive `row`'s burst until the NEWEST period of the series its alarm watches holds at least the
 /// alarm's threshold.
 ///
-/// An evaluation grades ONE period's value against the threshold, and a burst is answered in
-/// milliseconds, so its requests normally all land in the same period. A burst that straddled a
-/// period boundary would leave each of two periods holding only part of it, which is a property
-/// of when the suite happened to run and not of the rule — so the burst is driven again until a
-/// period really holds what the alarm needs, read back through CloudWatch's own reader. The wait
-/// is on that CONDITION, bounded by [`BREACH_DEADLINE`].
-async fn drive_until_a_period_breaches(router: &MultiServiceRouter, row: &Row, api: &str, since: f64) {
+/// An evaluation grades the newest period the series holds a value for ([`newest_period_sum`]),
+/// and a burst is answered in milliseconds, so its requests normally all land in that one period.
+/// A burst that straddled a period boundary would leave each of two periods holding only part of
+/// it, and the part that landed in the newer one can be short of the threshold while the whole
+/// burst is well past it — which is a property of when the suite happened to run, and of how fast
+/// the host answered the requests, rather than of the rule. So each burst begins early in a period
+/// ([`within_one_period`]) and is driven again until the period the alarm will grade really holds
+/// what it needs, read back through CloudWatch's own reader: whatever a boundary fell on, a
+/// further burst lands inside the period that is then newest. The wait is on that CONDITION,
+/// bounded by [`BREACH_DEADLINE`].
+async fn drive_until_the_newest_period_breaches(
+    router: &MultiServiceRouter,
+    row: &Row,
+    api: &str,
+    since: f64,
+) {
     let deadline = Instant::now() + BREACH_DEADLINE;
     loop {
+        within_one_period().await;
         drive(router, row, api).await;
-        let held = widest_period_sum(router, row, since).await;
-        if held >= row.threshold {
+        let held = newest_period_sum(router, row, since).await;
+        if held.is_some_and(|held| held >= row.threshold) {
             return;
         }
         assert!(
             Instant::now() < deadline,
-            "case {:?}: the burst must leave one period of the {SERVER_ERRORS} series holding at \
-             least the alarm's threshold {}, the widest period holds {held}",
+            "case {:?}: the burst must leave the NEWEST period of the {SERVER_ERRORS} series \
+             holding at least the alarm's threshold {}, that period holds {held:?}",
             row.case,
             row.threshold
         );
@@ -822,115 +877,19 @@ async fn a_rest_stages_server_errors_cross_their_alarm_and_its_action_reaches_th
         );
     }
 
-    // Then every row's burst, so the waits below overlap rather than running end to end.
-    for (row, api, _, _) in &wired {
+    // Then every row's burst, with what a crossing row owes asserted straight after that row's
+    // own burst: an alarm is decided by the datapoints still inside the range its evaluation
+    // reaches back over, a span of a few of its periods, so reading its state only after every
+    // other row's traffic and waits would let a host slow enough to serve those bursts read an
+    // alarm whose deciding datapoint the clock had already carried out of that range — an outcome
+    // decided by how fast the host runs rather than by the rule.
+    for (row, api, topic, queue) in &wired {
         if row.crosses {
-            drive_until_a_period_breaches(&router, row, api, since).await;
+            drive_until_the_newest_period_breaches(&router, row, api, since).await;
+            crossing_reaches_the_queue(&router, row, topic, queue).await;
         } else {
             drive(&router, row, api).await;
         }
-    }
-
-    // The rows whose traffic breached: the alarm crosses on its own evaluation, records the
-    // transition out of OK, and its action reaches the subscribed queue ONCE.
-    for (row, _, topic, queue) in wired.iter().filter(|(row, _, _, _)| row.crosses) {
-        let alarm = row.alarm();
-        let state = awaited_state(&router, row.case, &alarm, ALARM).await;
-        assert_eq!(
-            state, ALARM,
-            "case {:?}: the stage served server errors past the threshold {}, so its alarm must \
-             report {ALARM}, got {state:?} with {}",
-            row.case,
-            row.threshold,
-            described_alarm(&router, row.case, &alarm).await
-        );
-        assert!(
-            crossed_out_of_ok(&router, row.case, &alarm).await,
-            "case {:?}: the alarm must record a StateUpdate out of {OK} into {ALARM}",
-            row.case
-        );
-
-        let delivered = drain_until(&router, row.case, REGION, queue, 1).await;
-        assert_eq!(
-            delivered.len(),
-            1,
-            "case {:?}: the crossing must publish exactly one notification to {topic}, which the \
-             subscribed queue receives, got {delivered:?}",
-            row.case
-        );
-        let notification = &delivered[0];
-        assert_eq!(
-            notification["AlarmName"].as_str(),
-            Some(alarm.as_str()),
-            "case {:?}: the notification must name the alarm, got {notification}",
-            row.case
-        );
-        assert_eq!(
-            notification["OldStateValue"].as_str(),
-            Some(OK),
-            "case {:?}: the notification must carry the state the alarm left, got {notification}",
-            row.case
-        );
-        assert_eq!(
-            notification["NewStateValue"].as_str(),
-            Some(ALARM),
-            "case {:?}: the notification must carry the state the alarm moved to, got \
-             {notification}",
-            row.case
-        );
-        assert_eq!(
-            notification["Trigger"]["Namespace"].as_str(),
-            Some(NAMESPACE),
-            "case {:?}: the trigger must name the namespace the series lives in, got \
-             {notification}",
-            row.case
-        );
-        assert_eq!(
-            notification["Trigger"]["MetricName"].as_str(),
-            Some(SERVER_ERRORS),
-            "case {:?}: the trigger must name the watched counter, got {notification}",
-            row.case
-        );
-        let triggered_by: Vec<(String, String)> = notification["Trigger"]["Dimensions"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .map(|dimension| {
-                (
-                    dimension["name"]
-                        .as_str()
-                        .or_else(|| dimension["Name"].as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    dimension["value"]
-                        .as_str()
-                        .or_else(|| dimension["Value"].as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                )
-            })
-            .collect();
-        let expected: Vec<(String, String)> = row
-            .dimensions()
-            .into_iter()
-            .map(|(name, value)| (name.to_string(), value))
-            .collect();
-        assert_eq!(
-            triggered_by, expected,
-            "case {:?}: the trigger must name the dimension set the alarm watches, got \
-             {notification}",
-            row.case
-        );
-
-        // One transition, one notification: the evaluations that follow it keep the alarm in
-        // ALARM and publish nothing more.
-        let again = drain(&router, row.case, REGION, queue).await;
-        assert!(
-            again.is_empty(),
-            "case {:?}: one transition owes ONE notification, got {again:?} after it",
-            row.case
-        );
     }
 
     // The control rows, asserted after a crossing row's notification has really arrived: the
@@ -949,4 +908,108 @@ async fn a_rest_stages_server_errors_cross_their_alarm_and_its_action_reaches_th
             row.case
         );
     }
+}
+
+/// What a row whose traffic breached owes: the alarm crosses on its own evaluation, records the
+/// transition out of [`OK`], and its action reaches the subscribed queue ONCE.
+async fn crossing_reaches_the_queue(
+    router: &MultiServiceRouter,
+    row: &Row,
+    topic: &str,
+    queue: &str,
+) {
+    let alarm = row.alarm();
+    let state = awaited_state(router, row.case, &alarm, ALARM).await;
+    assert_eq!(
+        state, ALARM,
+        "case {:?}: the stage served server errors past the threshold {}, so its alarm must \
+         report {ALARM}, got {state:?} with {}",
+        row.case,
+        row.threshold,
+        described_alarm(router, row.case, &alarm).await
+    );
+    assert!(
+        crossed_out_of_ok(router, row.case, &alarm).await,
+        "case {:?}: the alarm must record a StateUpdate out of {OK} into {ALARM}",
+        row.case
+    );
+
+    let delivered = drain_until(router, row.case, REGION, queue, 1).await;
+    assert_eq!(
+        delivered.len(),
+        1,
+        "case {:?}: the crossing must publish exactly one notification to {topic}, which the \
+         subscribed queue receives, got {delivered:?}",
+        row.case
+    );
+    let notification = &delivered[0];
+    assert_eq!(
+        notification["AlarmName"].as_str(),
+        Some(alarm.as_str()),
+        "case {:?}: the notification must name the alarm, got {notification}",
+        row.case
+    );
+    assert_eq!(
+        notification["OldStateValue"].as_str(),
+        Some(OK),
+        "case {:?}: the notification must carry the state the alarm left, got {notification}",
+        row.case
+    );
+    assert_eq!(
+        notification["NewStateValue"].as_str(),
+        Some(ALARM),
+        "case {:?}: the notification must carry the state the alarm moved to, got {notification}",
+        row.case
+    );
+    assert_eq!(
+        notification["Trigger"]["Namespace"].as_str(),
+        Some(NAMESPACE),
+        "case {:?}: the trigger must name the namespace the series lives in, got {notification}",
+        row.case
+    );
+    assert_eq!(
+        notification["Trigger"]["MetricName"].as_str(),
+        Some(SERVER_ERRORS),
+        "case {:?}: the trigger must name the watched counter, got {notification}",
+        row.case
+    );
+    let triggered_by: Vec<(String, String)> = notification["Trigger"]["Dimensions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|dimension| {
+            (
+                dimension["name"]
+                    .as_str()
+                    .or_else(|| dimension["Name"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+                dimension["value"]
+                    .as_str()
+                    .or_else(|| dimension["Value"].as_str())
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    let expected: Vec<(String, String)> = row
+        .dimensions()
+        .into_iter()
+        .map(|(name, value)| (name.to_string(), value))
+        .collect();
+    assert_eq!(
+        triggered_by, expected,
+        "case {:?}: the trigger must name the dimension set the alarm watches, got {notification}",
+        row.case
+    );
+
+    // One transition, one notification: the evaluations that follow it keep the alarm in ALARM
+    // and publish nothing more.
+    let again = drain(router, row.case, REGION, queue).await;
+    assert!(
+        again.is_empty(),
+        "case {:?}: one transition owes ONE notification, got {again:?} after it",
+        row.case
+    );
 }
