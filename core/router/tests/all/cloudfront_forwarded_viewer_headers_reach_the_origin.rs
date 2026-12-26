@@ -6,9 +6,9 @@
 //!
 //! RULE: every viewer header the matched cache behaviour's policies NAME travels to the origin
 //! carrying the value the viewer stated for it — wherever the request carried that value, the
-//! `Origin` a browser sends included — while a header no policy names reaches no origin at all,
-//! and so does the viewer's own CREDENTIAL, which this emulator relays to no origin whatever a
-//! policy names. CloudFront states its OWN `User-Agent` on the origin request only where the
+//! `Origin` a browser sends included, and the viewer's own `Authorization` included, which a
+//! policy names like any other header — while a header no policy names reaches no origin at
+//! all. CloudFront states its OWN `User-Agent` on the origin request only where the
 //! viewer's own is not forwarded, and every origin request states the address the request came
 //! from.
 //!
@@ -53,8 +53,8 @@ const OBJECT_KEY: &str = "asset.txt";
 
 /// The viewer headers the rows ask about, and the values the viewer states for them.
 ///
-/// `Authorization` is the viewer's own CREDENTIAL: it is sent on every row and reaches no
-/// origin on any of them, which is what the rows naming it pin.
+/// `Authorization` is the viewer's own CREDENTIAL: it is sent on every row and reaches the
+/// origin exactly on the rows whose behaviour names that header, which is what those rows pin.
 const TENANT_HEADER: &str = "X-Tenant";
 const TENANT_VALUE: &str = "tenant-7";
 const AUTHORIZATION_HEADER: &str = "Authorization";
@@ -551,11 +551,11 @@ fn rows() -> Vec<Row> {
             language: "",
         },
         Row {
-            case: "a whitelist naming the viewer's credential, which reaches no origin",
+            case: "a whitelist naming the viewer's credential, which then reaches the origin",
             names: &[AUTHORIZATION_HEADER],
             reaches_the_origin: true,
             tenant: "",
-            authorization: "",
+            authorization: AUTHORIZATION_VALUE,
             user_agent: CLOUDFRONT_USER_AGENT,
             language: "",
         },
@@ -573,7 +573,7 @@ fn rows() -> Vec<Row> {
             names: &[TENANT_HEADER, AUTHORIZATION_HEADER, LANGUAGE_HEADER],
             reaches_the_origin: true,
             tenant: TENANT_VALUE,
-            authorization: "",
+            authorization: AUTHORIZATION_VALUE,
             user_agent: CLOUDFRONT_USER_AGENT,
             language: LANGUAGE_VALUE,
         },
@@ -583,7 +583,7 @@ fn rows() -> Vec<Row> {
             names: &["*"],
             reaches_the_origin: false,
             tenant: TENANT_VALUE,
-            authorization: "",
+            authorization: AUTHORIZATION_VALUE,
             user_agent: USER_AGENT_VALUE,
             language: LANGUAGE_VALUE,
         },
@@ -765,7 +765,8 @@ async fn created_policies(
 /// The row set spans what the rule generalises over on this path: WHICH policy names the header
 /// (the cache policy, whose values are "also included in requests that CloudFront sends to the
 /// origin", or the origin request policy), and WHAT KIND of header it is (one the viewer sent,
-/// one the EDGE generates, the viewer's credential that neither policy names).
+/// one the EDGE generates, the viewer's credential — withheld where neither policy names it and
+/// delivered where the origin request policy does).
 #[tokio::test]
 async fn the_origin_receives_every_header_either_policy_names_generated_ones_included() {
     let (router, _engine) = emulator();
@@ -828,9 +829,9 @@ async fn the_origin_receives_every_header_either_policy_names_generated_ones_inc
         ("tenant", TENANT_VALUE, "the cache policy"),
         ("language", LANGUAGE_VALUE, "the origin request policy"),
         ("proto", DIALLED_PROTO, "the origin request policy"),
-        // The viewer's own credential reaches no origin whatever a policy names, which the
-        // table above pins for the legacy reading and the crate's own unit rows for the
-        // policy one.
+        // The viewer's own credential reaches no origin where NEITHER policy names that
+        // header; the second half of this test names it in the origin request policy and
+        // reads it back at the origin.
         ("authorization", "", "neither policy"),
         // Nor the viewer's own `User-Agent`, so CloudFront states its own.
         ("userAgent", CLOUDFRONT_USER_AGENT, "neither policy"),
@@ -849,6 +850,60 @@ async fn the_origin_receives_every_header_either_policy_names_generated_ones_inc
         country.len() == 2 && country.chars().all(|letter| letter.is_ascii_uppercase()),
         "case {case:?}: {COUNTRY_HEADER} is named by the cache policy, so the origin must have \
          received a two-letter country code; got {country:?} (reflected {reflected})"
+    );
+
+    // The other half of the same rule on this path: an origin request policy that NAMES the
+    // viewer's credential delivers it to the origin with the value the viewer presented, which
+    // is what lets an origin behind a distribution authenticate the viewer itself.
+    let case = "an origin request policy naming the viewer's credential";
+    let (cache_policy, origin_request_policy) = created_policies(
+        &router,
+        "forwarded-credential",
+        &[TENANT_HEADER],
+        &[AUTHORIZATION_HEADER],
+    )
+    .await;
+    let (id, domain) = create_distribution(
+        &router,
+        case,
+        "forwarded-headers-credential",
+        &origin_host,
+        &format!("/{STAGE}"),
+        &format!(
+            "<CachePolicyId>{cache_policy}</CachePolicyId>\
+             <OriginRequestPolicyId>{origin_request_policy}</OriginRequestPolicyId>"
+        ),
+        &["GET", "HEAD"],
+    )
+    .await;
+    wait_until_deployed(&router, case, &id).await;
+    let answered = view(
+        &router,
+        DIALLED_PROTO,
+        &domain,
+        &format!("/{ECHO_PATH}?probe=credential"),
+        &[
+            (TENANT_HEADER, TENANT_VALUE),
+            (AUTHORIZATION_HEADER, AUTHORIZATION_VALUE),
+        ],
+    )
+    .await;
+    assert_eq!(
+        answered.status,
+        200,
+        "case {case:?}: expected the origin's reflected answer, got {} with {:?}",
+        answered.status,
+        answered.text()
+    );
+    let reflected = answered.json();
+    let carried = reflected
+        .get("authorization")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert_eq!(
+        carried, AUTHORIZATION_VALUE,
+        "case {case:?}: the origin request policy names {AUTHORIZATION_HEADER}, so the origin \
+         must have received {AUTHORIZATION_VALUE:?}; got {carried:?} (reflected {reflected})"
     );
 }
 

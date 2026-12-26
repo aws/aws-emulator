@@ -125,16 +125,17 @@
 //! in steps 1-6, which is CloudFront's own and needs no origin, is served in full whatever
 //! the origin does.
 //!
-//! Two things the fetch will not do. A REQUEST LOOP is refused instead of followed: an
+//! One thing the fetch will not do: follow a REQUEST LOOP. An
 //! origin whose host the edge itself serves, and a request that has already been through
-//! an edge (its `Via` names CloudFront), are answered with the same `502` rather than
-//! handed back to the edge they came from. And the VIEWER'S OWN CREDENTIAL is never
-//! relayed: the origin is named by the distribution's stored configuration, so an
-//! `Authorization` header (or a session token) a viewer presents is dropped rather than
-//! forwarded to a destination that viewer did not choose
-//! ([`HEADERS_NEVER_FORWARDED`]) — every other viewer header the behaviour's policies name
-//! travels to the origin carrying the value the viewer stated for it, wherever the request
-//! carried that value ([`forwarding`], [`viewer_origin`]).
+//! an edge (its `Via` names CloudFront), are answered with `502` rather than
+//! handed back to the edge they came from.
+//!
+//! Every viewer header the behaviour's policies name — the viewer's own `Authorization`
+//! included, which is a header a cache policy or an origin request policy names like any
+//! other — travels to the origin carrying the value the viewer stated for it, wherever the
+//! request carried that value ([`forwarding`], [`viewer_origin`]); a header neither policy
+//! names reaches no origin at all. The exceptions are the headers no policy can carry
+//! because they describe this hop rather than the request ([`HEADERS_NEVER_FORWARDED`]).
 //!
 //! An origin fetch is made ON BEHALF OF the distribution that configured it. The
 //! `OriginAccessControl` the origin's `OriginAccessControlId` names decides whether that
@@ -544,14 +545,17 @@ const METHOD_NOT_ALLOWED_DETAIL: &str =
      this request. The distribution supports only cachable requests.";
 
 /// The headers that belong to ONE hop of an HTTP connection and are never forwarded to an
-/// origin, as RFC 9110 lists them, plus the viewer's own `Authorization` and the headers
-/// CloudFront itself puts on an origin request.
+/// origin, as RFC 9110 lists them, plus the headers CloudFront itself puts on an origin
+/// request.
 ///
-/// A viewer credential is never relayed to an origin by this emulator: the origin is named
-/// by the distribution's stored configuration, so forwarding a caller's credential there
-/// would hand it to a destination the caller of THIS request did not choose. Every other
-/// viewer header is forwarded exactly as the behaviour's origin request policy says
-/// ([`forwarding`]), carrying the value the viewer stated for it.
+/// What is NOT here is as much of the rule as what is: a viewer header that describes the
+/// REQUEST rather than this hop reaches the origin exactly when the behaviour's cache policy
+/// or origin request policy names it ([`forwarding`]), and the viewer's own `Authorization`
+/// is such a header — the managed policies that carry "all viewer headers" carry it, and the
+/// managed cache policies that whitelist it name it by that name
+/// ([`crate::state::MANAGED_CACHE_POLICIES`]), so a behaviour configured to forward the
+/// viewer headers delivers the credential the viewer presented, with the value it presented,
+/// and a behaviour whose policies name it nowhere withholds it.
 ///
 /// [`X_AMZ_CF_ID`] is here for the other reason: it is CloudFront's OWN identifier for the
 /// request it is serving ([`stamp`] mints one per request), so an origin request carries the
@@ -566,8 +570,7 @@ const METHOD_NOT_ALLOWED_DETAIL: &str =
 /// against the representation it is about to serve ([`conditional`]), so one viewer's
 /// revalidation never becomes what the cache holds for the object and every later viewer —
 /// conditional or not — is answered from the one entry.
-const HEADERS_NEVER_FORWARDED: [&str; 17] = [
-    "authorization",
+const HEADERS_NEVER_FORWARDED: [&str; 15] = [
     "connection",
     "keep-alive",
     "proxy-authenticate",
@@ -579,7 +582,6 @@ const HEADERS_NEVER_FORWARDED: [&str; 17] = [
     "trailer",
     "transfer-encoding",
     "upgrade",
-    "x-amz-security-token",
     X_AMZ_CF_ID,
     // The reserved name the viewer's `Origin` reaches this data plane under when the request
     // came in on a distribution's own address ([`response_headers::VIEWER_ORIGIN`]): the NAME
@@ -700,6 +702,12 @@ const HOST: &str = "host";
 /// The request header a browser states the site it is acting for in, and the one a CORS
 /// preflight's answer is decided from.
 const ORIGIN: &str = "origin";
+
+/// The request header a credential travels in: the viewer's own, which reaches the origin
+/// exactly where the matched behaviour's policies name this header
+/// ([`origin_request_headers`]), and the SIGNATURE of an origin request the distribution's
+/// origin access signs, which is written over it ([`origin_access`]).
+const AUTHORIZATION: &str = "authorization";
 
 /// The `Origin` the VIEWER stated for this request, wherever the request carries it.
 ///
@@ -2711,7 +2719,7 @@ fn plan_resolved(
             origin,
             &method,
             path_of(&uri),
-            req.headers().get("authorization").is_some(),
+            req.headers().get(AUTHORIZATION).is_some(),
         );
         Some(OriginLeg {
             uri,
@@ -3297,11 +3305,13 @@ fn origin_read_timeout(origin: &Origin) -> Duration {
 ///
 /// The cookies travel as the two policies select them, one `name=value` at a time, and the
 /// `Accept-Encoding` travels normalized where the cache policy normalizes it. A header that
-/// belongs to one hop of a connection, the viewer's own credential, and a value the viewer
-/// stated for a header CloudFront generates itself are never forwarded
-/// ([`HEADERS_NEVER_FORWARDED`], [`generated_headers::is_generated`]); every other viewer
-/// header the policies name travels with the value the viewer stated for it, and the viewer's
-/// `Origin` travels wherever the request carried it ([`viewer_origin`]).
+/// belongs to one hop of a connection and a value the viewer stated for a header CloudFront
+/// generates itself are never forwarded ([`HEADERS_NEVER_FORWARDED`],
+/// [`generated_headers::is_generated`]); every other viewer header the policies name travels
+/// with the value the viewer stated for it — the `Authorization` a viewer presented included,
+/// which is why a behaviour forwarding the viewer headers reaches an origin that
+/// authenticates the viewer itself — and the viewer's `Origin` travels wherever the request
+/// carried it ([`viewer_origin`]).
 fn origin_request_headers(
     store: &ComAmazonawsCloudfrontCloudfront20200531State,
     behavior: &Behavior,
@@ -3696,6 +3706,21 @@ async fn attempt_origin<Eng: Send + Sync + 'static>(
     // full. Both the credential and the record are destroyed when `_as_the_service_principal`
     // is dropped, which is every path out of this function.
     let mut _as_the_service_principal = None;
+    // The website-endpoint leg below is signed too, so whether a signature is about to be
+    // written is decided once, before either branch.
+    let signed_as_this_emulator = leg
+        .access
+        .is_none()
+        .then(|| signed_as_this_emulator(&leg.uri))
+        .flatten();
+    if leg.access.is_some() || signed_as_this_emulator.is_some() {
+        // "CloudFront signs all origin requests, overwriting the `Authorization` header from
+        // the viewer request if one exists": a signed fetch states its signature in that one
+        // header, so a value the behaviour's policies forwarded there is taken off before the
+        // signature is computed — leaving it on would make the signature cover a value the
+        // signature itself then replaces, which is a request no verifier can re-sign.
+        request.headers_mut().remove(AUTHORIZATION);
+    }
     if let Some(access) = &leg.access {
         let principal = origin_access::acting_principal(ctx, access, read_timeout).await;
         match origin_access::sign_as_the_service_principal(
@@ -3716,7 +3741,7 @@ async fn attempt_origin<Eng: Send + Sync + 'static>(
                  so it is made as a request carrying no credential"
             ),
         }
-    } else if let Some(region) = signed_as_this_emulator(&leg.uri) {
+    } else if let Some(region) = signed_as_this_emulator {
         // An origin fronted by NO access mechanism is fetched as AWS fetches one: carrying no
         // credential. This emulator verifies every request it serves, though, so such a leg is
         // refused by its own front door before the origin's surface decides anything — and for

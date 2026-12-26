@@ -20,8 +20,10 @@
 //!   key excludes but the origin still sees.
 //!
 //! So the origin receives the UNION of the two, and a part named by neither is withheld from
-//! it. Nothing here touches the viewer's own credential or a hop-by-hop header, which the
-//! caller drops whatever a policy says (`super::HEADERS_NEVER_FORWARDED`).
+//! it. One header is read here like every other, whatever it carries: the viewer's own
+//! `Authorization` is forwarded where a policy names it and withheld where neither does. What
+//! no policy can carry is a hop-by-hop header, which the caller drops whatever a policy says
+//! (`super::HEADERS_NEVER_FORWARDED`).
 //!
 //! A behaviour may carry NEITHER policy: `CacheBehavior$CachePolicyId` documents that "a
 //! `CacheBehavior` must include either a `CachePolicyId` or `ForwardedValues`", so the

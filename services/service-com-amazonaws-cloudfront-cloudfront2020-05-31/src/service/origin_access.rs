@@ -59,9 +59,11 @@
 //! SSE-KMS origin object's bytes are encrypted under is the one here — be made for that
 //! principal and this distribution's ARN rather than for the account.
 //!
-//! Two limits worth stating. A viewer's own credential is never relayed to an origin
-//! ([`super::edge`]'s `HEADERS_NEVER_FORWARDED` says why), so under `no-override` a request
-//! whose viewer presented one travels with neither that header nor a signature. And an origin
+//! Two limits worth stating. A signed fetch states its signature in the `Authorization`
+//! header, which "overwrit(es) the `Authorization` header from the viewer request if one
+//! exists" — so under `no-override` a request whose viewer presented one travels with that
+//! viewer value where the behaviour's policies forward it, and with neither header nor
+//! signature where they do not. And an origin
 //! type other than `s3` is served by nothing in this emulator (a Lambda function URL, a
 //! MediaStore container, a MediaPackage channel), so there is no fetch of it to authorize —
 //! the control's signing instruction is still honoured for them, and the fetch reports the
@@ -87,8 +89,8 @@ pub const SERVICE_PRINCIPAL: &str = "cloudfront.amazonaws.com";
 /// The `SigningBehavior` values under which CloudFront signs EVERY origin request: `always`
 /// ("CloudFront signs all origin requests") and `always-amz-auth` ("CloudFront signs all
 /// origin requests with Amazon authentication headers"), which differ only in whether the
-/// viewer's own `Authorization` is forwarded beside the signature — a header this emulator
-/// never forwards.
+/// viewer's own `Authorization` travels beside the signature — this emulator's signer states
+/// the signature in that one header, so neither carries both.
 const SIGNS_EVERY_REQUEST: [&str; 2] = ["always", AMAZON_AUTHENTICATION_SIGNING_BEHAVIOR];
 
 /// The `SigningBehavior` that signs every origin request "with Amazon authentication headers"

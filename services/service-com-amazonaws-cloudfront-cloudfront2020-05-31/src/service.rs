@@ -88,8 +88,9 @@
 //!   origin over. A viewer request to a distribution carries NO AWS credential — nothing
 //!   in CloudFront's model binds it, and CloudFront verifies no viewer signature of its
 //!   own — so that operation declares no auth scheme and the router serves it unsigned.
-//!   (A credential a viewer does present is not relayed to the origin either; [`edge`]'s
-//!   `HEADERS_NEVER_FORWARDED` says why.) The claim
+//!   (A credential a viewer does present is forwarded to the origin exactly where the
+//!   matched behaviour's policies name that header, like any other viewer header; [`edge`]'s
+//!   `HEADERS_NEVER_FORWARDED` says what reaches no origin at all.) The claim
 //!   is what narrows it: only a request whose host (or reserved data-plane path) names a
 //!   distribution of this account is served that way, and every other request keeps going
 //!   through the modelled routing table and its signature check.
@@ -171,13 +172,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for EdgeDataPlane<Eng> {
     ///
     /// A viewer request to a distribution is not a modelled operation and carries no AWS
     /// credential: CloudFront's viewer side is plain HTTP(S), and CloudFront verifies no
-    /// viewer signature of its own. This emulator goes one step further than CloudFront
-    /// and does not relay a viewer's `Authorization` to the origin either (see
-    /// `edge::HEADERS_NEVER_FORWARDED`): the origin is named by the distribution's stored
-    /// configuration, so a credential the viewer presents would travel to a destination
-    /// that viewer did not choose. The consequence is that an origin which authenticates
-    /// the viewer itself sees no credential, and answers as it answers an anonymous
-    /// request. The modelled operations of this service are untouched by this: they keep
+    /// viewer signature of its own. A credential the viewer does present is not a credential
+    /// of THIS service either — it is a header of the viewer's request, which reaches the
+    /// origin exactly where the matched cache behaviour's policies name that header
+    /// (`edge::origin_request_headers`), and is overwritten by the signature where the
+    /// origin's own access control signs the fetch. The modelled operations of this service
+    /// are untouched by this: they keep
     /// the schemes the model declares, because the routing table resolves them and the
     /// router reads the schemes off the modelled operation first.
     fn auth_schemes(&self) -> Option<&'static [&'static str]> {

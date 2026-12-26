@@ -427,79 +427,194 @@ fn an_origin_addressed_over_a_scheme_it_does_not_serve_cannot_be_connected_to() 
     );
 }
 
+/// One row of [`a_viewer_header_reaches_the_origin_exactly_where_the_behaviours_policies_name_it`].
+struct ForwardedHeaderRow {
+    case: &'static str,
+    /// The behaviour's `CachePolicyId`, whose list reaches the origin too — "the headers …
+    /// that are included in the cache key are also included in requests that CloudFront
+    /// sends to the origin".
+    cache_policy: Option<&'static str>,
+    /// Its `OriginRequestPolicyId`, which names what reaches the origin beside that.
+    origin_request_policy: Option<&'static str>,
+    /// Its legacy `ForwardedValues$Headers` whitelist, for a behaviour carrying no policy.
+    legacy: Option<&'static [&'static str]>,
+    /// The header the viewer sent, and which the row asks about.
+    header: &'static str,
+    /// The method it sent it on, which decides nothing here.
+    method: &'static str,
+    /// Whether the origin request carries it.
+    forwarded: bool,
+}
+
 #[test]
-fn an_origin_request_carries_no_viewer_credential_whatever_the_policy_forwards() {
-    // The rows differ along the origin request policy's header behaviour — none (the
-    // default), `allViewer` and `allViewerExceptHostHeader`, the AWS-managed policies
-    // whose ids `MANAGED_ORIGIN_REQUEST_POLICIES` publishes — along the viewer header
-    // asked about (the two the credential travels in, a hop-by-hop header, an ordinary
-    // one) and along the request's METHOD, because the credential this emulator relays
-    // to no origin is relayed to none on any of them.
+fn a_viewer_header_reaches_the_origin_exactly_where_the_behaviours_policies_name_it() {
+    // The rows differ along what the rule generalises over: WHICH reading names the headers
+    // that reach the origin (an AWS-managed origin request policy, an AWS-managed cache
+    // policy, both together, the legacy `ForwardedValues` whitelist, none of them, a policy
+    // id this account does not hold), the header behaviour that reading carries (`allViewer`,
+    // `allViewerExceptHostHeader`, a whitelist naming the header, a whitelist naming another,
+    // `none`), the KIND of header asked about (the viewer's own credential, a session token,
+    // an ordinary header, the hop-by-hop headers no policy can carry) and the request's
+    // METHOD, which the rule does not turn on.
+    //
+    // The policy ids are the published ones `MANAGED_ORIGIN_REQUEST_POLICIES` and
+    // `MANAGED_CACHE_POLICIES` carry; `Managed-Amplify-StaticContent` is one of the managed
+    // cache policies whose own `Headers` list NAMES `Authorization`.
     const ALL_VIEWER: &str = "216adef6-5c7f-47e4-b989-5492eafa07d3";
     const ALL_VIEWER_EXCEPT_HOST: &str = "b689b0a8-53d0-40ab-baf2-68738e2966ac";
+    const CACHING_OPTIMIZED: &str = "658327ea-f89d-4fab-a63d-7e88639e58f6";
+    const CACHING_DISABLED: &str = "4135ea2d-6df8-44a3-9df3-4b5a84be39ad";
+    const AMPLIFY_STATIC_CONTENT: &str = "7e5fad67-ee98-4ad0-b05a-394999eefc1a";
+    /// The value the viewer states for whichever header the row asks about, which is the
+    /// value an origin that receives it must receive.
+    const VIEWER_VALUE: &str = "Bearer viewer-stated-value";
     let store = ComAmazonawsCloudfrontCloudfront20200531State::default();
     let origin = Origin {
         id: "primary".to_string(),
         domain_name: "origin.example.com".to_string(),
         ..Origin::default()
     };
-    // (case, the policy the behaviour names, the viewer header, the method, forwarded)
-    type Row = (&'static str, Option<&'static str>, &'static str, &'static str, bool);
-    let cases: [Row; 10] = [
-        ("no policy, a credential on a GET", None, "authorization", "GET", false),
-        ("no policy, a credential on a HEAD", None, "authorization", "HEAD", false),
-        (
-            "no policy, a session token on a GET",
-            None,
-            "x-amz-security-token",
-            "GET",
-            false,
-        ),
-        ("no policy, an ordinary header", None, "accept-language", "GET", false),
-        (
-            "no policy, a credential on a POST",
-            None,
-            "authorization",
-            "POST",
-            false,
-        ),
-        (
-            "allViewer, a credential the behaviour names",
-            Some(ALL_VIEWER),
-            "authorization",
-            "GET",
-            false,
-        ),
-        (
-            "allViewer, a session token the behaviour names",
-            Some(ALL_VIEWER),
-            "x-amz-security-token",
-            "PUT",
-            false,
-        ),
-        (
-            "allViewer, a hop-by-hop header",
-            Some(ALL_VIEWER),
-            "connection",
-            "GET",
-            false,
-        ),
-        (
-            "allViewerExceptHostHeader, an ordinary header the behaviour names",
-            Some(ALL_VIEWER_EXCEPT_HOST),
-            "accept-language",
-            "GET",
-            true,
-        ),
-        (
-            "a policy this account does not hold",
-            Some("00000000-0000-0000-0000-000000000000"),
-            "accept-language",
-            "GET",
-            false,
-        ),
+    let cases: [ForwardedHeaderRow; 15] = [
+        ForwardedHeaderRow {
+            case: "no policy at all withholds the viewer's credential",
+            cache_policy: None,
+            origin_request_policy: None,
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "and withholds it on a method that carries content too",
+            cache_policy: None,
+            origin_request_policy: None,
+            legacy: None,
+            header: "authorization",
+            method: "POST",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "no policy at all withholds an ordinary header",
+            cache_policy: None,
+            origin_request_policy: None,
+            legacy: None,
+            header: "accept-language",
+            method: "GET",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "allViewer forwards the viewer's credential",
+            cache_policy: None,
+            origin_request_policy: Some(ALL_VIEWER),
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "allViewer forwards a session token, on a method that carries content",
+            cache_policy: None,
+            origin_request_policy: Some(ALL_VIEWER),
+            legacy: None,
+            header: "x-amz-security-token",
+            method: "PUT",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "allViewer forwards no hop-by-hop header",
+            cache_policy: None,
+            origin_request_policy: Some(ALL_VIEWER),
+            legacy: None,
+            header: "connection",
+            method: "GET",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "nor the hop-by-hop credential of the connection itself",
+            cache_policy: None,
+            origin_request_policy: Some(ALL_VIEWER),
+            legacy: None,
+            header: "proxy-authorization",
+            method: "GET",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "allViewerExceptHostHeader forwards the viewer's credential",
+            cache_policy: None,
+            origin_request_policy: Some(ALL_VIEWER_EXCEPT_HOST),
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "allViewerExceptHostHeader forwards an ordinary header on a HEAD",
+            cache_policy: None,
+            origin_request_policy: Some(ALL_VIEWER_EXCEPT_HOST),
+            legacy: None,
+            header: "accept-language",
+            method: "HEAD",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "a caching policy that does not name the credential, and no origin \
+                   request policy, withholds it",
+            cache_policy: Some(CACHING_OPTIMIZED),
+            origin_request_policy: None,
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "a caching policy whose own list names it forwards it",
+            cache_policy: Some(AMPLIFY_STATIC_CONTENT),
+            origin_request_policy: None,
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "a caching policy that names nothing, under an origin request policy that \
+                   forwards the viewer headers",
+            cache_policy: Some(CACHING_DISABLED),
+            origin_request_policy: Some(ALL_VIEWER_EXCEPT_HOST),
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "a legacy whitelist naming the credential forwards it",
+            cache_policy: None,
+            origin_request_policy: None,
+            legacy: Some(&["Authorization"]),
+            header: "authorization",
+            method: "GET",
+            forwarded: true,
+        },
+        ForwardedHeaderRow {
+            case: "a legacy whitelist naming another header withholds it",
+            cache_policy: None,
+            origin_request_policy: None,
+            legacy: Some(&["Accept-Language"]),
+            header: "authorization",
+            method: "GET",
+            forwarded: false,
+        },
+        ForwardedHeaderRow {
+            case: "a policy this account does not hold names nothing",
+            cache_policy: None,
+            origin_request_policy: Some("00000000-0000-0000-0000-000000000000"),
+            legacy: None,
+            header: "authorization",
+            method: "GET",
+            forwarded: false,
+        },
     ];
-    for (case, policy, header, method, forwarded) in cases {
+    for row in cases {
+        let case = row.case;
         let behavior = Behavior {
             path_pattern: None,
             realtime_log_config_arn: None,
@@ -507,32 +622,48 @@ fn an_origin_request_carries_no_viewer_credential_whatever_the_policy_forwards()
             viewer_protocol_policy: "allow-all".to_string(),
             allowed_methods: None,
             trusted_key_groups: None,
-            cache_policy_id: None,
-            origin_request_policy_id: policy.map(str::to_string),
+            cache_policy_id: row.cache_policy.map(str::to_string),
+            origin_request_policy_id: row.origin_request_policy.map(str::to_string),
             compress: false,
             min_ttl: None,
             default_ttl: None,
             max_ttl: None,
-            forwarded_values: None,
+            forwarded_values: row.legacy.map(|names| ForwardedValues {
+                query_string: false,
+                headers: Some(crate::ops::types::Headers {
+                    quantity: i32::try_from(names.len()).expect("a small list"),
+                    items: Some(names.iter().map(|name| (*name).to_string()).collect()),
+                }),
+                ..ForwardedValues::default()
+            }),
             response_headers_policy_id: None,
             field_level_encryption_id: None,
             function_associations: None,
             lambda_function_associations: None,
         };
         let built = ::http::Request::builder()
-            .method(method)
+            .method(row.method)
             .uri("/index.html")
             .body(SdkBody::empty())
             .expect("a well-formed request");
         let mut req = RtRequest::try_from(built).expect("a runtime-API request");
-        req.headers_mut().insert(header.to_string(), "v".to_string());
+        req.headers_mut()
+            .insert(row.header.to_string(), VIEWER_VALUE.to_string());
         let headers =
             origin_request_headers(&store, &behavior, &origin, &req, "cfid", VIEWER_HOST);
-        let carried = headers.iter().any(|(name, _)| name == header);
+        // The header reaches the origin carrying the value the VIEWER stated for it, or does
+        // not reach it at all.
+        let carried: Option<&String> = headers
+            .iter()
+            .find(|(name, _)| name == row.header)
+            .map(|(_, value)| value);
+        let expected = row.forwarded.then_some(VIEWER_VALUE);
         assert_eq!(
-            carried, forwarded,
-            "case {case:?}: expected the origin request to carry {header:?} == \
-                 {forwarded}, got {carried} (headers {headers:?})"
+            carried.map(String::as_str),
+            expected,
+            "case {case:?}: expected the origin request to carry {:?} == {expected:?}, got \
+                 {carried:?} (headers {headers:?})",
+            row.header
         );
         // The origin here carries no `CustomOriginConfig`, so it is an Amazon S3 origin:
         // such an origin is addressed by its OWN host whatever a behaviour forwards
