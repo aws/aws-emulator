@@ -49,7 +49,7 @@ use super::upgrade_history::upgrade;
 
 /// The oldest release the published upgrade table has a row for — the suite's own
 /// expectation of the floor the service offers an upgrade from.
-const UPGRADE_FLOOR: &str = "Elasticsearch_5.1";
+pub(crate) const UPGRADE_FLOOR: &str = "Elasticsearch_5.1";
 
 /// The oldest release of a line the service offers an upgrade TO, for each line that
 /// publishes such a floor — the suite's OWN statement of the published destination

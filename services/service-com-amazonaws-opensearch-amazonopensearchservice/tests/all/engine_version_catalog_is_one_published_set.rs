@@ -97,7 +97,7 @@ fn later_than(head: &str) -> Vec<String> {
 
 /// The `TargetVersions` the table states for `source`, or `None` when it carries no row for
 /// it.
-fn row(table: &[Value], source: &str) -> Option<Vec<String>> {
+pub(crate) fn row(table: &[Value], source: &str) -> Option<Vec<String>> {
     table
         .iter()
         .find(|entry| entry["SourceVersion"].as_str() == Some(source))
@@ -105,7 +105,7 @@ fn row(table: &[Value], source: &str) -> Option<Vec<String>> {
 }
 
 /// The `SourceVersion` of every row of the table, in the order the table carries them.
-fn sources(table: &[Value]) -> Vec<String> {
+pub(crate) fn sources(table: &[Value]) -> Vec<String> {
     table
         .iter()
         .map(|entry| string_member(entry, "SourceVersion", "a row of the published upgrade table"))
