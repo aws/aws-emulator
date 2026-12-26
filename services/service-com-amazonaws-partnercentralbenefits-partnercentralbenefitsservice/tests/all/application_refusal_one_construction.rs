@@ -37,6 +37,11 @@ use service_com_amazonaws_partnercentralbenefits_partnercentralbenefitsservice::
 #[path = "application_refusal_one_construction/status_gate_one_construction.rs"]
 mod status_gate_one_construction;
 
+// What that single construction DECIDES on — the one membership test every status set of
+// this crate is read through — is the suite beside it, pointed at the same way.
+#[path = "application_refusal_one_construction/status_gate_membership_test.rs"]
+mod status_gate_membership_test;
+
 use crate::benefit_application_lifecycle::{error_code, text, Harness, ACCOUNT, CATALOG, REGION};
 use crate::service_error_rules::message_of;
 

@@ -188,7 +188,8 @@ pub const TERMINAL_STATUSES: &[&str] = &[STATUS_APPROVED, STATUS_REJECTED, STATU
 /// `RecallBenefitApplication` (back to draft "for further modifications") and
 /// `AmendBenefitApplication` (change named fields of a submitted application, with an
 /// `AmendmentReason`); from every other status an update is refused with the modelled
-/// `ConflictException`. See [`BenefitApplication::is_updatable`].
+/// `ConflictException`. See [`status_change_refusal`], the gate every status-gated
+/// operation applies this set through.
 pub const UPDATABLE_STATUSES: &[&str] = &[STATUS_PENDING_SUBMISSION];
 
 /// The statuses `RecallBenefitApplication` returns to draft.
@@ -1305,29 +1306,16 @@ impl BenefitApplication {
     }
 
     /// Whether this application's CURRENT status is one of `statuses`: the one membership
-    /// test every status set of this crate is read through, so a status gate
-    /// ([`status_change_refusal`]) and the named predicates below ask the same question of
-    /// the same stored member.
+    /// test every status set of this crate is read through, so each gate asks the same
+    /// question of the same stored member and no operation's set is paired with a test of
+    /// its own.
+    ///
+    /// The gates reach it through [`status_change_refusal`], with the operation's own
+    /// status set ([`UPDATABLE_STATUSES`], [`SUBMITTABLE_STATUSES`],
+    /// [`RECALLABLE_STATUSES`]), and [`BenefitApplication::is_terminal`] reaches it with
+    /// [`TERMINAL_STATUSES`].
     pub fn status_is_one_of(&self, statuses: &[&str]) -> bool {
         statuses.contains(&self.status.as_str())
-    }
-
-    /// Whether a recall may take this application back to draft: true exactly for the
-    /// statuses in [`RECALLABLE_STATUSES`].
-    pub fn is_recallable(&self) -> bool {
-        self.status_is_one_of(RECALLABLE_STATUSES)
-    }
-
-    /// Whether `UpdateBenefitApplication` may rewrite this application's members: true
-    /// exactly for the statuses in [`UPDATABLE_STATUSES`].
-    pub fn is_updatable(&self) -> bool {
-        self.status_is_one_of(UPDATABLE_STATUSES)
-    }
-
-    /// Whether `SubmitBenefitApplication` may submit this application: true exactly for
-    /// the statuses in [`SUBMITTABLE_STATUSES`].
-    pub fn is_submittable(&self) -> bool {
-        self.status_is_one_of(SUBMITTABLE_STATUSES)
     }
 
     /// Whether AWS has finished with this application: true exactly for the statuses in
