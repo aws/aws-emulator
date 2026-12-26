@@ -778,6 +778,204 @@ async fn a_miss_entry_is_worded_from_its_own_name_whatever_the_batch_carries() {
     }
 }
 
+/// The longest name `ConnectionNameList` admits, from the element's own length
+/// (`DeleteConnectionNameList` over `NameString`, length 1..255, from
+/// `smithy_query(query="shape",shape="DeleteConnectionNameList,NameString")`).
+const NAME_MAX: usize = 255;
+
+/// The seed the drawn batches below are generated from, printed in every case this suite
+/// names so a failure is reproduced by re-running it. 32 bytes, as the generator's RNG
+/// takes.
+const DRAWN_SEED: &str = "glue-batch-delete-connection-mis";
+
+/// How many batches are drawn: bounded, so the suite draws a spread of compositions
+/// without turning into a long run.
+const DRAWN_BATCHES: usize = 12;
+
+/// The name forms a drawn batch is composed of, spanning what the member admits
+/// (`NameString` length 1..255 over the pattern
+/// `^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$`, from
+/// `smithy_query(query="shape",shape="NameString")`): both published length bounds, a name
+/// carrying the space the pattern admits, a name past ASCII, two names differing only in
+/// case, a name that EMBEDS this account's own id, and a name that is itself the miss
+/// sentence — so a drawn case covers a name whose own text could be mistaken for the
+/// template or for a value read off the deployment.
+fn drawn_name_pool() -> Vec<String> {
+    vec![
+        "c".to_string(),
+        "n".repeat(NAME_MAX),
+        "conn with a space".to_string(),
+        "Ünicode-conn".to_string(),
+        "cased-conn".to_string(),
+        // Only the case differs from the name above: a different connection.
+        "CASED-CONN".to_string(),
+        format!("conn-{ACCOUNT_ID}"),
+        expected_miss("ghost"),
+    ]
+}
+
+/// The drawn cases: for each one, the entries of a single request as
+/// `(index into the name pool, whether the catalog holds that name beforehand)`.
+///
+/// The list length is drawn over the member's published range above its floor (1..=25, the
+/// empty list being the refusal-free bound the table above covers), the entries are drawn
+/// WITH repetition and in any order, and each entry's name is drawn as held or absent — so
+/// a drawn case covers any mixture of held and absent names, in any order, with any name
+/// repeated, including a name deleted by an earlier entry of the same request. Nothing is
+/// written to disk: failure persistence is off and a case is a plain vector.
+fn drawn_batches() -> Vec<Vec<(usize, bool)>> {
+    use proptest::strategy::{Strategy, ValueTree};
+    use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+    assert_eq!(
+        DRAWN_SEED.len(),
+        32,
+        "seed {DRAWN_SEED:?}: the generator's seed is 32 bytes, got {}",
+        DRAWN_SEED.len()
+    );
+    let mut runner = TestRunner::new_with_rng(
+        Config {
+            // The case count is the caller's below, which draws one value tree per case;
+            // what this configuration contributes is that no failure is persisted to disk.
+            failure_persistence: None,
+            ..Config::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, DRAWN_SEED.as_bytes()),
+    );
+
+    let indices: Vec<usize> = (0..drawn_name_pool().len()).collect();
+    let strategy = proptest::collection::vec(
+        (proptest::sample::select(indices), proptest::bool::ANY),
+        1..=MAX_NAMES,
+    );
+    (0..DRAWN_BATCHES)
+        .map(|case| {
+            strategy
+                .new_tree(&mut runner)
+                .unwrap_or_else(|error| {
+                    panic!("seed {DRAWN_SEED:?}: case {case} could not be generated: {error}")
+                })
+                .current()
+        })
+        .collect()
+}
+
+/// Whatever a drawn batch is composed of, every entry naming a connection the catalog does
+/// not hold AT THAT POINT of the request is reported under `Errors` with the delete's fixed
+/// text followed by that entry's own requested name and nothing else, while every entry the
+/// catalog did hold lands in `Succeeded` and is gone afterwards.
+///
+/// This is the invariant the per-entry wording is: a function of the entry's own name alone.
+/// Nothing of the batch around it, of how often the name repeats, or of the deployment
+/// serving it — the account id in particular — may enter the sentence, so the only account
+/// id an entry can carry is one the REQUEST put in the name.
+#[tokio::test]
+async fn a_drawn_batch_words_every_miss_from_its_own_name() {
+    let pool = drawn_name_pool();
+    for (case_index, entries) in drawn_batches().into_iter().enumerate() {
+        let case = format!("seed {DRAWN_SEED:?} case {case_index} (entries {entries:?})");
+        let requested: Vec<String> = entries
+            .iter()
+            .map(|(index, _)| pool[*index].clone())
+            .collect();
+        // A name is held when ANY entry drawing it asked for it to be held: one name is one
+        // connection, created once.
+        let held: std::collections::BTreeSet<String> = entries
+            .iter()
+            .filter(|(_, is_held)| *is_held)
+            .map(|(index, _)| pool[*index].clone())
+            .collect();
+
+        let router = emulator();
+        // A connection the request never names, so a miss is a miss of THAT name rather
+        // than of an empty catalog.
+        given_connection(&router, "bystander").await;
+        for name in &held {
+            given_connection(&router, name).await;
+        }
+
+        // The invariant, computed from the drawn case rather than read off the emulator: an
+        // entry deletes the connection if it is still there, and every later entry naming it
+        // is a miss.
+        let mut still_there = held.clone();
+        let mut expected_succeeded: Vec<String> = Vec::new();
+        let mut expected_missed: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
+        for name in &requested {
+            if still_there.remove(name) {
+                expected_succeeded.push(name.clone());
+            } else {
+                expected_missed.insert(name.clone());
+            }
+        }
+        expected_succeeded.sort();
+
+        let (succeeded, errors) = batch_delete(&router, &case, &requested).await;
+        let mut got_succeeded = succeeded.clone();
+        got_succeeded.sort();
+        assert_eq!(
+            got_succeeded, expected_succeeded,
+            "case {case:?}: only the names the catalog still held can be deleted, got \
+             {succeeded:?}"
+        );
+        let reported: std::collections::BTreeSet<String> = errors.keys().cloned().collect();
+        assert_eq!(
+            reported, expected_missed,
+            "case {case:?}: every entry the catalog held nothing under must be reported under \
+             Errors, got {errors:?}"
+        );
+        for (name, (code, message)) in &errors {
+            assert_eq!(
+                code, MISS_ERROR_CODE,
+                "case {case:?}: entry {name:?} must carry this batch's per-entry code, got \
+                 {code:?}"
+            );
+            assert_eq!(
+                message,
+                &expected_miss(name),
+                "case {case:?}: entry {name:?} must carry the connection-miss wording {:?}, got \
+                 {message:?}",
+                expected_miss(name)
+            );
+            // The fixed text is followed by the requested name ALONE: no catalog, no
+            // account, nothing of the batch around the entry.
+            assert_eq!(
+                message.strip_prefix("Connection not found "),
+                Some(name.as_str()),
+                "case {case:?}: the fixed text must be followed by the requested name alone, got \
+                 {message:?}"
+            );
+            assert_eq!(
+                message.contains(ACCOUNT_ID),
+                name.contains(ACCOUNT_ID),
+                "case {case:?}: entry {name:?} may name the account only where the request's own \
+                 name does, got {message:?}"
+            );
+        }
+
+        // What the batch reported is what the catalog now holds: a deleted name resolves for
+        // nobody, a held name the request never reached is still there, and so is the
+        // bystander.
+        for name in &held {
+            let expected_present = still_there.contains(name);
+            assert_eq!(
+                is_stored(&router, name).await,
+                expected_present,
+                "case {case:?}: connection {name:?} must {} the batch",
+                if expected_present {
+                    "survive"
+                } else {
+                    "be gone after"
+                }
+            );
+        }
+        assert!(
+            is_stored(&router, "bystander").await,
+            "case {case:?}: a name the request never carried must survive the batch"
+        );
+    }
+}
+
 /// A `CatalogId` naming ANOTHER account is refused as unauthorized, before any entry is
 /// looked up: nothing of this account's catalog is deleted and no per-entry miss is
 /// reported for a catalog the caller holds no grant on.

@@ -185,6 +185,10 @@ emulator-core-build-support = { workspace = true }
 # The one integration-test target of this crate is rooted at `tests/all/main.rs`, which
 # declares every `tests/all/<name>.rs` beside it as a suite of that binary.
 automod = { workspace = true }
+# `proptest`: the generator behind the drawn batches of the per-entry connection-miss
+# wording invariant (`tests/all/batch_delete_connection.rs`). Only the generator is used —
+# no fork, no timeout, no file persistence.
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 # Reads back the Apache Parquet objects a Spark job run's write left behind — its footer,
 # its row groups and its column statistics — so the output suite judges those objects with
 # a Parquet reader rather than with assumptions about their bytes
