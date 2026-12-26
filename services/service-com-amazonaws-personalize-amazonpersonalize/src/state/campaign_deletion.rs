@@ -477,6 +477,199 @@ async fn deleting_a_campaign_that_is_not_there_is_refused_as_absent() {
     }
 }
 
+/// One redeploy: what the campaign created AFTER the delete names. The rows differ along
+/// what the rule generalises over — whether the new campaign takes the name the deleted one
+/// held, and whether it deploys the version the deleted campaign deployed or a freshly
+/// trained version of the same solution.
+struct Redeploy {
+    case: &'static str,
+    /// Whether the new campaign is created under the name the deleted campaign held.
+    same_name: bool,
+    /// Whether the new campaign deploys a NEWLY created version of the same solution
+    /// rather than the version the deleted campaign had deployed.
+    retrained: bool,
+}
+
+/// RULE: an accepted `DeleteCampaign` releases everything the campaign held — its name, the
+/// ARN minted from that name and the inference registration — so the solution it deployed
+/// "can be redeployed when needed": a later `CreateCampaign` on the same solution version,
+/// under the same name or another, is accepted and the campaign it mints is reported by the
+/// control plane and served by the inference plane.
+#[tokio::test]
+async fn a_deleted_campaign_releases_its_name_so_the_solution_can_be_redeployed() {
+    let rows: &[Redeploy] = &[
+        Redeploy {
+            case: "redeployed under the name the deleted campaign held",
+            same_name: true,
+            retrained: false,
+        },
+        Redeploy {
+            case: "redeployed under a different name",
+            same_name: false,
+            retrained: false,
+        },
+        Redeploy {
+            case: "redeployed under the same name onto a newly trained solution version",
+            same_name: true,
+            retrained: true,
+        },
+    ];
+
+    // One recipe for every row: WHICH inference operation serves the campaign is the
+    // recipe's property and is already covered by the table above, so the rows here vary
+    // only what the redeploy names.
+    let recipe = "arn:aws:personalize:::recipe/aws-user-personalization";
+    let route = "/recommendations";
+
+    for (index, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let emulator = Emulator::new();
+        let stem = format!("redeploy{index}");
+        let group = create_group_with_records(&emulator, &stem, case).await;
+        let solution = text(
+            &ok(
+                &emulator,
+                "CreateSolution",
+                json!({
+                    "name": format!("{stem}-solution"),
+                    "datasetGroupArn": group,
+                    "recipeArn": recipe,
+                }),
+                case,
+            )
+            .await,
+            "solutionArn",
+            case,
+        );
+        let version = text(
+            &ok(
+                &emulator,
+                "CreateSolutionVersion",
+                json!({"solutionArn": solution.clone()}),
+                case,
+            )
+            .await,
+            "solutionVersionArn",
+            case,
+        );
+
+        let name = format!("{stem}-campaign");
+        let first = text(
+            &ok(
+                &emulator,
+                "CreateCampaign",
+                json!({"name": name, "solutionVersionArn": version}),
+                case,
+            )
+            .await,
+            "campaignArn",
+            case,
+        );
+        ok(
+            &emulator,
+            "DeleteCampaign",
+            json!({"campaignArn": first.clone()}),
+            case,
+        )
+        .await;
+
+        // The redeploy: the name and the solution version this row asked for.
+        let redeployed_name = if row.same_name {
+            name.clone()
+        } else {
+            format!("{stem}-again")
+        };
+        let redeployed_version = if row.retrained {
+            text(
+                &ok(
+                    &emulator,
+                    "CreateSolutionVersion",
+                    json!({"solutionArn": solution}),
+                    case,
+                )
+                .await,
+                "solutionVersionArn",
+                case,
+            )
+        } else {
+            version.clone()
+        };
+        let (status, answered) = emulator
+            .call(
+                "CreateCampaign",
+                json!({
+                    "name": redeployed_name,
+                    "solutionVersionArn": redeployed_version.clone(),
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the redeploy of {redeployed_name} to be accepted after the \
+             delete, got {status} {answered:?}"
+        );
+        let second = text(&answered, "campaignArn", case);
+        if row.same_name {
+            assert_eq!(
+                second, first,
+                "case {case:?}: expected the released name to mint the same ARN again, got \
+                 {second}"
+            );
+        } else {
+            assert_ne!(
+                second, first,
+                "case {case:?}: expected another name to mint another ARN, got {second}"
+            );
+        }
+
+        // The control plane reports the NEW deployment: the version this redeploy named,
+        // not the one the deleted campaign had deployed.
+        let described = ok(
+            &emulator,
+            "DescribeCampaign",
+            json!({"campaignArn": second.clone()}),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["campaign"]["status"].as_str(),
+            Some(STATUS_ACTIVE),
+            "case {case:?}: expected the redeployed campaign to be {STATUS_ACTIVE}, got \
+             {described:?}"
+        );
+        assert_eq!(
+            described["campaign"]["solutionVersionArn"].as_str(),
+            Some(redeployed_version.as_str()),
+            "case {case:?}: expected the redeployed campaign to deploy {redeployed_version}, got \
+             {described:?}"
+        );
+        assert_eq!(
+            described["campaign"]["campaignArn"].as_str(),
+            Some(second.as_str()),
+            "case {case:?}: expected the described campaign to be {second}, got {described:?}"
+        );
+
+        // And the inference plane serves it. What shows the delete really WITHDREW the
+        // registration is that the create above was accepted at all: a registration left
+        // behind under that ARN makes `CreateCampaign` refuse the redeploy as a campaign
+        // that already exists. The row that redeploys under another name is the one where
+        // this call reaches an ARN the registry can only hold because the redeploy seeded
+        // it.
+        let (status, answered) = emulator
+            .plane(
+                "personalize-runtime",
+                route,
+                json!({"campaignArn": second, "userId": "user-1", "numResults": 3}),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {route} to serve the redeployed campaign, got {status} \
+             {answered:?}"
+        );
+    }
+}
+
 /// Create a dataset group HOLDING RECORDS and return its ARN.
 ///
 /// A solution is fitted to the records of its dataset group, so a group nothing has been
