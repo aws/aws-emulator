@@ -9,11 +9,13 @@
 //! associated with a feature. Used when your `CollectionType` is a `List`, `Set`, or
 //! `Vector`" (`FeatureValue$ValueAsStringList`): the group's declared `CollectionType` for
 //! a feature picks exactly ONE of the two members, so a value stated in the other member —
-//! or in neither — is refused, whichever of the two the feature holds its value in.
+//! beside the right one, instead of it, or in neither — is refused, whichever of the two the
+//! feature holds its value in.
 //!
 //! The table below spans that class: each `CollectionType` the model names, each
 //! `FeatureType` a collection can hold, and each wrong way to state the value (the other
-//! member, or neither), through every write of this data plane — `PutRecord`,
+//! member alone, the other member BESIDE the right one, or neither), through every write of
+//! this data plane — `PutRecord`,
 //! `BatchWriteRecord` and the partial `UpdateRecord`. The accepted control alongside it
 //! reads the collection features back, so the refusals are keyed to the member and not to
 //! the feature.
@@ -192,6 +194,12 @@ fn feature_without_value(name: &str) -> Value {
     json!({ "FeatureName": name })
 }
 
+/// One `FeatureValue` stating its value in BOTH value members at once — the two are
+/// independent optional members of the shape, so a request can carry them together.
+fn both_members(name: &str, value: &str, values: &[&str]) -> Value {
+    json!({ "FeatureName": name, "ValueAsString": value, "ValueAsStringList": values })
+}
+
 /// One `BatchWriteRecordEntry` writing `record` to [`GROUP`].
 fn entry(record: &Value) -> Value {
     json!({ "FeatureGroupName": GROUP, "Record": record })
@@ -317,6 +325,64 @@ fn wrong_member_rows() -> Vec<MemberCase<'static>> {
             "a String scalar feature given neither value member",
             feature_without_value("label"),
             member_required("ValueAsString", "label"),
+        ),
+        // …and the member a feature does NOT hold its value in stated BESIDE the one it
+        // does: the two are independent optional members of `FeatureValue`, so a value in
+        // the wrong member is stated whether it arrives instead of the right one or with
+        // it. Every value below is one its feature's declared `FeatureType` can hold, so
+        // the member rule is the one rule each row is refused by.
+        (
+            "a List collection feature given a string beside its list",
+            both_members("tags", "solo", &["a", "b"]),
+            member_required("ValueAsStringList", "tags"),
+        ),
+        (
+            "a Set collection feature given a string beside its list",
+            both_members("counts", "1", &["1", "2"]),
+            member_required("ValueAsStringList", "counts"),
+        ),
+        (
+            "a Vector collection feature given a string beside its list",
+            both_members("embedding", "0.5", &["0.25", "-0.5"]),
+            member_required("ValueAsStringList", "embedding"),
+        ),
+        (
+            "a List collection feature given the empty string beside its list",
+            both_members("tags", "", &["a"]),
+            member_required("ValueAsStringList", "tags"),
+        ),
+        (
+            "a List collection feature given a string beside an empty list",
+            both_members("tags", "solo", &[]),
+            member_required("ValueAsStringList", "tags"),
+        ),
+        (
+            "an Integral scalar feature given a list beside its string",
+            both_members("units", "3", &["3"]),
+            member_required("ValueAsString", "units"),
+        ),
+        (
+            "a String scalar feature given a list of three beside its string",
+            both_members("label", "gold", &["gold", "beta", "eu"]),
+            member_required("ValueAsString", "label"),
+        ),
+        (
+            "a Fractional scalar feature given an empty list beside its string",
+            both_members("ratio", "0.5", &[]),
+            member_required("ValueAsString", "ratio"),
+        ),
+        // The two features the group's definition FIXES hold one value whatever the schema
+        // says, so they are held by the same rule: the record's identity is one value and
+        // its event time one timestamp.
+        (
+            "the record-identifier feature given a list beside its string",
+            both_members(IDENTIFIER_FEATURE, "W1", &["W1"]),
+            member_required("ValueAsString", IDENTIFIER_FEATURE),
+        ),
+        (
+            "the event-time feature given a list beside its string",
+            both_members(EVENT_TIME_FEATURE, EVENT_TIME, &[EVENT_TIME]),
+            member_required("ValueAsString", EVENT_TIME_FEATURE),
         ),
     ]
 }

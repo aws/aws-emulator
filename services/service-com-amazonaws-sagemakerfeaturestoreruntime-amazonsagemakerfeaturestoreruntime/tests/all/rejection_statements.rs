@@ -215,9 +215,19 @@ fn feature_without_value(name: &str) -> Value {
 ///
 /// They differ along what the rule generalises over: the value member the request uses and
 /// how many values it carries there — a list of one, a longer list, the empty list that
-/// `ValueAsStringList` (`length min 0`) admits, and neither value member at all.
+/// `ValueAsStringList` (`length min 0`) admits, a list stated BESIDE the string (the two
+/// members being independent optional members of `FeatureValue`), and neither value member
+/// at all.
 fn unreadable_forms(feature_name: &str) -> Vec<(String, Value)> {
     vec![
+        (
+            format!("'{feature_name}' as a list beside its string"),
+            json!({
+                "FeatureName": feature_name,
+                "ValueAsString": "V1",
+                "ValueAsStringList": ["V1"]
+            }),
+        ),
         (
             format!("'{feature_name}' as a list of one"),
             feature_list(feature_name, &["V1"]),
@@ -768,7 +778,16 @@ async fn a_partial_update_refuses_an_unreadable_record_identifier_with_the_share
     //
     // (case, the posted record-identifier `FeatureValue`, the refusal expected — `None` when
     // the update is served)
-    let rows: [(&str, Value, Option<String>); 7] = [
+    let rows: [(&str, Value, Option<String>); 8] = [
+        (
+            "another record's identifier stated beside the record's own",
+            json!({
+                "FeatureName": IDENTIFIER_FEATURE,
+                "ValueAsString": "R1",
+                "ValueAsStringList": ["R2"]
+            }),
+            Some(identifier_refusal()),
+        ),
         (
             "the record's identifier in ValueAsString",
             feature(IDENTIFIER_FEATURE, "R1"),
@@ -781,7 +800,7 @@ async fn a_partial_update_refuses_an_unreadable_record_identifier_with_the_share
                 "ValueAsString": "R1",
                 "ValueAsStringList": ["R1"]
             }),
-            None,
+            Some(identifier_refusal()),
         ),
         (
             "the record's identifier as a list of one",

@@ -21,10 +21,12 @@
 //!   ordering of the record is derived from;
 //! * a record naming a feature the group does not declare ([`undefined_features`]), which
 //!   belongs to no column of the group it is written to;
-//! * a value stated in the wrong one of a `FeatureValue`'s two value members
-//!   ([`value_member_required`]): `ValueAsString` is "used when your CollectionType is
-//!   None" and `ValueAsStringList` "when your CollectionType is a List, Set, or Vector",
-//!   so EITHER member is the wrong one for a feature the group declares the other way.
+//! * a value stated anywhere but in the one of a `FeatureValue`'s two value members the
+//!   feature it is stated for holds its value in ([`value_member_required`]):
+//!   `ValueAsString` is "used when your CollectionType is None" and `ValueAsStringList`
+//!   "when your CollectionType is a List, Set, or Vector", so EITHER member is the wrong
+//!   one for a feature the group declares the other way — stated INSTEAD of the right one,
+//!   BESIDE it, or neither stated at all.
 //!
 //! The fourth is NOT the record's own: a value no declared `FeatureType` can parse
 //! ([`unparseable_value`]) is a malformed value in the REQUEST, which fails the whole call
@@ -165,8 +167,16 @@ impl ValueMember {
         }
     }
 
-    /// Whether `posted` states its value in THIS member — the one the feature it is stated
-    /// for holds its value in.
+    /// The OTHER of the two members — the one a feature holding its value in this member
+    /// never holds a value in.
+    const fn other(self) -> Self {
+        match self {
+            Self::AsString => Self::AsStringList,
+            Self::AsStringList => Self::AsString,
+        }
+    }
+
+    /// Whether `posted` carries THIS member at all.
     ///
     /// A member the request carries states the feature's value however much of it there is:
     /// a `ValueAsStringList` of no elements is a collection feature holding no value, which
@@ -176,6 +186,18 @@ impl ValueMember {
             Self::AsString => posted.value_as_string.is_some(),
             Self::AsStringList => posted.value_as_string_list.is_some(),
         }
+    }
+
+    /// Whether `posted` states its value in THIS member and in NOTHING else — the one way a
+    /// feature holding its value in this member can be stated.
+    ///
+    /// The two members are read the same way, so the member the OTHER kind of feature holds
+    /// its value in is a value stated outside this one whether the request states it instead
+    /// of this member or beside it: a `FeatureValue` carrying both states one value for a
+    /// feature that holds a collection, or a collection for a feature that holds one value,
+    /// as much as a `FeatureValue` carrying only the other does.
+    fn solely_stated_by(self, posted: &crate::ops::types::FeatureValue) -> bool {
+        self.stated_by(posted) && !self.other().stated_by(posted)
     }
 }
 
@@ -187,9 +209,9 @@ impl ValueMember {
 /// associated with a feature. Used when your CollectionType is a List, Set, or Vector"
 /// (`FeatureValue$ValueAsStringList`): the two members are documented symmetrically, so the
 /// group's declared `CollectionType` for a feature picks exactly ONE of them and a request
-/// stating that feature's value anywhere else — in the other member, or in neither — states
-/// no value this plane can hold for it. The wording states the member the value has to be
-/// in, not the one a request happened to use.
+/// stating that feature's value anywhere else — in the other member, in that member BESIDE
+/// the right one, or in neither — states no value this plane can hold for it. The wording
+/// states the member the value has to be in, not the one a request happened to use.
 pub fn value_member_required(member: ValueMember, feature_name: &str) -> String {
     format!(
         "Validation Error: {} required for feature [{feature_name}].",
@@ -418,9 +440,10 @@ pub fn whole_record_refusal(
 /// belongs in is a property of the FEATURE, so a value in the wrong one is refused the same
 /// way whichever call states it — and it is refused in BOTH directions, a collection
 /// feature's value stated as one string exactly as a one-value feature's value stated as a
-/// list. The two features the group's definition fixes hold one value whatever the schema
-/// says — a record identifier is one value and an event time one timestamp — so the rule
-/// holds for them even where no schema was recorded.
+/// list, whether the wrong member is stated INSTEAD of the right one or BESIDE it
+/// ([`ValueMember::solely_stated_by`]). The two features the group's definition fixes hold
+/// one value whatever the schema says — a record identifier is one value and an event time
+/// one timestamp — so the rule holds for them even where no schema was recorded.
 pub fn value_member_refusal(
     definition: &::service_common::feature_store_groups::FeatureGroupRecord,
     held: &[&crate::ops::types::FeatureValue],
@@ -437,7 +460,8 @@ fn value_member_refusal_declared(
 ) -> Option<String> {
     held.iter().find_map(|posted| {
         let member = declared_value_member(definition, declared, &posted.feature_name)?;
-        (!member.stated_by(posted)).then(|| value_member_required(member, &posted.feature_name))
+        (!member.solely_stated_by(posted))
+            .then(|| value_member_required(member, &posted.feature_name))
     })
 }
 
