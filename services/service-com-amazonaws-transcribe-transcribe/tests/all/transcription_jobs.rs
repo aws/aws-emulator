@@ -14,8 +14,8 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::{json, Value};
 use service_com_amazonaws_transcribe_transcribe::state::{
     jobs_being_processed, jobs_waiting_in_queue, service_state, DEFAULT_REGION,
-    MAX_CONCURRENT_TRANSCRIPTION_JOBS, STATUS_IN_PROGRESS, STATUS_QUEUED,
-    VOCABULARY_STATE_PENDING,
+    MAX_CONCURRENT_TRANSCRIPTION_JOBS, MODEL_STATUS_IN_PROGRESS, STATUS_IN_PROGRESS,
+    STATUS_QUEUED, VOCABULARY_STATE_PENDING,
 };
 use smithy_server_runtime::{MultiServiceRouter, UNSERVED_URL_BASE};
 
@@ -60,14 +60,18 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// THE ONE HOME for "look again until it holds" in this harness: every loop below waits
 /// through it, so no two of them bound the same kind of wait differently and none of them
 /// bounds one by a number of looks.
-struct Waiting {
+///
+/// `pub(crate)`: a suite that polls a condition this harness has no typed wait for (the
+/// reader of the family the row it is on names, say) waits through THIS loop, with this
+/// interval and this deadline, rather than writing a second one.
+pub(crate) struct Waiting {
     /// When this wait gives up, on the monotonic clock.
     deadline: Instant,
 }
 
 impl Waiting {
     /// Start waiting.
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         Self {
             deadline: Instant::now() + POLL_DEADLINE,
         }
@@ -76,7 +80,7 @@ impl Waiting {
     /// Sleep one interval and answer whether there is still time to look again. `false`
     /// once the deadline has passed, which is the caller's cue to give up and say what it
     /// was waiting for.
-    fn look_again(&self) -> bool {
+    pub(crate) fn look_again(&self) -> bool {
         if Instant::now() >= self.deadline {
             return false;
         }
@@ -660,6 +664,69 @@ pub(crate) fn complete_pending_vocabulary_builds(engine: &engine::InMemoryEngine
     for record in store.medical_vocabularies.values_in_mut(DEFAULT_REGION) {
         if record.state == VOCABULARY_STATE_PENDING {
             record.transition_due = Some(now);
+        }
+    }
+}
+
+/// Hold the build of every custom vocabulary this emulator is still BUILDING out of
+/// reach, in both custom-vocabulary families.
+///
+/// [`hold_jobs_in_flight`] for the one transition a custom vocabulary's record has, and
+/// the exact counterpart of [`complete_pending_vocabulary_builds`]: the build is due at an
+/// instant stored on the record (`crate::state::VOCABULARY_TRANSITION_DELAY`), so a suite
+/// whose premise is a vocabulary still BUILDING holds that instant out of reach
+/// ([`FIXTURE_HOLD`]) rather than racing the span the build runs for. WHICH state the
+/// build will settle in was decided when the create read its terms, so holding it decides
+/// nothing.
+pub(crate) fn hold_pending_vocabulary_builds(engine: &engine::InMemoryEngine) {
+    let held = SystemTime::now() + FIXTURE_HOLD;
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.vocabularies.values_in_mut(DEFAULT_REGION) {
+        if record.state == VOCABULARY_STATE_PENDING {
+            record.transition_due = Some(held);
+        }
+    }
+    for record in store.medical_vocabularies.values_in_mut(DEFAULT_REGION) {
+        if record.state == VOCABULARY_STATE_PENDING {
+            record.transition_due = Some(held);
+        }
+    }
+}
+
+/// Hold the training of every custom language model this emulator is still TRAINING out
+/// of reach.
+///
+/// The custom-language-model family's half of [`hold_pending_vocabulary_builds`]: that
+/// training is due at an instant stored on the record too
+/// (`crate::state::MODEL_TRANSITION_DELAY`), so a suite whose premise is a model still
+/// training holds the instant instead of racing the span.
+pub(crate) fn hold_language_model_training(engine: &engine::InMemoryEngine) {
+    let held = SystemTime::now() + FIXTURE_HOLD;
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.language_models.values_in_mut(DEFAULT_REGION) {
+        if record.status == MODEL_STATUS_IN_PROGRESS {
+            record.settles_due = Some(held);
+        }
+    }
+}
+
+/// Make the training of every custom language model this emulator is still TRAINING fall
+/// due NOW, undoing what [`hold_language_model_training`] held.
+///
+/// [`complete_pending_vocabulary_builds`] for the custom-language-model family: what a
+/// suite polls for afterwards is the very transition the service owes a model whose span
+/// has passed, materialised by the next read of it
+/// ([`Transcribe::language_model_settled`]) exactly as it would be on a host fast enough
+/// to need no hold at all.
+pub(crate) fn complete_pending_language_model_training(engine: &engine::InMemoryEngine) {
+    let now = SystemTime::now();
+    let state = service_state(engine).expect("this service's own store");
+    let mut store = state.lock();
+    for record in store.language_models.values_in_mut(DEFAULT_REGION) {
+        if record.status == MODEL_STATUS_IN_PROGRESS {
+            record.settles_due = Some(now);
         }
     }
 }

@@ -27,23 +27,71 @@
 //! production router dispatches on, reusing the transcription-job suite's harness
 //! (`crate::transcription_jobs`). The Region scoping of these same listings is pinned
 //! by `crate::regional_resource_scoping`.
-
-use std::time::Duration;
+//!
+//! Neither phase is reached by waiting out a span: a transition is owed at an instant
+//! stored on its record, so the phase before it is held by moving that instant out of
+//! reach ([`hold_the_clock`]) and the phase after it by making it due
+//! ([`let_the_clock_catch_up`]) and then POLLING the family's own reader for the status
+//! ([`Clocked::settled_status`]). Nothing here sleeps for a span or reads the wall
+//! clock, so what this suite asserts cannot turn on how fast the host runs.
 
 use serde_json::json;
 
 use crate::list_paging_rule::{listings, Listing, CREATED_IN_ORDER};
-use crate::transcription_jobs::Transcribe;
+use crate::transcription_jobs::{
+    complete_pending_language_model_training, complete_pending_vocabulary_builds,
+    hold_jobs_in_flight, hold_language_model_training, hold_pending_vocabulary_builds,
+    release_held_job_completions, Transcribe, Waiting,
+};
 
-/// Long enough for the transition the clock owes a record created during the test to
-/// have fallen due: every family's span is 500 ms
-/// (`crate::state::JOB_TRANSITION_DELAY`, `VOCABULARY_TRANSITION_DELAY`,
-/// `MODEL_TRANSITION_DELAY`), and a job that entered its family's queue would take two
-/// of them.
+/// Hold every clock-owed transition of every record this emulator has stored out of
+/// reach, in every family of this service that has one.
 ///
-/// Waited out with `std::thread::sleep`: the workspace enables tokio's `macros`, `rt`
-/// and `rt-multi-thread` features only, so `tokio::time::sleep` is not available here.
-const PAST_EVERY_TRANSITION: Duration = Duration::from_millis(1_300);
+/// Each of these transitions is due at an instant STORED ON ITS RECORD
+/// (`crate::state::JOB_TRANSITION_DELAY`, `VOCABULARY_TRANSITION_DELAY`,
+/// `MODEL_TRANSITION_DELAY`), so the phase of the lifecycle this suite observes a record
+/// in is held by moving those instants rather than by the host getting through the
+/// suite's calls before the first of them falls due. The state the asserted calls meet
+/// is then the one a fast host meets, and what the test asserts no longer turns on how
+/// fast this host is.
+///
+/// No record of this suite ever waits in a job family's QUEUE — six records is far below
+/// every family's concurrency ceiling (`crate::state::MAX_CONCURRENT_TRANSCRIPTION_JOBS`)
+/// — so the one transition each record here is owed is the one these three hold.
+fn hold_the_clock(engine: &engine::InMemoryEngine) {
+    hold_jobs_in_flight(engine);
+    hold_pending_vocabulary_builds(engine);
+    hold_language_model_training(engine);
+}
+
+/// Make every transition [`hold_the_clock`] held fall due NOW, in every family: the very
+/// transition the service owes a record whose span has passed, materialised by the next
+/// read of it exactly as it would be on a host fast enough to need no hold at all.
+fn let_the_clock_catch_up(engine: &engine::InMemoryEngine) {
+    release_held_job_completions(engine);
+    complete_pending_vocabulary_builds(engine);
+    complete_pending_language_model_training(engine);
+}
+
+/// Establish `listing`'s records one at a time, holding every clock-owed transition out
+/// of reach after each create.
+///
+/// The creates themselves materialise what the clock owes the records already stored (a
+/// start counts its family's jobs being processed, `crate::state::jobs_being_processed`),
+/// so the hold goes between two creates and not merely after the last of them: a record
+/// is held from the call that stored it onwards, whatever the host does between them.
+async fn create_the_records_held(
+    listing: &Listing,
+    transcribe: &Transcribe,
+    engine: &engine::InMemoryEngine,
+) {
+    for name in CREATED_IN_ORDER {
+        listing
+            .create_records(transcribe, std::slice::from_ref(name), None)
+            .await;
+        hold_the_clock(engine);
+    }
+}
 
 /// What a family whose records have a clock-owed transition adds to its
 /// [`Listing`]: the read that reports one record's status, the member the listing
@@ -199,6 +247,30 @@ impl Clocked {
             })
             .to_string()
     }
+
+    /// Poll this family's single-record read until the transition the clock owes `name`
+    /// has been materialised, and answer the status the record settled in.
+    ///
+    /// Waits for the CONDITION — the status having left the one a create leaves a record
+    /// in — through the harness's one poll-until loop (`crate::transcription_jobs`'s
+    /// `Waiting`), so a slow host only makes this look more times. Every record of the
+    /// family had its transition made due at the same instant, so once this one reports
+    /// it materialised, a listing materialises it for all of them.
+    async fn settled_status(&self, transcribe: &Transcribe, name: &str, case: &str) -> String {
+        let waiting = Waiting::start();
+        loop {
+            let status = self.read_status(transcribe, name, case).await;
+            if status != self.pending {
+                return status;
+            }
+            assert!(
+                waiting.look_again(),
+                "case {case:?}: {} never reported the transition the clock owed {name:?}, \
+                 which is due",
+                self.read
+            );
+        }
+    }
 }
 
 /// Assert that `listing`'s page, narrowed to the records whose status is `status`, is
@@ -238,18 +310,19 @@ async fn filtered_page_is(
 async fn every_family_s_read_and_listing_report_the_clock_owed_status() {
     let listings = listings();
     let rows = clocked_families();
-    let transcribe = Transcribe::new();
+    let (transcribe, engine) = Transcribe::new_keeping_its_engine();
     // The record every family's read is driven through: the first name created, which
     // is the OLDEST of its family, so the order the listing reports is observed on a
     // record the page does not happen to start with.
     let read_back = CREATED_IN_ORDER[0];
     let nothing: Vec<String> = Vec::new();
 
-    // Each family is created and then observed straight away, before any span of it
-    // has elapsed: nothing sleeps inside the service, so a record just created is
-    // still in the status it started in, through either operation.
+    // Each family is created with the transition the clock owes each of its records held
+    // out of reach, and then observed in the status a create leaves a record in: the
+    // phase of the lifecycle these calls meet is decided by the instants on the records,
+    // not by how far this host gets through them before the first one falls due.
     for listing in &listings {
-        listing.create_the_records(&transcribe).await;
+        create_the_records_held(listing, &transcribe, &engine).await;
         let expected = listing.expected_order();
         let case = format!("{} before the transition", listing.operation);
 
@@ -296,9 +369,10 @@ async fn every_family_s_read_and_listing_report_the_clock_owed_status() {
         .await;
     }
 
-    // One span for every family: the transition was due at an instant stored on each
-    // record whether or not anybody called, so waiting it out once settles them all.
-    std::thread::sleep(PAST_EVERY_TRANSITION);
+    // One release for every family: the transition is due at an instant stored on each
+    // record whether or not anybody called, so making every one of them due settles them
+    // all — and each family's read is then POLLED for it rather than timed.
+    let_the_clock_catch_up(&engine);
 
     for listing in &listings {
         let Some(clocked) = clocked_for(&rows, listing) else {
@@ -307,7 +381,7 @@ async fn every_family_s_read_and_listing_report_the_clock_owed_status() {
         let expected = listing.expected_order();
         let case = format!("{} after the transition", listing.operation);
 
-        let read = clocked.read_status(&transcribe, read_back, &case).await;
+        let read = clocked.settled_status(&transcribe, read_back, &case).await;
         assert_eq!(
             read, clocked.settled,
             "case {case:?}: {} must report {:?} once the transition fell due, got \
