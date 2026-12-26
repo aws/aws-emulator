@@ -20,6 +20,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::ops::types::Metadata;
 use service_com_amazonaws_marketplacemetering_awsmpmeteringservice::state::{
+    invalid_product_code_message,
     ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState as MeteringState, CustomerIdentity,
     IdempotencyEntry, License, MeteringRecord, Product, PublicKeyEntry, Quantity, Registration,
     TokenEntry,
@@ -1898,13 +1899,13 @@ async fn batch_meter_usage_refuses_an_invalid_request_whole() {
             "InvalidProductCodeException",
         ),
         (
-            // The member may be left out (it is optional with a `""` default), but a batch
-            // naming no licence either named no product at all, so the member that had to
-            // name one is what refuses the whole request.
+            // The member may be left out (it is optional with a `""` default), and a batch
+            // naming no licence either is on the code style with that default: a code of no
+            // characters, which no seller published.
             "no product code at all",
             json!({"UsageRecords": [good(now - 10)]}),
             400,
-            "ValidationException",
+            "InvalidProductCodeException",
         ),
         (
             "one record past the 24-hour window",
@@ -2884,15 +2885,20 @@ async fn batch_meter_usage_refuses_license_arns_that_do_not_resolve() {
 }
 
 /// `InvalidProductCodeException` stays the refusal of a request whose own `ProductCode`
-/// names a product nobody published, while a request that
-/// names NEITHER identifier names no product at all and is refused as the member it left
-/// unnamed: as no value where it carried none, as a too-short value where it submitted one.
-/// What a request naming BOTH identifiers is answered is pinned by the child suite
+/// names a product nobody published — including the code of NO characters a request that
+/// names neither identifier is on, whether it submitted the member empty or left it out and
+/// carried the `""` the model defaults it to, because the catalog holds no product under it
+/// either. What a request naming BOTH identifiers is answered is pinned by the child suite
 /// [`product_code_beside_license_arns`].
 #[tokio::test]
 async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
     let (router, _engine) = seeded();
     let now = now_secs();
+    // The code a request that named no product at all carries: the value of no characters its
+    // shape admits (`@length(0..255)`), and for the batch's optional member the `""` the model
+    // defaults it to. The sentence it is refused with comes from the crate's own wording
+    // (`invalid_product_code_message`), so a reworded refusal fails here too.
+    let no_product_code = "";
 
     // (case, the request, the error code, the message)
     let rows: &[(&str, Value, &str, String)] = &[
@@ -2918,29 +2924,27 @@ async fn an_unresolvable_product_code_is_refused_as_a_product_code() {
         ),
         (
             // The member may be left out (it is optional with a `""` default), and a batch
-            // naming no licence either named no product at all: the member that had to name
-            // one is what the refusal states, as the absent value it carried.
+            // naming no licence either is on the code style with that default: a code of no
+            // characters, which this catalog holds no product under.
             "neither a product code nor a license anywhere in the request",
             json!({"UsageRecords": [
                 {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            "ValidationException",
-            "Value null at 'productCode' failed to satisfy constraint: Member must not be null"
-                .to_string(),
+            "InvalidProductCodeException",
+            invalid_product_code_message(no_product_code),
         ),
         (
-            // The same member submitted EMPTY carries a value, which the clause quotes, under
-            // the length floor the API publishes for it.
+            // The same member submitted EMPTY carries that same code, so it is answered the
+            // same way: the shape admits a value of no characters, so nothing refuses it for
+            // its length.
             "a product code sent as the empty string, which names no product either",
             json!({"ProductCode": "", "UsageRecords": [
                 {"Timestamp": now - 3600, "CustomerAWSAccountId": CUSTOMER_BY_ACCOUNT,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            "ValidationException",
-            "Value '' at 'productCode' failed to satisfy constraint: Member must have length \
-             greater than or equal to 1"
-                .to_string(),
+            "InvalidProductCodeException",
+            invalid_product_code_message(no_product_code),
         ),
     ];
 
@@ -3105,9 +3109,9 @@ struct PlatformRow {
 
 /// An operation served only to software signing with the compute platform's own role
 /// refuses every other caller, before anything of the request is resolved against the
-/// seller's catalog but after the refusals the request's own members decide — a member that
-/// names no product included — and an operation with no such requirement serves the same
-/// caller.
+/// seller's catalog — a request naming no product at all included, the `ProductCode` shape
+/// admitting a value of no characters — and an operation with no such requirement serves the
+/// same caller.
 ///
 /// The rows differ along the operation, whether the caller presents the platform's
 /// temporary credential, and what the request itself carries.
@@ -3124,10 +3128,6 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
     let unauthorized =
         "User is not authorized to call MeterUsage or calling from an unsupported platform.";
     let unsupported = "This operation can only be called from within an ECS task or an EKS pod";
-    // The clause a request that named NO product is refused with — a reading of the request's
-    // own member, so it is stated ahead of where the caller is metering from.
-    let names_no_product = "Value '' at 'productCode' failed to satisfy constraint: Member must \
-                            have length greater than or equal to 1";
     let refused = |case, operation, platform, body, code, member, message| PlatformRow {
         case,
         operation,
@@ -3170,17 +3170,16 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
             unauthorized,
         ),
         refused(
-            // A `ProductCode` that names no product is a reading of the REQUEST, so it is
-            // answered before the caller is judged — the one refusal of these rows that does
-            // name the member and the length it had to have.
-            "MeterUsage naming no product at all: the request is read first",
+            // A `ProductCode` of no characters is a value the member's shape admits, so it
+            // decides nothing: the caller is judged exactly as it is for the published code.
+            "MeterUsage naming no product at all, from the same caller",
             "MeterUsage",
             false,
             json!({"ProductCode": "", "UsageDimension": "Users", "UsageQuantity": 1,
                    "Timestamp": now - 60}),
-            "ValidationException",
-            "message",
-            names_no_product,
+            "AccessDeniedException",
+            "Message",
+            unauthorized,
         ),
         refused(
             "RegisterUsage from a caller presenting no platform credential",
@@ -3201,13 +3200,13 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
             unsupported,
         ),
         refused(
-            "RegisterUsage naming no product at all: the request is read first",
+            "RegisterUsage naming no product at all, from the same caller",
             "RegisterUsage",
             false,
             json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
-            "ValidationException",
+            "PlatformNotSupportedException",
             "message",
-            names_no_product,
+            unsupported,
         ),
         served(
             "MeterUsage from the platform's own role",
@@ -3269,43 +3268,40 @@ async fn an_operation_bound_to_a_compute_platform_refuses_every_other_caller() {
     }
 }
 
-/// A product code that names NO product is refused as the member that had to name one: the
-/// API publishes a length floor of one character for it, so a value of none — and, where the
-/// member may be left out, its absence — is answered as this service's own reading of the
-/// request, ahead of the caller's platform and of the seller's catalog.
+/// A product code of NO characters is a value the member's shape admits, so no operation
+/// refuses it for its length: it is carried into the judgements the operation documents and
+/// answered by the catalog, which holds no product under it — exactly as any other code the
+/// catalog does not hold.
 ///
 /// `ProductCode`'s shape declares `@length(0..255)` and `^[-a-zA-Z0-9/=:_.@]*$`
-/// (`smithy_query(query="shape", shape="ProductCode")`), so the floor is this service's to
-/// enforce and its clause travels alone, with no `validation error(s) detected` preamble. The
-/// rows differ along the operation, along whether the member is `@required` or carries a `""`
-/// `@addedDefault`, and along whether the request submitted the member empty or left it out.
+/// (`smithy_query(query="shape", shape="ProductCode")`): the floor is no characters and the
+/// pattern matches the empty string, so neither the framework's walk nor this service holds
+/// the member to more. The rows differ along the operation, along whether the member is
+/// `@required` or carries a `""` `@addedDefault`, and along whether the request submitted the
+/// member empty or left it out.
 #[tokio::test]
-async fn a_product_code_that_names_no_product_is_refused_as_that_member() {
+async fn a_product_code_of_no_characters_is_answered_by_the_catalog_like_any_other() {
     let (router, _engine) = seeded();
     let now = now_secs();
 
-    // The two clauses, built from the member the API names and the floor it publishes rather
-    // than copied from one answer: the value a request submitted is quoted, and a member it
-    // did not carry has no value to quote.
-    let submitted_empty = "Value '' at 'productCode' failed to satisfy constraint: Member must \
-                           have length greater than or equal to 1";
-    let left_out = "Value null at 'productCode' failed to satisfy constraint: Member must not \
-                    be null";
+    // The sentence the catalog refuses a code it holds no product under with, built over the
+    // code the request named — here the value of no characters — through the crate's own
+    // wording, so the two copies of the sentence cannot drift.
+    let no_product_code = "";
+    let unpublished = invalid_product_code_message(no_product_code);
 
-    // (case, the operation, the request, the message)
-    let rows: &[(&str, &str, Value, &str)] = &[
+    // (case, the operation, the request)
+    let rows: &[(&str, &str, Value)] = &[
         (
             "MeterUsage with an empty product code",
             "MeterUsage",
             json!({"ProductCode": "", "UsageDimension": "Users", "UsageQuantity": 1,
                    "Timestamp": now - 60}),
-            submitted_empty,
         ),
         (
             "RegisterUsage with an empty product code",
             "RegisterUsage",
             json!({"ProductCode": "", "PublicKeyVersion": KEY_VERSION_CURRENT}),
-            submitted_empty,
         ),
         (
             "BatchMeterUsage with an empty product code and no license anywhere",
@@ -3314,7 +3310,6 @@ async fn a_product_code_that_names_no_product_is_refused_as_that_member() {
                 {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            submitted_empty,
         ),
         (
             "BatchMeterUsage with no product code and no license anywhere",
@@ -3323,11 +3318,10 @@ async fn a_product_code_that_names_no_product_is_refused_as_that_member() {
                 {"Timestamp": now - 60, "CustomerIdentifier": CUSTOMER_BY_IDENTIFIER,
                  "Dimension": "Users", "Quantity": 1},
             ]}),
-            left_out,
         ),
     ];
 
-    for (case, operation, body, message) in rows {
+    for (case, operation, body) in rows {
         let (status, answered) = call(&router, operation, body).await;
         assert_eq!(
             status, 400,
@@ -3335,21 +3329,21 @@ async fn a_product_code_that_names_no_product_is_refused_as_that_member() {
         );
         assert_eq!(
             error_code(&answered),
-            "ValidationException",
-            "case {case:?}: expected ValidationException, got {}",
+            "InvalidProductCodeException",
+            "case {case:?}: expected InvalidProductCodeException, got {}",
             error_code(&answered)
         );
         assert_eq!(
             error_message(&answered),
-            *message,
-            "case {case:?}: expected {message:?}, got {:?}",
+            unpublished,
+            "case {case:?}: expected {unpublished:?}, got {:?}",
             error_message(&answered)
         );
-        // This service's own reading answers about the one member it refused, so its clause
-        // travels alone.
+        // No requirement the model does not declare is stated about the member: not a length
+        // floor, and not an absent-member clause for the one that may be left out.
         assert!(
-            !error_message(&answered).contains("validation error"),
-            "case {case:?}: expected no envelope in front of the clause, got {:?}",
+            !error_message(&answered).contains("failed to satisfy constraint"),
+            "case {case:?}: expected no boundary constraint clause, got {:?}",
             error_message(&answered)
         );
     }

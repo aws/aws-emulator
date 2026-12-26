@@ -283,16 +283,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // What the request NAMES is read first: the product code has to name a product, and a
-        // member that names none is refused as that member before anything the request is
-        // judged against — the caller's platform below, and the seller's catalog after it
-        // ([`crate::service::required_members`]).
-        if let Some(message) =
-            crate::service::required_members::product_code_refusal(Some(&input.product_code))
-        {
-            return Err(MeterUsageError::validation(message));
-        }
-
+        // Nothing of the request is held to a requirement the model does not declare: the
+        // shape `ProductCode` targets admits a value of no characters at all (`@length` floor
+        // 0, and `^[-a-zA-Z0-9/=:_.@]*$` matches the empty string), so a request naming no
+        // product carries a member the API accepts and is judged by what follows — the
+        // caller's platform below, and the seller's catalog after it
+        // ([`crate::service::product_code`]).
+        //
         // One quantity, in whichever of the two members spelled it. A request that
         // names both members cannot be read as one quantity at all, and the model
         // declares no error of this operation for a member combination that cannot

@@ -322,17 +322,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // And a request naming NEITHER names no product for a member that had to name one:
-        // the licences are what name it for a batch that carries them, so a batch carrying
-        // none is held to the member, and refused as the member it left out or submitted
-        // empty ([`crate::service::required_members`]) before the catalog is consulted.
-        if !license_named {
-            if let Some(message) = crate::service::required_members::product_code_refusal(
-                input.product_code.as_deref(),
-            ) {
-                return Err(BatchMeterUsageError::validation(message));
-            }
-        }
+        // And a request naming NEITHER identifies no product at all: the licences are what
+        // name it for a batch that carries them, so a batch carrying none is on the code
+        // style with whatever the member holds — the `""` the model defaults it to for a
+        // batch that left it out — and is answered by the catalog like any other code
+        // ([`crate::service::product_code`]).
         // Past that guard exactly one style named the product: a batch whose records carry
         // licenses is on the license style, and every other batch is on the code's.
         let named_product = if license_named {
@@ -341,8 +335,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // Whether the catalog holds the code, and the sentence a code it does not hold
             // is refused with, are the service's one decision
             // ([`crate::state::ComAmazonawsMarketplacemeteringAwsmpmeteringserviceState::published_product`]).
-            // Every batch reaching here on the code style named a code of at least one
-            // character: a member that named nothing was refused above, as the member it is.
+            // A batch that named no code at all reaches the same lookup with the `""` the
+            // member defaults to, which no seller published.
             state
                 .published_product(&named_product_code)
                 .map_err(BatchMeterUsageErrorModeled::InvalidProductCodeException)?;

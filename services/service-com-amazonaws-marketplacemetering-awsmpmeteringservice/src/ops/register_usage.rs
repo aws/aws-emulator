@@ -204,15 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // What the request NAMES is read first: the product code has to name a product, and a
-        // member that names none is refused as that member before anything the request is
-        // judged against — where the caller is metering from below, and what the seller's
-        // catalog holds after it ([`crate::service::required_members`]).
-        if let Some(message) =
-            crate::service::required_members::product_code_refusal(Some(&input.product_code))
-        {
-            return Err(RegisterUsageError::validation(message));
-        }
+        // Nothing of the request is held to a requirement the model does not declare: the
+        // shape `ProductCode` targets admits a value of no characters at all (`@length` floor
+        // 0, and `^[-a-zA-Z0-9/=:_.@]*$` matches the empty string), so a request naming no
+        // product carries a member the API accepts and is judged by what follows — where the
+        // caller is metering from, and then what the seller's catalog holds for the code
+        // ([`crate::service::product_code`]).
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             RegisterUsageErrorModeled::InternalServiceErrorException(
                 InternalServiceErrorException {

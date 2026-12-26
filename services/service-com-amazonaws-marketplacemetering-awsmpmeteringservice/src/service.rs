@@ -48,6 +48,10 @@ use std::sync::Arc;
 /// the two operations that require one refuse it with.
 pub mod caller_platform;
 
+/// What the `ProductCode` of a request is held to, and what answers a code that names no
+/// published product.
+pub mod product_code;
+
 /// What a `@required` member of this service is held to: the constraints its shape declares,
 /// and nothing beside them.
 pub mod required_members;
