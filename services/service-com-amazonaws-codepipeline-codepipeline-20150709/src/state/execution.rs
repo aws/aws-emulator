@@ -360,20 +360,23 @@ pub struct ActionFailure {
     pub code: String,
     /// `ErrorDetails$message`: the text explaining the failure.
     pub message: String,
-    /// Whether that text is the action PROVIDER's own summary of a failure it
-    /// classified itself, rather than a statement about the work that failed.
+    /// Whether that text is what the party performing the action REPORTED about this
+    /// action execution — so the action-execution history already states it as that
+    /// execution's summary.
     ///
-    /// An action provider that classifies a failure publishes ONE sentence about it, and
-    /// that sentence is the provider's summary for the action execution
+    /// A party that performs an action and reports on it publishes ONE sentence about a
+    /// failure, and that sentence is the summary for the action execution
     /// (`ActionExecutionResult$externalExecutionSummary` is "the action provider's summary
     /// for the action execution"): the action-execution history reports it there and
-    /// carries the provider's code alone in its `errorDetails`, rather than repeating the
-    /// one sentence in two members of one structure. A message the party that failed
-    /// PUBLISHED about its own work (`FailureDetails$message`, the text a job worker
-    /// reports with its result) is that party's own statement and is reported beside the
-    /// code. Either way the action's STATE reports both
+    /// carries the reported `FailureType` alone in its `errorDetails`, rather than
+    /// repeating the one sentence in two members of one structure. That covers both a
+    /// provider that CLASSIFIED the declaration as unrunnable and a job worker's
+    /// `FailureDetails$message`, the text the run that failed published for its own work.
+    /// A failure this service accounts for ITSELF — its own account of a call that could
+    /// not be made, which is not what any run reported — is explained beside the code
+    /// instead. Either way the action's STATE reports both
     /// (`ActionState$latestExecution` -> `ActionExecution$errorDetails`).
-    pub provider_summary: bool,
+    pub reported_as_summary: bool,
 }
 
 /// One action of one stage of one execution, as the engine runs it.
@@ -1334,7 +1337,7 @@ pub enum JobOutcome {
     /// declaration names a source or a target that is not there at all.
     ///
     /// What the provider publishes about such a failure is ONE sentence — its summary for
-    /// the action execution ([`ActionFailure::provider_summary`]) — rather than a relayed
+    /// the action execution ([`ActionFailure::reported_as_summary`]) — rather than a relayed
     /// account of the call that ran into it, so the outcome carries that sentence and the
     /// `FailureType` the provider classified it as. Nothing external ran, so the action
     /// reports no external execution for it.

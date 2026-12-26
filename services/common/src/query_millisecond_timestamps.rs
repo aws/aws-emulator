@@ -129,8 +129,10 @@ impl<O: Operation> Operation for FixedWidthTimestampsOperation<O> {
         // The handler's own answer, untouched: only how it is RENDERED changes, which is the
         // wrapper around it rather than anything about the output it built.
         let fraction = self.fraction;
-        self.operation
-            .handle(input, ctx)
+        // Awaited through a POINTER: this body is compiled once per wrapped operation, so a
+        // future carrying the handler's whole state inline would make each copy as large as
+        // its handler.
+        Box::pin(self.operation.handle(input, ctx))
             .await
             .map(|output| FixedWidthTimestamps { output, fraction })
     }

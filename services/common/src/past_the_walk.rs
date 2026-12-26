@@ -82,7 +82,10 @@ pub async fn served_past_the_walk<Op: Operation>(
         let protocol = svc.definition().protocol();
         read_input::<Op>(protocol, req)
     }?;
-    let answered = operation.handle(input, ctx).await;
+    // The handler's future is awaited through a POINTER: this body is compiled once per
+    // operation that is served past the walk, so a future carrying the whole handler's state
+    // inline would make each of those copies as large as its handler.
+    let answered = Box::pin(operation.handle(input, ctx)).await;
     let protocol = svc.definition().protocol();
     Some(answered_through::<Op>(protocol, svc, req, answered))
 }
@@ -102,7 +105,7 @@ pub async fn served_past_the_walk_through<Op: Operation>(
     ctx: &OperationContext<'_>,
 ) -> Option<RtResponse> {
     let input = read_input::<Op>(protocol, req)?;
-    let answered = operation.handle(input, ctx).await;
+    let answered = Box::pin(operation.handle(input, ctx)).await;
     Some(answered_through::<Op>(protocol, svc, req, answered))
 }
 

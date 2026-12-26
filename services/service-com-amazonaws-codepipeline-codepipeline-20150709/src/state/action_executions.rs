@@ -264,12 +264,13 @@ pub(super) fn action_execution_output(
 fn action_execution_result(action_run: &ActionRun) -> Option<ActionExecutionResult> {
     let error_details = action_run.error.as_ref().map(|failure| ErrorDetails {
         code: Some(failure.code.clone()),
-        // A sentence the action PROVIDER published about a failure it classified is its
-        // summary for the execution, reported once — as `externalExecutionSummary` below
-        // — rather than again here. A message the party that failed published about its
-        // own work is that party's own statement, so the history reports it beside the
-        // code ([`execution::ActionFailure::provider_summary`]).
-        message: (!failure.provider_summary).then(|| failure.message.clone()),
+        // A sentence the party that performed the action PUBLISHED about a failure — the
+        // provider's classification of the declaration, or the text a job worker reported
+        // with its result — is its summary for the execution, reported once, as
+        // `externalExecutionSummary` below, rather than again here. A failure this service
+        // accounts for itself is explained beside the code
+        // ([`execution::ActionFailure::reported_as_summary`]).
+        message: (!failure.reported_as_summary).then(|| failure.message.clone()),
     });
     if action_run.external_execution_id.is_none()
         && action_run.summary.is_none()

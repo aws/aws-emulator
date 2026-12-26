@@ -964,7 +964,15 @@ impl<O: Operation, S: AuditedService> Operation for AuditedOperation<O, S> {
             O::INPUT_SCHEMA,
             self.withheld(),
         );
-        let outcome = self.operation.handle(input, ctx).await;
+        // The wrapped handler's future is awaited through a POINTER rather than held inside
+        // this one. Every layer above an audited operation is compiled once per operation
+        // around the future this `handle` returns, so a future carrying the whole handler's
+        // state inline makes each of those layers as large as the handler is — for every
+        // operation of every service a binary links. Pinning it on the heap keeps what the
+        // layers above move and drop to one pointer, which is what holds the compiled size of
+        // a binary linking every service of this workspace to a count of its services rather
+        // than of their handlers' state machines.
+        let outcome = Box::pin(self.operation.handle(input, ctx)).await;
         // What the handler reported about the call beside its parameters, taken here — in
         // the same breath as the handler's return — so it is written onto the record of the
         // call that reported it and onto no other.

@@ -303,13 +303,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             action.token = None;
             if !approved {
                 // The REVIEWER stated why the approval was rejected
-                // (`ApprovalResult$summary`), so the failure's message is a statement
-                // about this action's outcome rather than a provider's classification of
-                // the declaration, and every reader of the action reports it.
+                // (`ApprovalResult$summary`), so the failure's message is this service's
+                // own account of the action's outcome rather than text the run that
+                // performed it reported, and every reader of the action reports it.
                 action.error = Some(crate::state::execution::ActionFailure {
                     code: "JobFailed".to_string(),
                     message: format!("the approval was rejected: {}", input.result.summary),
-                    provider_summary: false,
+                    reported_as_summary: false,
                 });
             }
             record.last_update_time = now;

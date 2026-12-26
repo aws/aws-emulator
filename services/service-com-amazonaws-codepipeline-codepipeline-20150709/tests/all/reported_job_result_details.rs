@@ -9,8 +9,9 @@
 //! `ActionExecutionResult$externalExecutionSummary` (and as `ActionExecution$summary`),
 //! `ExecutionDetails$externalExecutionId` and `FailureDetails$externalExecutionId` as
 //! `ActionExecutionResult$externalExecutionId`, `ExecutionDetails$percentComplete` as
-//! `ActionExecution$percentComplete`, and a failure's `type`/`message` as the action's
-//! `errorDetails` — so a job that failed is diagnosable from the action it failed. A
+//! `ActionExecution$percentComplete`, and a failure's `type` as the action's
+//! `errorDetails$code`, with the text it reported stated once as the summary for the
+//! action execution — so a job that failed is diagnosable from the action it failed. A
 //! member the worker did NOT state asks for no change, so what the run already carries
 //! stands; and a result that only states PROGRESS (one carrying a `continuationToken`)
 //! reports its details while leaving the action `InProgress`.
@@ -282,14 +283,16 @@ struct Expected {
     external_id: Value,
     /// `ActionExecution$percentComplete`.
     percent: Value,
-    /// `ErrorDetails$code` and `$message`, when the row expects error details.
+    /// `ErrorDetails$code`, when the row expects error details.
     error: Value,
 }
 
 /// RULE: the details a worker's result states are the action execution's own reported
 /// result — the summary, the external id of the run that did the work, how far it got and,
-/// for a failure, the type and message it failed with — and a member the result does not
-/// state leaves what the run already carries.
+/// for a failure, the type it failed with — and a member the result does not state leaves
+/// what the run already carries. The text the worker reported is stated once, as the
+/// summary for the action execution, so the history's `errorDetails` carries the reported
+/// `FailureType` alone.
 #[tokio::test]
 async fn a_reported_results_details_are_the_action_executions_own_result() {
     // The `FailureType` values a worker may choose, from the model
@@ -366,10 +369,7 @@ async fn a_reported_results_details_are_the_action_executions_own_result() {
                 summary: json!("the Glue job run could not be started"),
                 external_id: json!("e8c1a0d4-request"),
                 percent: Value::Null,
-                error: json!({
-                    "code": "JobFailed",
-                    "message": "the Glue job run could not be started",
-                }),
+                error: json!({"code": "JobFailed"}),
             },
         ),
         (
@@ -384,10 +384,7 @@ async fn a_reported_results_details_are_the_action_executions_own_result() {
                 summary: json!("the action's role may not start that run"),
                 external_id: Value::Null,
                 percent: Value::Null,
-                error: json!({
-                    "code": "PermissionError",
-                    "message": "the action's role may not start that run",
-                }),
+                error: json!({"code": "PermissionError"}),
             },
         ),
     ];
@@ -420,14 +417,15 @@ async fn a_reported_results_details_are_the_action_executions_own_result() {
         let error = if expected.error.is_null() {
             reported["errorDetails"].clone()
         } else {
-            json!({
-                "code": reported["errorDetails"]["code"],
-                "message": reported["errorDetails"]["message"],
-            })
+            json!({"code": reported["errorDetails"]["code"]})
         };
         assert_eq!(
             error, expected.error,
             "case {case:?}: expected the error details the failure stated, got {detail}"
+        );
+        assert!(
+            reported["errorDetails"]["message"].is_null(),
+            "case {case:?}: the reported text is stated once, as the summary, got {detail}"
         );
 
         // The same facts the action's own state reports, where `percentComplete` is read

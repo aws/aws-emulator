@@ -17,7 +17,7 @@
 //!   action declares a `namespace`, which only scopes the `#{namespace.key}` references
 //!   the execution's LATER actions resolve;
 //! * a function that reports its job FAILED fails the action with what it reported: the
-//!   `failureDetails` it supplied are the action execution's `errorDetails`, its
+//!   `failureDetails` it supplied are the action execution's reported `FailureType`, its
 //!   `externalExecutionSummary` and the external id of the run that failed, so the
 //!   operator can see in the pipeline WHAT failed;
 //! * so an execution parked on such an action holds one of its pipeline's
@@ -986,7 +986,8 @@ async fn invoke_actions_fill_a_parallel_pipelines_execution_slots() {
 }
 
 /// RULE: a function that reports its job FAILED fails the action with what it reported —
-/// the `failureDetails` it supplied are the action execution's `errorDetails`, its
+/// the `failureDetails` it supplied are the action execution's reported `FailureType` (the
+/// history's `errorDetails` code, stated without a message), its
 /// `externalExecutionSummary` and the external id of the run that failed — and the
 /// execution fails with it.
 ///
@@ -1048,7 +1049,10 @@ async fn a_reported_job_failure_is_the_actions_failure_and_says_what_failed() {
                 reported["errorDetails"]["message"].clone(),
                 reported["externalExecutionSummary"].clone(),
             ),
-            (json!(failure_type), json!(message), json!(message)),
+            // The text the function reported is stated ONCE in the history record, as the
+            // summary for the action execution; its `errorDetails` carries the reported
+            // `FailureType` alone.
+            (json!(failure_type), Value::Null, json!(message)),
             "case {case:?}: the action says what failed, got {detail}"
         );
         // WHICH run performed the action is CodePipeline's own fact about it: it invoked

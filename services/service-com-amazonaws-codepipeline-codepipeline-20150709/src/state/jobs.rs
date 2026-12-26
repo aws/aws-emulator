@@ -636,13 +636,16 @@ pub fn record_failure(
     run.summary = Some(failure.message.clone());
     // `FailureDetails$type` is the `FailureType` the worker chose for this failure, so it
     // is reported as the action's error code rather than replaced by one of ours, and
-    // `FailureDetails$message` is the worker's OWN statement about the work it performed:
-    // the party that failed published it, so every reader of the action reports it
-    // ([`super::execution::ActionFailure::provider_summary`]).
+    // `FailureDetails$message` is the text the party that PERFORMED the work published
+    // about it — which is this action execution's summary, recorded as `run.summary`
+    // above. It is therefore stated ONCE in the action-execution history, as that
+    // summary, and the history's `errorDetails` carries the reported `FailureType` alone
+    // ([`super::execution::ActionFailure::reported_as_summary`]); the action's own STATE
+    // reports both.
     run.error = Some(super::execution::ActionFailure {
         code: failure.r#type.clone(),
         message: failure.message.clone(),
-        provider_summary: false,
+        reported_as_summary: true,
     });
     // `FailureDetails$externalExecutionId` is "the external ID of the run of the action
     // that failed", which is what the action execution reports as its provider's external

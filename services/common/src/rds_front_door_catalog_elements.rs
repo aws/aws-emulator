@@ -1754,9 +1754,9 @@ impl<O: Operation> Operation for CatalogElementsOperation<O> {
         input: Self::Input,
         ctx: &OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The handler's own answer, untouched: only how it is RENDERED changes.
-        self.operation
-            .handle(input, ctx)
+        // The handler's own answer, untouched: only how it is RENDERED changes. It is awaited
+        // through a POINTER, because this body is compiled once per wrapped operation.
+        Box::pin(self.operation.handle(input, ctx))
             .await
             .map(|output| CatalogElements {
                 output,
@@ -1860,7 +1860,7 @@ impl<O: Operation> Operation for CatalogElementsInDecimalText<O> {
         // The handler's own answer, untouched: only how it is RENDERED changes, and the two
         // renderings compose in the order the stacked layers applied them — the elements
         // inside, the decimal text outside.
-        self.operation.handle(input, ctx).await.map(|output| {
+        Box::pin(self.operation.handle(input, ctx)).await.map(|output| {
             crate::query_decimal_floats::DecimalFloats(CatalogElements {
                 output,
                 schema: O::OUTPUT_SCHEMA,

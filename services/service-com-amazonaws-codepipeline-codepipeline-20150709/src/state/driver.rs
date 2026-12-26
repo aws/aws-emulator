@@ -927,7 +927,19 @@ fn step_stage(
             if record.status == STATUS_STOPPING && !action.is_in_progress() {
                 continue;
             }
-            return start_action(record, context, stage, index, now);
+            // Every action of ONE run order runs CONCURRENTLY and they all became due at
+            // the same instant, so reaching the run order OPENS all of them: a start that
+            // claims work to perform outside the lock hands that work back at once — the
+            // walk [`advance_pipeline`] drives performs that job and plans again, so a run
+            // order of job-dispatching actions still opens within one call — and one that
+            // claims no work (an approval that now waits for its reviewer, an action whose
+            // declaration cannot run) leaves this walk to open the siblings that are due
+            // beside it. Otherwise a stage of N concurrent actions would need N separate
+            // calls to open, with each action starting a step later than the instant the
+            // clock made it due.
+            if let Some(job) = start_action(record, context, stage, index, now) {
+                return Some(job);
+            }
         }
         return None;
     }
@@ -1675,7 +1687,7 @@ fn fail_action(
 
 /// Record a failure the action PROVIDER classified itself, whose one sentence is the
 /// provider's summary for the action execution
-/// ([`super::execution::ActionFailure::provider_summary`]).
+/// ([`super::execution::ActionFailure::reported_as_summary`]).
 fn fail_action_as_classified(
     action: &mut super::execution::ActionRun,
     code: &str,
@@ -1686,12 +1698,13 @@ fn fail_action_as_classified(
 }
 
 /// The body both of the above share: the action is settled as `Failed` and carries the
-/// `FailureType`, the text, and whether that text is the provider's own summary.
+/// `FailureType`, the text, and whether that text is what the run reported as its own
+/// summary.
 fn record_failure(
     action: &mut super::execution::ActionRun,
     code: &str,
     message: &str,
-    provider_summary: bool,
+    reported_as_summary: bool,
     now: SystemTime,
 ) {
     action.status = Some(ACTION_FAILED.to_string());
@@ -1704,7 +1717,7 @@ fn record_failure(
     action.error = Some(super::execution::ActionFailure {
         code: code.to_string(),
         message: within(message.to_string(), MAX_ERROR_MESSAGE),
-        provider_summary,
+        reported_as_summary,
     });
     action.last_status_change = now;
 }

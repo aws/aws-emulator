@@ -249,8 +249,13 @@ impl<O: Operation> Operation for DecimalFloatsOperation<O> {
         ctx: &OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The handler's own answer, untouched: only how it is RENDERED changes, which is
-        // the wrapper around it rather than anything about the output it built.
-        self.operation.handle(input, ctx).await.map(DecimalFloats)
+        // the wrapper around it rather than anything about the output it built. It is awaited
+        // through a POINTER: this body is compiled once per wrapped operation, so a future
+        // carrying the handler's whole state inline would make each copy as large as its
+        // handler.
+        Box::pin(self.operation.handle(input, ctx))
+            .await
+            .map(DecimalFloats)
     }
 }
 
