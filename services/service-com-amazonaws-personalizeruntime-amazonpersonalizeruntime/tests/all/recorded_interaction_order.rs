@@ -407,9 +407,10 @@ fn the_live_bound_keeps_the_most_recently_recorded_rows_across_every_tracker() {
             let tracker = store
                 .event_tracker_mut(tracking_id)
                 .unwrap_or_else(|| panic!("the tracker {tracking_id} is registered"));
-            tracker.push_event(ingestion::StoredEvent {
-                event_id: format!("row-order-bound-event-{sequence}"),
-                used_in_model_training: true,
+            let event_id = format!("row-order-bound-event-{sequence}");
+            tracker.push_event(&event_id, |used_in_model_training| ingestion::StoredEvent {
+                event_id: event_id.clone(),
+                used_in_model_training,
                 event_type: EVENT_TYPE_ITEM.to_string(),
                 sent_at: ::aws_smithy_types::DateTime::from_secs(SENT_AT),
                 received_at,
@@ -422,18 +423,21 @@ fn the_live_bound_keeps_the_most_recently_recorded_rows_across_every_tracker() {
                 impression: Vec::new(),
                 metric_attribution: None,
             });
-            tracker.push_action_interaction(ingestion::StoredActionInteraction {
-                event_id: format!("row-order-bound-action-{sequence}"),
-                used_in_model_training: true,
-                action_id: ACTION.to_string(),
-                session_id: format!("session-{USER}"),
-                user_id: Some(USER.to_string()),
-                event_type: EVENT_TYPE_ACTION.to_string(),
-                timestamp: ::aws_smithy_types::DateTime::from_secs(SENT_AT),
-                received_at,
-                recommendation_id: None,
-                impression: Vec::new(),
-                properties,
+            let action_event_id = format!("row-order-bound-action-{sequence}");
+            tracker.push_action_interaction(&action_event_id, |used_in_model_training| {
+                ingestion::StoredActionInteraction {
+                    event_id: action_event_id.clone(),
+                    used_in_model_training,
+                    action_id: ACTION.to_string(),
+                    session_id: format!("session-{USER}"),
+                    user_id: Some(USER.to_string()),
+                    event_type: EVENT_TYPE_ACTION.to_string(),
+                    timestamp: ::aws_smithy_types::DateTime::from_secs(SENT_AT),
+                    received_at,
+                    recommendation_id: None,
+                    impression: Vec::new(),
+                    properties,
+                }
             });
         }
     }

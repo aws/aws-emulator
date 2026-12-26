@@ -297,9 +297,10 @@ pub struct StoredEvent {
     /// Whether model training uses this event: "Any subsequent events after the first
     /// with the same event ID are not used in model training"
     /// (`smithy_query(query="doc", shape="Event", member="eventId")`), so this is false
-    /// for an event whose id the stream already held a record under when it arrived.
-    /// Decided once, at ingestion ([`IngestedEventId`]), because it is a fact about the
-    /// stream as it was then — what the store retains later cannot change it.
+    /// for an event the stream holds another record under the same id as.
+    /// Decided once, at ingestion ([`IngestedEventId`]), over the stream as the push that
+    /// ingested it LEFT it — retention included, since a push at the cap drops the oldest
+    /// record as it appends — and what the store retains afterwards cannot change it.
     pub used_in_model_training: bool,
     pub event_type: String,
     /// The client-side instant the caller reported (`Event$sentAt`), kept as sent.
@@ -366,30 +367,22 @@ pub struct EventTracker {
 }
 
 impl EventTracker {
-    /// Whether this tracker's item-interaction stream already holds a record under
-    /// `event_id` — so the next event sent under it is a SUBSEQUENT event with that id,
-    /// which model training does not use. A pure read: ingestion stores that event like
-    /// any other.
-    pub fn holds_event_id(&self, event_id: &str) -> bool {
-        self.event_ids.holds(event_id)
-    }
-
-    /// The same for the action-interaction stream, which counts its own ids.
-    pub fn holds_action_interaction_event_id(&self, event_id: &str) -> bool {
-        self.action_interaction_event_ids.holds(event_id)
-    }
-
     /// Append an item-interaction event, retaining the most recent
     /// [`MAX_EVENTS_PER_TRACKER`] under [`push_retaining_most_recent`] — the one
     /// retention rule either stream is pushed under, which is why this method states
     /// only what the item-interaction stream IS and not the rule itself.
-    pub fn push_event(&mut self, event: StoredEvent) {
+    ///
+    /// `build` is handed whether the arriving event is the FIRST the stream holds under
+    /// `event_id` once this push's own retention has been applied, which is what model
+    /// training reads off the stored event.
+    pub fn push_event(&mut self, event_id: &str, build: impl FnOnce(bool) -> StoredEvent) {
         push_retaining_most_recent(
             &mut self.events,
             &mut self.event_ids,
             MAX_EVENTS_PER_TRACKER,
             |record| record.event_id.as_str(),
-            event,
+            event_id,
+            build,
         );
     }
 
@@ -417,14 +410,20 @@ impl EventTracker {
 
     /// Append an action-interaction event, retaining the most recent
     /// [`MAX_ACTION_INTERACTIONS_PER_TRACKER`] under the same
-    /// [`push_retaining_most_recent`].
-    pub fn push_action_interaction(&mut self, interaction: StoredActionInteraction) {
+    /// [`push_retaining_most_recent`], which decides the arriving record's hold on
+    /// `event_id` the same way.
+    pub fn push_action_interaction(
+        &mut self,
+        event_id: &str,
+        build: impl FnOnce(bool) -> StoredActionInteraction,
+    ) {
         push_retaining_most_recent(
             &mut self.action_interactions,
             &mut self.action_interaction_event_ids,
             MAX_ACTION_INTERACTIONS_PER_TRACKER,
             |record| record.event_id.as_str(),
-            interaction,
+            event_id,
+            build,
         );
     }
 }

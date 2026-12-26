@@ -1783,6 +1783,63 @@ async fn an_event_stream_retains_its_most_recent_records_and_forgets_what_it_dro
     );
 }
 
+/// The push that ingests a record is also the push that evicts the oldest one, and which
+/// records the stream holds under the arriving id is read AFTER that eviction: a record
+/// whose own arrival drops the last record held under its id is the FIRST with that id, so
+/// model training uses it. The suite in `src/state/event_stream` tables that rule over
+/// both streams and over the positions a record under the arriving id can take.
+#[tokio::test]
+async fn a_record_that_evicts_the_last_record_under_its_id_is_the_first_with_that_id() {
+    let emulator = Emulator::new();
+    emulator.seed_tracker("tracker-1");
+
+    // Distinct ids up to the cap, so the FRONT record is the only one held under "e-0".
+    ingest_events(&emulator, "tracker-1", "e", MAX_EVENTS_PER_TRACKER).await;
+    let full = emulator.stored_events("tracker-1");
+    assert_training_eligibility("at the cap", &full, MAX_EVENTS_PER_TRACKER);
+
+    // This very push drops that front record, which leaves the arriving one the only
+    // record the stream holds under "e-0".
+    assert_accepted(
+        "the id of the record this push drops",
+        &emulator
+            .post(
+                "/events",
+                &put_events_body(
+                    "tracker-1",
+                    "session-1",
+                    vec![event("click", 1.0, json!({ "eventId": "e-0" }))],
+                ),
+            )
+            .await,
+    );
+    let after = emulator.stored_events("tracker-1");
+    let held_under_the_dropped_id: Vec<bool> = after
+        .iter()
+        .filter(|event| event.event_id == "e-0")
+        .map(|event| event.used_in_model_training)
+        .collect();
+    assert_eq!(
+        held_under_the_dropped_id,
+        vec![true],
+        "case \"the id of the record this push drops\": the stream holds exactly one record \
+         under that id — the arriving one — so it is the first with it and model training \
+         uses it, got {held_under_the_dropped_id:?}"
+    );
+    assert_training_eligibility(
+        "the id of the record this push drops",
+        &after,
+        MAX_EVENTS_PER_TRACKER,
+    );
+    assert_eq!(
+        emulator.remembered_event_ids("tracker-1"),
+        MAX_EVENTS_PER_TRACKER,
+        "case \"the id of the record this push drops\": the ids held must not outgrow the \
+         records retained, got {}",
+        emulator.remembered_event_ids("tracker-1")
+    );
+}
+
 #[tokio::test]
 async fn an_action_interaction_stream_retains_its_most_recent_records() {
     let emulator = Emulator::new();

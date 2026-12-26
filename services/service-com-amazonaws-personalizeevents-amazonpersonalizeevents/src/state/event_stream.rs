@@ -111,12 +111,20 @@ impl EventIdCounts {
 /// the counts stay a description of the records the stream actually retains (an id whose
 /// last record fell out of retention is therefore unseen again, and the next record sent
 /// under it is the first with that id).
+///
+/// Which is why the record is BUILT here rather than handed over ready-made: whether the
+/// arriving record is the first the stream holds under `event_id` is a fact about the
+/// stream as this push LEAVES it, and this push's own eviction can be what drops the last
+/// record the stream held under that id. So the eviction is applied first, the ids the
+/// stream still holds are asked afterwards, and `build_record` is handed that answer —
+/// there is no moment at which a caller could read the hold too early.
 pub fn push_retaining_most_recent<Record>(
     stream: &mut VecDeque<Record>,
     event_ids: &mut EventIdCounts,
     retained: usize,
     event_id_of: impl Fn(&Record) -> &str,
-    record: Record,
+    event_id: &str,
+    build_record: impl FnOnce(bool) -> Record,
 ) {
     // One push adds one record, and this is the only way a stream grows, so it is at
     // most AT the cap here: one drop makes room.
@@ -125,7 +133,14 @@ pub fn push_retaining_most_recent<Record>(
             event_ids.forget_one(event_id_of(&dropped));
         }
     }
-    event_ids.hold_one(event_id_of(&record));
+    let first_under_its_id = !event_ids.holds(event_id);
+    let record = build_record(first_under_its_id);
+    debug_assert_eq!(
+        event_id_of(&record),
+        event_id,
+        "a record is retained under the very event id its hold was decided for"
+    );
+    event_ids.hold_one(event_id);
     stream.push_back(record);
 }
 
@@ -188,12 +203,19 @@ pub trait EventStreamRecord: Sized {
     /// in one place for both halves of the reserved rule.
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str];
 
-    /// Whether this stream already holds a record under `event_id`, which is what makes
-    /// the next record sent under it a subsequent event rather than the first.
-    fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool;
-
-    /// Append this record to the stream it belongs to, under that stream's retention.
-    fn push(self, tracker: &mut EventTracker);
+    /// Append a record to the stream it belongs to, under that stream's retention and
+    /// under what that retention leaves of `event_id`: `build` is handed whether the
+    /// arriving record is the FIRST the stream holds under that id once the push's own
+    /// eviction has been applied ([`push_retaining_most_recent`]), which is what makes it
+    /// the first event with that id rather than a subsequent one.
+    ///
+    /// The record is built from that answer rather than before it, because the stream a
+    /// record is the first (or a repeat) IN is the stream this push leaves behind.
+    fn push_under_retention(
+        tracker: &mut EventTracker,
+        event_id: &str,
+        build: impl FnOnce(bool) -> Self,
+    );
 }
 
 /// The members of `Event` beside the reserved keywords that the item-interaction stream
@@ -253,12 +275,12 @@ impl EventStreamRecord for StoredEvent {
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] =
         &EVENT_COLUMNS_FILLED_OUTSIDE_PROPERTIES;
 
-    fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
-        tracker.holds_event_id(event_id)
-    }
-
-    fn push(self, tracker: &mut EventTracker) {
-        tracker.push_event(self);
+    fn push_under_retention(
+        tracker: &mut EventTracker,
+        event_id: &str,
+        build: impl FnOnce(bool) -> Self,
+    ) {
+        tracker.push_event(event_id, build);
     }
 }
 
@@ -280,12 +302,12 @@ impl EventStreamRecord for StoredActionInteraction {
     const COLUMNS_FILLED_OUTSIDE_PROPERTIES: &'static [&'static str] =
         &ACTION_INTERACTION_COLUMNS_FILLED_OUTSIDE_PROPERTIES;
 
-    fn holds_event_id(tracker: &EventTracker, event_id: &str) -> bool {
-        tracker.holds_action_interaction_event_id(event_id)
-    }
-
-    fn push(self, tracker: &mut EventTracker) {
-        tracker.push_action_interaction(self);
+    fn push_under_retention(
+        tracker: &mut EventTracker,
+        event_id: &str,
+        build: impl FnOnce(bool) -> Self,
+    ) {
+        tracker.push_action_interaction(event_id, build);
     }
 }
 
@@ -349,15 +371,22 @@ where
 
     for (record, event_id, properties) in validated {
         let event_id = event_id.unwrap_or_else(|| generate_event_id(generated_event_ids));
-        // An id this stream has already seen makes this a SUBSEQUENT event with that id,
-        // and the only consequence the model attaches to that is that model training does
-        // not use it — so the record is stored like any other, carrying that fact.
-        let used_in_model_training = !Stored::holds_event_id(tracker, &event_id);
-        let settled = IngestedEventId {
-            event_id,
-            used_in_model_training,
-        };
-        store(record, settled, properties).push(tracker);
+        // An id this stream already holds a record under makes this a SUBSEQUENT event
+        // with that id, and the only consequence the model attaches to that is that model
+        // training does not use it — so the record is stored like any other, carrying that
+        // fact. Which records the stream holds is decided by the push itself, retention
+        // included: the record is built from the answer the push arrives at, never from a
+        // reading of the stream taken before the push's own eviction.
+        Stored::push_under_retention(tracker, &event_id, |first_under_its_id| {
+            store(
+                record,
+                IngestedEventId {
+                    event_id: event_id.clone(),
+                    used_in_model_training: first_under_its_id,
+                },
+                properties,
+            )
+        });
     }
     Ok(())
 }
@@ -366,3 +395,8 @@ where
 #[cfg(test)]
 #[path = "event_stream/properties_follow_the_schema.rs"]
 mod properties_follow_the_schema;
+
+/// Which record of a stream model training uses, once retention has had its say.
+#[cfg(test)]
+#[path = "event_stream/training_eligibility_under_retention.rs"]
+mod training_eligibility_under_retention;
