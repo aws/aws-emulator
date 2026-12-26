@@ -1905,6 +1905,15 @@ pub const COMPOSITE_IDENTITY_SEPARATOR: &str = "|";
 pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static str] {
     match resource_type {
         WAFV2_WEB_ACL_ASSOCIATION => &["ResourceArn", "WebACLArn"],
+        // An `AWS::WAFv2::LoggingConfiguration` is identified by the ONE web ACL it logs for.
+        // The configuration is no entity of AWS WAF's own — a web ACL carries at most one per
+        // log scope, which `PutLoggingConfiguration` REPLACES and `GetLoggingConfiguration`
+        // reports, each addressed by the `ResourceArn` and nothing else — so that service
+        // mints no identifier for one and the type declares no name of its own
+        // ([`crate::state::provisioner::wafv2_logging`]).
+        crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_CONFIGURATION => {
+            crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_CONFIGURATION_IDENTITY
+        }
         EKS_ACCESS_ENTRY => &["ClusterName", "PrincipalArn"],
         COGNITO_IDENTITY_POOL_PRINCIPAL_TAG => &["IdentityPoolId", "IdentityProviderName"],
         // An `AWS::Cognito::IdentityPoolRoleAttachment` is identified by the ONE pool whose

@@ -142,6 +142,15 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // `PutLoggingConfiguration` "completely replaces any mutable specifications that
+            // you already have for a logging configuration with the ones that you provide to
+            // this call", so it is this type's update as well as its create, addressed by the
+            // web ACL the configuration is in front of.
+            Self::Wafv2LoggingConfiguration => {
+                wafv2_logging::update_wafv2_logging_configuration(ctx, region, resource, declared)
+                    .await
+                    .map(Some)
+            }
             // `PutResourcePolicy` stores a new revision of the policy of a name — "the resource
             // policy is created if it does not exist, or updated with an incremented revision
             // id" — so it is this type's update as well as its create, addressed by the name

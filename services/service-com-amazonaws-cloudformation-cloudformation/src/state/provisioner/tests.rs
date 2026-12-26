@@ -550,6 +550,109 @@ fn a_byte_match_search_value_round_trips_through_both_template_spellings() {
     }
 }
 
+/// A regex pattern set's declared patterns reach `CreateRegexPatternSet` as the `Regex`
+/// structures that call takes, and the set reads back as the expressions a template declares.
+///
+/// `AWS::WAFv2::RegexPatternSet` declares `RegularExpressionList` as the list of the
+/// expressions themselves, where the API's member is a list of `Regex` — a structure whose
+/// single member `RegexString` holds the expression — so the create wraps each declared
+/// pattern and the drift read unwraps each reported one.
+///
+/// The rows differ along what the rule generalises over: how many patterns the set declares
+/// (none, one, several), what the expression itself is (plain text, regex metacharacters, a
+/// quantified class, a non-ASCII pattern), and the FORM the declaration writes an entry in —
+/// the expression itself, the API's own structure, and a list mixing the two.
+#[test]
+fn a_regex_pattern_sets_patterns_reach_the_api_as_regex_members() {
+    // (case, the declared `RegularExpressionList`, the expressions it names in order)
+    let rows: &[(&str, Value, &[&str])] = &[
+        ("no pattern at all", serde_json::json!([]), &[]),
+        (
+            "one plain expression",
+            serde_json::json!(["^/blocked$"]),
+            &["^/blocked$"],
+        ),
+        (
+            "several expressions, one of them quantified",
+            serde_json::json!(["^/admin", r"\.php$", "[0-9]{3,5}"]),
+            &["^/admin", r"\.php$", "[0-9]{3,5}"],
+        ),
+        (
+            "an expression outside ASCII",
+            serde_json::json!(["^/наблюдение"]),
+            &["^/наблюдение"],
+        ),
+        (
+            "a declaration already in the API's own spelling",
+            serde_json::json!([{ WAFV2_REGEX_STRING: "^/admin" }]),
+            &["^/admin"],
+        ),
+        (
+            "a list mixing both forms",
+            serde_json::json!(["^/one", { WAFV2_REGEX_STRING: "^/two" }]),
+            &["^/one", "^/two"],
+        ),
+    ];
+
+    for (case, declared, expressions) in rows {
+        let resource = StoredResource {
+            logical_id: "Patterns".to_string(),
+            resource_type: WAFV2_REGEX_PATTERN_SET.to_string(),
+            physical_resource_id: "stack-blocked-patterns".to_string(),
+            attributes: BTreeMap::new(),
+            metadata: None,
+            properties: serde_json::json!({
+                "Scope": "REGIONAL",
+                WAFV2_REGULAR_EXPRESSION_LIST: declared.clone(),
+            }),
+            materialised: false,
+            deletion_policy: None,
+            update_replace_policy: None,
+        };
+        let request = wafv2_create_request(&resource, &[]).unwrap_or_else(|refusal| {
+            panic!("case {case:?}: expected the declaration to render, got {refusal:?}")
+        });
+
+        // Every entry reaches the API as the structure its member requires, carrying the
+        // expression the declaration named, in the declared order.
+        let sent: Vec<Value> = request
+            .get(WAFV2_REGULAR_EXPRESSION_LIST)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let expected: Vec<Value> = expressions
+            .iter()
+            .map(|expression| serde_json::json!({ WAFV2_REGEX_STRING: expression }))
+            .collect();
+        assert_eq!(
+            sent, expected,
+            "case {case:?}: expected the patterns as Regex members, got {sent:?}"
+        );
+
+        // And the set AWS WAF reports is read back as the expressions a template declares,
+        // so a set nobody changed is not reported as modified.
+        let reported = wafv2_spelled(&request, 0, Wafv2Spelling::Template).unwrap_or_else(
+            |refusal| {
+                panic!("case {case:?}: expected the reported document to render, got {refusal:?}")
+            },
+        );
+        let read_back: Vec<Value> = reported
+            .get(WAFV2_REGULAR_EXPRESSION_LIST)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let as_declared: Vec<Value> = expressions
+            .iter()
+            .map(|expression| Value::String((*expression).to_string()))
+            .collect();
+        assert_eq!(
+            read_back, as_declared,
+            "case {case:?}: expected the reported patterns as the expressions themselves, \
+             got {read_back:?}"
+        );
+    }
+}
+
 /// A policy document reaches IAM as text whichever way the template spells it.
 #[test]
 fn policy_documents_render_as_text() {

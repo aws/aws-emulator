@@ -326,6 +326,12 @@ impl Provisioner {
             Self::Wafv2WebAclAssociation => {
                 describe_web_acl_association(ctx, region, resource).await
             }
+            // Read back by the same ARN the delete addresses the configuration by, and
+            // reported as the type's own properties: the members of the stored
+            // `LoggingConfiguration` are those properties.
+            Self::Wafv2LoggingConfiguration => {
+                wafv2_logging::describe_wafv2_logging_configuration(ctx, region, resource).await
+            }
             Self::GlueJob => describe_glue_job(ctx, region, physical_resource_id).await,
             Self::GlueTrigger => {
                 describe_glue_trigger(ctx, region, physical_resource_id).await

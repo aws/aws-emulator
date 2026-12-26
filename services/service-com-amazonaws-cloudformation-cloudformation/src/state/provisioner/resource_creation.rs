@@ -358,6 +358,13 @@ impl Provisioner {
             // the binding is not a taggable resource — AWS WAF holds tags on its own
             // entities — so no tags are propagated to one.
             Self::Wafv2WebAclAssociation => associate_web_acl(ctx, region, resource).await,
+            // A logging configuration publishes no `Tags` property and
+            // `PutLoggingConfiguration` takes none: the configuration is not a taggable
+            // resource — AWS WAF holds tags on its own entities — so no tags are propagated
+            // to one, and the declaration IS the `LoggingConfiguration` the put stores.
+            Self::Wafv2LoggingConfiguration => {
+                wafv2_logging::create_wafv2_logging_configuration(ctx, region, resource).await
+            }
             // An association publishes no `Tags` property and `AssociateCertificate` takes
             // none: the trust is not a taggable resource of MediaConvert's — that service
             // holds tags on its queues, presets, job templates and jobs — so no tags are

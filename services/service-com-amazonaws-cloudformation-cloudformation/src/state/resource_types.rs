@@ -1862,6 +1862,7 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::WAFRegional::XssMatchSet",
     // AWS WAF v2
     "AWS::WAFv2::IPSet",
+    "AWS::WAFv2::LoggingConfiguration",
     "AWS::WAFv2::RegexPatternSet",
     "AWS::WAFv2::RuleGroup",
     "AWS::WAFv2::WebACL",

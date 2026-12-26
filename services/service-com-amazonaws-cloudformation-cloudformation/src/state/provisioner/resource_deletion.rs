@@ -299,6 +299,12 @@ impl Provisioner {
             // most one web ACL in front of it" — which the resource's own declaration
             // carries.
             Self::Wafv2WebAclAssociation => disassociate_web_acl(ctx, region, resource).await,
+            // The configuration is addressed by the web ACL it is in front of — "deletes the
+            // LoggingConfiguration from the specified web ACL" — which is this resource's own
+            // identity.
+            Self::Wafv2LoggingConfiguration => {
+                wafv2_logging::delete_wafv2_logging_configuration(ctx, region, resource).await
+            }
             Self::GlueJob => delete_glue_job(ctx, region, physical_resource_id).await,
             Self::GlueTrigger => delete_glue_trigger(ctx, region, physical_resource_id).await,
             // A database is addressed by its name in the catalog its declaration names, and
