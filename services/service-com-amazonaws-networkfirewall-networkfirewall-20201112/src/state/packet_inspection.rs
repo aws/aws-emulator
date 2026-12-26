@@ -58,6 +58,12 @@
 //! stores `CreateFirewall`, `AssociateFirewallPolicy`, `UpdateFirewallPolicy` and
 //! `UpdateRuleGroup` write.
 //!
+//! A component that REPORTS the crossing rather than only performing it — a path analysis naming
+//! the firewall as a hop — reads the same one answer: beside the verdict it carries the firewall
+//! the endpoint belongs to, the rule of the deciding stage that produced that verdict, and the
+//! rule groups whose criteria the offered packet carries nothing for, so what is reported and
+//! what the packet actually met are one decision.
+//!
 //! The endpoint has to be one this service holds and one that is FILTERING: the firewall it
 //! belongs to is `READY` and that attachment's own endpoint is `READY`
 //! ([`super::FIREWALL_READY`], [`super::ATTACHMENT_READY`]) — an endpoint still provisioning
@@ -72,11 +78,15 @@ use ::std::net::IpAddr;
 use ::std::sync::Arc;
 
 use ::service_common::firewall_endpoint_packets::{
-    EndpointPacketFilter, EndpointPacketFilters, InspectedPacket, PacketVerdict,
+    EndpointInspection, EndpointPacketFilter, EndpointPacketFilters, InspectedPacket,
+    InspectedPortRange, InspectedRuleAction, InspectedRuleDirection, InspectedRuleGroup,
+    InspectedRuleGroupKind, InspectedStatefulRule, InspectedStatelessRule, PacketVerdict,
 };
 use ::suricatax_rule_parser::scanner::{RuleScanEvent, RuleScanner};
 
-use crate::ops::types::{Header, MatchAttributes, RuleGroup, RuleOption, StatefulRule};
+use crate::ops::types::{
+    Header, MatchAttributes, RuleGroup, RuleOption, StatefulRule, StatelessRule,
+};
 
 use super::application_criteria::{application_protocol_match, domain_list_action, ContentCriteria};
 use super::{
@@ -177,27 +187,37 @@ impl StoredFirewalls {
         // carried into the view with the priority the reference gives it. A reference this
         // store holds no rule group for carries nothing: a rule group that is not there states
         // no criteria.
-        let mut stateless_groups: Vec<(i32, RuleGroup)> = policy
+        let mut stateless_groups: Vec<ReferencedRuleGroup> = policy
             .stateless_rule_group_references
             .iter()
             .flatten()
             .filter_map(|reference| {
                 let group = referenced_group(&store, &reference.resource_arn, RULE_GROUP_STATELESS)?;
-                Some((reference.priority, group))
+                Some(ReferencedRuleGroup {
+                    priority: reference.priority,
+                    rule_group_arn: reference.resource_arn.clone(),
+                    rule_group: group,
+                })
             })
             .collect();
-        stateless_groups.sort_by_key(|(priority, _)| *priority);
-        let mut stateful_groups: Vec<(i32, RuleGroup)> = policy
+        stateless_groups.sort_by_key(|group| group.priority);
+        let mut stateful_groups: Vec<ReferencedRuleGroup> = policy
             .stateful_rule_group_references
             .iter()
             .flatten()
             .filter_map(|reference| {
                 let group = referenced_group(&store, &reference.resource_arn, RULE_GROUP_STATEFUL)?;
-                Some((reference.priority.unwrap_or_default(), group))
+                Some(ReferencedRuleGroup {
+                    priority: reference.priority.unwrap_or_default(),
+                    rule_group_arn: reference.resource_arn.clone(),
+                    rule_group: group,
+                })
             })
             .collect();
-        stateful_groups.sort_by_key(|(priority, _)| *priority);
+        stateful_groups.sort_by_key(|group| group.priority);
         Some(Inspection {
+            firewall_id: firewall.firewall_name.clone(),
+            firewall_arn: firewall.firewall_arn.clone(),
             strict_rule_order: effective_rule_order(&policy) == STRICT_RULE_ORDER,
             stateless_default_actions: policy.stateless_default_actions.clone(),
             stateful_default_actions: policy.stateful_default_actions.clone().unwrap_or_default(),
@@ -219,11 +239,58 @@ fn referenced_group(
 }
 
 impl EndpointPacketFilter for StoredFirewalls {
-    fn verdict(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<PacketVerdict> {
+    fn inspect(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<EndpointInspection> {
         // The view is taken under the guard and the guard is released with it, so the packet is
         // compared against the rules with no store of this service held (see the module docs).
         let inspection = self.inspection_at(endpoint_id)?;
-        Some(inspection.verdict(packet))
+        Some(inspection.inspected(packet))
+    }
+}
+
+/// ONE rule group a policy references, as the inspection reads it: the priority the reference
+/// gives it, the ARN it is referenced by — which is what a report of the inspection names the
+/// group by — and the group itself.
+#[derive(Debug, Clone)]
+pub struct ReferencedRuleGroup {
+    /// `StatelessRuleGroupReference$Priority` / `StatefulRuleGroupReference$Priority`.
+    pub priority: i32,
+    /// The ARN the reference names the group by.
+    pub rule_group_arn: String,
+    /// The group as this service holds it.
+    pub rule_group: RuleGroup,
+}
+
+impl ReferencedRuleGroup {
+    /// What KIND of rules this group states, as a report of the inspection tells them apart:
+    /// a group whose `RulesSource` is a `RulesSourceList` states DOMAINS
+    /// (`RulesSourceList$Targets`, "the domains that you want to inspect for in your traffic
+    /// flows"), and every other form states rules over the flow itself.
+    fn kind(&self) -> InspectedRuleGroupKind {
+        if self.rule_group.rules_source.rules_source_list.is_some() {
+            InspectedRuleGroupKind::DomainList
+        } else {
+            InspectedRuleGroupKind::Rules
+        }
+    }
+
+    /// This group as a report of the inspection names it.
+    fn named(&self) -> InspectedRuleGroup {
+        InspectedRuleGroup {
+            rule_group_arn: self.rule_group_arn.clone(),
+            kind: self.kind(),
+        }
+    }
+
+    /// Whether `packet` carries NOTHING this group's criteria are stated over, so what the
+    /// group would decide about the flow it belongs to cannot be determined at all.
+    ///
+    /// A domain list states its criteria over the domain a flow names, which lives in the
+    /// flow's application layer: a component that offers no request of the flow
+    /// ([`InspectedPacket::http`]) offers nothing for such a list to be held to, so the group is
+    /// not evaluated rather than evaluated to "no match". Every other form states its criteria
+    /// over the five-tuple, which every offered packet carries.
+    fn states_criteria_the_packet_carries_nothing_for(&self, packet: &InspectedPacket) -> bool {
+        self.kind() == InspectedRuleGroupKind::DomainList && packet.http.is_none()
     }
 }
 
@@ -248,6 +315,11 @@ pub fn register_as_the_endpoint_packet_filter<Eng: Send + Sync + 'static>(engine
 /// read out of the store once.
 #[derive(Debug, Clone)]
 pub struct Inspection {
+    /// The firewall the endpoint belongs to, as a client names it: its `FirewallName`, which is
+    /// the identifier every operation of this service resolves a firewall by.
+    pub firewall_id: String,
+    /// That firewall's `FirewallArn`.
+    pub firewall_arn: String,
     /// Whether the policy is evaluated under `STRICT_ORDER` ([`super::effective_rule_order`]).
     pub strict_rule_order: bool,
     /// `FirewallPolicy$StatelessDefaultActions`.
@@ -255,28 +327,89 @@ pub struct Inspection {
     /// `FirewallPolicy$StatefulDefaultActions`.
     pub stateful_default_actions: Vec<String>,
     /// The stateless rule groups the policy references, in their reference priority order.
-    pub stateless_groups: Vec<(i32, RuleGroup)>,
+    pub stateless_groups: Vec<ReferencedRuleGroup>,
     /// The stateful rule groups the policy references, in their reference priority order.
-    pub stateful_groups: Vec<(i32, RuleGroup)>,
+    pub stateful_groups: Vec<ReferencedRuleGroup>,
+}
+
+/// What the stateful stage found: the verdict, the rule that produced it, and the groups the
+/// stage could not evaluate before reaching that rule.
+struct StatefulFinding {
+    /// What the stage decided.
+    verdict: PacketVerdict,
+    /// The rule that decided, and `None` where the policy's default actions did.
+    rule: Option<InspectedStatefulRule>,
+    /// The groups whose criteria the packet carries nothing for
+    /// ([`ReferencedRuleGroup::states_criteria_the_packet_carries_nothing_for`]), in the order
+    /// the stage reached them.
+    unevaluated: Vec<InspectedRuleGroup>,
 }
 
 impl Inspection {
     /// What this endpoint does with `packet`: the two stages, in the order a firewall reaches
     /// them (see the module docs).
+    ///
+    /// The verdict half of [`Self::inspected`], for a caller that only has to move the packet.
     #[must_use]
     pub fn verdict(&self, packet: &InspectedPacket) -> PacketVerdict {
-        match self.stateless_verdict(packet) {
-            Some(decided) => decided,
-            None => self.stateful_verdict(packet),
+        self.inspected(packet).verdict
+    }
+
+    /// What this endpoint FINDS in `packet`: the verdict the two stages reach, the rule that
+    /// produced it, and the rule groups the inspection could not evaluate against this packet at
+    /// all — everything a component that REPORTS the crossing puts in a client's hands.
+    ///
+    /// One pass, so the verdict a mover acts on and the rule a reporter names are the one
+    /// firewall's single decision.
+    #[must_use]
+    pub fn inspected(&self, packet: &InspectedPacket) -> EndpointInspection {
+        let stateless = self.stateless_match(packet);
+        let actions = match stateless {
+            Some((_, rule)) => rule.rule_definition.actions.as_slice(),
+            None => self.stateless_default_actions.as_slice(),
+        };
+        if let Some(verdict) = stateless_action_verdict(actions) {
+            return EndpointInspection {
+                firewall_id: self.firewall_id.clone(),
+                firewall_arn: self.firewall_arn.clone(),
+                verdict,
+                // The STAGE that decided is what is reported: the rule the packet matched where
+                // one did, and otherwise the stage's own default actions — which carry no rule
+                // group, no criteria and no priority, only the action that decided
+                // ([`InspectedStatelessRule`]).
+                stateless_rule: Some(match stateless {
+                    Some((group, rule)) => inspected_stateless_rule(group, rule),
+                    None => InspectedStatelessRule {
+                        rule_action: stateless_rule_action(actions),
+                        ..InspectedStatelessRule::default()
+                    },
+                }),
+                stateful_rule: None,
+                unevaluated_rule_groups: Vec::new(),
+            };
+        }
+        let finding = self.stateful_finding(packet);
+        EndpointInspection {
+            firewall_id: self.firewall_id.clone(),
+            firewall_arn: self.firewall_arn.clone(),
+            verdict: finding.verdict,
+            stateless_rule: None,
+            stateful_rule: finding.rule,
+            unevaluated_rule_groups: finding.unevaluated,
         }
     }
 
-    /// What the STATELESS stage decides about `packet` — `None` when it forwards the packet to
-    /// the stateful rule engine, which is what the stage's `aws:forward_to_sfe` action and the
-    /// same default action mean.
-    fn stateless_verdict(&self, packet: &InspectedPacket) -> Option<PacketVerdict> {
-        let matched = self.stateless_groups.iter().find_map(|(_, group)| {
+    /// The first stateless rule `packet` matches, with the group it is in — the groups in their
+    /// reference priority order and, inside one group, the rules in their own priority order
+    /// ("Network Firewall evaluates the rules in a rule group starting with the lowest priority
+    /// setting", `StatelessRule$Priority`).
+    fn stateless_match(
+        &self,
+        packet: &InspectedPacket,
+    ) -> Option<(&ReferencedRuleGroup, &StatelessRule)> {
+        self.stateless_groups.iter().find_map(|group| {
             let rules = group
+                .rule_group
                 .rules_source
                 .stateless_rules_and_custom_actions
                 .as_ref()?;
@@ -285,44 +418,176 @@ impl Inspection {
             ordered
                 .into_iter()
                 .find(|rule| match_attributes_match(&rule.rule_definition.match_attributes, packet))
-                .map(|rule| rule.rule_definition.actions.clone())
-        });
-        let actions = match &matched {
-            Some(actions) => actions.as_slice(),
-            None => self.stateless_default_actions.as_slice(),
-        };
-        stateless_action_verdict(actions)
+                .map(|rule| (group, rule))
+        })
     }
 
-    /// What the STATEFUL stage decides about a packet the stateless stage forwarded.
-    fn stateful_verdict(&self, packet: &InspectedPacket) -> PacketVerdict {
-        let mut matched: Vec<String> = Vec::new();
-        for (_, group) in &self.stateful_groups {
-            for action in matching_stateful_actions(group, packet) {
+    /// What the STATEFUL stage finds in a packet the stateless stage forwarded.
+    fn stateful_finding(&self, packet: &InspectedPacket) -> StatefulFinding {
+        let mut matched: Vec<(String, InspectedStatefulRule)> = Vec::new();
+        let mut unevaluated: Vec<InspectedRuleGroup> = Vec::new();
+        for group in &self.stateful_groups {
+            // A group this packet carries nothing for is not evaluated at all, and is REPORTED
+            // as such: under the strict rule order the groups are reached in priority order, so
+            // the ones collected before the deciding rule are exactly the higher-priority
+            // groups whose verdict is unknown.
+            if group.states_criteria_the_packet_carries_nothing_for(packet) {
+                unevaluated.push(group.named());
+                continue;
+            }
+            for (action, rule) in matching_stateful_rules(group, packet) {
                 if self.strict_rule_order {
                     // The groups are in priority order and a group's rules in the order they
                     // were given, so the FIRST matching rule is the one that decides.
-                    return stateful_action_verdict(&action);
+                    return StatefulFinding {
+                        verdict: stateful_action_verdict(&action),
+                        rule: Some(rule),
+                        unevaluated,
+                    };
                 }
-                matched.push(action);
+                matched.push((action, rule));
             }
         }
         // Under the default rule order it is the ACTION that decides between the rules that
         // matched, in Suricata's own order: pass, then drop, then reject, then alert.
         for action in [STATEFUL_PASS, STATEFUL_DROP, STATEFUL_REJECT, STATEFUL_ALERT] {
-            if matched.iter().any(|carried| carried == action) {
-                return stateful_action_verdict(action);
+            if let Some((carried, rule)) = matched
+                .iter()
+                .find(|(carried, _)| carried == action)
+            {
+                return StatefulFinding {
+                    verdict: stateful_action_verdict(carried),
+                    rule: Some(rule.clone()),
+                    unevaluated,
+                };
             }
         }
-        // No stateful rule matched, so the policy's own stateful default actions decide.
-        if self
+        // No stateful rule matched, so the policy's own stateful default actions decide — and
+        // there is no rule to report.
+        let stopped = self
             .stateful_default_actions
             .iter()
-            .any(|action| action.starts_with(STATEFUL_DEFAULT_DROP_PREFIX))
-        {
-            return PacketVerdict::Drop;
+            .any(|action| action.starts_with(STATEFUL_DEFAULT_DROP_PREFIX));
+        StatefulFinding {
+            verdict: if stopped {
+                PacketVerdict::Drop
+            } else {
+                PacketVerdict::Pass
+            },
+            rule: None,
+            unevaluated,
         }
-        PacketVerdict::Pass
+    }
+}
+
+/// The stateless rule `rule` of `group`, as a report of the inspection names it.
+///
+/// Every criterion is the one the rule's own `MatchAttributes` state, and a criterion the rule
+/// leaves out matches anything — "if not specified, this matches with any source address"
+/// (`MatchAttributes$Sources`) — so it constrains nothing and is reported as no entry at all.
+fn inspected_stateless_rule(
+    group: &ReferencedRuleGroup,
+    rule: &StatelessRule,
+) -> InspectedStatelessRule {
+    let attributes = &rule.rule_definition.match_attributes;
+    InspectedStatelessRule {
+        rule_group_arn: Some(group.rule_group_arn.clone()),
+        sources: stated_address_definitions(attributes.sources.as_deref()),
+        destinations: stated_address_definitions(attributes.destinations.as_deref()),
+        source_ports: stated_match_port_ranges(attributes.source_ports.as_deref()),
+        destination_ports: stated_match_port_ranges(attributes.destination_ports.as_deref()),
+        protocols: attributes.protocols.clone().unwrap_or_default(),
+        rule_action: stateless_rule_action(&rule.rule_definition.actions),
+        priority: Some(rule.priority),
+    }
+}
+
+/// The addresses a stateless rule's `Sources`/`Destinations` state, in the CIDR notation each
+/// `Address$AddressDefinition` carries.
+fn stated_address_definitions(addresses: Option<&[crate::ops::types::Address]>) -> Vec<String> {
+    addresses
+        .unwrap_or_default()
+        .iter()
+        .map(|address| address.address_definition.trim().to_string())
+        .collect()
+}
+
+/// The port ranges a stateless rule's `SourcePorts`/`DestinationPorts` state, as a report names
+/// them: the modelled `PortRange` is already a pair of ports, read low end first.
+fn stated_match_port_ranges(
+    ranges: Option<&[crate::ops::types::PortRange]>,
+) -> Vec<InspectedPortRange> {
+    ranges
+        .unwrap_or_default()
+        .iter()
+        .map(|range| InspectedPortRange {
+            from: range.from_port.min(range.to_port),
+            to: range.from_port.max(range.to_port),
+        })
+        .collect()
+}
+
+/// What the standard action among a stateless rule's `Actions` does to the packet
+/// ([`stateless_action_verdict`]): the forward to the stateful engine leaves the packet on its
+/// way as far as this stage is concerned, so it is reported as the pass it is for the stage that
+/// named it.
+fn stateless_rule_action(actions: &[String]) -> InspectedRuleAction {
+    match stateless_action_verdict(actions) {
+        Some(PacketVerdict::Drop) => InspectedRuleAction::Drop,
+        _ => InspectedRuleAction::Pass,
+    }
+}
+
+/// What one stateful action does to the flow, as a report of the inspection names it: `PASS`
+/// permits it, `ALERT` records the match and leaves it on its way, and `DROP` and `REJECT` both
+/// stop it — one by dropping the packets and one by answering the sender — so both are reported
+/// as the stop they are ([`stateful_action_verdict`] decides the packet the same way).
+fn stateful_rule_action(action: &str) -> InspectedRuleAction {
+    match action {
+        STATEFUL_ALERT => InspectedRuleAction::Alert,
+        STATEFUL_DROP | STATEFUL_REJECT => InspectedRuleAction::Drop,
+        _ => InspectedRuleAction::Pass,
+    }
+}
+
+/// The rule `header` states, in the group `group`, as a report of the inspection names it.
+///
+/// Each criterion is read through the one reading this module has of that criterion's own form
+/// ([`stated_addresses`], [`stated_port_ranges`]), so what a report names and what the packet
+/// was held to cannot disagree: a criterion that matches anything (`ANY`) constrains nothing and
+/// is reported as no entry at all.
+fn inspected_stateful_rule(
+    group: &ReferencedRuleGroup,
+    header: &Header,
+    action: &str,
+) -> InspectedStatefulRule {
+    InspectedStatefulRule {
+        rule_group_arn: group.rule_group_arn.clone(),
+        sources: stated_addresses(&header.source).unwrap_or_default(),
+        destinations: stated_addresses(&header.destination).unwrap_or_default(),
+        source_ports: stated_port_ranges(&header.source_port).unwrap_or_default(),
+        destination_ports: stated_port_ranges(&header.destination_port).unwrap_or_default(),
+        protocol: header.protocol.trim().to_string(),
+        rule_action: stateful_rule_action(action),
+        direction: if header.direction.trim().eq_ignore_ascii_case(DIRECTION_ANY) {
+            InspectedRuleDirection::Any
+        } else {
+            InspectedRuleDirection::Forward
+        },
+    }
+}
+
+/// A DOMAIN LIST match of `group`, as a report of the inspection names it: a list states its
+/// criteria over the domains a flow names rather than over a five-tuple, so the rule it produces
+/// carries the group it is in and the behaviour the list applies, and no header criteria at all.
+fn inspected_domain_list_rule(
+    group: &ReferencedRuleGroup,
+    action: &str,
+) -> InspectedStatefulRule {
+    InspectedStatefulRule {
+        rule_group_arn: group.rule_group_arn.clone(),
+        rule_action: stateful_rule_action(action),
+        ..InspectedStatefulRule::default()
     }
 }
 
@@ -356,8 +621,8 @@ fn stateful_action_verdict(action: &str) -> PacketVerdict {
     }
 }
 
-/// The actions of every rule of `group` that `packet` matches, in the order the rules were
-/// given.
+/// Every rule of `group` that `packet` matches, in the order the rules were given: the action it
+/// carries, and the rule as a report of the inspection names it.
 ///
 /// A stateful rule group states its rules in the forms the model carries, and each is read: the
 /// structured `StatefulRules`, the `RulesString` "provided in Suricata compatible rules", "with
@@ -369,9 +634,12 @@ fn stateful_action_verdict(action: &str) -> PacketVerdict {
 ///
 /// A rule matches only where EVERY criterion it states matches: its header, and the criteria
 /// its options state over the application layer of the flow.
-fn matching_stateful_actions(group: &RuleGroup, packet: &InspectedPacket) -> Vec<String> {
-    let mut actions: Vec<String> = group
-        .rules_source
+fn matching_stateful_rules(
+    group: &ReferencedRuleGroup,
+    packet: &InspectedPacket,
+) -> Vec<(String, InspectedStatefulRule)> {
+    let rules_source = &group.rule_group.rules_source;
+    let mut matched: Vec<(String, InspectedStatefulRule)> = rules_source
         .stateful_rules
         .iter()
         .flatten()
@@ -384,10 +652,13 @@ fn matching_stateful_actions(group: &RuleGroup, packet: &InspectedPacket) -> Vec
                 )
                 .matched_by(packet)
         })
-        .map(|rule: &StatefulRule| rule.action.trim().to_ascii_uppercase())
+        .map(|rule: &StatefulRule| {
+            let action = rule.action.trim().to_ascii_uppercase();
+            let reported = inspected_stateful_rule(group, &rule.header, &action);
+            (action, reported)
+        })
         .collect();
-    let from_string = group
-        .rules_source
+    let from_string = rules_source
         .rules_string
         .as_deref()
         .map(|rules| {
@@ -396,20 +667,25 @@ fn matching_stateful_actions(group: &RuleGroup, packet: &InspectedPacket) -> Vec
                 .filter(|(_, header, criteria)| {
                     header_matches(header, packet) && criteria.matched_by(packet)
                 })
-                .map(|(action, _, _)| action)
-                .collect::<Vec<String>>()
+                .map(|(action, header, _)| {
+                    let reported = inspected_stateful_rule(group, &header, &action);
+                    (action, reported)
+                })
+                .collect::<Vec<(String, InspectedStatefulRule)>>()
         })
         .unwrap_or_default();
-    actions.extend(from_string);
-    actions.extend(
-        group
-            .rules_source
+    matched.extend(from_string);
+    matched.extend(
+        rules_source
             .rules_source_list
             .as_ref()
             .and_then(|list| domain_list_action(list, packet))
-            .map(str::to_string),
+            .map(|action| {
+                let reported = inspected_domain_list_rule(group, action);
+                (action.to_string(), reported)
+            }),
     );
-    actions
+    matched
 }
 
 /// The setting one structured rule option states, as a `content` reading takes it: "rule
@@ -510,48 +786,90 @@ fn protocol_matches(stated: &str, packet: &InspectedPacket) -> bool {
     stated.eq_ignore_ascii_case(&packet.protocol)
 }
 
-/// Whether the address criterion `stated` covers `address`: `ANY` covers every address, and
-/// anything else is an address or a CIDR block ([`block_contains`]).
-fn address_matches(stated: &str, address: &str) -> bool {
+/// The addresses the header criterion `stated` names, or `None` where it covers EVERY address.
+///
+/// "To match with any address, specify `ANY`" (`Header$Source`), which constrains nothing and so
+/// names no address at all; every other value is "an IP address or a block of IP addresses in
+/// Classless Inter-Domain Routing (CIDR) notation", written singly or as a bracketed list. A
+/// rule variable (`$HOME_NET`) and a negated criterion (`!…`) name a set this service holds no
+/// definition for, so they name NO address — an empty list, which covers nothing rather than
+/// everything.
+///
+/// The one reading of that form: what a packet is held to ([`address_matches`]) and what a
+/// report of the matched rule names are read out of it together, so the two cannot disagree.
+fn stated_addresses(stated: &str) -> Option<Vec<String>> {
     let stated = stated.trim();
     if stated.eq_ignore_ascii_case(HEADER_ANY) {
-        return true;
+        return None;
     }
-    // A rule variable (`$HOME_NET`) names a set this service holds no definition for here, so
-    // it covers nothing rather than everything.
     if stated.starts_with('$') || stated.starts_with('!') {
-        return false;
+        return Some(Vec::new());
     }
-    stated
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split(',')
-        .any(|entry| block_contains(entry.trim(), address))
+    Some(
+        stated
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .map(|entry| entry.trim().to_string())
+            .filter(|entry| !entry.is_empty())
+            .collect(),
+    )
 }
 
-/// Whether the port criterion `stated` covers `port`: `ANY` covers every port, a number names
-/// one, and `from:to` names the range between them, the two forms `Header$SourcePort`
-/// documents.
-fn port_matches(stated: &str, port: u16) -> bool {
+/// Whether the address criterion `stated` covers `address`: a criterion that names no address
+/// covers every one of them, and otherwise the address has to be in one of the blocks it names
+/// ([`stated_addresses`], [`block_contains`]).
+fn address_matches(stated: &str, address: &str) -> bool {
+    match stated_addresses(stated) {
+        None => true,
+        Some(blocks) => blocks.iter().any(|block| block_contains(block, address)),
+    }
+}
+
+/// The port ranges the header criterion `stated` names, or `None` where it covers EVERY port.
+///
+/// "To match with any port, specify `ANY`" and "you can specify an individual port, for example
+/// `1994`… and you can specify a port range, for example `1990:1994`" (`Header$SourcePort`),
+/// written singly or as a bracketed list; a criterion this service cannot read names no range,
+/// which covers nothing. The one reading of that form, for the reason [`stated_addresses`]
+/// gives.
+fn stated_port_ranges(stated: &str) -> Option<Vec<InspectedPortRange>> {
     let stated = stated.trim();
     if stated.is_empty() || stated.eq_ignore_ascii_case(HEADER_ANY) {
-        return true;
+        return None;
     }
-    stated
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .split(',')
-        .any(|entry| {
-            let entry = entry.trim();
-            match entry.split_once(':') {
-                Some((from, to)) => {
-                    let from = from.trim().parse::<u16>().unwrap_or(0);
-                    let to = to.trim().parse::<u16>().unwrap_or(u16::MAX);
-                    (from..=to).contains(&port)
+    Some(
+        stated
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .split(',')
+            .filter_map(|entry| {
+                let entry = entry.trim();
+                match entry.split_once(':') {
+                    Some((from, to)) => Some(InspectedPortRange {
+                        from: i32::from(from.trim().parse::<u16>().unwrap_or(0)),
+                        to: i32::from(to.trim().parse::<u16>().unwrap_or(u16::MAX)),
+                    }),
+                    None => entry.parse::<u16>().ok().map(|port| InspectedPortRange {
+                        from: i32::from(port),
+                        to: i32::from(port),
+                    }),
                 }
-                None => entry.parse::<u16>().is_ok_and(|named| named == port),
-            }
-        })
+            })
+            .collect(),
+    )
+}
+
+/// Whether the port criterion `stated` covers `port`: a criterion that names no range covers
+/// every port, and otherwise the port has to be in one of the ranges it names
+/// ([`stated_port_ranges`]).
+fn port_matches(stated: &str, port: u16) -> bool {
+    match stated_port_ranges(stated) {
+        None => true,
+        Some(ranges) => ranges
+            .iter()
+            .any(|range| (range.from..=range.to).contains(&i32::from(port))),
+    }
 }
 
 /// Whether the stateless criteria `attributes` match `packet`.

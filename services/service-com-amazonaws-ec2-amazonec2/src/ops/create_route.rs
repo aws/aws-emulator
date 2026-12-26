@@ -2,8 +2,8 @@
 
 //! @op CreateRoute
 //! IMPLEMENTED: adds one route to a stored route table — one destination, one target the
-//! store holds — and answers `true` (see
-//! [`crate::state::ComAmazonawsEc2Amazonec2State::insert_route`]).
+//! store holds, and a destination that target can be given traffic for — and answers `true`
+//! (see [`crate::state::ComAmazonawsEc2Amazonec2State::insert_route`]).
 //!
 //! This is the ONLY file to touch for this operation.
 //!
@@ -111,6 +111,21 @@ use super::types::*;
 pub(crate) const EXACTLY_ONE_TARGET: &str = "The request must contain exactly one of gatewayId, \
      localGatewayId, carrierGatewayId, natGatewayId, networkInterfaceId, vpcPeeringConnectionId, \
      egressOnlyInternetGatewayId, transitGatewayId, vpcEndpointId, coreNetworkArn or instanceId";
+
+/// The sentence EC2 refuses a route to a VPC ENDPOINT whose destination is FINER than the
+/// subnet that holds it with.
+///
+/// Traffic is steered to an endpoint per subnet — the appliance behind it receives whatever the
+/// subnet's own block covers — so a destination that falls inside one of the VPC's subnet
+/// blocks has to BE that block: a longer prefix inside it names a part of a subnet, which is
+/// not a granularity the endpoint can be given traffic at. The sentence is entirely fixed
+/// text: it names neither the destination nor the endpoint, so nothing of the request is
+/// interpolated into it.
+///
+/// Shared with [`crate::ops::replace_route`], which re-points a route at a target by the same
+/// rule, so the two operations cannot word it two ways.
+pub const DESTINATION_MATCHES_NO_SUBNET_BLOCK: &str =
+    "Route destination doesn't match any subnet CIDR blocks.";
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -333,6 +348,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .or(destination_ipv6_cidr_block.as_deref())
         {
             local_target_restriction(&store, &vpc_id, destination, target_member)?;
+            // And the rule a route to a VPC ENDPOINT carries: the destination is addressed at
+            // whole subnets of the VPC, so one finer than the subnet that covers it is refused
+            // ([`endpoint_destination_restriction`]).
+            endpoint_destination_restriction(&store, &vpc_id, destination, target_member)?;
         }
 
         // "The ID of a prefix list used for the destination match"
@@ -651,6 +670,75 @@ pub(crate) fn local_target_restriction<E>(
         )));
     }
     Ok(())
+}
+
+/// Hold a route whose target is a VPC ENDPOINT to a destination the VPC's subnets are addressed
+/// at, rather than to a part of one of them.
+///
+/// A Gateway Load Balancer endpoint is placed in a SUBNET and the traffic steered to it is the
+/// traffic of whole subnets — "you use this to identify the firewall endpoint in the VPC route
+/// tables, when you redirect traffic to it"
+/// (`com.amazonaws.networkfirewall#Attachment$EndpointId`) — so a destination that falls inside
+/// one of the VPC's subnet blocks has to BE one of those blocks: a longer prefix inside a subnet
+/// names a part of that subnet, which is not a destination an endpoint can be given traffic for,
+/// and EC2 refuses it in one fixed sentence ([`DESTINATION_MATCHES_NO_SUBNET_BLOCK`]). A
+/// destination NO subnet covers is not asked this at all — it addresses something beyond the
+/// VPC's subnets, which is the `0.0.0.0/0` route every inspection deployment is built on.
+///
+/// `vpc_id` is the VPC the route table routes for and `destination` the destination block of
+/// either family, compared against the blocks the VPC's own subnets HOLD: a subnet's IPv4 block
+/// and the IPv6 block it holds ([`crate::state::ComAmazonawsEc2Amazonec2State::subnet_ipv6_cidr_block`]).
+/// Blocks of two families contain nothing of each other
+/// ([`crate::state::cidr_block_contains_block`]), so a destination is only ever held to the
+/// blocks of its own family. A destination naming a PREFIX LIST is not one block at all and is
+/// not asked this, exactly as [`local_target_restriction`] does not ask it.
+///
+/// Shared with [`crate::ops::replace_route`], so a destination a route could not be created for
+/// cannot be re-pointed at an endpoint either.
+pub(crate) fn endpoint_destination_restriction<E>(
+    store: &crate::state::ComAmazonawsEc2Amazonec2State,
+    vpc_id: &str,
+    destination: &str,
+    target_member: &str,
+) -> Result<(), crate::scaffolded::Scaffolded<E>> {
+    use crate::state;
+    // The rule is the ENDPOINT target's own: every other member names a gateway, an instance or
+    // an interface, which traffic is steered to at whatever granularity the table states.
+    if target_member != "vpcEndpointId" {
+        return Ok(());
+    }
+    let subnet_blocks: Vec<String> = store
+        .subnets
+        .iter()
+        .filter(|(_, subnet)| subnet.vpc_id.as_deref() == Some(vpc_id))
+        .flat_map(|(subnet_id, subnet)| {
+            [
+                subnet.cidr_block.clone(),
+                store.subnet_ipv6_cidr_block(subnet_id),
+            ]
+        })
+        .flatten()
+        .collect();
+    // A destination no subnet of the VPC covers addresses something beyond those subnets, so
+    // there is no subnet granularity to hold it to.
+    let covered_by_a_subnet = subnet_blocks
+        .iter()
+        .any(|block| state::cidr_block_contains_block(block, destination));
+    if !covered_by_a_subnet {
+        return Ok(());
+    }
+    // Covered by a subnet, so it has to BE a subnet's block: two blocks are the same block when
+    // each contains the other, which compares the RANGES rather than how they are written.
+    let is_a_subnet_block = subnet_blocks.iter().any(|block| {
+        state::cidr_block_contains_block(block, destination)
+            && state::cidr_block_contains_block(destination, block)
+    });
+    if is_a_subnet_block {
+        return Ok(());
+    }
+    Err(state::invalid_parameter_value(
+        DESTINATION_MATCHES_NO_SUBNET_BLOCK.to_string(),
+    ))
 }
 
 /// Whether `value` is under the VPC ENDPOINT's own resource id form: that prefix, a `-`, and a

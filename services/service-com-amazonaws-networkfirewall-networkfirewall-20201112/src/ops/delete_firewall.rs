@@ -325,21 +325,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteFirewall<En
 
         // "You can't specify `TRUE` for a firewall that isn't a proxy mode
         // firewall" (`DeleteFirewallRequest$DeleteAssociatedNatGateways`): the
-        // member asks this service to delete the NAT gateways it created for a
-        // proxy mode firewall, and every firewall it holds is a firewall-endpoint
-        // one — `CreateFirewall` refuses a proxy mode firewall — so there is no
-        // such firewall for the request to name and nothing to delete. Refused
-        // rather than ignored, and refused AFTER the firewall is resolved,
-        // because the rule is a property of the firewall the request named.
+        // member asks this service to cascade-delete the NAT gateways a PROXY
+        // MODE firewall proxies through, and every firewall it holds preserves
+        // the source IP address of its traffic — `CreateFirewall` refuses a
+        // firewall created with `NoSourcePreservation` — so there is no gateway
+        // of the named firewall's to cascade. Refused rather than ignored, and
+        // refused AFTER the firewall is resolved, because the rule is a property
+        // of the firewall the request named and the refusal carries that
+        // firewall's own ARN ([`crate::state::nat_gateway_cascade_preserves_source_message`]).
+        // A request naming a firewall this store does not hold falls through to
+        // the miss below: there is no firewall for the rule to be a property of.
         if input.delete_associated_nat_gateways {
-            return Err(DeleteFirewallErrorModeled::InvalidRequestException(
-                InvalidRequestException {
-                    message: Some(
-                        crate::state::NAT_GATEWAYS_NOT_PROXY_MODE_MESSAGE.to_string(),
-                    ),
-                },
-            )
-            .into());
+            if let Some(record) = state.firewalls.get(&key) {
+                return Err(DeleteFirewallErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(
+                            crate::state::nat_gateway_cascade_preserves_source_message(
+                                &record.firewall_arn,
+                            ),
+                        ),
+                    },
+                )
+                .into());
+            }
         }
 
         // Take the record out, and put it straight back when the firewall is

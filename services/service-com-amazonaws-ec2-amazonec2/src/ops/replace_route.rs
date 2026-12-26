@@ -377,6 +377,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &destination,
                 target_member,
             )?;
+            // And the rule a route to a VPC ENDPOINT carries, read through the same one place
+            // ([`crate::ops::create_route::endpoint_destination_restriction`]): a destination
+            // finer than the subnet that covers it is no more re-pointable at an endpoint than
+            // it is creatable toward one.
+            crate::ops::create_route::endpoint_destination_restriction(
+                &store,
+                &vpc_id,
+                &destination,
+                target_member,
+            )?;
         }
 
         // "The value that you provide must match the CIDR of an existing route in the table"

@@ -80,15 +80,165 @@ pub struct InspectedHttpRequest {
     pub uri: String,
 }
 
+/// A port range one inspected rule states, as the component that reports the rule reads it.
+///
+/// Inclusive at both ends, the way every rule format states a range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InspectedPortRange {
+    /// The first port of the range.
+    pub from: i32,
+    /// The last port of it.
+    pub to: i32,
+}
+
+/// Which KIND of rules one stateful rule group states, as a component that reports the group
+/// tells them apart.
+///
+/// The distinction is what a component can and cannot evaluate: a group whose criteria are
+/// stated over the five-tuple of a flow is decided by the addresses and ports alone, while a
+/// group whose criteria are stated over the DOMAINS a flow names needs the application-layer
+/// request the flow carries — which a component offering no request cannot produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectedRuleGroupKind {
+    /// A group whose criteria are the domains a flow names.
+    DomainList,
+    /// A group whose criteria are stated as rules over the flow itself.
+    Rules,
+}
+
+/// One stateful rule group an inspection names, with the kind of rules it states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InspectedRuleGroup {
+    /// The ARN the owning service holds that group under.
+    pub rule_group_arn: String,
+    /// What kind of rules it states ([`InspectedRuleGroupKind`]).
+    pub kind: InspectedRuleGroupKind,
+}
+
+/// The STATEFUL rule an inspection decided a packet by, as the component that carried it
+/// reports the verdict.
+///
+/// Every field is the criterion the matched rule itself states, so a client reads WHY the
+/// packet was decided the way it was rather than only that it was. A criterion the rule states
+/// as "match anything" constrains nothing and is reported as no entry at all.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InspectedStatefulRule {
+    /// The ARN of the rule group the rule is in.
+    pub rule_group_arn: String,
+    /// The source addresses, in CIDR notation.
+    pub sources: Vec<String>,
+    /// The destination addresses, in CIDR notation.
+    pub destinations: Vec<String>,
+    /// The source ports.
+    pub source_ports: Vec<InspectedPortRange>,
+    /// The destination ports.
+    pub destination_ports: Vec<InspectedPortRange>,
+    /// The protocol the rule inspects for.
+    pub protocol: String,
+    /// What the rule does with a flow that matches it: whether the flow goes on, is stopped,
+    /// or is only logged ([`InspectedRuleAction`]).
+    pub rule_action: InspectedRuleAction,
+    /// Whether the rule matches the flow in one orientation or both.
+    pub direction: InspectedRuleDirection,
+}
+
+/// The STATELESS rule an inspection decided a packet by, reported on the same terms as
+/// [`InspectedStatefulRule`] — with the protocol NUMBERS a stateless rule names protocols by
+/// and the priority the rule carries inside its group.
+///
+/// A packet the stage's own DEFAULT actions decided — rather than a rule of a group — is
+/// reported by the action alone: there is no group to name, no criteria it matched and no
+/// priority it sat at, so those are left empty.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct InspectedStatelessRule {
+    /// The ARN of the rule group the rule is in, and `None` where the stage's default actions
+    /// decided.
+    pub rule_group_arn: Option<String>,
+    /// The source addresses, in CIDR notation.
+    pub sources: Vec<String>,
+    /// The destination addresses, in CIDR notation.
+    pub destinations: Vec<String>,
+    /// The source ports.
+    pub source_ports: Vec<InspectedPortRange>,
+    /// The destination ports.
+    pub destination_ports: Vec<InspectedPortRange>,
+    /// The assigned internet protocol numbers the rule inspects for.
+    pub protocols: Vec<i32>,
+    /// What the rule does with a packet that matches it.
+    pub rule_action: InspectedRuleAction,
+    /// The rule's priority inside its own group, and `None` where the stage's default actions
+    /// decided.
+    pub priority: Option<i32>,
+}
+
+/// What a matched rule does with the flow it matched.
+///
+/// The three outcomes a rule can state, as the component carrying the packet needs them: the
+/// flow goes on, the flow is stopped, or the flow goes on and the match is only recorded. A
+/// rule format with more spellings than three (one that stops a flow by answering the sender
+/// rather than by dropping it) maps onto the outcome it produces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectedRuleAction {
+    /// The flow is permitted to go to its destination.
+    #[default]
+    Pass,
+    /// The flow is blocked from going to its destination.
+    Drop,
+    /// The match is recorded and the flow goes on.
+    Alert,
+}
+
+/// Whether a rule matches a flow in the one orientation it is written in, or in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InspectedRuleDirection {
+    /// Only traffic going from the rule's source to its destination.
+    #[default]
+    Forward,
+    /// Traffic in either orientation.
+    Any,
+}
+
+/// What ONE firewall endpoint's inspection of one packet found.
+///
+/// The verdict is what the component carrying the packet acts on; the rest is what a component
+/// that REPORTS the crossing — a path analysis — puts in a client's hands: which firewall was
+/// crossed, which rule decided, and which of the firewall's rule groups could not be evaluated
+/// against the packet at all.
+///
+/// Exactly one of the two rules is reported: the STAGE that decided the packet is the one whose
+/// rule produced the verdict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndpointInspection {
+    /// The firewall the endpoint belongs to, as the owning service identifies it.
+    pub firewall_id: String,
+    /// That firewall's ARN.
+    pub firewall_arn: String,
+    /// What the endpoint decided about the packet.
+    pub verdict: PacketVerdict,
+    /// The stateless rule that decided it, where the stateless stage did.
+    pub stateless_rule: Option<InspectedStatelessRule>,
+    /// The stateful rule that decided it, where a stateful rule did.
+    pub stateful_rule: Option<InspectedStatefulRule>,
+    /// The rule groups the inspection could NOT evaluate against this packet, which would have
+    /// been evaluated BEFORE the rule that decided it: a group whose criteria are the domains a
+    /// flow names states nothing this packet can be held to when the component offers no
+    /// application-layer request, so what it would have decided is unknown.
+    pub unevaluated_rule_groups: Vec<InspectedRuleGroup>,
+}
+
 /// The service that owns firewalls, as the components carrying a packet reach it.
 ///
 /// One implementation per engine: the service that holds the firewalls, their policies and
 /// their rule groups.
 pub trait EndpointPacketFilter: Send + Sync + 'static {
-    /// What the firewall whose endpoint `endpoint_id` names decides about `packet` — `None`
-    /// when that id is no endpoint of a firewall this service holds, or when the firewall it
-    /// belongs to is not filtering yet, which decides nothing at all about the packet.
-    fn verdict(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<PacketVerdict>;
+    /// What the firewall whose endpoint `endpoint_id` names finds in `packet` — `None` when
+    /// that id is no endpoint of a firewall this service holds, or when the firewall it belongs
+    /// to is not filtering yet, which decides nothing at all about the packet.
+    ///
+    /// The one question this trait answers: a caller that only moves the packet reads the
+    /// verdict off the answer ([`EndpointPacketFilters::verdict`]), and one that reports the
+    /// crossing reads the rest of it, so the two can never disagree about what the firewall did.
+    fn inspect(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<EndpointInspection>;
 }
 
 /// One engine's registered filter.
@@ -147,12 +297,27 @@ impl EndpointPacketFilters {
     /// What the registered filter decides about `packet` crossing the endpoint `endpoint_id`,
     /// and `None` where nothing decides it.
     ///
+    /// The verdict half of [`Self::inspect`], for a caller that only has to move the packet.
+    #[must_use]
+    pub fn verdict(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<PacketVerdict> {
+        self.inspect(endpoint_id, packet)
+            .map(|inspection| inspection.verdict)
+    }
+
+    /// What the registered filter FINDS in `packet` crossing the endpoint `endpoint_id` — the
+    /// verdict and what produced it ([`EndpointInspection`]) — and `None` where nothing decides
+    /// it.
+    ///
     /// The filter is cloned out of the record first, so its own stores are taken with this
     /// record's guard already released (see this module's header).
     #[must_use]
-    pub fn verdict(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<PacketVerdict> {
+    pub fn inspect(
+        &self,
+        endpoint_id: &str,
+        packet: &InspectedPacket,
+    ) -> Option<EndpointInspection> {
         let filter = self.0.lock().filter.clone()?;
-        filter.verdict(endpoint_id, packet)
+        filter.inspect(endpoint_id, packet)
     }
 }
 
@@ -169,14 +334,42 @@ mod tests {
     }
 
     impl EndpointPacketFilter for OnePort {
-        fn verdict(&self, endpoint_id: &str, packet: &InspectedPacket) -> Option<PacketVerdict> {
+        fn inspect(
+            &self,
+            endpoint_id: &str,
+            packet: &InspectedPacket,
+        ) -> Option<EndpointInspection> {
             if endpoint_id != self.endpoint_id {
                 return None;
             }
-            Some(if packet.destination_port == self.port {
-                PacketVerdict::Drop
-            } else {
-                PacketVerdict::Pass
+            let blocked = packet.destination_port == self.port;
+            Some(EndpointInspection {
+                firewall_id: "one-port".to_string(),
+                firewall_arn: "arn:aws:network-firewall:us-east-1:123456789012:firewall/one-port"
+                    .to_string(),
+                verdict: if blocked {
+                    PacketVerdict::Drop
+                } else {
+                    PacketVerdict::Pass
+                },
+                stateless_rule: None,
+                stateful_rule: Some(InspectedStatefulRule {
+                    rule_group_arn:
+                        "arn:aws:network-firewall:us-east-1:123456789012:stateful-rulegroup/one"
+                            .to_string(),
+                    destination_ports: vec![InspectedPortRange {
+                        from: i32::from(self.port),
+                        to: i32::from(self.port),
+                    }],
+                    protocol: packet.protocol.to_uppercase(),
+                    rule_action: if blocked {
+                        InspectedRuleAction::Drop
+                    } else {
+                        InspectedRuleAction::Pass
+                    },
+                    ..InspectedStatefulRule::default()
+                }),
+                unevaluated_rule_groups: Vec::new(),
             })
         }
     }
@@ -245,5 +438,68 @@ mod tests {
             None,
             "case \"another engine\": expected no verdict, got one"
         );
+    }
+
+    /// RULE: the verdict a mover reads and the rule a reporter reads come out of ONE
+    /// inspection, so the registered filter's own answer carries both — the rule that decided
+    /// beside the verdict it produced, and the firewall the endpoint belongs to.
+    ///
+    /// The rows span both verdicts at the endpoint the filter holds, and an endpoint it does
+    /// not.
+    #[test]
+    fn one_inspection_carries_the_verdict_and_the_rule_that_produced_it() {
+        let engine = ::engine::InMemoryEngine::new();
+        let filters = EndpointPacketFilters::of(&engine).expect("the engine vends the record");
+        filters.registering(Arc::new(OnePort {
+            endpoint_id: "vpce-0123456789abcdef0",
+            port: 8080,
+        }));
+        // What one row expects: the verdict the inspection carries and the action the rule that
+        // produced it states.
+        type Expected = Option<(PacketVerdict, InspectedRuleAction)>;
+        // (the case, the endpoint, the port, the verdict and the action the rule carries)
+        let rows: &[(&str, &str, u16, Expected)] = &[
+            (
+                "the port the filter blocks",
+                "vpce-0123456789abcdef0",
+                8080,
+                Some((PacketVerdict::Drop, InspectedRuleAction::Drop)),
+            ),
+            (
+                "another port",
+                "vpce-0123456789abcdef0",
+                8081,
+                Some((PacketVerdict::Pass, InspectedRuleAction::Pass)),
+            ),
+            (
+                "an endpoint the filter does not hold",
+                "vpce-00000000000000000",
+                8080,
+                None,
+            ),
+        ];
+        for (case, endpoint_id, port, expected) in rows {
+            let inspected = filters.inspect(endpoint_id, &packet(*port));
+            let read = inspected.as_ref().map(|inspection| {
+                (
+                    inspection.verdict,
+                    inspection
+                        .stateful_rule
+                        .as_ref()
+                        .map(|rule| rule.rule_action)
+                        .unwrap_or_default(),
+                )
+            });
+            assert_eq!(
+                read, *expected,
+                "case {case:?}: expected {expected:?}, got {inspected:?}"
+            );
+            // The verdict a mover reads is the one this very inspection carries.
+            assert_eq!(
+                filters.verdict(endpoint_id, &packet(*port)),
+                inspected.map(|inspection| inspection.verdict),
+                "case {case:?}: the verdict and the inspection must agree"
+            );
+        }
     }
 }

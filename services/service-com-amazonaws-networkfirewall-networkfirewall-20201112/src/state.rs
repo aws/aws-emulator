@@ -82,6 +82,28 @@ pub fn names_the_stored_firewall_type(firewall_type: Option<&str>) -> bool {
 pub const NAT_GATEWAYS_NOT_PROXY_MODE_MESSAGE: &str =
     "You can't specify this for a firewall that isn't a proxy mode firewall.";
 
+/// What a request asking to CASCADE-DELETE a firewall's NAT gateways is refused
+/// with when that firewall preserves the source IP address of its traffic.
+///
+/// Cascade-deleting the NAT gateways a firewall proxies through is an option of
+/// a PROXY MODE firewall: "indicates whether the firewall operates in proxy
+/// mode, in which the source IP address of the traffic is not preserved … when
+/// you set this to TRUE, you must specify NatGatewayMappings"
+/// (`CreateFirewallRequest$NoSourcePreservation`), so a firewall that preserves
+/// source addresses proxies through no NAT gateway and has none to cascade. The
+/// refusal names the offending parameter, states the setting a firewall has to
+/// have been created with, and carries the firewall it was asked about in the
+/// parameter brackets this service's request-derived refusals take
+/// ([`parameter_message`]) — the only variable part, resolved from the request
+/// against this store.
+pub fn nat_gateway_cascade_preserves_source_message(firewall_arn: &str) -> String {
+    parameter_message(
+        "firewall ARN cannot cascade-delete NAT Gateways on a firewall that preserves source IP \
+         addresses. This option is only supported on a firewall created with NoSourcePreservation",
+        firewall_arn,
+    )
+}
+
 /// `FirewallStatusValue` members (`smithy_query(query="shape",shape="FirewallStatusValue")`).
 pub const FIREWALL_PROVISIONING: &str = "PROVISIONING";
 /// See [`FIREWALL_PROVISIONING`].

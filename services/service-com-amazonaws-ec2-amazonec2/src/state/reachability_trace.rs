@@ -13,6 +13,15 @@
 //!
 //! 1. the route the source subnet's route table has for the destination — without one the
 //!    packet is not forwarded at all;
+//! 1b. the FIREWALL ENDPOINT that route names as its target, where it names one: "you use this
+//!    to identify the firewall endpoint in the VPC route tables, when you redirect traffic to
+//!    it" (`com.amazonaws.networkfirewall#Attachment$EndpointId`), so a packet that follows such
+//!    a route crosses the firewall and the policy attached to it decides whether it goes on. That
+//!    decision belongs to the service that owns firewalls and is read out of the shared register
+//!    of endpoint decisions ([`::service_common::firewall_endpoint_packets`]) — this crate holds
+//!    no copy of anybody's rules — and the hop REPORTS it: the firewall's own ARN, the rule of
+//!    the stage that decided, and the rule groups the analysis could not evaluate against a
+//!    packet that carries no application-layer request;
 //! 2. the OUTBOUND rules of the source's security groups, which are "stateful" and so decide
 //!    the forward direction alone (Amazon VPC User Guide, "Security groups");
 //! 3. the source subnet's network ACL in the outbound direction, which is "stateless" and
@@ -27,7 +36,9 @@
 //! matched, which is how a client learns WHICH rule admitted the packet and not only that one
 //! did. The first component that admits nothing is what the analysis explains: the verdict is
 //! `false` and the explanation names that component, so a caller learns WHERE the packet
-//! stopped.
+//! stopped — and where that component is a FIREWALL, the firewall is named as the component a
+//! feasible path goes through (`NetworkInsightsAnalysis$AlternatePathHints`), its own rule on the
+//! hop being what says why.
 //!
 //! One end of a path is not always an interface. "The ID or ARN of the source"
 //! (`CreateNetworkInsightsPathRequest$Source`) may name a gateway of the VPC — an internet
@@ -50,9 +61,15 @@
 
 use super::*;
 use crate::ops::types::{
-    AnalysisAclRule, AnalysisComponent, AnalysisRouteTableRoute, AnalysisSecurityGroupRule,
-    Explanation, GroupIdentifier, NetworkAclEntry, NetworkInsightsPath, PathComponent, PortRange,
-    Route,
+    AdditionalDetail, AlternatePathHint, AnalysisAclRule, AnalysisComponent,
+    AnalysisRouteTableRoute, AnalysisSecurityGroupRule, Explanation, FirewallStatefulRule,
+    FirewallStatelessRule, GroupIdentifier, NetworkAclEntry, NetworkInsightsPath, PathComponent,
+    PortRange, Route, RuleGroupTypePair,
+};
+use ::service_common::firewall_endpoint_packets::{
+    EndpointInspection, InspectedPacket, InspectedPortRange, InspectedRuleAction,
+    InspectedRuleDirection, InspectedRuleGroupKind, InspectedStatefulRule, InspectedStatelessRule,
+    PacketVerdict,
 };
 
 /// The protocol number IPv4 carries TCP under (IANA "Protocol Numbers"), which is how a
@@ -118,6 +135,12 @@ pub struct PathTrace {
     /// code the published catalog gives that cause ([`EXPLANATION_ENI_SG_RULES_MISMATCH`] and
     /// the two beside it), which is what a client reads to find the misconfiguration.
     pub explanations: Vec<Explanation>,
+    /// "Potential intermediate components of a feasible path"
+    /// (`NetworkInsightsAnalysis$AlternatePathHints`): the components a client has to look at to
+    /// make an unreachable path reachable, which is where a FIREWALL that stopped the packet is
+    /// named — the packet was carried to it and its policy is what has to change. Empty for a
+    /// packet that got through and for one no such component stopped.
+    pub alternate_path_hints: Vec<AlternatePathHint>,
 }
 
 /// Which direction of a component's rules a packet is being read against, as
@@ -144,6 +167,44 @@ pub const EXPLANATION_SUBNET_ACL_RESTRICTION: &str = "SUBNET_ACL_RESTRICTION";
 /// `Explanation$ExplanationCode` for a packet the subnet's route table forwards nowhere,
 /// which that catalog names `NO_ROUTE_TO_DESTINATION`.
 pub const EXPLANATION_NO_ROUTE_TO_DESTINATION: &str = "NO_ROUTE_TO_DESTINATION";
+
+/// `AdditionalDetail$AdditionalDetailType` for the rule groups of a firewall on the path that
+/// the analysis could NOT evaluate, and that would have been evaluated BEFORE the rule that
+/// decided — "describes an additional detail for a path analysis. For more information, see
+/// Reachability Analyzer additional detail codes" (`AdditionalDetail`), whose published catalog
+/// names this one `FIREWALL_UNSUPPORTED_HIGHER_PRIORITY_RULE_GROUP_TYPE`. The groups themselves
+/// are reported beside it as `$RuleGroupTypePairs`, so a client reads WHICH group's verdict is
+/// unknown rather than only that one is.
+pub const ADDITIONAL_DETAIL_UNSUPPORTED_HIGHER_PRIORITY_RULE_GROUP_TYPE: &str =
+    "FIREWALL_UNSUPPORTED_HIGHER_PRIORITY_RULE_GROUP_TYPE";
+
+/// `RuleGroupTypePair$RuleGroupType` for a rule group whose criteria are the DOMAINS a flow
+/// names: "the rule group type. The possible values are `Domain List` and `Suricata`"
+/// (`smithy_query(query="shape",shape="RuleGroupTypePair")`).
+pub const RULE_GROUP_TYPE_DOMAIN_LIST: &str = "Domain List";
+
+/// See [`RULE_GROUP_TYPE_DOMAIN_LIST`]: a rule group that states rules over the flow itself
+/// states them in the format Suricata reads.
+pub const RULE_GROUP_TYPE_SURICATA: &str = "Suricata";
+
+/// `FirewallStatefulRule$RuleAction` / `FirewallStatelessRule$RuleAction` for a rule that
+/// permits the flow: "the rule action. The possible values are `pass`, `drop`, and `alert`"
+/// (`smithy_query(query="shape",shape="FirewallStatefulRule")`).
+pub const FIREWALL_RULE_ACTION_PASS: &str = "pass";
+
+/// See [`FIREWALL_RULE_ACTION_PASS`]: the rule stops the flow.
+pub const FIREWALL_RULE_ACTION_DROP: &str = "drop";
+
+/// See [`FIREWALL_RULE_ACTION_PASS`]: the rule records the match and leaves the flow on its way.
+pub const FIREWALL_RULE_ACTION_ALERT: &str = "alert";
+
+/// `FirewallStatefulRule$Direction` for a rule that matches traffic going from its source to its
+/// destination: "the direction. The possible values are `FORWARD` and `ANY`"
+/// (`smithy_query(query="shape",shape="FirewallStatefulRule")`).
+pub const FIREWALL_RULE_DIRECTION_FORWARD: &str = "FORWARD";
+
+/// See [`FIREWALL_RULE_DIRECTION_FORWARD`]: the rule matches traffic in either orientation.
+pub const FIREWALL_RULE_DIRECTION_ANY: &str = "ANY";
 
 /// The whole address space of either family, which is what a packet's other end spans when
 /// nothing narrows it: the end of a path that is a gateway carries no address of its own, so
@@ -321,6 +382,30 @@ impl PathWalk {
             network_path_found: Some(false),
             forward_path_components: ::std::mem::take(&mut self.components),
             explanations: ::std::mem::take(&mut self.explanations),
+            alternate_path_hints: Vec::new(),
+        }
+    }
+
+    /// Add the hop a FIREWALL on the path stopped the packet at, and answer the trace: the
+    /// destination is not reachable, and the firewall is named as the component a feasible path
+    /// goes through ([`PathTrace::alternate_path_hints`]).
+    ///
+    /// No explanation accompanies it: the published explanation-code catalog names the
+    /// components of the VPC itself (a subnet's ACL, a group's rules, a missing route), and what
+    /// stopped this packet is the firewall's own rule — which the hop REPORTS, as
+    /// `PathComponent$FirewallStatefulRule` / `$FirewallStatelessRule`, so a client reads the
+    /// verdict and the rule that produced it off the component that produced it.
+    fn stopped_at_firewall(
+        &mut self,
+        component: PathComponent,
+        hint: AlternatePathHint,
+    ) -> PathTrace {
+        self.hop(component);
+        PathTrace {
+            network_path_found: Some(false),
+            forward_path_components: ::std::mem::take(&mut self.components),
+            explanations: ::std::mem::take(&mut self.explanations),
+            alternate_path_hints: vec![hint],
         }
     }
 
@@ -331,6 +416,7 @@ impl PathWalk {
             network_path_found: Some(true),
             forward_path_components: ::std::mem::take(&mut self.components),
             explanations: ::std::mem::take(&mut self.explanations),
+            alternate_path_hints: Vec::new(),
         }
     }
 }
@@ -358,6 +444,7 @@ fn released_end() -> PathTrace {
         network_path_found: None,
         forward_path_components: Vec::new(),
         explanations: Vec::new(),
+        alternate_path_hints: Vec::new(),
     }
 }
 
@@ -533,7 +620,24 @@ impl ComAmazonawsEc2Amazonec2State {
             &source.vpc_id,
             &destination_address,
         ) {
-            Some((route_table_id, route)) => walk.hop(route_component(&route_table_id, &route)),
+            Some((route_table_id, route)) => {
+                walk.hop(route_component(&route_table_id, &route));
+                // 1b. The FIREWALL ENDPOINT that route sends the packet to, where it names one:
+                //     a packet that follows such a route crosses the firewall before it reaches
+                //     the destination, so the firewall is a hop of the path and its own verdict
+                //     decides whether the packet goes on ([`Self::firewall_hop`]).
+                if let Some(hop) = self.firewall_hop(
+                    &route,
+                    &source_address,
+                    &destination_address,
+                    packet,
+                ) {
+                    if hop.verdict == PacketVerdict::Drop {
+                        return walk.stopped_at_firewall(hop.component, hop.hint);
+                    }
+                    walk.hop(hop.component);
+                }
+            }
             None => {
                 // Nothing forwards the packet out of the source subnet to where the
                 // destination is.
@@ -1031,6 +1135,216 @@ impl ComAmazonawsEc2Amazonec2State {
             ..PathComponent::default()
         }
     }
+
+    /// The VPC ENDPOINT the route `route` sends traffic to, where its target is one this account
+    /// holds — `None` for every other target.
+    ///
+    /// A route names a VPC endpoint in `Route$GatewayId`, the modelled `Route` carrying no member
+    /// of its own for one, so WHICH targets are endpoints is a fact of what the account holds
+    /// the id as rather than of the member it sits in. The ONE reading of that question, shared
+    /// with the endpoints a packet of a guest's own program crosses
+    /// ([`super::guest_network_paths`]), so the endpoint a packet crosses and the one an
+    /// analysis reports on the path cannot differ.
+    pub(super) fn endpoint_target_of_route(&self, route: &Route) -> Option<String> {
+        let target = route.gateway_id.as_deref()?;
+        (target.starts_with(VPC_ENDPOINT_ID_PREFIX) && self.vpc_endpoints.contains_key(target))
+            .then(|| target.to_string())
+    }
+
+    /// The FIREWALL hop the route `route` sends the packet through, where that route's target is
+    /// a firewall endpoint — `None` where it is not, or where no firewall of this emulator
+    /// decides anything about that endpoint's packets.
+    ///
+    /// "You use this to identify the firewall endpoint in the VPC route tables, when you redirect
+    /// traffic to it" (`com.amazonaws.networkfirewall#Attachment$EndpointId`): a packet that
+    /// follows such a route crosses the firewall, and what happens to it there follows from the
+    /// policy attached to that firewall — the records of the service that OWNS firewalls, read
+    /// out of the shared register of endpoint decisions
+    /// ([`::service_common::firewall_endpoint_packets`]) exactly as the packets of a guest's own
+    /// program are. This crate holds no copy of anybody's rules, so what the analysis reports and
+    /// what a packet actually meets are one decision.
+    ///
+    /// The packet offered is the one the path describes: its protocol, the two addresses, and the
+    /// destination port the path names. A path that names no port describes no single port for
+    /// the firewall's criteria to be read against, so none is offered and only a rule that
+    /// matches any port can decide it; the source port is the one every connection of this
+    /// emulator comes from ([`super::guest_network_paths::EPHEMERAL_SOURCE_PORT`]), a client's
+    /// own port being one nothing of this state decides. No application-layer request is offered:
+    /// a path states none, which is why a firewall's domain-list rule groups are reported as the
+    /// unevaluated groups they are.
+    fn firewall_hop(
+        &self,
+        route: &Route,
+        source_address: &str,
+        destination_address: &str,
+        packet: &TracedPacket<'_>,
+    ) -> Option<FirewallHop> {
+        let endpoint_id = self.endpoint_target_of_route(route)?;
+        let filters = self.endpoint_packet_filters.as_ref()?;
+        let offered = InspectedPacket {
+            protocol: packet.protocol.to_ascii_lowercase(),
+            source: source_address.to_string(),
+            source_port: super::guest_network_paths::EPHEMERAL_SOURCE_PORT,
+            destination: destination_address.to_string(),
+            destination_port: packet
+                .port
+                .and_then(|port| u16::try_from(port).ok())
+                .unwrap_or_default(),
+            http: None,
+        };
+        let inspection = filters.inspect(&endpoint_id, &offered)?;
+        Some(FirewallHop {
+            verdict: inspection.verdict,
+            hint: AlternatePathHint {
+                component_id: Some(inspection.firewall_id.clone()),
+                component_arn: Some(inspection.firewall_arn.clone()),
+            },
+            component: firewall_component(&inspection),
+        })
+    }
+}
+
+/// The FIREWALL on the path, as the trace reports it: the hop itself, the verdict the firewall
+/// reached about the packet, and the hint that names the firewall for a path it stopped.
+struct FirewallHop {
+    /// The hop, carrying the firewall and the rule that decided ([`firewall_component`]).
+    component: PathComponent,
+    /// What the firewall did with the packet.
+    verdict: PacketVerdict,
+    /// The firewall as [`PathTrace::alternate_path_hints`] names it.
+    hint: AlternatePathHint,
+}
+
+/// One firewall the packet crosses as a hop of the forward path: "the component"
+/// (`PathComponent$Component`) is the FIREWALL — named by the id and the ARN the owning service
+/// holds it under — beside the rule that decided the packet there
+/// (`$FirewallStatefulRule`/`$FirewallStatelessRule`) and, as an additional detail, the rule
+/// groups whose verdict the analysis could not determine at all.
+fn firewall_component(inspection: &EndpointInspection) -> PathComponent {
+    PathComponent {
+        component: Some(AnalysisComponent {
+            id: Some(inspection.firewall_id.clone()),
+            arn: Some(inspection.firewall_arn.clone()),
+            name: None,
+        }),
+        firewall_stateless_rule: inspection
+            .stateless_rule
+            .as_ref()
+            .map(firewall_stateless_rule),
+        firewall_stateful_rule: inspection.stateful_rule.as_ref().map(firewall_stateful_rule),
+        additional_details: unevaluated_rule_groups_detail(inspection).map(|detail| vec![detail]),
+        ..PathComponent::default()
+    }
+}
+
+/// The rule groups of the firewall the analysis could NOT evaluate against this packet, as the
+/// additional detail that reports them — `None` where there are none, a component with nothing
+/// unevaluated carrying no detail at all.
+///
+/// A group whose criteria are the domains a flow names needs the application-layer request of
+/// that flow, which a path does not state, so what such a group would have decided is unknown;
+/// reported under the published code for it
+/// ([`ADDITIONAL_DETAIL_UNSUPPORTED_HIGHER_PRIORITY_RULE_GROUP_TYPE`]) with the groups
+/// themselves as `$RuleGroupTypePairs`, so a client reads which group's verdict is missing from
+/// the one it got.
+fn unevaluated_rule_groups_detail(inspection: &EndpointInspection) -> Option<AdditionalDetail> {
+    if inspection.unevaluated_rule_groups.is_empty() {
+        return None;
+    }
+    Some(AdditionalDetail {
+        additional_detail_type: Some(
+            ADDITIONAL_DETAIL_UNSUPPORTED_HIGHER_PRIORITY_RULE_GROUP_TYPE.to_string(),
+        ),
+        rule_group_type_pairs: Some(
+            inspection
+                .unevaluated_rule_groups
+                .iter()
+                .map(|group| RuleGroupTypePair {
+                    rule_group_arn: Some(group.rule_group_arn.clone()),
+                    rule_group_type: Some(
+                        match group.kind {
+                            InspectedRuleGroupKind::DomainList => RULE_GROUP_TYPE_DOMAIN_LIST,
+                            InspectedRuleGroupKind::Rules => RULE_GROUP_TYPE_SURICATA,
+                        }
+                        .to_string(),
+                    ),
+                })
+                .collect(),
+        ),
+        ..AdditionalDetail::default()
+    })
+}
+
+/// The STATEFUL rule the firewall decided the packet by, as `PathComponent$FirewallStatefulRule`
+/// reports it: every criterion the rule states, and what it does with a flow that matches.
+fn firewall_stateful_rule(rule: &InspectedStatefulRule) -> FirewallStatefulRule {
+    FirewallStatefulRule {
+        rule_group_arn: Some(rule.rule_group_arn.clone()),
+        sources: reported_rule_values(&rule.sources),
+        destinations: reported_rule_values(&rule.destinations),
+        source_ports: reported_rule_ports(&rule.source_ports),
+        destination_ports: reported_rule_ports(&rule.destination_ports),
+        protocol: Some(rule.protocol.clone()).filter(|protocol| !protocol.is_empty()),
+        rule_action: Some(firewall_rule_action(rule.rule_action).to_string()),
+        direction: Some(
+            match rule.direction {
+                InspectedRuleDirection::Any => FIREWALL_RULE_DIRECTION_ANY,
+                InspectedRuleDirection::Forward => FIREWALL_RULE_DIRECTION_FORWARD,
+            }
+            .to_string(),
+        ),
+    }
+}
+
+/// The STATELESS rule the firewall decided the packet by, as
+/// `PathComponent$FirewallStatelessRule` reports it — the same criteria as the stateful one with
+/// the protocol NUMBERS a stateless rule names protocols by, and the priority the rule carries
+/// inside its group.
+///
+/// A packet the stateless stage's own DEFAULT actions decided names no rule group, no criteria
+/// and no priority: what is reported of it is the action that decided, which is what the stage
+/// did with the packet.
+fn firewall_stateless_rule(rule: &InspectedStatelessRule) -> FirewallStatelessRule {
+    FirewallStatelessRule {
+        rule_group_arn: rule.rule_group_arn.clone(),
+        sources: reported_rule_values(&rule.sources),
+        destinations: reported_rule_values(&rule.destinations),
+        source_ports: reported_rule_ports(&rule.source_ports),
+        destination_ports: reported_rule_ports(&rule.destination_ports),
+        protocols: (!rule.protocols.is_empty()).then(|| rule.protocols.clone()),
+        rule_action: Some(firewall_rule_action(rule.rule_action).to_string()),
+        priority: rule.priority,
+    }
+}
+
+/// What a matched rule does with the flow, as the modelled `RuleAction` spells it
+/// ([`FIREWALL_RULE_ACTION_PASS`] and the two beside it).
+fn firewall_rule_action(action: InspectedRuleAction) -> &'static str {
+    match action {
+        InspectedRuleAction::Pass => FIREWALL_RULE_ACTION_PASS,
+        InspectedRuleAction::Drop => FIREWALL_RULE_ACTION_DROP,
+        InspectedRuleAction::Alert => FIREWALL_RULE_ACTION_ALERT,
+    }
+}
+
+/// A list of values a reported rule states, and `None` where it states none: a criterion that
+/// matches anything constrains nothing, so there is no value to report rather than an empty list.
+fn reported_rule_values(values: &[String]) -> Option<Vec<String>> {
+    (!values.is_empty()).then(|| values.to_vec())
+}
+
+/// The port ranges a reported rule states, as the modelled `PortRange` pairs — `None` where it
+/// states none, for the reason [`reported_rule_values`] gives.
+fn reported_rule_ports(ranges: &[InspectedPortRange]) -> Option<Vec<PortRange>> {
+    (!ranges.is_empty()).then(|| {
+        ranges
+            .iter()
+            .map(|range| PortRange {
+                from: Some(range.from),
+                to: Some(range.to),
+            })
+            .collect()
+    })
 }
 
 /// Does the route `route` name `target_id` as its target?

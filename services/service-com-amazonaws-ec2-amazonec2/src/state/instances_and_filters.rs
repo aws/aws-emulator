@@ -1961,6 +1961,12 @@ impl ComAmazonawsEc2Amazonec2State {
                     record.view.network_path_found = trace.network_path_found;
                     record.view.forward_path_components = Some(trace.forward_path_components);
                     record.view.explanations = Some(trace.explanations);
+                    // "Potential intermediate components of a feasible path"
+                    // (`$AlternatePathHints`): reported only where the trace named one — an
+                    // analysis with nothing to point a client at carries no hints rather than an
+                    // empty list of them.
+                    record.view.alternate_path_hints = (!trace.alternate_path_hints.is_empty())
+                        .then_some(trace.alternate_path_hints);
                 }
                 None => {
                     // A path this emulator traces no components for: the analysis ends in the

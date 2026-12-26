@@ -166,7 +166,7 @@ pub enum GuestEcho {
 /// emulator's state decides which. It is in that range ([`EPHEMERAL_PORT_RANGE`], and the IANA
 /// dynamic range starts at 49152), so a rule naming a SOURCE port range matches a connection
 /// the way it matches a client's.
-const EPHEMERAL_SOURCE_PORT: u16 = 49_152;
+pub(super) const EPHEMERAL_SOURCE_PORT: u16 = 49_152;
 
 /// The path the kernel publishes the EPHEMERAL PORT RANGE at: "`ip_local_port_range` …
 /// contains two numbers defining the minimum and maximum of the range of port numbers used by
@@ -202,11 +202,6 @@ pub fn published_network_sysctl_files() -> Vec<(String, String)> {
         format!("{low}\t{high}\n"),
     )]
 }
-
-/// The id prefix a VPC endpoint carries, which is what makes a route's gateway target an
-/// endpoint rather than a gateway (`com.amazonaws.ec2#CreateRouteRequest$VpcEndpointId` is
-/// reported on the route as its `GatewayId`).
-const VPC_ENDPOINT_ID_PREFIX: &str = "vpce-";
 
 /// How many connection attempts of ONE program are kept for the store to account.
 ///
@@ -1499,16 +1494,16 @@ impl ComAmazonawsEc2Amazonec2State {
             let Some((_, route)) = self.route_to_address(subnet, vpc, address) else {
                 continue;
             };
-            let Some(target) = route.gateway_id.as_deref() else {
+            // Which target is an endpoint is read through the one place this crate asks that
+            // ([`ComAmazonawsEc2Amazonec2State::endpoint_target_of_route`]), so the endpoint a
+            // packet crosses and the one a path analysis reports are the same endpoint.
+            let Some(target) = self.endpoint_target_of_route(&route) else {
                 continue;
             };
-            if !target.starts_with(VPC_ENDPOINT_ID_PREFIX)
-                || !self.vpc_endpoints.contains_key(target)
-                || crossed.iter().any(|held| held == target)
-            {
+            if crossed.iter().any(|held| held == &target) {
                 continue;
             }
-            crossed.push(target.to_string());
+            crossed.push(target);
         }
         crossed
     }

@@ -16,7 +16,9 @@
 
 use serde_json::{json, Value};
 
-use crate::harness::{error_code, error_message, string_at, Harness, NOT_FOUND_MESSAGE};
+use crate::harness::{
+    error_code, error_message, string_at, Harness, ACCOUNT, NOT_FOUND_MESSAGE, REGION,
+};
 
 /// The error code a bad request carries.
 const INVALID_REQUEST: &str = "InvalidRequestException";
@@ -24,9 +26,20 @@ const INVALID_REQUEST: &str = "InvalidRequestException";
 /// The error code a miss carries.
 const NOT_FOUND: &str = "ResourceNotFoundException";
 
-/// The refusal both NAT gateway members carry, as the model states the rule on
-/// each of them.
+/// The refusal the NAT gateway mappings of an ASSOCIATION carry, as the model
+/// states the rule on that member.
 const NOT_PROXY_MODE: &str = "You can't specify this for a firewall that isn't a proxy mode firewall.";
+
+/// The refusal a CASCADE-DELETE of a firewall's NAT gateways carries: the option
+/// belongs to a firewall created with `NoSourcePreservation`, and the firewall it
+/// was asked about rides in the parameter brackets.
+fn cascade_refusal(firewall_name: &str) -> String {
+    format!(
+        "firewall ARN cannot cascade-delete NAT Gateways on a firewall that preserves source IP \
+         addresses. This option is only supported on a firewall created with NoSourcePreservation, \
+         parameter: [arn:aws:network-firewall:{REGION}:{ACCOUNT}:firewall/{firewall_name}]"
+    )
+}
 
 /// Create a firewall named `name` on a policy of its own, and return the policy
 /// ARN so a caller can name it again.
@@ -186,22 +199,25 @@ async fn the_firewall_listing_filters_by_the_firewall_type() {
     }
 }
 
-/// RULE: the NAT gateways a request asks this service to create or delete belong
-/// to a proxy mode firewall — "you can't specify this for a firewall that isn't a
-/// proxy mode firewall" — and every firewall this service holds is a
-/// firewall-endpoint one, so such a request is refused as the bad request it is
-/// and the firewall it named is left untouched.
+/// RULE: the NAT gateways a request asks this service to create or cascade-delete
+/// belong to a PROXY MODE firewall — a firewall created with
+/// `NoSourcePreservation`, "in which the source IP address of the traffic is not
+/// preserved" — and every firewall this service holds preserves it, so such a
+/// request is refused as the bad request it is and the firewall it named is left
+/// untouched.
 ///
-/// The rows span both members: the mappings an association adds, and the delete's
-/// own flag; and, on the other side, the flag's documented default, which deletes
-/// the firewall as before.
+/// The rows span both members: the mappings an association adds, which the model
+/// states its own sentence on, and the delete's own flag, whose refusal names the
+/// parameter, the setting the firewall would have to have been created with and
+/// the firewall's own ARN; and, on the other side, the flag's documented default,
+/// which deletes the firewall as before.
 #[tokio::test]
 async fn nat_gateway_members_are_refused_for_a_firewall_that_is_not_proxy_mode() {
     let harness = Harness::new();
     create_firewall(&harness, "nat-gateways").await;
 
-    // (case, the operation, the request)
-    let rows: [(&str, &str, Value); 3] = [
+    // (case, the operation, the request, the refusal it carries)
+    let rows: [(&str, &str, Value, String); 3] = [
         (
             "one mapping on an association",
             "AssociateSubnets",
@@ -213,6 +229,7 @@ async fn nat_gateway_members_are_refused_for_a_firewall_that_is_not_proxy_mode()
                     "PrivateIps": ["10.0.1.10"],
                 }],
             }),
+            NOT_PROXY_MODE.to_string(),
         ),
         (
             "two mappings on an association",
@@ -229,19 +246,21 @@ async fn nat_gateway_members_are_refused_for_a_firewall_that_is_not_proxy_mode()
                     },
                 ],
             }),
+            NOT_PROXY_MODE.to_string(),
         ),
         (
             "the delete's own flag",
             "DeleteFirewall",
             json!({ "FirewallName": "nat-gateways", "DeleteAssociatedNatGateways": true }),
+            cascade_refusal("nat-gateways"),
         ),
     ];
 
-    for (case, operation, request) in rows {
+    for (case, operation, request, refusal) in rows {
         let (status, body) = harness.call(operation, &request).await;
         assert_eq!(
             (status, error_code(&body).as_str(), error_message(&body).as_str()),
-            (400, INVALID_REQUEST, NOT_PROXY_MODE),
+            (400, INVALID_REQUEST, refusal.as_str()),
             "case {case}: expected the NAT gateway request refused, got {status} {body:?}"
         );
 
@@ -280,4 +299,74 @@ async fn nat_gateway_members_are_refused_for_a_firewall_that_is_not_proxy_mode()
         (400, NOT_FOUND),
         "expected the firewall deleted by the default-flag request, got {status} {body:?}"
     );
+}
+
+/// RULE, the cascade refusal's own half: the firewall the refusal names is the one
+/// the request RESOLVED, so its `parameter: [...]` suffix carries that firewall's
+/// ARN however the request identified it — and a request naming a firewall this
+/// service holds none of is the miss it would be with the flag absent, there being
+/// no firewall for the rule to be a property of.
+///
+/// The rows span how a request identifies the firewall (by name, by ARN, by both),
+/// which firewall of several it names, and a name the store holds nothing under.
+#[tokio::test]
+async fn the_cascade_refusal_names_the_firewall_the_request_resolved() {
+    let harness = Harness::new();
+    for name in ["cascade-one", "cascade-two"] {
+        create_firewall(&harness, name).await;
+    }
+    let arn_of = |name: &str| format!("arn:aws:network-firewall:{REGION}:{ACCOUNT}:firewall/{name}");
+
+    // (case, the request beside the flag, the refusal it carries)
+    let rows: [(&str, Value, (&str, String)); 5] = [
+        (
+            "the first firewall by name",
+            json!({ "FirewallName": "cascade-one" }),
+            (INVALID_REQUEST, cascade_refusal("cascade-one")),
+        ),
+        (
+            "the second firewall by name",
+            json!({ "FirewallName": "cascade-two" }),
+            (INVALID_REQUEST, cascade_refusal("cascade-two")),
+        ),
+        (
+            "a firewall by ARN alone",
+            json!({ "FirewallArn": arn_of("cascade-two") }),
+            (INVALID_REQUEST, cascade_refusal("cascade-two")),
+        ),
+        (
+            "a firewall by name and ARN together",
+            json!({ "FirewallName": "cascade-one", "FirewallArn": arn_of("cascade-one") }),
+            (INVALID_REQUEST, cascade_refusal("cascade-one")),
+        ),
+        (
+            "a name this service holds no firewall under",
+            json!({ "FirewallName": "cascade-absent" }),
+            (NOT_FOUND, NOT_FOUND_MESSAGE.to_string()),
+        ),
+    ];
+
+    for (case, identifier, (code, message)) in rows {
+        let mut request = identifier;
+        request["DeleteAssociatedNatGateways"] = json!(true);
+        let (status, body) = harness.call("DeleteFirewall", &request).await;
+        assert_eq!(
+            (status, error_code(&body).as_str(), error_message(&body).as_str()),
+            (400, code, message.as_str()),
+            "case {case}: expected the cascade refused naming the firewall, got {status} {body:?}"
+        );
+    }
+
+    // Every one of those refusals left both firewalls exactly as they were: the
+    // refused call cascades nothing and deletes nothing.
+    for name in ["cascade-one", "cascade-two"] {
+        let described = harness
+            .ok("DescribeFirewall", &json!({ "FirewallName": name }))
+            .await;
+        assert_eq!(
+            described["Firewall"]["FirewallArn"],
+            json!(arn_of(name)),
+            "case {name}: expected the firewall untouched, got {described:?}"
+        );
+    }
 }
