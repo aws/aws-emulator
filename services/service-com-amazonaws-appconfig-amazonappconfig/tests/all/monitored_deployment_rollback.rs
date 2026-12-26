@@ -581,9 +581,6 @@ enum Monitors {
     None,
     /// One monitor on an alarm forced into the named state, read under an assumable role.
     One(&'static str),
-    /// One monitor on an alarm forced into the named state and NO `AlarmRoleArn`: AppConfig
-    /// reads it as itself.
-    OneWithoutARole(&'static str),
     /// One monitor on an alarm forced into the named state, read under a role whose trust
     /// policy does not name AppConfig.
     OneUnderAnUnassumableRole(&'static str),
@@ -639,11 +636,6 @@ const ROWS: &[Row] = &[
     Row {
         case: "one monitor whose alarm is alarming",
         monitors: Monitors::One(STATE_ALARM),
-        outcome: Outcome::RolledBackByTheAlarm,
-    },
-    Row {
-        case: "one monitor with no role whose alarm is alarming",
-        monitors: Monitors::OneWithoutARole(STATE_ALARM),
         outcome: Outcome::RolledBackByTheAlarm,
     },
     Row {
@@ -705,15 +697,6 @@ async fn monitors_of(
             let arn = given_alarm(router, &name, state_value).await;
             Declared {
                 monitors: vec![json!({ "AlarmArn": arn, "AlarmRoleArn": assumable })],
-                held: vec![(name, state_value)],
-                unreadable_role: None,
-            }
-        }
-        Monitors::OneWithoutARole(state_value) => {
-            let name = format!("alarm-{index}");
-            let arn = given_alarm(router, &name, state_value).await;
-            Declared {
-                monitors: vec![json!({ "AlarmArn": arn })],
                 held: vec![(name, state_value)],
                 unreadable_role: None,
             }

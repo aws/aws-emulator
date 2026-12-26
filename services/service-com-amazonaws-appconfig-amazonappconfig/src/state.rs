@@ -67,6 +67,10 @@ pub mod deployment_clock;
 mod experiment_delivery;
 pub use experiment_delivery::*;
 pub mod extension_actions;
+/// The bounds a caller-supplied extension identifier and action URI carry beyond the ones
+/// the walk ahead of a handler reports, and the refusals a value outside them earns.
+mod extension_bounds;
+pub use extension_bounds::*;
 /// The extension and extension-association records an account holds, with the store
 /// methods every operation reaches them through.
 mod extension_store;

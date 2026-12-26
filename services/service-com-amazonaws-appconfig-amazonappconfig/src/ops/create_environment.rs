@@ -185,6 +185,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // Every `Monitor` this request would store must name the role AppConfig reads its
+        // alarm under, checked through the same function `UpdateEnvironment` refuses through
+        // and before anything is written; see
+        // `state::alarm_monitors::first_monitor_rejection`.
+        if let Some(reason) = input
+            .monitors
+            .as_deref()
+            .and_then(crate::state::alarm_monitors::first_monitor_rejection)
+        {
+            return Err(CreateEnvironmentErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
+
         let mut store = state.lock();
 
         // An environment only exists under an application, so the parent is resolved

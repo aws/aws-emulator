@@ -159,6 +159,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
 
+        // Whether `ExtensionIdentifier` can name an extension AT ALL is the member's own
+        // shape, settled before the lookup: an identifier that is no ARN addresses the
+        // extension by name, and a value longer than a name may be is a malformed input
+        // rather than a missing extension (`state::extension_identifier_rejection`).
+        if let Some(reason) = crate::state::extension_identifier_rejection(&input.extension_identifier)
+        {
+            return Err(bad_request(reason));
+        }
+
         // `ExtensionIdentifier` is "the name, the ID, or the Amazon Resource Name (ARN)
         // of the extension", and all three resolve through the one state function every
         // extension operation uses — over both halves of the account's catalogue, so one
@@ -203,6 +212,18 @@ fn not_found(message: String) -> GetExtensionError {
     GetExtensionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
         resource_name: None,
+    })
+    .into()
+}
+
+/// The `BadRequestException` (HTTP 400) this operation answers an input it will not look an
+/// extension up by: "The input fails to satisfy the constraints specified by an Amazon Web
+/// Services service."
+fn bad_request(message: String) -> GetExtensionError {
+    GetExtensionErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+        reason: None,
+        details: None,
     })
     .into()
 }

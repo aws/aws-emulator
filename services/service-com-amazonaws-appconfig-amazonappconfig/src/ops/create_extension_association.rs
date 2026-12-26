@@ -212,6 +212,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
+        // The same reading of `ExtensionIdentifier`'s own shape, settled before either end
+        // of the association is looked up: an identifier that is no ARN addresses the
+        // extension by name, and a value longer than a name may be is a malformed input
+        // rather than a missing extension (`state::extension_identifier_rejection`).
+        if let Some(reason) =
+            crate::state::extension_identifier_rejection(&input.extension_identifier)
+        {
+            return Err(bad_request(reason));
+        }
+
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 

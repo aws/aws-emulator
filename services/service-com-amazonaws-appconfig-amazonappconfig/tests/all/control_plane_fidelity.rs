@@ -262,7 +262,10 @@ async fn an_environment_reports_its_state_in_the_wire_form_on_every_read() {
             "with one monitor",
             json!({
                 "Name": "monitored",
-                "Monitors": [{ "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:one" }],
+                "Monitors": [{
+                    "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:one",
+                    "AlarmRoleArn": RETRIEVAL_ROLE,
+                }],
             }),
         ),
         (

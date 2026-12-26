@@ -189,6 +189,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "{unknown} is not an AppConfig action point."
                 )));
             }
+            // The same reading of an action's `Uri` `CreateExtension` applies, through the
+            // same function: an update replaces the whole `ActionsMap`, so a URI it carries
+            // is one this service would store and dispatch to.
+            if let Some(reason) = crate::state::first_action_uri_rejection(actions) {
+                return Err(bad_request(reason));
+            }
+        }
+
+        // `ExtensionIdentifier` carries the name form's own bound, checked before anything
+        // this request names is resolved; see `state::extension_identifier_rejection`.
+        if let Some(reason) =
+            crate::state::extension_identifier_rejection(&input.extension_identifier)
+        {
+            return Err(bad_request(reason));
         }
 
         let region = crate::state::request_region(ctx.parts());

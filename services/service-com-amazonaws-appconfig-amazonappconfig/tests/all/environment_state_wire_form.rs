@@ -273,7 +273,10 @@ async fn an_environment_with_no_deployment_reports_ready_for_deployment_on_every
             json!({
                 "Name": "monitored",
                 "Monitors": [
-                    { "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:one" },
+                    {
+                        "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:one",
+                        "AlarmRoleArn": "arn:aws:iam::000000000000:role/appconfig-monitor",
+                    },
                     {
                         "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:two",
                         "AlarmRoleArn": "arn:aws:iam::000000000000:role/appconfig-monitor",

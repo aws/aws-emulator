@@ -30,9 +30,9 @@
 //!
 //! The rows differ along what the rule generalises over: what the monitor shows (an alarm that
 //! goes alarming while the deployment bakes, an alarm already alarming, a monitor role whose
-//! trust policy withholds the grant, and monitors that show nothing at all), whether the monitor
-//! names a role at all, whether a version of the profile was already in service in that
-//! environment, and the media type and bytes of the configurations deployed.
+//! trust policy withholds the grant, and monitors that show nothing at all), whether a version of
+//! the profile was already in service in that environment, and the media type and bytes of the
+//! configurations deployed.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -716,14 +716,13 @@ fn shown(bytes: &[u8]) -> String {
     }
 }
 
-/// What the environment's single monitor names: whether it carries an `AlarmRoleArn` at all, and
-/// whether the role it names is one AppConfig may assume.
+/// What the environment's single monitor names: whether the role it carries is one AppConfig may
+/// assume. A monitor always carries one — AppConfig refuses a `Monitor` with no `AlarmRoleArn`,
+/// because that is the role the alarm is read under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MonitorRole {
     /// A role whose trust policy names AppConfig: the alarm can be read.
     Trusted,
-    /// No `AlarmRoleArn` at all; AppConfig reads the alarm as itself.
-    None,
     /// A role whose trust policy names another service: the alarm cannot be read at all.
     Untrusted,
 }
@@ -775,8 +774,8 @@ const ROWS: &[Row] = &[
         outcome: Outcome::RolledBackByTheAlarm,
     },
     Row {
-        case: "an alarm already in ALARM, monitored under no role at all, nothing in service yet",
-        role: MonitorRole::None,
+        case: "an alarm already in ALARM when the deployment starts, nothing in service yet",
+        role: MonitorRole::Trusted,
         before: STATE_ALARM,
         during: STATE_ALARM,
         in_service: None,
@@ -865,7 +864,6 @@ async fn an_environments_monitors_decide_the_deployment_and_what_the_data_plane_
         let alarm = given_alarm(&router, case, &alarm_name, row.before).await;
         let monitor = match row.role {
             MonitorRole::Trusted => json!({ "AlarmArn": alarm, "AlarmRoleArn": trusted }),
-            MonitorRole::None => json!({ "AlarmArn": alarm }),
             MonitorRole::Untrusted => json!({ "AlarmArn": alarm, "AlarmRoleArn": untrusted }),
         };
         // Its own environment and profile per row: an environment takes one deployment at a

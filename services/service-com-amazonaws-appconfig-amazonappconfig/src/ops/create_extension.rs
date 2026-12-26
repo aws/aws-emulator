@@ -220,6 +220,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 "{unknown} is not an AppConfig action point."
             )));
         }
+        // "The extension URI associated to the action point … an ARN for one of the
+        // following: an Lambda function, an Amazon Simple Queue Service queue, an Amazon
+        // Simple Notification Service topic, or the Amazon EventBridge default event bus" —
+        // so a URI naming one of those services has to address a resource THERE, and one
+        // that cannot be dispatched to is refused rather than stored
+        // (`state::action_uri_rejection`). The URI's own `length 1..2048` is a modelled
+        // constraint the walk ahead of this handler already refuses.
+        if let Some(reason) = crate::state::first_action_uri_rejection(&input.actions) {
+            return Err(bad_request(reason));
+        }
 
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();

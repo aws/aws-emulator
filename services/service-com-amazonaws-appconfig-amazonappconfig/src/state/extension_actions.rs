@@ -1002,6 +1002,22 @@ fn names_resource_directly(resource: &str) -> bool {
     !resource.contains('/') && !resource.contains(':')
 }
 
+/// Whether `uri` names one of the four services an extension action's target lives in — "an
+/// Lambda function, an Amazon Simple Queue Service queue, an Amazon Simple Notification
+/// Service topic, or the Amazon EventBridge default event bus"
+/// (`smithy_query(query="doc",shape="Action",member="Uri")`).
+///
+/// This is [`TargetKind::of`] asked as a yes-or-no, for the caller that has to decide
+/// whether a `Uri` a request carries is one AppConfig could ever dispatch to rather than
+/// which client to dispatch it with — the create and update paths
+/// (`super::extension_bounds`). It is answered here, beside the dispatch itself, so what a
+/// `Uri` names is read in ONE place: a URI the dispatch would find no target at cannot be
+/// read as naming one when the request carrying it is admitted.
+#[must_use]
+pub fn names_a_target_service(uri: &str) -> bool {
+    TargetKind::of(uri).is_some()
+}
+
 /// The queue url of an SQS queue ARN: SQS addresses a queue by
 /// `<endpoint>/<account>/<QueueName>`, the form every SQS operation takes as its
 /// `QueueUrl`.

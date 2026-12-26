@@ -170,6 +170,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
+        // Whether `ExtensionIdentifier` can name an extension AT ALL is the member's own
+        // shape, settled before anything is resolved: an identifier that is no ARN addresses
+        // the extension by name, and a value longer than a name may be is a malformed input
+        // rather than a missing extension (`state::extension_identifier_rejection`).
+        if let Some(reason) =
+            crate::state::extension_identifier_rejection(&input.extension_identifier)
+        {
+            return Err(bad_request(reason));
+        }
+
         // An AWS-authored extension is AppConfig's, not this account's: no
         // `CreateExtension` call made it and no delete unmakes it. Refusing it with the
         // modelled 400 is what keeps this operation honest both ways, exactly as
@@ -177,18 +187,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // deletion that removed nothing, and a 404 would deny an extension
         // `GetExtension` and `ListExtensions` still report.
         if crate::state::aws_authored_extension(&input.extension_identifier, &region).is_some() {
-            return Err(DeleteExtensionErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(format!(
-                        "Extension {} is an Amazon Web Services authored AppConfig extension \
-                         and cannot be deleted.",
-                        input.extension_identifier
-                    )),
-                    reason: None,
-                    details: None,
-                },
-            )
-            .into());
+            return Err(bad_request(format!(
+                "Extension {} is an Amazon Web Services authored AppConfig extension \
+                 and cannot be deleted.",
+                input.extension_identifier
+            )));
         }
 
         // `ExtensionIdentifier` is "the name, ID, or Amazon Resource Name (ARN) of the
@@ -219,19 +222,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // they belong to, and how many associations of that version are still there.
         let associations = store.extension_version_association_count(&extension_id, version_number);
         if associations > 0 {
-            return Err(DeleteExtensionErrorModeled::BadRequestException(
-                BadRequestException {
-                    message: Some(format!(
-                        "Cannot delete extension {extension_id}, version {version_number}, for \
-                         account {}, as there are {associations} associations of the extension \
-                         still existing.",
-                        ::engine::emulator_account_id()
-                    )),
-                    reason: None,
-                    details: None,
-                },
-            )
-            .into());
+            return Err(bad_request(format!(
+                "Cannot delete extension {extension_id}, version {version_number}, for \
+                 account {}, as there are {associations} associations of the extension \
+                 still existing.",
+                ::engine::emulator_account_id()
+            )));
         }
 
         // The delete IS the removal of the stored record: the version goes, and with it
@@ -255,6 +251,18 @@ fn not_found(message: String) -> DeleteExtensionError {
     DeleteExtensionErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
         resource_name: None,
+    })
+    .into()
+}
+
+/// The `BadRequestException` (HTTP 400) this operation answers a delete it will not perform
+/// with: "The input fails to satisfy the constraints specified by an Amazon Web Services
+/// service."
+fn bad_request(message: String) -> DeleteExtensionError {
+    DeleteExtensionErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+        reason: None,
+        details: None,
     })
     .into()
 }

@@ -404,6 +404,49 @@ pub fn unable_to_assume_monitor_role(role_arn: &str) -> String {
     format!("Unable to assume environment monitor role: {role_arn}")
 }
 
+/// The member a `Monitor` names the monitoring role at, as a validation clause spells a
+/// member path: `AlarmRoleArn` in lowerCamel.
+pub const ALARM_ROLE_ARN_MEMBER: &str = "alarmRoleArn";
+
+/// Why `monitors` is no `MonitorList` AppConfig will hold an environment to, or `None` when
+/// every monitor in it can be watched.
+///
+/// `AlarmRoleArn` is the "ARN of an Identity and Access Management (IAM) role for AppConfig
+/// to monitor `AlarmArn`"
+/// (`smithy_query(query="doc",shape="Monitor",member="AlarmRoleArn")`) — the role the read
+/// of that alarm is made under ([`role_grant`]) — so a monitor that names none declares an
+/// alarm AppConfig has no way to watch, and an environment holding one would carry a
+/// rollback trigger that can never fire. AppConfig requires it: the member is optional in
+/// the model, which makes this a service-side rule rather than one the schema walk can
+/// refuse, and the recorded refusal states it as the null-member validation error below.
+///
+/// The monitors are walked in the order the request declares them, so the monitor the
+/// refusal is about is the first one a caller reading the list would reach. Every operation
+/// that SETS an environment's `Monitors` — the create and the update — refuses through this
+/// one function, so the two cannot drift apart.
+#[must_use]
+pub fn first_monitor_rejection(monitors: &[Monitor]) -> Option<String> {
+    monitors
+        .iter()
+        .any(|monitor| monitor.alarm_role_arn.is_none())
+        .then(monitor_role_required_message)
+}
+
+/// How AppConfig refuses a `Monitor` that names no role for AppConfig to read its alarm
+/// under.
+///
+/// Stated in the same `N validation error detected: …` envelope every cross-field rule of
+/// this service is stated in (`super::retrieval_role_required_message`), naming the member
+/// that was null and the requirement it broke. Nothing of the request is echoed: the member
+/// carried no value to echo.
+#[must_use]
+pub fn monitor_role_required_message() -> String {
+    format!(
+        "1 validation error detected: Value null at '{ALARM_ROLE_ARN_MEMBER}' failed to \
+         satisfy constraint: Member must not be null."
+    )
+}
+
 /// What the account's CloudWatch store reports about each of `alarm_arns` it HOLDS, and
 /// whether that store could be read at all.
 ///

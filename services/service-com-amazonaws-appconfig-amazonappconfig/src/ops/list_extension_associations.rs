@@ -171,6 +171,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
 
+        // Whether the `ExtensionIdentifier` filter can name an extension AT ALL is the
+        // member's own shape, settled before the catalogue is read: an identifier that is no
+        // ARN addresses the extension by name, and a value longer than a name may be is a
+        // malformed input (`state::extension_identifier_rejection`) — refused rather than
+        // answered with a successful, meaningless page.
+        if let Some(reason) = input
+            .extension_identifier
+            .as_deref()
+            .and_then(crate::state::extension_identifier_rejection)
+        {
+            return Err(bad_request(reason));
+        }
+
         // "The name, the ID, or the Amazon Resource Name (ARN) of the extension", resolved
         // the way every operation taking an `ExtensionIdentifier` resolves one, so all
         // three forms narrow the listing over the whole catalogue the account can see. An
@@ -248,16 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.max_results,
         ) {
             Ok(page) => page,
-            Err(message) => {
-                return Err(ListExtensionAssociationsErrorModeled::BadRequestException(
-                    BadRequestException {
-                        message: Some(message),
-                        reason: None,
-                        details: None,
-                    },
-                )
-                .into())
-            }
+            Err(message) => return Err(bad_request(message)),
         };
 
         Ok(ListExtensionAssociationsOutput {
@@ -275,4 +279,16 @@ fn nothing_listed() -> ListExtensionAssociationsOutput {
         items: Some(Vec::new()),
         next_token: None,
     }
+}
+
+/// The `BadRequestException` (HTTP 400) this operation answers an input it will not list
+/// from with: "The input fails to satisfy the constraints specified by an Amazon Web
+/// Services service."
+fn bad_request(message: String) -> ListExtensionAssociationsError {
+    ListExtensionAssociationsErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+        reason: None,
+        details: None,
+    })
+    .into()
 }

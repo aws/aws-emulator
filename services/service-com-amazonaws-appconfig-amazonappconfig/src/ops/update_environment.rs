@@ -158,6 +158,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let now = std::time::SystemTime::now();
+        // Every `Monitor` this request would store must name the role AppConfig reads its
+        // alarm under, checked through the same function `CreateEnvironment` refuses
+        // through and before anything is written; see
+        // `state::alarm_monitors::first_monitor_rejection`.
+        if let Some(reason) = input
+            .monitors
+            .as_deref()
+            .and_then(crate::state::alarm_monitors::first_monitor_rejection)
+        {
+            return Err(UpdateEnvironmentErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(reason),
+                    reason: None,
+                    details: None,
+                },
+            )
+            .into());
+        }
         // A deployment whose environment's monitored CloudWatch alarms have already made a
         // rollback due is rolled back before this update reports the environment's state:
         // that breach fell due at an instant that has passed, so the state answered here is

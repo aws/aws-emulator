@@ -680,13 +680,22 @@ async fn environments_and_profiles_round_trip_with_their_optional_members() {
         ("no monitors", serde_json::json!([])),
         (
             "one monitor",
-            serde_json::json!([{ "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:latency" }]),
+            serde_json::json!([{
+                "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:latency",
+                "AlarmRoleArn": "arn:aws:iam::000000000000:role/appconfig-monitor",
+            }]),
         ),
         (
             "two monitors",
             serde_json::json!([
-                { "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:a" },
-                { "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:b" },
+                {
+                    "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:a",
+                    "AlarmRoleArn": "arn:aws:iam::000000000000:role/appconfig-monitor",
+                },
+                {
+                    "AlarmArn": "arn:aws:cloudwatch:us-east-1:000000000000:alarm:b",
+                    "AlarmRoleArn": "arn:aws:iam::000000000000:role/appconfig-monitor",
+                },
             ]),
         ),
     ];
