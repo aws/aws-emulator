@@ -279,6 +279,24 @@ pub const DECLARED_PROPERTIES: &[DeclaredProperties] = &[
         resource_type: "AWS::CloudFormation::WaitConditionHandle",
         declared: &[],
     },
+    // The two `AWS::ARCZonalShift::*` types, each of which states its whole property set in a
+    // handful of members. A zonal autoshift configuration states the managed resource it is
+    // ABOUT and the two records Amazon Application Recovery Controller holds for it; the
+    // account's own notification setting states the status it puts in force beside the two its
+    // schema marks read-only (the account and the Region whose setting it is), which a
+    // declaration may carry and a deployment ignores. Neither type publishes a `Tags` property:
+    // a configuration ARC keeps about a resource it did not create and an account-level setting
+    // are no taggable resources of that service
+    // ([`crate::state::provisioner::arc_zonal_shift`] holds both sets, and its deployment says
+    // the same), so a declaration stating tags states a member the type does not have.
+    DeclaredProperties {
+        resource_type: crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION,
+        declared: crate::state::provisioner::arc_zonal_shift::ZONAL_AUTOSHIFT_CONFIGURATION_PROPERTIES,
+    },
+    DeclaredProperties {
+        resource_type: crate::state::provisioner::arc_zonal_shift::ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS,
+        declared: crate::state::provisioner::arc_zonal_shift::AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_PROPERTIES,
+    },
     // `AWS::Lambda::LayerVersion`: the `PublishLayerVersion` members the type passes straight
     // through ([`crate::state::provisioning::lambda_layer_version`] maps them) — the archive the
     // version is published from, the sentence describing it, the runtimes and architectures it

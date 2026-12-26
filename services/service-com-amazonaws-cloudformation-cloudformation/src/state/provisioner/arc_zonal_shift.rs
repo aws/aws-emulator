@@ -81,6 +81,37 @@ const PRACTICE_RUN_CONFIGURATION_PROPERTY: &str = "PracticeRunConfiguration";
 /// The one property of the notification-status type: the setting to put in force.
 const STATUS_PROPERTY: &str = "Status";
 
+/// Every property [`ARC_ZONAL_SHIFT_ZONAL_AUTOSHIFT_CONFIGURATION`] has, in the order its
+/// reference publishes them: the two records ARC holds about the managed resource, and the
+/// resource they are about. The type's schema marks none of them read-only — nothing of this
+/// resource is ARC's to mint — and it states no property besides, a configuration ARC keeps
+/// about a resource it did not create being no taggable resource of that service, which is why
+/// the type publishes no `Tags` ([`super::resource_creation`] says the same of its
+/// deployment).
+///
+/// Visible to the whole of this service's state module because the PRE-DEPLOYMENT stage holds
+/// a declaration of this type to exactly this set
+/// ([`crate::state::property_validation::declared_properties`]): the properties the type HAS
+/// are the properties this provider applies, so the two cannot drift.
+pub(in crate::state) const ZONAL_AUTOSHIFT_CONFIGURATION_PROPERTIES: &[&str] = &[
+    PRACTICE_RUN_CONFIGURATION_PROPERTY,
+    RESOURCE_IDENTIFIER_PROPERTY,
+    ZONAL_AUTOSHIFT_STATUS_PROPERTY,
+];
+
+/// Every property [`ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS`] has, in that same
+/// order: the setting the declaration puts in force, beside the account and the Region whose
+/// setting it is — the two the schema marks READ-ONLY, which a declaration may carry and a
+/// deployment ignores, and which are what the type publishes as its `Fn::GetAtt` attributes
+/// ([`AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_ATTRIBUTES`]). An account-level setting is no
+/// taggable resource of that service either, so this type publishes no `Tags` and states
+/// nothing else at all.
+///
+/// Shared with the pre-deployment stage for the reason
+/// [`ZONAL_AUTOSHIFT_CONFIGURATION_PROPERTIES`] is.
+pub(in crate::state) const AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS_PROPERTIES: &[&str] =
+    &[ACCOUNT_ID_ATTRIBUTE, REGION_ATTRIBUTE, STATUS_PROPERTY];
+
 /// The two `Fn::GetAtt` attributes an
 /// [`ARC_ZONAL_SHIFT_AUTOSHIFT_OBSERVER_NOTIFICATION_STATUS`] publishes, in the sorted order
 /// a resource's own attribute map holds them in: the ACCOUNT and the REGION whose setting the
