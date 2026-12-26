@@ -951,18 +951,19 @@ async fn an_enum_value_set_is_listed_in_the_order_this_service_states_it() {
     );
 }
 
-/// RULE 1 over the operations that WRITE: a create, a put, an update and a batch disposal all
-/// state the `@length` bound the offending input broke ahead of its expression, exactly as the
-/// reads and the lists above do — the order is a property of the builder rather than of one
-/// operation.
+/// RULE 1 over the operations that WRITE: a create, a put, an update, a batch copy and a batch
+/// disposal all state the `@length` bound the offending input broke ahead of its expression,
+/// exactly as the reads and the lists above do — the order is a property of the builder rather
+/// than of one operation.
 ///
 /// Rows differ along the operation and its method (POST, PUT), where the offending input
 /// travels (a query parameter and a body member), which input carries it (`domain`,
-/// `domainOwner`, `repository`), the shape it targets (`DomainName` @length 2..50,
-/// `AccountId` @length 12..12, `RepositoryName` @length 2..100), which bound the value broke
-/// (the ceiling and the floor) and how far past that bound it is (one character, and four
-/// times the ceiling). Each shape's expression admits no value longer than its ceiling and
-/// none shorter than its floor, so every value below breaks the bound and the expression.
+/// `domainOwner`, `repository`, `destinationRepository`), the shape it targets (`DomainName`
+/// @length 2..50, `AccountId` @length 12..12, `RepositoryName` @length 2..100), which bound the
+/// value broke (the ceiling and the floor, each on more than one shape) and how far past that
+/// bound it is (one character, and four times the ceiling). Each shape's expression admits no
+/// value longer than its ceiling and none shorter than its floor, so every value below breaks
+/// the bound and the expression.
 #[tokio::test]
 async fn the_write_operations_state_the_length_bound_before_the_expression() {
     let router = emulator();
@@ -976,6 +977,8 @@ async fn the_write_operations_state_the_length_bound_before_the_expression() {
     let over_long_repository = format!("R{}9", "n".repeat(99));
     // 13 digits: one past `AccountId`'s 12-character ceiling, which its expression fixes too.
     let over_long_account = "1".repeat(13);
+    // 11 digits: one under the same shape's 12-character floor, which its expression fixes too.
+    let short_account = "1".repeat(11);
 
     // The two clauses a `domain` past its ceiling earns, in the order the rule requires.
     let domain_ceiling = |value: &str| {
@@ -1101,6 +1104,61 @@ async fn the_write_operations_state_the_length_bound_before_the_expression() {
                 "repository",
                 REPOSITORY_NAME_PATTERN,
                 &at_least(2),
+            )),
+        },
+        Case {
+            // A batch COPY, whose offending input travels beside two repository inputs.
+            label: "CopyPackageVersions, domain past its ceiling".to_string(),
+            method: "POST",
+            uri: format!(
+                "/v1/package/versions/copy?domain={over_long_domain}&source-repository=ok-repo\
+                 &destination-repository=other-repo&format=npm&package=ok-package"
+            ),
+            body: Some(json!({ "versions": ["1.0.0"] })),
+            message: domain_ceiling(&over_long_domain),
+        },
+        Case {
+            // The same operation's OTHER repository input, under its floor: the bound still
+            // opens that input's clauses.
+            label: "CopyPackageVersions, destinationRepository under its floor".to_string(),
+            method: "POST",
+            uri: "/v1/package/versions/copy?domain=ok-domain&source-repository=ok-repo\
+                  &destination-repository=Z&format=npm&package=ok-package"
+                .to_string(),
+            body: Some(json!({ "versions": ["1.0.0"] })),
+            message: envelope(&bound_then_pattern(
+                "Z",
+                "destinationRepository",
+                REPOSITORY_NAME_PATTERN,
+                &at_least(2),
+            )),
+        },
+        Case {
+            label: "UpdatePackageGroupOriginConfiguration, domain past its ceiling".to_string(),
+            method: "PUT",
+            uri: format!(
+                "/v1/package-group-origin-configuration?domain={over_long_domain}\
+                 &package-group=%2Fnpm%2F*"
+            ),
+            body: Some(json!({ "restrictions": { "PUBLISH": "ALLOW" } })),
+            message: domain_ceiling(&over_long_domain),
+        },
+        Case {
+            // The twelve-character shape under its FLOOR, where the last row below takes it
+            // past its ceiling: whichever bound the value broke, that bound opens the clauses.
+            label: "UpdatePackageGroupOriginConfiguration, domainOwner under its floor"
+                .to_string(),
+            method: "PUT",
+            uri: format!(
+                "/v1/package-group-origin-configuration?domain=ok-domain\
+                 &package-group=%2Fnpm%2F*&domain-owner={short_account}"
+            ),
+            body: Some(json!({ "restrictions": { "PUBLISH": "ALLOW" } })),
+            message: envelope(&bound_then_pattern(
+                &short_account,
+                "domainOwner",
+                ACCOUNT_ID_PATTERN,
+                &at_least(12),
             )),
         },
         Case {
