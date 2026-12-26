@@ -116,10 +116,18 @@ pub fn lookup_not_found_message(identifier: &str) -> String {
 }
 
 /// The message a request for an SLO the store holds nothing under earns, whichever
-/// operation addressed it: the `sloId` the request addressed it by, which is an SLO's
-/// identity inside its space.
+/// operation addressed it — a read, an update, or a call that names the SLO as the
+/// resource its own rule is built on.
+///
+/// Recorded behavior, and one of the kinds whose text is a SENTENCE rather than the colon
+/// form above: the kind, then the `sloId` the request addressed the SLO by in single
+/// quotes, then the fixed words and the trailing period. Only that identifier varies.
+///
+/// The space the request scoped the SLO to is NOT in it: an SLO of another space misses the
+/// same way as an SLO of no space at all, and the sentence states only the SLO that is not
+/// there.
 pub fn slo_not_found_message(slo_id: &str) -> String {
-    not_found_message(SLO_NOT_FOUND_RESOURCE, slo_id)
+    format!("{SLO_NOT_FOUND_RESOURCE} '{slo_id}' does not exist.")
 }
 
 /// The message a request for an experiment the store holds nothing under earns, whichever

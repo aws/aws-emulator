@@ -16,7 +16,11 @@
 //!   SLO's identity, so two SLOs of one space may share one;
 //! * `OmniSlo.state` is absent on create and computed on read: the store holds no
 //!   telemetry for an SLI's query to read, so the SLO cannot be measured and reports
-//!   NODATA;
+//!   NODATA, with the reason that state carries;
+//! * `sloArn` names this surface's own SLO resource type, and every reader reports the
+//!   same ARN the create minted;
+//! * a request for an SLO the store does not hold is worded by one not-found sentence,
+//!   whichever operation reported the miss;
 //! * the definition rules the model documents — which SLI halves combine, the target's
 //!   published bounds, the published window lengths, a period query whose range comes from
 //!   the period — are enforced on the create AND on the update, and nothing is persisted for
@@ -49,9 +53,9 @@ use omni::ops::create_omni_slo::{CreateOmniSlo, CreateOmniSloError};
 use omni::ops::create_space::CreateSpace;
 use omni::ops::delete_omni_slo::{DeleteOmniSlo, DeleteOmniSloError};
 use omni::ops::get_alert::GetAlert;
-use omni::ops::get_omni_slo::{GetOmniSlo, GetOmniSloError};
+use omni::ops::get_omni_slo::{GetOmniSlo, GetOmniSloError, GetOmniSloErrorModeled};
 use omni::ops::list_omni_slos::{ListOmniSlos, ListOmniSlosError};
-use omni::ops::update_omni_slo::{UpdateOmniSlo, UpdateOmniSloError};
+use omni::ops::update_omni_slo::{UpdateOmniSlo, UpdateOmniSloError, UpdateOmniSloErrorModeled};
 use omni::ops::types::{
     AccessGrantPrincipal, AlertEvaluation, AlertRuleQuery, CreateAccessGrantInput,
     CreateAccessProfileInput, CreateAlertInput, CreateDomainInput, CreateOmniSloInput,
@@ -61,8 +65,9 @@ use omni::ops::types::{
     SloCalendarWindow, SloErrorBudgetCondition, SloObjective, SloRollingWindow, SloRule,
     SloServiceAttributes, SloTimeWindow, UpdateOmniSloInput, UpdateOmniSloOutput,
 };
+use omni::scaffolded::Scaffolded;
 use omni::state::{
-    slo_in_use_message, slo_not_found_message, ACCESS_PROFILE_RESOURCE_TYPE,
+    slo_in_use_message, ACCESS_PROFILE_RESOURCE_TYPE,
     ASSUME_ACCESS_PROFILE_ACTION, CONFLICT_TYPE_RESOURCE_IN_USE,
     SLO_ROLLING_WINDOW_DAYS as MODELLED_ROLLING_WINDOW_DAYS, SLO_STATE_NODATA,
 };
@@ -526,9 +531,11 @@ async fn a_created_slo_round_trips_through_get_and_reports_its_derived_members()
             "case {case:?}: expected an ARN in the signed Region, got {:?}",
             created.slo_arn
         );
-        assert!(
-            created.slo_arn.ends_with(&format!("slo/{}", created.slo_id)),
-            "case {case:?}: expected the ARN to carry the SLO's own id, got {:?}",
+        assert_eq!(
+            created.slo_arn,
+            expected_slo_arn(&created.slo_id),
+            "case {case:?}: expected {:?}, got {:?}",
+            expected_slo_arn(&created.slo_id),
             created.slo_arn
         );
         assert!(
@@ -828,19 +835,15 @@ async fn an_slo_is_addressed_by_its_space_and_its_id() {
     }
 
     // The miss is worded by the service's one SLO template, so a caller reads the same
-    // sentence whichever operation reported it.
-    match omni.get_slo(&space_id, MISSING_SLO_ID).await {
-        Err(error) => {
-            let rendered = format!("{error:?}");
-            let expected = slo_not_found_message(MISSING_SLO_ID);
-            assert!(
-                rendered.contains(&expected),
-                "case {:?}: expected the miss to carry {expected:?}, got {rendered}",
-                "the miss wording"
-            );
-        }
-        Ok(output) => panic!("expected a miss, got Ok({output:?})"),
-    }
+    // sentence whichever operation reported it — the sentence `expected_slo_miss` spells
+    // independently of the crate.
+    let rendered = get_miss_message("the miss wording", omni.get_slo(&space_id, MISSING_SLO_ID).await);
+    let expected = expected_slo_miss(MISSING_SLO_ID);
+    assert_eq!(
+        rendered, expected,
+        "case {:?}: expected the miss to read {expected:?}, got {rendered:?}",
+        "the miss wording"
+    );
 
     // A space the store does not hold is a miss on the listing too, rather than an empty
     // page.
@@ -1636,6 +1639,257 @@ async fn an_omitted_default_is_materialized_and_every_reader_reports_it() {
             (patched_day, Some("UTC")),
             "case {case:?}: expected the update to store ({patched_day:?}, Some(\"UTC\")), got \
              {window:?}"
+        );
+    }
+}
+
+/// This service's ARN namespace, from its `awsService.arnNamespace`
+/// (`smithy_query(query="service_info")`). Spelled here independently of the crate under
+/// test.
+const ARN_NAMESPACE: &str = "cloudwatch";
+
+/// The resource type an SLO of THIS surface is addressed by in an ARN: the Omni SLO, named
+/// for the surface that owns it exactly as this surface's dashboard is an `omni-dashboard`,
+/// and not the bare `slo` of the separate CloudWatch Application Signals objective. Spelled
+/// here independently of the crate under test.
+const OMNI_SLO_ARN_RESOURCE_TYPE: &str = "omni-slo";
+
+/// `SloNoDataReason`'s value for an SLO whose SLI has produced no measurement yet, from
+/// `smithy_query(query="doc",shape="SloNoDataReason")`: `INITIALIZING` is "the SLO, or its
+/// updated SLI, has not produced its first measurement yet". This store holds no telemetry
+/// for an SLI to read, so no measurement of an SLO has been taken.
+const NO_DATA_REASON_INITIALIZING: &str = "INITIALIZING";
+
+/// The ARN every reader and writer is expected to report for the SLO `slo_id`: the
+/// namespace, the Region the request was signed for, the caller's account, and the Omni SLO
+/// resource type with the SLO's own id.
+fn expected_slo_arn(slo_id: &str) -> String {
+    format!(
+        "arn:aws:{ARN_NAMESPACE}:{REGION}:{}:{OMNI_SLO_ARN_RESOURCE_TYPE}/{slo_id}",
+        engine::emulator_account_id()
+    )
+}
+
+/// The not-found sentence this service is expected to word a missing SLO with: the kind,
+/// the `sloId` the request addressed it by in single quotes, and the fixed words with their
+/// trailing period. Spelled here independently of the crate under test.
+fn expected_slo_miss(slo_id: &str) -> String {
+    format!("SLO '{slo_id}' does not exist.")
+}
+
+/// The `message` a `GetOmniSlo` miss carries, or a panic naming what came back instead.
+fn get_miss_message(case: &str, result: Result<GetOmniSloOutput, GetOmniSloError>) -> String {
+    match result {
+        Err(Scaffolded::Modeled(GetOmniSloErrorModeled::ResourceNotFoundException(error))) => {
+            error.message
+        }
+        other => panic!("case {case:?}: expected a ResourceNotFoundException, got {other:?}"),
+    }
+}
+
+/// The `message` an `UpdateOmniSlo` miss carries, or a panic naming what came back instead.
+fn update_miss_message(
+    case: &str,
+    result: Result<UpdateOmniSloOutput, UpdateOmniSloError>,
+) -> String {
+    match result {
+        Err(Scaffolded::Modeled(UpdateOmniSloErrorModeled::ResourceNotFoundException(error))) => {
+            error.message
+        }
+        other => panic!("case {case:?}: expected a ResourceNotFoundException, got {other:?}"),
+    }
+}
+
+/// RULE: an SLO's `sloArn` names this surface's own SLO resource type, and every path that
+/// reports the SLO reports that one ARN; and because `noDataReason` is "Set only when the
+/// state is NODATA", a state reported as NODATA always carries the reason for it.
+#[tokio::test]
+async fn every_slo_path_reports_the_omni_slo_arn_and_the_reason_behind_a_nodata_state() {
+    let omni = Omni::new();
+    let space_id = omni.space("arn and reason").await;
+
+    // Rows span both `Sli` variants and both `SloTimeWindow` variants the model declares
+    // (`smithy_query(query="shape",shape="Sli,SloTimeWindow")`), a definition left to its
+    // documented defaults beside one naming every member, and one SLO whose SLI is replaced
+    // after the create (a new revision): the ARN is the resource's own handle and the reason
+    // belongs to its state, so neither varies with the definition or with the revision.
+    for (case, name, sli, objective, replacement_sli) in [
+        (
+            "an events SLI over a rolling window",
+            "arn-events",
+            events_sli(),
+            rolling_objective(99.9, 28),
+            None,
+        ),
+        (
+            "a periods SLI over a calendar month",
+            "arn-periods",
+            periods_sli(Some(5)),
+            calendar_objective(99.0, "MONTH"),
+            None,
+        ),
+        (
+            "an SLO whose SLI is replaced after the create",
+            "arn-revised",
+            events_sli(),
+            rolling_objective(95.0, 1),
+            Some(periods_sli(None)),
+        ),
+    ] {
+        let created = omni
+            .create_slo(&create_input(&space_id, name, sli, objective))
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: CreateOmniSlo failed: {error:?}"))
+            .slo;
+        let slo_id = created.slo_id.clone();
+        let expected = expected_slo_arn(&slo_id);
+        assert_eq!(
+            created.slo_arn, expected,
+            "case {case:?}: expected CreateOmniSlo to report {expected:?}, got {:?}",
+            created.slo_arn
+        );
+
+        if let Some(sli) = replacement_sli {
+            omni.update_slo(&UpdateOmniSloInput {
+                space_id: space_id.clone(),
+                slo_id: slo_id.clone(),
+                sli: Some(sli),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: UpdateOmniSlo failed: {error:?}"));
+        }
+
+        let read = omni
+            .get_slo(&space_id, &slo_id)
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: GetOmniSlo failed: {error:?}"))
+            .slo;
+        let listed = omni
+            .list_slos(&ListOmniSlosInput {
+                space_id: space_id.clone(),
+                ..Default::default()
+            })
+            .await
+            .unwrap_or_else(|error| panic!("case {case:?}: ListOmniSlos failed: {error:?}"))
+            .items;
+        let summary = listed
+            .iter()
+            .find(|item| item.slo_id == slo_id)
+            .unwrap_or_else(|| panic!("case {case:?}: the listing reports the created SLO"));
+
+        for (reader, arn, state) in [
+            ("GetOmniSlo", read.slo_arn.clone(), read.state.clone()),
+            (
+                "the ListOmniSlos summary",
+                summary.slo_arn.clone(),
+                summary.state.clone(),
+            ),
+        ] {
+            assert_eq!(
+                arn, expected,
+                "case {case:?}: expected {reader} to report {expected:?}, got {arn:?}"
+            );
+            let state = state.unwrap_or_else(|| {
+                panic!("case {case:?}: expected {reader} to report a state, got none")
+            });
+            assert_eq!(
+                state.value, SLO_STATE_NODATA,
+                "case {case:?}: expected {reader} to report an unmeasurable SLO as \
+                 {SLO_STATE_NODATA}, got {:?}",
+                state.value
+            );
+            assert_eq!(
+                state.no_data_reason.as_deref(),
+                Some(NO_DATA_REASON_INITIALIZING),
+                "case {case:?}: expected {reader} to report why the SLO cannot be measured, \
+                 got {:?}",
+                state.no_data_reason
+            );
+        }
+    }
+}
+
+/// RULE: an SLO the store does not hold is refused with this service's ONE not-found
+/// sentence for an SLO — the kind, the `sloId` the request addressed it by, quoted, and the
+/// fixed words — whichever operation reported the miss.
+#[tokio::test]
+async fn every_operation_words_a_missing_slo_with_the_services_one_slo_sentence() {
+    let omni = Omni::new();
+    let domain_id = omni.domain("miss wording").await;
+    let space_id = omni.other_space("miss wording", &domain_id).await;
+    let other_space_id = omni.space("miss wording").await;
+
+    // An SLO that is held in one space, so a request naming it under ANOTHER space misses,
+    // and one deleted since, so the miss is not only about ids nothing ever minted.
+    let held = omni
+        .create_slo(&create_input(
+            &space_id,
+            "held-slo",
+            events_sli(),
+            rolling_objective(99.0, 7),
+        ))
+        .await
+        .expect("CreateOmniSlo mints the SLO")
+        .slo
+        .slo_id;
+    let deleted = omni
+        .create_slo(&create_input(
+            &space_id,
+            "deleted-slo",
+            events_sli(),
+            rolling_objective(99.0, 7),
+        ))
+        .await
+        .expect("CreateOmniSlo mints the SLO")
+        .slo
+        .slo_id;
+    omni.delete_slo(&DeleteOmniSloInput {
+        space_id: space_id.clone(),
+        slo_id: deleted.clone(),
+        force: None,
+    })
+    .await
+    .expect("DeleteOmniSlo forgets the SLO");
+
+    // Rows span the `SloId` class the model admits (`^[0-9a-f]{32}$`) at both ends of its
+    // digit range and in between, an id that was minted but belongs to another space, and
+    // one that existed and was deleted: the sentence takes the id from the REQUEST and
+    // states nothing else.
+    for (case, space, slo_id) in [
+        (
+            "an id of hex digits the space holds nothing under",
+            &space_id,
+            MISSING_SLO_ID.to_string(),
+        ),
+        ("an id of all zeroes", &space_id, "0".repeat(32)),
+        ("an id of all f", &space_id, "f".repeat(32)),
+        (
+            "an id held under another space",
+            &other_space_id,
+            held.clone(),
+        ),
+        ("an id deleted since", &space_id, deleted.clone()),
+    ] {
+        let expected = expected_slo_miss(&slo_id);
+        let read = get_miss_message(case, omni.get_slo(space, &slo_id).await);
+        assert_eq!(
+            read, expected,
+            "case {case:?}: expected GetOmniSlo to answer {expected:?}, got {read:?}"
+        );
+        let patched = update_miss_message(
+            case,
+            omni.update_slo(&UpdateOmniSloInput {
+                space_id: space.clone(),
+                slo_id: slo_id.clone(),
+                name: Some("renamed".to_string()),
+                ..Default::default()
+            })
+            .await,
+        );
+        assert_eq!(
+            patched, expected,
+            "case {case:?}: expected UpdateOmniSlo to answer {expected:?}, got {patched:?}"
         );
     }
 }

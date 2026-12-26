@@ -36,10 +36,17 @@ pub use definition::*;
 
 /// The resource type an SLO's ARN carries, in this service's ARN namespace.
 ///
-/// The same form every other resource of this service uses — the resource type and the
-/// id the backend minted, in the account and the Region the resource lives in — so an
-/// SLO's ARN does not repeat its parent space: `OmniSlo.spaceId` reports that.
-pub const SLO_ARN_RESOURCE_TYPE: &str = "slo";
+/// This service shares the `cloudwatch` ARN namespace ([`super::ARN_NAMESPACE`]) with the
+/// other CloudWatch surfaces, so the resource type is the one THIS surface's own SLO is
+/// addressed by — the Omni SLO — and not the bare `slo` of the Application Signals
+/// objective, exactly as a dashboard of this surface is an
+/// [`omni-dashboard`](super::OMNI_DASHBOARD_ARN_RESOURCE_TYPE) rather than a `dashboard`.
+///
+/// The ARN otherwise takes the same form every other resource of this service uses — the
+/// resource type and the id the backend minted, in the account and the Region the resource
+/// lives in — so an SLO's ARN does not repeat its parent space: `OmniSlo.spaceId` reports
+/// that.
+pub const SLO_ARN_RESOURCE_TYPE: &str = "omni-slo";
 
 /// The resource type a refusal about an SLO names, which is the modelled shape's own
 /// name, as an access profile's is.
@@ -47,6 +54,15 @@ pub const SLO_RESOURCE_TYPE: &str = "OmniSlo";
 
 /// `SloState`'s value for an SLO that cannot be measured.
 pub const SLO_STATE_NODATA: &str = "NODATA";
+
+/// `SloNoDataReason`'s value for an SLO whose current SLI has produced no measurement yet.
+///
+/// `SloNoDataReason`'s model doc lists it first among the current values: `INITIALIZING` is
+/// "the SLO, or its updated SLI, has not produced its first measurement yet" — which is
+/// what holds for an SLO this store has taken no measurement of, as against `NO_SLI_DATA`
+/// ("the SLI returned no data in the time window"), which reports a measurement that ran
+/// and found nothing.
+pub const SLO_NO_DATA_REASON_INITIALIZING: &str = "INITIALIZING";
 
 /// The revision a freshly created SLO reports.
 ///
@@ -173,15 +189,16 @@ pub fn slo_in_use_message(slo_id: &str, alerts: usize) -> String {
 /// [`super::alert_view`] takes for an alert's live state. The SLO entered it when the
 /// definition being measured last changed, which is the record's `updatedAt`.
 ///
-/// `noDataReason` stays absent: the model enumerates no value for it, so inventing text
-/// would report a reason the service never gave. `stateTransitionMeasurement` stays
-/// absent too — it carries the measurement a transition was taken on, and nothing was
-/// measured.
+/// `noDataReason` is "Set only when the state is NODATA" and says WHY the SLO cannot be
+/// measured, so it is reported alongside that state rather than left out: no measurement of
+/// this SLO's SLI has been taken, which is [`SLO_NO_DATA_REASON_INITIALIZING`].
+/// `stateTransitionMeasurement` stays absent — it carries the measurement a transition was
+/// taken on, and nothing was measured.
 pub fn slo_view(stored: &StoredSlo) -> OmniSlo {
     OmniSlo {
         state: Some(SloStateInfo {
             value: SLO_STATE_NODATA.to_string(),
-            no_data_reason: None,
+            no_data_reason: Some(SLO_NO_DATA_REASON_INITIALIZING.to_string()),
             transitioned_at: Some(stored.slo.updated_at),
             state_transition_measurement: None,
         }),
