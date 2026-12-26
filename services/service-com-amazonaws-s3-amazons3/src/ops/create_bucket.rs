@@ -595,6 +595,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             false => constraint.or(rejected_constraint.as_deref()),
         };
 
+        // WHETHER THE NAME IS ALREADY IN USE is settled BEFORE the location this create asks
+        // for is judged against the endpoint it reached. A general purpose bucket name is
+        // "unique across all Amazon Web Services accounts in all the Amazon Web Services
+        // Regions within a partition" (this operation's own documentation), so a name the
+        // namespace already holds is a name NO Region can mint: there is nothing left for the
+        // endpoint to be incompatible with, and what the create is answered is the condition
+        // the model declares for a name in use — `BucketAlreadyExists` or
+        // `BucketAlreadyOwnedByYou`, both 409, resolved where the create is recorded below.
+        // A caller probing the global namespace with the idempotent create therefore learns
+        // that it already owns the name, whichever Region's endpoint it asked through, instead
+        // of being told its location constraint does not suit that endpoint.
+        //
+        // Read under a lock of its own, released again right away, so this service's guard is
+        // not held across the authorization decision below, which reaches other services'
+        // stores. The two conditions are the ones the store itself calls a taken name
+        // ([`crate::state::ComAmazonawsS3Amazons3State::create_bucket`]): a bucket this
+        // emulator holds under the name, and a name the SHARED namespace holds outside this
+        // account ([`crate::state::shared_namespace`]), which no request of this account can
+        // claim either.
+        let name_in_use = {
+            let store = state.lock();
+            store.bucket(&input.bucket).is_some()
+                || crate::state::shared_namespace::held_outside_the_account(&input.bucket)
+        };
+
         // A create that names NO constraint can only mean the one Region the unspecified
         // constraint stands for: "If you don't specify a Region, the bucket is created in
         // the US East (N. Virginia) Region (us-east-1) by default"
@@ -615,7 +640,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::LOCATION_CONSTRAINT_NOT_VALID_WITH_TAGGING_MESSAGE`] is that
         // refusal's own sentence, and the value the request spelled travels in the
         // `<LocationConstraint>` member beside it).
+        //
+        // Both refusals are about a bucket that WOULD come into being, so neither is reached
+        // for a name the namespace already holds ([`name_in_use`] above): that create is
+        // answered the name-in-use condition instead.
         if placement.is_none()
+            && !name_in_use
             && region_specific_endpoint
             && crate::state::bucket_region(constraint) != endpoint_region
         {

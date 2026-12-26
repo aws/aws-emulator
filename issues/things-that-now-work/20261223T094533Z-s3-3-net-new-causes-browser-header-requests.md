@@ -15,6 +15,43 @@ Issue-Commit: bea109884d3f2765de23754206233d1db64e35e3
 
 # s3: 3 net-new causes — browser-header requests refused with a non-AWS AccessDenied, CreateBucket of an owned name through another region answers IllegalLocationConstraintException, and no website endpoint is published
 
+## Resolution
+
+Cause 2 is FIXED: `CreateBucket` now settles whether the bucket name is already held in the
+global namespace before it judges the location the create asks for against the endpoint it was
+sent to, so a create of an owned name is answered 409 `BucketAlreadyOwnedByYou` through any
+Region's endpoint (and a name held outside this account 409 `BucketAlreadyExists`). Its replay
+key `s3.global-namespace-name-owned-in-one-region-rejected-from-another|run#10|…` passes, and
+the rule is pinned by
+`services/service-com-amazonaws-s3-amazons3/tests/all/global_namespace_ownership_order.rs`.
+
+Causes 1 and 3 are BLOCKED outside the service crates; their five keys remain failing.
+
+* Cause 1 (a signed request carrying `Origin`/`Sec-Fetch-*` is refused 403 `AccessDenied`) is
+  refused by the CORE front door, in the agent-immutable `vendor/` tree:
+  `vendor/smithy-server-runtime/src/multi_service_router.rs:258` calls
+  `refuse_cross_site_browsers` (defined at `:375`) on every dispatch, after the operation is
+  named and before authentication, and that function classifies with
+  `RemoteOrigins::SameOriginOnly` and `allow_remote = false`
+  (`vendor/server/src/listener_guard.rs:87`), so any request carrying an `Origin`, or a
+  `Sec-Fetch-Site` of `same-site`/`cross-site`, is answered with the fixed sentence at
+  `multi_service_router.rs:369`. No seam a service crate owns (`can_handle`,
+  `override_operation`, `override_refusal`) is consulted for that decision, and the S3 crate
+  already keeps CORS where it belongs — matching a bucket's rule in
+  `src/service/cors_preflight.rs` and decorating the response rather than denying. The core
+  change this needs: the router must not refuse a request on those headers alone when it carries
+  a SigV4 presentation (or must offer the claiming service the verdict), leaving CORS to the
+  response serializer.
+* Cause 3 (no website endpoint is published) is the same absence already recorded in
+  `20261126T115748Z-s3-the-static-website-data-plane-is-unreachable.md` and
+  `20261118T010000Z-s3-the-rest-endpoint-serves-no-plaintext-http-and-no-website-endpoint.md`.
+  The website SURFACE is served — `src/service/website_endpoint.rs`, reached at a bucket's
+  website host and, for a client that resolves nothing else, at `/_aws/s3-website/<bucket>` —
+  but no ADDRESS for it can be ANNOUNCED from a service crate: the core serves its one data port
+  with a single TLS listener (`vendor/server/src/lib.rs:1252`) while a website endpoint is an
+  `http://` host, and the same file computes exactly one published address for that port
+  (`vendor/server/src/lib.rs:1261-1264`), with no seam for a service to announce a second.
+
 > _Note: this issue was identified against the code base at commit `bea109884d3f2765de23754206233d1db64e35e3`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
