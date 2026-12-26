@@ -133,6 +133,13 @@ pub use functions::*;
 pub mod function_runtime;
 pub use function_runtime::*;
 
+/// The BUILT-IN MODULES a running function loads with `require`: the hashing and keyed-hashing
+/// helpers of the `crypto` module and the query-string reader and writer of the `querystring`
+/// module, together with the host computations they are served by. A SUBMODULE for the same
+/// reason [`functions`] is one; `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod function_builtin_modules;
+pub use function_builtin_modules::*;
+
 /// What a RUNNING function reaches of this account: which programming model its runtime loads
 /// the stored code under, and the key value store its one association resolves to — the
 /// built-in `cloudfront` module's own data. A SUBMODULE for the same reason [`functions`] is

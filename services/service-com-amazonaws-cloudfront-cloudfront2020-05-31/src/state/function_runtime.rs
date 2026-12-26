@@ -23,14 +23,23 @@
 //! # What the code can reach
 //!
 //! A FRESH engine per run, so nothing of one run is reachable from the next: no global and
-//! no value outlives the call that made it. Inside that engine the code reaches the language
-//! and ONE host function — the log writer the console is built over, which only appends to
-//! this run's own captured lines and is deleted from the global object before any of the
-//! caller's code is compiled, so only the console closure still holds it. A connection
+//! no value outlives the call that made it. Inside that engine the code reaches the language,
+//! the console it logs through and the BUILT-IN MODULES its runtime provides
+//! ([`super::function_builtin_modules`]) — and host functions for nothing else. Each of those
+//! host functions is a pure computation over what it is handed: the log writer, which only
+//! appends to this run's own captured lines, and the digest, keyed digest and byte renderings
+//! the `crypto` module is made of, which take an algorithm name and bytes and answer text.
+//! Every one of them is deleted from the global object inside the very call that hands it over
+//! — the console's before any of the caller's code is compiled, the modules' inside the one
+//! host call that builds the module asked for — so no line of the caller's code runs while any
+//! of them is reachable, and only the console's and the modules' own closures still hold them.
+//! A connection
 //! function's code also reaches the connection in scope, whose decisions answer the run
-//! through a channel the code cannot reach. No module loader is installed, so an `import`
-//! resolves to nothing; plain QuickJS registers no filesystem, process, environment,
-//! network, host-library or thread API, and nothing here adds one.
+//! through a channel the code cannot reach. The module loader installed for the runtime that
+//! loads code as an ES module serves the one built-in `cloudfront` module out of this crate's
+//! own source and refuses every other specifier, so no host path is opened; plain QuickJS
+//! registers no filesystem, process, environment, network, host-library or thread API, and
+//! nothing here adds one.
 //!
 //! # What bounds it
 //!
@@ -69,6 +78,7 @@ use ::rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use ::rquickjs::{CatchResultExt, Context, Ctx, Function, Module, Runtime, Value};
 use ::serde_json::{Map, Value as Json};
 
+use super::function_builtin_modules::install_builtin_modules;
 use super::function_environment::{
     cloudfront_module_source, FunctionEnvironment, CLOUDFRONT_MODULE,
 };
@@ -628,6 +638,13 @@ fn invoke(
     environment: &FunctionEnvironment,
 ) -> (Invoked, Duration) {
     if let Err(reason) = install_console(ctx, collected) {
+        return (Invoked::Unavailable(reason), Duration::ZERO);
+    }
+    // The built-in modules the runtime provides beside the language, which the code loads with
+    // `require` ([`super::function_builtin_modules`]). Installed before any of the caller's
+    // code is compiled, as the console is, and for both programming models: a connection
+    // function's code is code of the same runtime, so it reaches the same built-in modules.
+    if let Err(reason) = install_builtin_modules(ctx) {
         return (Invoked::Unavailable(reason), Duration::ZERO);
     }
     match model {
