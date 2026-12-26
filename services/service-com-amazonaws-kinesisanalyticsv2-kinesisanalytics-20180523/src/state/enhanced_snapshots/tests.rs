@@ -12,8 +12,9 @@
 //!    `InvalidArgumentException` whatever else the request carries and whatever status the
 //!    application is in;
 //! 2. a name this account already holds a snapshot under is refused HTTP 400
-//!    `ResourceInUseException`, in the sentence that states the account and what to do about
-//!    the collision;
+//!    `ResourceInUseException`, in the one sentence that quotes the name and the account the
+//!    collision was resolved in, and the refusal leaves the snapshot that holds the name and
+//!    its operation log untouched;
 //! 3. the prefix an export reports is the key prefix the request named, the id of the
 //!    operation that wrote the data and the data segment under it — composed from the request
 //!    and the operation, so a prefix that already ends in a separator does not gain a second
@@ -27,7 +28,8 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::super::test_wire::{
     bucket_arn, call, create_application, create_body, create_bucket, error_code, error_message,
-    object_is_held, router, router_with_s3, stage_object, ACCOUNT,
+    object_body, object_content_length, object_is_held, router, router_with_s3, snapshot_details,
+    stage_object, ACCOUNT,
 };
 use super::{exported_savepoint_prefix, savepoint_metadata_key, SAVEPOINT_METADATA_OBJECT};
 
@@ -225,37 +227,190 @@ async fn the_reserved_snapshot_name_prefix_is_reserved_in_any_letter_case() {
     }
 }
 
-/// RULE 2: a name this account already holds a snapshot under is a resource in use, stated over
-/// the account and with what to do about it.
-#[tokio::test]
-async fn a_name_a_snapshot_already_holds_is_refused_as_in_use() {
-    let case = "a second create under a name a snapshot holds";
-    let router = router();
-    let application = "snapshot-name-collision";
-    running_enhanced_application(&router, case, application).await;
+/// The prefix every savepoint RULE 2 imports from is staged under, so an import that reaches
+/// the name check has a source the object store answers for.
+const STAGED_SAVEPOINT_PREFIX: &str = "holds-a-savepoint/";
 
-    let snapshot = "held-name";
-    let take = json!({"ApplicationName": application, "SnapshotName": snapshot});
-    let (status, taken) = call(&router, "CreateSnapshot", &take).await;
+/// Mint a snapshot under `snapshot` through `operation` — the two operations that mint one
+/// under a name the caller chose — and answer the id of the operation that minted it.
+async fn hold_the_name(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    application: &str,
+    snapshot: &str,
+) -> String {
+    let body = match operation {
+        "CreateSnapshot" => json!({"ApplicationName": application, "SnapshotName": snapshot}),
+        _ => import_body(snapshot, STAGED_SAVEPOINT_PREFIX),
+    };
+    let (status, held) = call(router, operation, &body).await;
     assert_eq!(
         status, 200,
-        "case {case:?}: the first CreateSnapshot got {status} {taken}"
+        "case {case:?}: the {operation} that holds the name got {status} {held}"
     );
+    held["SnapshotOperationId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
 
-    let (status, again) = call(&router, "CreateSnapshot", &take).await;
+/// Look again until `snapshot` reports `settled`, and answer the `SnapshotInfoDetails` it
+/// reported then.
+async fn await_snapshot_status(
+    router: &MultiServiceRouter,
+    case: &str,
+    snapshot: &str,
+    settled: &str,
+) -> Value {
+    let give_up_at = tokio::time::Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let details = snapshot_details(router, case, snapshot).await;
+        if details["SnapshotStatus"].as_str() == Some(settled) {
+            return details;
+        }
+        assert!(
+            tokio::time::Instant::now() < give_up_at,
+            "case {case:?}: expected {snapshot} to settle at {settled}, got {details}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// How many operations `ListSnapshotOperations` reports for `snapshot`.
+async fn snapshot_operation_count(
+    router: &MultiServiceRouter,
+    case: &str,
+    snapshot: &str,
+) -> usize {
+    let (status, answered) = call(
+        router,
+        "ListSnapshotOperations",
+        &json!({ "SnapshotName": snapshot }),
+    )
+    .await;
     assert_eq!(
-        (status, error_code(&again).as_str()),
-        (400, "ResourceInUseException"),
-        "case {case:?}: expected the collision to be refused, got {status} {again}"
+        status, 200,
+        "case {case:?}: ListSnapshotOperations got {status} {answered}"
     );
-    assert_eq!(
-        error_message(&again),
-        format!(
-            "Snapshot with name {snapshot} already exists under account {ACCOUNT}. Delete the \
-             existing snapshot before reusing the name."
+    answered["SnapshotOperationInfoList"]
+        .as_array()
+        .map(Vec::len)
+        .unwrap_or_default()
+}
+
+/// RULE 2: a name this account already holds an enhanced snapshot under is a resource in use,
+/// refused in the ONE sentence that quotes the name the request asked for and the account the
+/// collision was resolved in — and the refusal is inert, leaving the snapshot that holds the
+/// name and its operation log exactly as they were.
+///
+/// A table rather than one case, because the rule generalises over WHICH operation minted the
+/// snapshot that holds the name, WHICH operation collides with it, and the FORM of the name:
+/// the rows cross both operations that mint a snapshot under a caller-chosen name and vary the
+/// name along the characters `SnapshotV2Name`'s `^[a-zA-Z0-9_.-]+$` admits (dashes, underscores,
+/// dots, mixed case — from `smithy_query(query="shape",shape="SnapshotV2Name")`) and along the
+/// `@length` 1..100 ceiling that shape sets.
+#[tokio::test]
+async fn a_name_a_snapshot_already_holds_is_refused_as_in_use() {
+    // A name exactly as long as `SnapshotV2Name`'s `@length` ceiling allows.
+    let at_the_ceiling = format!("held-at-the-length-ceiling-{}", "n".repeat(73));
+    // (case, the snapshot name, the operation that holds the name, the operation that collides)
+    let rows: [(&str, &str, &str, &str); 5] = [
+        (
+            "a created snapshot's name, created over",
+            "held-name",
+            "CreateSnapshot",
+            "CreateSnapshot",
         ),
-        "case {case:?}: expected the name-collision sentence, got {again}"
-    );
+        (
+            "a created snapshot's name, imported over",
+            "held_name.two",
+            "CreateSnapshot",
+            "ImportSnapshot",
+        ),
+        (
+            "an imported snapshot's name, imported over",
+            "Held.Name-Three",
+            "ImportSnapshot",
+            "ImportSnapshot",
+        ),
+        (
+            "an imported snapshot's name, created over",
+            "held_name_4",
+            "ImportSnapshot",
+            "CreateSnapshot",
+        ),
+        (
+            "a name as long as the ceiling admits",
+            at_the_ceiling.as_str(),
+            "CreateSnapshot",
+            "ImportSnapshot",
+        ),
+    ];
+
+    let router = router_with_s3();
+    create_bucket(&router, BUCKET).await;
+    stage_object(
+        &router,
+        BUCKET,
+        &savepoint_metadata_key(STAGED_SAVEPOINT_PREFIX),
+    )
+    .await;
+    let application = "snapshot-name-collision";
+    running_enhanced_application(&router, "the application the names are minted under", application)
+        .await;
+
+    for (case, snapshot, held_by, collided_by) in rows {
+        let holding = hold_the_name(&router, case, held_by, application, snapshot).await;
+        await_snapshot_operation(&router, case, snapshot, &holding, "SUCCESSFUL").await;
+        let before = await_snapshot_status(&router, case, snapshot, "READY").await;
+        let operations_before = snapshot_operation_count(&router, case, snapshot).await;
+
+        let body = match collided_by {
+            "CreateSnapshot" => json!({"ApplicationName": application, "SnapshotName": snapshot}),
+            _ => import_body(snapshot, STAGED_SAVEPOINT_PREFIX),
+        };
+        let (status, again) = call(&router, collided_by, &body).await;
+        assert_eq!(
+            (status, error_code(&again).as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?} through {collided_by}: expected the collision to be refused, got \
+             {status} {again}"
+        );
+        assert_eq!(
+            error_message(&again),
+            format!("A snapshot named '{snapshot}' already exists in account '{ACCOUNT}'."),
+            "case {case:?} through {collided_by}: expected the name-collision sentence, got \
+             {again}"
+        );
+
+        // The refusal is inert: the snapshot that holds the name is exactly as it was — read
+        // ONCE, with no waiting, so a status the refusal moved is a mismatch here rather than a
+        // deadline — and its operation log gained nothing.
+        let after = snapshot_details(&router, case, snapshot).await;
+        assert_eq!(
+            (
+                after["SnapshotArn"].as_str(),
+                after["SnapshotStatus"].as_str(),
+                after["SnapshotInitiatorOperation"].as_str(),
+                after["SnapshotCreationTimestamp"].as_f64(),
+            ),
+            (
+                before["SnapshotArn"].as_str(),
+                Some("READY"),
+                before["SnapshotInitiatorOperation"].as_str(),
+                before["SnapshotCreationTimestamp"].as_f64(),
+            ),
+            "case {case:?} through {collided_by}: the refusal must leave the held snapshot as it \
+             was, got {after} from {before}"
+        );
+        let operations_after = snapshot_operation_count(&router, case, snapshot).await;
+        assert_eq!(
+            operations_after, operations_before,
+            "case {case:?} through {collided_by}: the refusal must record no operation, got \
+             {operations_after} after {operations_before}"
+        );
+    }
 }
 
 /// RULE 3, the composition itself, over the key prefixes a request can carry.
@@ -364,11 +519,22 @@ async fn an_exported_savepoint_is_in_the_bucket_under_the_prefix_the_export_repo
         exported_savepoint_prefix(key_prefix, &export_operation),
         "case {case:?}: expected the prefix, the operation id and the data segment, got {details}"
     );
-    // ... and the savepoint really is there: what the operation reports addresses the data.
+    // ... and the savepoint really is there: what the operation reports addresses the data, and
+    // the object carries the savepoint's own record rather than being an empty key — a
+    // zero-length `_metadata` is not a savepoint.
     let metadata = savepoint_metadata_key(&reported);
     assert!(
         object_is_held(&router, BUCKET, &metadata).await,
         "case {case:?}: expected the export to have written {metadata} into {BUCKET}"
+    );
+    let headed = object_content_length(&router, BUCKET, &metadata).await;
+    let held = object_body(&router, BUCKET, &metadata).await;
+    assert_eq!(
+        (headed > 0, headed),
+        (true, held.len() as i64),
+        "case {case:?}: expected {metadata} to head back the length of the savepoint record it \
+         holds, got {headed} for {} byte(s)",
+        held.len()
     );
 
     // The round trip: an import of the prefix the export reported is served, and the snapshot it

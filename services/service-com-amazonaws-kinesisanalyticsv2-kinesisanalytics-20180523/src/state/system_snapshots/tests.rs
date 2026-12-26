@@ -25,7 +25,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::super::test_wire::{
     await_object, bucket_arn, call, create_application, create_body, create_bucket, create_kms_key,
-    object_body, object_encryption, router, router_with_s3_and_kms,
+    object_body, object_encryption, router, router_with_s3_and_kms, snapshot_details,
 };
 use super::super::{exported_savepoint_prefix, savepoint_metadata_key};
 use super::super::{RESERVED_SNAPSHOT_NAME_PREFIX, SNAPSHOT_READY};
@@ -233,21 +233,6 @@ async fn snapshots_initiated_by(
         .filter(|snapshot| snapshot["SnapshotInitiator"].as_str() == Some(initiator))
         .cloned()
         .collect()
-}
-
-/// The `SnapshotInfoDetails` `DescribeSnapshot` reports for one snapshot.
-async fn snapshot_details(router: &MultiServiceRouter, case: &str, snapshot: &str) -> Value {
-    let (status, answered) = call(
-        router,
-        "DescribeSnapshot",
-        &json!({"SnapshotName": snapshot}),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: DescribeSnapshot got {status} {answered}"
-    );
-    answered["SnapshotInfoDetails"].clone()
 }
 
 /// Look again until the snapshot operation `operation_id` of `snapshot` reports `settled`, and

@@ -299,6 +299,39 @@ pub(crate) async fn object_encryption(
     )
 }
 
+/// The `SnapshotInfoDetails` `DescribeSnapshot` reports for one snapshot, read ONCE: what a
+/// client that re-reads a snapshot sees at this instant, with no waiting of its own.
+pub(crate) async fn snapshot_details(
+    router: &MultiServiceRouter,
+    case: &str,
+    snapshot: &str,
+) -> Value {
+    let (status, answered) = call(router, "DescribeSnapshot", &json!({"SnapshotName": snapshot})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: DescribeSnapshot got {status} {answered}"
+    );
+    answered["SnapshotInfoDetails"].clone()
+}
+
+/// The `ContentLength` the object store reports for one object — what a client that consumes
+/// an export reads off a `HeadObject` before it fetches the bytes.
+pub(crate) async fn object_content_length(
+    router: &MultiServiceRouter,
+    bucket: &str,
+    key: &str,
+) -> i64 {
+    s3_client(router)
+        .head_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await
+        .unwrap_or_else(|error| panic!("the object {key} must be held, got {error:?}"))
+        .content_length()
+        .unwrap_or_default()
+}
+
 /// The BYTES one object holds, read back through the object store that holds them.
 pub(crate) async fn object_body(
     router: &MultiServiceRouter,
