@@ -45,6 +45,13 @@
 //! consumer of the log group is not a caller of this service at all, so without a clock of
 //! its own it would see a document only if somebody happened to call Amazon RDS again.
 //! Nothing here is on a READ path.
+//!
+//! # What a monitoring configuration is held to
+//!
+//! The two members a request configures the collection with are checked here too, before
+//! anything is stored, so every operation that takes them is held to one rule: the INTERVAL to
+//! the periods the member publishes ([`check_monitoring_interval`]), and the ROLE to the trust
+//! Enhanced Monitoring needs to publish as it ([`check_monitoring_role_trust`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -84,6 +91,91 @@ pub fn check_monitoring_interval(seconds: i32) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join(", ")
     ))
+}
+
+/// The service principal a `MonitoringRoleArn` role has to let assume it: the Enhanced
+/// Monitoring identity of Amazon RDS, `monitoring.rds.amazonaws.com`.
+///
+/// Source: the trust relationship published for the Enhanced Monitoring role ("To create an
+/// IAM role for Amazon RDS Enhanced Monitoring", Enhanced Monitoring, Amazon RDS User Guide /
+/// Amazon Aurora User Guide), which grants `sts:AssumeRole` to that principal — the identity
+/// the metric documents this role is named for ("the ARN for the IAM role that permits RDS to
+/// send enhanced monitoring metrics to Amazon CloudWatch Logs") are published under. It is NOT
+/// the principal Amazon RDS itself acts under for an associated role
+/// ([`super::RDS_SERVICE_PRINCIPAL`]): a role trusting only that one leaves Enhanced Monitoring
+/// with nothing to publish as.
+pub const ENHANCED_MONITORING_SERVICE_PRINCIPAL: &str = "monitoring.rds.amazonaws.com";
+
+/// What a request whose `MonitoringRoleArn` names a role Enhanced Monitoring cannot act as is
+/// refused with, the Query API's `InvalidParameterValue`.
+///
+/// The sentence is the one Amazon RDS answers an unusable ROLE with, in the form that names the
+/// integration the role was handed to it for — the same text an unusable associated role is
+/// refused with ([`super::ROLE_NOT_TRUSTED_MESSAGE`], whose integration is
+/// `AWS_ROLE_INTEGRATION`), with the Enhanced Monitoring collection as the integration here. A
+/// role the collection cannot assume and a role that carries none of the access it needs are
+/// reported the same way, which is what the one sentence says: the value does not carry what
+/// this integration needs.
+///
+/// ONE fixed sentence, with NO variable part: it names neither the role ARN the request carried
+/// nor the principal the trust policy is missing, so it is a constant rather than a `format!`
+/// over the request, and the cardinality of the text stays at one for a client matching on it.
+pub const MONITORING_ROLE_NOT_VALID_MESSAGE: &str = "IAM role ARN value is invalid or does not \
+                                                     include the required permissions for: \
+                                                     ENHANCED_MONITORING";
+
+/// Hold the `MonitoringRoleArn` a request carries to the trust Enhanced Monitoring needs:
+/// `Ok` for a request that names no role, for one that turns the collection OFF, and for a
+/// role that principal can assume, and otherwise the sentence the request is refused with
+/// ([`MONITORING_ROLE_NOT_VALID_MESSAGE`]).
+///
+/// ONE rule for every operation that takes the pair — the creates, the read replica, the
+/// modifications and the restores — so no two of them accept a role the other refuses. The
+/// role is "the ARN for the IAM role that permits RDS to send enhanced monitoring metrics to
+/// Amazon CloudWatch Logs", so it is a role Enhanced Monitoring has to be able to TAKE ON
+/// ([`ENHANCED_MONITORING_SERVICE_PRINCIPAL`]): a role whose trust policy withholds that
+/// principal is one the collection could never publish under, which is why such a request is
+/// refused where it is served rather than stored as a monitoring configuration that can never
+/// produce a document.
+///
+/// A `MonitoringInterval` of 0 is the collection turned off ("To disable collection of
+/// Enhanced Monitoring metrics, specify 0"), so nothing is asked of a role named beside it.
+/// An absent interval leaves whatever the resource carries in place, and a role named with it
+/// is still the role the collection would publish under, so it is resolved.
+///
+/// Asked BEFORE anything is written, so a request naming a role Enhanced Monitoring could
+/// never act as leaves the resource's monitoring configuration exactly as it was.
+///
+/// The grounds are [`::service_common::iam_role::held_role_is_unassumable`]'s: only the trust
+/// document IAM returned for a role it HOLDS refuses. A monitoring role is routinely
+/// provisioned out of band, so a name this account's IAM holds nothing under is evidence about
+/// this store rather than about the role, and an emulator with no IAM beside this one, an
+/// answer this could not read, and a value naming no role of this account establish nothing
+/// either.
+pub async fn check_monitoring_role_trust(
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    monitoring_interval: Option<i32>,
+    monitoring_role_arn: Option<&str>,
+) -> Result<(), &'static str> {
+    // An empty value names no role to ask IAM about, exactly as an absent member does.
+    let Some(role_arn) = monitoring_role_arn.filter(|value| !value.is_empty()) else {
+        return Ok(());
+    };
+    if monitoring_interval == Some(0) {
+        return Ok(());
+    }
+    if ::service_common::iam_role::held_role_is_unassumable(
+        ctx,
+        region,
+        role_arn,
+        ENHANCED_MONITORING_SERVICE_PRINCIPAL,
+    )
+    .await
+    {
+        return Err(MONITORING_ROLE_NOT_VALID_MESSAGE);
+    }
+    Ok(())
 }
 
 /// Where every monitored instance's schedule has got to, and the one in-process clock that

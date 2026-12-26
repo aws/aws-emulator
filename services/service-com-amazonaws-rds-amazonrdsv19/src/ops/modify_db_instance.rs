@@ -394,6 +394,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_monitoring_interval(seconds)
                 .map_err(ModifyDBInstanceError::invalid_parameter_value)?;
         }
+        // And `MonitoringRoleArn` names the role those documents are PUBLISHED under, so it
+        // has to be one the Enhanced Monitoring principal can take on
+        // ([`crate::state::check_monitoring_role_trust`]). Answered before the store is
+        // reached, so a role the collection could never act as leaves the instance's
+        // monitoring configuration exactly as it was.
+        crate::state::check_monitoring_role_trust(
+            ctx,
+            &region,
+            input.monitoring_interval,
+            input.monitoring_role_arn.as_deref(),
+        )
+        .await
+        .map_err(ModifyDBInstanceError::invalid_parameter_value)?;
         // The log types `CloudwatchLogsExportConfiguration` names are STORED on the instance
         // and are what the groups below are provisioned from, so each list's length and each
         // entry are bounded where they enter the handler, exactly as `ModifyDBCluster` bounds

@@ -462,8 +462,9 @@ pub use instance_metrics::{drive_instance_metrics, InstanceMetricPublisher};
 // CloudWatch Logs group, and the interval the caller asked to be monitored at.
 pub mod enhanced_monitoring;
 pub use enhanced_monitoring::{
-    check_monitoring_interval, drive_enhanced_monitoring, EnhancedMonitoringPublisher,
-    MONITORING_INTERVALS, OS_METRICS_LOG_GROUP,
+    check_monitoring_interval, check_monitoring_role_trust, drive_enhanced_monitoring,
+    EnhancedMonitoringPublisher, ENHANCED_MONITORING_SERVICE_PRINCIPAL, MONITORING_INTERVALS,
+    MONITORING_ROLE_NOT_VALID_MESSAGE, OS_METRICS_LOG_GROUP,
 };
 // How many client SESSIONS a DB resource is serving, which both the connections series and the
 // idleness an auto-pause is owed on read through one traversal.

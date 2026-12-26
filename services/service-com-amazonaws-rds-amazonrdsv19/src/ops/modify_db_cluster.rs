@@ -461,6 +461,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_monitoring_interval(seconds)
                 .map_err(ModifyDBClusterError::invalid_parameter_value)?;
         }
+        // And `MonitoringRoleArn` names the role those documents are PUBLISHED under, so it
+        // has to be one the Enhanced Monitoring principal can take on
+        // ([`crate::state::check_monitoring_role_trust`]). Answered before the store is
+        // reached, so a role the collection could never act as leaves the cluster's monitoring
+        // configuration exactly as it was.
+        crate::state::check_monitoring_role_trust(
+            ctx,
+            &region,
+            input.monitoring_interval,
+            input.monitoring_role_arn.as_deref(),
+        )
+        .await
+        .map_err(ModifyDBClusterError::invalid_parameter_value)?;
         if let Some(exports) = &input.cloudwatch_logs_export_configuration {
             for (member, values) in [
                 ("EnableLogTypes", exports.enable_log_types.as_ref()),

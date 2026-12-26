@@ -483,6 +483,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_monitoring_interval(seconds)
                 .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
         }
+        // And `MonitoringRoleArn` names the role those documents are PUBLISHED under, so it
+        // has to be one the Enhanced Monitoring principal can take on
+        // ([`crate::state::check_monitoring_role_trust`]): a role whose stored trust policy
+        // withholds that principal is one the collection could never publish as, so the
+        // restore is refused here rather than stored as a cluster whose Enhanced Monitoring
+        // can never produce a document.
+        crate::state::check_monitoring_role_trust(
+            ctx,
+            &region,
+            input.monitoring_interval,
+            input.monitoring_role_arn.as_deref(),
+        )
+        .await
+        .map_err(RestoreDBClusterToPointInTimeError::invalid_parameter_value)?;
         if let Some(window) = input.backtrack_window {
             // "If specified, this value must be set to a number from 0 to 259,200 (72
             // hours)"; whether the restored cluster's engine can backtrack at all is settled
