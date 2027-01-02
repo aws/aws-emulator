@@ -16,9 +16,11 @@
 //!   over those values is walked — a property of the TYPE, so one type is listed alike in every
 //!   operation and whichever binding carried the value — and not in the order the generated
 //!   schema presents them in, which is ascending;
-//! * a member whose value broke BOTH the expression it had to match and a bound on it is
-//!   stated with the expression first: the expression is the shape of the value and every
-//!   other requirement is a bound on it;
+//! * a member whose value broke BOTH the expression it had to match and a bound on its length
+//!   is stated with the CEILING first and the FLOOR last: a value past its ceiling is stated
+//!   as too long before it is read against the expression, while a value under its floor
+//!   carries too little for the expression to measure, so the expression is stated ahead of
+//!   the floor;
 //! * a `@required` member the request did not carry has no value to leave out, so its clause
 //!   carries no value segment at all — in particular it never writes the word `null` where a
 //!   value would go, which a reader taking what follows `Value ` as the offending value would
@@ -47,6 +49,18 @@ const NEXT_TOKEN_MAX_LENGTH: usize = 5000;
 /// `ResourceName`'s published maximum length (`@length(0, 64)`,
 /// `smithy_query(query="operation",operation="UpdateResourceTarget")`).
 const RESOURCE_NAME_MAX_LENGTH: usize = 64;
+
+/// `ResourceProviderArn`'s published maximum length (`@length(max: 256)`,
+/// `smithy_query(query="operation",operation="ListResourceTargets")`).
+const RESOURCE_PROVIDER_ARN_MAX_LENGTH: usize = 256;
+
+/// `ApplianceArn`'s published maximum length (`@length(max: 256)`,
+/// `smithy_query(query="operation",operation="ListResourceProviders")`).
+const APPLIANCE_ARN_MAX_LENGTH: usize = 256;
+
+/// `SecretConfigurationArn`'s published maximum length (`@length(1, 1024)`,
+/// `smithy_query(query="operation",operation="UpdateResourceProvider")`).
+const SECRET_CONFIGURATION_ARN_MAX_LENGTH: usize = 1024;
 
 /// The order this service lists `AgentPlatform`'s admissible values in.
 ///
@@ -98,6 +112,15 @@ fn node_arn() -> String {
 fn resource_target_arn() -> String {
     format!(
         "arn:aws:backup-external:{REGION}:{}:resource-target:vmware-vm/abc123",
+        ::engine::emulator_account_id()
+    )
+}
+
+/// A resource-provider ARN of the modelled form
+/// (`…:resource-provider:[a-z0-9-]{1,30}/[a-z0-9]{1,36}`).
+fn resource_provider_arn() -> String {
+    format!(
+        "arn:aws:backup-external:{REGION}:{}:resource-provider:vmware-vm/abc123",
         ::engine::emulator_account_id()
     )
 }
@@ -395,19 +418,27 @@ fn assert_listing(case: &str, message: &str, member: &str, listed: &[&str], reje
 }
 
 #[tokio::test]
-async fn a_member_outside_its_expression_and_a_bound_states_the_expression_first() {
+async fn a_member_past_its_ceiling_states_the_ceiling_before_its_expression() {
     let emulator = Emulator::new();
 
     // Each row is a request whose one offending member broke its `@pattern` AND a `@length`
-    // bound at once. The rows differ along which bound was broken (the floor and the
-    // ceiling), the member and its shape, where the member travels (a query parameter and a
-    // JSON body member), and the operation.
+    // bound at once. The rows differ along what the rule generalises over: WHICH bound was
+    // broken (the floor, where the expression is stated first, and the ceiling, where the
+    // ceiling is), the ceiling's published size (64, 256, 1024 and 5000), the member and its
+    // shape, where the member travels (a query parameter and a JSON body member), and the
+    // operation.
     //
     // A token of 5000 printable characters plus a space is past `NextToken`'s ceiling and
     // outside `^[!-~]+$`, which admits no space; an empty token is below its floor and outside
-    // the same expression, which admits no empty value.
+    // the same expression, which admits no empty value. Each over-long ARN is a run of
+    // characters that is no ARN at all, so it is past its ceiling and outside its expression
+    // both. SOURCE for every bound and expression below:
+    // `smithy_query(query="operation",operation="ListAppliances,ListResourceTargets,ListResourceProviders,UpdateResourceTarget,UpdateResourceProvider")`.
     let overlong_token = format!("{}%20", "a".repeat(NEXT_TOKEN_MAX_LENGTH));
     let overlong_name = "#".repeat(RESOURCE_NAME_MAX_LENGTH + 1);
+    let overlong_provider_arn = "a".repeat(RESOURCE_PROVIDER_ARN_MAX_LENGTH + 1);
+    let overlong_appliance_arn = "b".repeat(APPLIANCE_ARN_MAX_LENGTH + 44);
+    let overlong_secret_arn = "z".repeat(SECRET_CONFIGURATION_ARN_MAX_LENGTH + 1);
     let pattern_clause = |member: &str, pattern: &str| {
         format!(
             "Value at '{member}' failed to satisfy constraint: Member must satisfy regular \
@@ -417,6 +448,12 @@ async fn a_member_outside_its_expression_and_a_bound_states_the_expression_first
     let bound_clause = |member: &str, bound: &str| {
         format!("Value at '{member}' failed to satisfy constraint: Member must have length {bound}")
     };
+    let provider_expression = "arn:aws[a-z0-9-]{0,30}:backup-external:[a-z0-9-]{1,30}:[0-9]{12}:\
+                              resource-provider:[a-z0-9-]{1,30}/[a-z0-9]{1,36}";
+    let appliance_expression = "arn:aws[a-z0-9-]{0,30}:backup-external:[a-z0-9-]{1,30}:[0-9]{12}:\
+                               appliance:[a-zA-Z0-9-]{36}";
+    let secret_expression = "arn:aws[a-z0-9-]{0,30}:secretsmanager:[a-z0-9-]{1,30}:[0-9]{12}:\
+                            secret:[a-zA-Z0-9/_+=.@-]{1,512}";
 
     let rows: Vec<ClauseOrderCase> = vec![
         ClauseOrderCase {
@@ -445,8 +482,8 @@ async fn a_member_outside_its_expression_and_a_bound_states_the_expression_first
             path: format!("/appliances/appliance?nextToken={overlong_token}"),
             body: None,
             clauses: vec![
-                pattern_clause("nextToken", "[!-~]+"),
                 bound_clause("nextToken", "less than or equal to 5000"),
+                pattern_clause("nextToken", "[!-~]+"),
             ],
         },
         ClauseOrderCase {
@@ -455,8 +492,41 @@ async fn a_member_outside_its_expression_and_a_bound_states_the_expression_first
             path: format!("/resources/targets/{}", encoded(&resource_target_arn())),
             body: Some(json!({ "Name": overlong_name })),
             clauses: vec![
-                pattern_clause("name", "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*"),
                 bound_clause("name", "less than or equal to 64"),
+                pattern_clause("name", "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*"),
+            ],
+        },
+        ClauseOrderCase {
+            // The recorded instance this issue was filed for.
+            case: "a resource-provider ARN past its ceiling and outside its expression, in a \
+                   query parameter",
+            method: "GET",
+            path: format!("/resources/targets?resourceProviderArn={overlong_provider_arn}"),
+            body: None,
+            clauses: vec![
+                bound_clause("resourceProviderArn", "less than or equal to 256"),
+                pattern_clause("resourceProviderArn", provider_expression),
+            ],
+        },
+        ClauseOrderCase {
+            case: "an appliance ARN past the same ceiling and outside another expression, on \
+                   another listing",
+            method: "GET",
+            path: format!("/resources/providers?applianceArn={overlong_appliance_arn}"),
+            body: None,
+            clauses: vec![
+                bound_clause("applianceArn", "less than or equal to 256"),
+                pattern_clause("applianceArn", appliance_expression),
+            ],
+        },
+        ClauseOrderCase {
+            case: "a secret ARN past its ceiling and outside its expression, in a request body",
+            method: "PATCH",
+            path: format!("/resources/providers/{}", encoded(&resource_provider_arn())),
+            body: Some(json!({ "SecretConfigurationArn": overlong_secret_arn })),
+            clauses: vec![
+                bound_clause("secretConfigurationArn", "less than or equal to 1024"),
+                pattern_clause("secretConfigurationArn", secret_expression),
             ],
         },
     ];

@@ -21,11 +21,14 @@ use smithy_server_runtime::{Refusal, Violation};
 ///   those values is walked ([`service_common::validation_message::in_hashed_enum_order`],
 ///   which derives it from the values themselves), rather than in the order the generated
 ///   schema presents them in;
-/// * a member that broke BOTH the expression its value had to match and some bound on that
-///   value is stated with the expression first
-///   ([`service_common::validation_message::in_pattern_first_order`]): the expression is the
-///   shape of the value and every other requirement is a bound on it. The MEMBERS keep the
-///   order the validating walk reached them in.
+/// * a member whose value broke BOTH a length CEILING and the expression it had to match is
+///   stated with the ceiling first, and a member whose value broke its length FLOOR and that
+///   expression is stated with the expression first
+///   ([`service_common::validation_message::in_length_ceiling_first_order`]): a value past its
+///   ceiling is reported as too long before it is read against the expression, while a value
+///   under its floor carries too little for the expression to be a measure of, so the
+///   expression is stated ahead of the floor. The MEMBERS keep the order the validating walk
+///   reached them in.
 pub(super) fn as_this_service_states(refusal: &Refusal) -> Refusal {
     let Refusal::Invalid(violations) = refusal else {
         return refusal.clone();
@@ -35,7 +38,7 @@ pub(super) fn as_this_service_states(refusal: &Refusal) -> Refusal {
         .map(service_common::validation_message::in_hashed_enum_order)
         .collect();
     Refusal::Invalid(
-        service_common::validation_message::in_pattern_first_order(&listed)
+        service_common::validation_message::in_length_ceiling_first_order(&listed)
             .into_iter()
             .cloned()
             .collect(),
@@ -151,14 +154,20 @@ mod tests {
         }
     }
 
-    /// The expression a value had to match is stated before any bound on that value, and the
-    /// members stay in the order the walk reached them.
+    /// A length CEILING is stated before the expression the same value broke; the length FLOOR
+    /// and every other requirement stay behind it; and the members keep the order the walk
+    /// reached them.
     #[test]
-    fn one_member_states_its_expression_before_its_bounds() {
+    fn one_member_states_its_length_ceiling_before_its_expression() {
         let refusal = Refusal::Invalid(vec![
             violation("nextToken", ViolationKind::MinLength(1)),
             violation("nextToken", ViolationKind::Pattern("[!-~]+".to_string())),
             violation("maxResults", ViolationKind::MaxValue("100".to_string())),
+            violation(
+                "resourceProviderArn",
+                ViolationKind::Pattern("arn:aws:backup-external".to_string()),
+            ),
+            violation("resourceProviderArn", ViolationKind::MaxLength(256)),
         ]);
         let Refusal::Invalid(stated) = as_this_service_states(&refusal) else {
             panic!("a constraint refusal stays a constraint refusal");
@@ -176,9 +185,14 @@ mod tests {
                 ),
                 ("nextToken", &ViolationKind::MinLength(1)),
                 ("maxResults", &ViolationKind::MaxValue("100".to_string())),
+                ("resourceProviderArn", &ViolationKind::MaxLength(256)),
+                (
+                    "resourceProviderArn",
+                    &ViolationKind::Pattern("arn:aws:backup-external".to_string())
+                ),
             ],
-            "expected the expression first and the members left where the walk found them, \
-             got {stated:?}"
+            "expected the ceiling ahead of the expression, the floor behind it and the members \
+             left where the walk found them, got {stated:?}"
         );
     }
 }

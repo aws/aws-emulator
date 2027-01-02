@@ -178,9 +178,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // Two ORDERS are this service's as well, and are decided on the violations before the
         // envelope is rendered ([`refusal_wording::as_this_service_states`]): the clauses of
-        // one member run its `@pattern` first, and an enumerated type's value set is listed in
-        // the order the front door's own table over those values is walked rather than in the
-        // order the generated schema presents them in.
+        // one member run its `@length` CEILING first, then its `@pattern`, then its `@length`
+        // floor and everything else; and an enumerated type's value set is listed in the order
+        // the front door's own table over those values is walked rather than in the order the
+        // generated schema presents them in.
         //
         // A constraint broken by the ELEMENTS of a collection is stated at that MEMBER, with
         // every requirement the element shape declares nested inside
