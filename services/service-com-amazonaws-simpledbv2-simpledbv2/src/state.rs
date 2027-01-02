@@ -850,7 +850,10 @@ pub fn is_export_arn(candidate: &str) -> bool {
 ///
 /// The refusal states the requirement the value missed, as the service states an invalid
 /// parameter ([`refusal_message::invalid_parameter_value`]): it names the parameter and
-/// echoes nothing the caller sent — not even the offending character.
+/// echoes nothing the caller sent — not even the offending character. That is the
+/// sentence the MODELLED operations publish; the 2009-04-15 query API judges a name by
+/// the same shared rule but states it in the sentence its own API publishes
+/// ([`crate::service::sdb_query_api`]).
 pub fn domain_name_rejection(domain_name: &str) -> Option<String> {
     let requirement = match simpledb_domains::domain_name_violation(domain_name)? {
         simpledb_domains::DomainNameViolation::Length => format!(

@@ -351,21 +351,26 @@ pub fn required_domain_name(parameters: &QueryParameters) -> Result<&str, QueryA
 ///
 /// The rule is Amazon SimpleDB's documented domain-name syntax, stated once in
 /// [`crate::state::simpledb_domains::domain_name_violation`] and shared with the v2
-/// export operations. The whole rule is stated in the refusal, because what the caller
-/// has to fix is the rule rather than the one way this value missed it.
+/// export operations, so neither surface admits a name the other refuses. WHICH clause
+/// the value missed is not read here, only that one was: the sentence THIS API publishes
+/// for an invalid `DomainName` states the whole rule whichever clause was missed, and the
+/// clause-specific sentence is the v2 operations' own
+/// ([`crate::state::domain_name_rejection`]).
 fn domain_name_refusal(value: &str) -> Option<QueryApiError> {
-    crate::state::simpledb_domains::domain_name_violation(value).map(|_| {
-        envelope::invalid_parameter_value(
-            DOMAIN_NAME_PARAMETER,
-            value,
-            &format!(
-                "{DOMAIN_NAME_PARAMETER} must be between {min} and {max} characters long and \
-                 may contain only a-z, A-Z, 0-9, '_', '-' and '.'.",
-                min = crate::state::simpledb_domains::MIN_DOMAIN_NAME_LEN,
-                max = crate::state::simpledb_domains::MAX_DOMAIN_NAME_LEN,
-            ),
-        )
-    })
+    crate::state::simpledb_domains::domain_name_violation(value)
+        .is_some()
+        .then(|| {
+            envelope::invalid_parameter_value(
+                DOMAIN_NAME_PARAMETER,
+                value,
+                &format!(
+                    "{DOMAIN_NAME_PARAMETER} must be between {min} and {max} characters long \
+                     and may contain only a-z, A-Z, 0-9, '_', '-' and '.'.",
+                    min = crate::state::simpledb_domains::MIN_DOMAIN_NAME_LEN,
+                    max = crate::state::simpledb_domains::MAX_DOMAIN_NAME_LEN,
+                ),
+            )
+        })
 }
 
 /// The `ItemName` the request names, refusing a parameter that is absent or longer than

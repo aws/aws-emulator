@@ -160,6 +160,22 @@ pub(crate) async fn create_domain(router: &MultiServiceRouter, domain: &str) {
     served(router, "CreateDomain", &[("DomainName", domain)]).await;
 }
 
+/// The sentence THIS API publishes for a `DomainName` it does not admit, rendered HERE
+/// rather than taken from the crate under test: `Value ("two words") for parameter
+/// DomainName is invalid. DomainName must be between 3 and 255 characters long and may
+/// contain only a-z, A-Z, 0-9, '_', '-' and '.'.` — the submitted value, the parameter,
+/// and the WHOLE rule whichever clause the value missed.
+///
+/// `pub(crate)`: every suite of this target that refuses a domain name on this wire
+/// asserts this one rendering, so the wording cannot drift between them.
+pub(crate) fn invalid_domain_name_sentence(submitted: &str) -> String {
+    format!(
+        "Value (\"{submitted}\") for parameter DomainName is invalid. DomainName must be \
+         between {MIN_DOMAIN_NAME_LEN} and {MAX_DOMAIN_NAME_LEN} characters long and may \
+         contain only a-z, A-Z, 0-9, '_', '-' and '.'."
+    )
+}
+
 /// Put one attribute pair on `item` of `domain`, replacing what that name held when
 /// `replace` says so.
 pub(crate) async fn put_attribute(
@@ -969,10 +985,6 @@ async fn every_refusal_names_the_published_code_and_sentence() {
     let too_long_item = "i".repeat(MAX_TEXT_BYTES + 1);
     let too_short_domain = "d".repeat(MIN_DOMAIN_NAME_LEN - 1);
     let too_long_domain = "d".repeat(MAX_DOMAIN_NAME_LEN + 1);
-    let domain_rule = format!(
-        "DomainName must be between {MIN_DOMAIN_NAME_LEN} and {MAX_DOMAIN_NAME_LEN} \
-         characters long and may contain only a-z, A-Z, 0-9, '_', '-' and '.'."
-    );
     let page_rule = format!("MaxNumberOfDomains must be between 1 and {MAX_LIST_DOMAINS}.");
 
     let rows: Vec<RefusalCase<'_>> = vec![
@@ -1020,10 +1032,7 @@ async fn every_refusal_names_the_published_code_and_sentence() {
             ],
             status: 400,
             code: "InvalidParameterValue",
-            message: format!(
-                "Value (\"{too_short_domain}\") for parameter DomainName is invalid. \
-                 {domain_rule}"
-            ),
+            message: invalid_domain_name_sentence(&too_short_domain),
         },
         RefusalCase {
             case: "a domain name past the published maximum length",
@@ -1034,10 +1043,7 @@ async fn every_refusal_names_the_published_code_and_sentence() {
             ],
             status: 400,
             code: "InvalidParameterValue",
-            message: format!(
-                "Value (\"{too_long_domain}\") for parameter DomainName is invalid. \
-                 {domain_rule}"
-            ),
+            message: invalid_domain_name_sentence(&too_long_domain),
         },
         RefusalCase {
             case: "a domain name carrying a character the published alphabet excludes",
@@ -1045,9 +1051,7 @@ async fn every_refusal_names_the_published_code_and_sentence() {
             parameters: vec![("Action", "CreateDomain"), ("DomainName", "two words")],
             status: 400,
             code: "InvalidParameterValue",
-            message: format!(
-                "Value (\"two words\") for parameter DomainName is invalid. {domain_rule}"
-            ),
+            message: invalid_domain_name_sentence("two words"),
         },
         RefusalCase {
             case: "PutAttributes naming a domain the account does not hold",

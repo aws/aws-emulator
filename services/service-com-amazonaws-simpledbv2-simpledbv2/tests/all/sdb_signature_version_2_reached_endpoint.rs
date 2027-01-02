@@ -30,11 +30,6 @@
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_simpledbv2_simpledbv2::service::sdb_query_api::API_VERSION;
-// The published domain-name bounds a refusal of this API states, so no row writes a limit
-// of its own.
-use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::{
-    MAX_DOMAIN_NAME_LEN, MIN_DOMAIN_NAME_LEN,
-};
 
 // The readings of this API's documents, and the emulator that verifies every request, are
 // the ones the suite beside this one already owns: one copy of each, so the two suites
@@ -617,11 +612,7 @@ async fn every_refusal_on_this_wire_is_this_apis_own_error_document() {
             ],
             status: 400,
             code: "InvalidParameterValue",
-            message: format!(
-                "Value (\"no\") for parameter DomainName is invalid. DomainName must be \
-                 between {MIN_DOMAIN_NAME_LEN} and {MAX_DOMAIN_NAME_LEN} characters long and \
-                 may contain only a-z, A-Z, 0-9, '_', '-' and '.'."
-            ),
+            message: crate::simpledb_query_api::invalid_domain_name_sentence("no"),
         },
         RefusalCase {
             case: "a signed read of a domain the account does not hold",

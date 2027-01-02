@@ -20,9 +20,14 @@
 //!   for it, which is the sentence its own shape documents (the constants below, each
 //!   with the `smithy_query` that reads it).
 //!
-//! No sentence here interpolates a value the request supplied: the requirement, or the
-//! resource, is what the caller has to fix, never the one value that missed it, so
-//! nothing a caller sent is reflected back out of this service.
+//! No sentence in THIS module interpolates a value the request supplied: the
+//! requirement, or the resource, is what the caller has to fix, never the one value that
+//! missed it. These are the sentences of the MODELLED SimpleDBv2 operations. The Amazon
+//! SimpleDB 2009-04-15 query API served beside them publishes its own wording
+//! ([`crate::service::sdb_query_api::envelope`]), whose refusal of a value does quote the
+//! value submitted for the parameter, as that API publishes it; it reaches this module
+//! only for the sentences both wires publish alike ([`no_such_resource`],
+//! [`INVALID_NEXT_TOKEN_MESSAGE`]).
 //!
 //! The clauses of a refusal the CENTRALIZED walk raises — a value outside a modelled
 //! `@length`, `@pattern` or `@range`, an absent `@required` member — are not stated

@@ -38,8 +38,15 @@ pub const MAX_DOMAIN_NAME_LEN: usize = 255;
 
 /// Which clause of Amazon SimpleDB's domain-name syntax a name misses.
 ///
-/// A refusal states the requirement the submitted value missed rather than the whole
-/// rule, so the clause is what the wire layers word their sentence from.
+/// The clause is what a refusal MAY be worded from, never how every surface words one:
+/// each wire this endpoint serves states the sentence its OWN API publishes. The v2
+/// export operations publish the one requirement the submitted value missed, so their
+/// reader ([`super::domain_name_rejection`]) picks the requirement from this clause; the
+/// Amazon SimpleDB 2009-04-15 query API publishes the whole syntax rule in one sentence
+/// whichever clause was missed, so its reader
+/// ([`crate::service::sdb_query_api::required_domain_name`]) reads only THAT a clause was
+/// missed. Both decide admission through [`domain_name_violation`], so neither admits a
+/// name the other refuses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DomainNameViolation {
     /// The name is outside the published [`MIN_DOMAIN_NAME_LEN`]..=[`MAX_DOMAIN_NAME_LEN`]

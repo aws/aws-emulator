@@ -55,21 +55,27 @@ fn requests(domain: &str) -> Vec<(&'static str, Value)> {
 /// rather than taken from the crate under test: the recorded refusal of a malformed
 /// `domainName` is "Found invalid value for parameter DomainName. DomainName must be
 /// between 3 and 255 characters long."
-fn invalid_parameter_sentence(requirement: &str) -> String {
+///
+/// `pub(crate)`: the cross-wire suite
+/// ([`crate::domain_name_rule_is_shared_across_wires`]) asserts the MODELLED half of the
+/// shared rule in exactly this sentence, and one rendering cannot drift from itself.
+pub(crate) fn invalid_parameter_sentence(requirement: &str) -> String {
     format!("Found invalid value for parameter DomainName. DomainName must {requirement}.")
 }
 
 /// The requirement clause the LENGTH half of the rule states, built from the documented
-/// bound rather than written out.
-fn length_requirement() -> String {
+/// bound rather than written out. See [`invalid_parameter_sentence`] for why it is
+/// `pub(crate)`.
+pub(crate) fn length_requirement() -> String {
     format!("be between {MIN_DOMAIN_NAME_LEN} and {MAX_DOMAIN_NAME_LEN} characters long")
 }
 
 /// The requirement clause the ALPHABET half of the rule states. Source: the recorded
 /// refusal of a `domainName` outside the alphabet — "DomainName must only contain
 /// letters, numbers, underscores, periods, and hyphens." — which is the documented set
-/// (`a-z`, `A-Z`, `0-9`, `_`, `-` and `.`) stated in those words.
-const CHARACTER_REQUIREMENT: &str = "only contain letters, numbers, underscores, periods, and hyphens";
+/// (`a-z`, `A-Z`, `0-9`, `_`, `-` and `.`) stated in those words. See
+/// [`invalid_parameter_sentence`] for why it is `pub(crate)`.
+pub(crate) const CHARACTER_REQUIREMENT: &str = "only contain letters, numbers, underscores, periods, and hyphens";
 
 /// The error shape the `x-amzn-errortype` header names.
 ///
