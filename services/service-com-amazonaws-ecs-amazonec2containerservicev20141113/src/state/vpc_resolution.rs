@@ -38,6 +38,33 @@ pub const MAX_AWSVPC_SUBNETS: usize = 16;
 /// network no task of it could be reached on.
 pub const MAX_AWSVPC_SECURITY_GROUPS: usize = 5;
 
+/// The VPC the subnets `subnets` belong to, as the Amazon EC2 inventory holds it — the FIRST of
+/// them that inventory holds a network for, and `None` where there is no inventory to ask or it
+/// holds none of them.
+///
+/// The one reading of that question for every caller of this store that has to name the network a
+/// placement stands in to ANOTHER service — the target group a gateway route's service is reached
+/// through ([`super::gateways`]) and the one an Express service is published behind
+/// ([`super::express_infrastructure`]) — so two of them cannot come to resolve one placement to
+/// two networks. A resource is then reported with no `VpcId` rather than one in an invented
+/// network.
+///
+/// Called with NO guard of this store held: it takes the Amazon EC2 inventory's lock, which is the
+/// one-directional, guard-free discipline every cross-store read here follows.
+pub fn vpc_of_subnets<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    subnets: &[String],
+) -> Option<String> {
+    let state = ::service_com_amazonaws_ec2_amazonec2::state::service_state(engine)?;
+    let store = state.lock();
+    subnets.iter().find_map(|subnet| {
+        store
+            .subnets
+            .get(subnet.as_str())
+            .and_then(|held| held.vpc_id.clone())
+    })
+}
+
 /// The noun `AwsVpcConfiguration$subnets` names its entries by, for the refusal that states
 /// the bound.
 const AWSVPC_SUBNETS_SUBJECT: &str = "subnets";

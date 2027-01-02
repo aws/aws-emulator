@@ -601,7 +601,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // stored by the pass that first finds those tasks up, so every later reader of the
             // rollout agrees on where the window closes.
             let watch_ends_at = reached.and_then(|_| self.rollout_alarm_watch_end(service, now));
-            let settled = reached.filter(|_| watch_ends_at.is_none_or(|ends| ends <= now));
+            // WHEN the rollout reached that steady state: the instant this pass found every
+            // one of those conditions satisfied, and not the instant the confirmation first
+            // fell due. `ServiceEvent$createdAt` is "the Unix timestamp for the time when the
+            // event was triggered", and what triggers this one is the LAST of the conditions
+            // coming true — the tasks coming up, the load balancer returning a healthy status
+            // for them, the bake elapsing — each of which happens after the due instant the
+            // write that started the rollout put on the record. So the entries this settles
+            // stand after the ones the work they waited on wrote, which is the order a client
+            // reads the stream in.
+            let settled = reached
+                .filter(|_| watch_ends_at.is_none_or(|ends| ends <= now))
+                .map(|_| now);
 
             // `DeleteService`: "After all tasks have transitioned to either STOPPING or
             // STOPPED status, the service status moves from DRAINING to INACTIVE" — which
@@ -1449,7 +1460,17 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
 
     /// The `ServiceRevision` `DescribeServiceRevisions` reports for ONE captured revision:
     /// what the call that released it captured, and nothing a later call changed.
-    pub fn service_revision_view(&self, record: &ServiceRevisionRecord) -> ServiceRevision {
+    ///
+    /// `now` is the instant the read is answered at, which the MANAGED RESOURCES of an Express
+    /// service's revision are reported against: those resources are the service's own and are
+    /// in service from an instant the clock fixes, so their status is read off that instant
+    /// rather than off the snapshot this revision captured
+    /// ([`super::express_managed_resources`]).
+    pub fn service_revision_view(
+        &self,
+        record: &ServiceRevisionRecord,
+        now: SystemTime,
+    ) -> ServiceRevision {
         ServiceRevision {
             service_revision_arn: Some(record.arn.clone()),
             service_arn: Some(record.service_arn.clone()),
@@ -1476,9 +1497,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             vpc_lattice_configurations: Some(record.vpc_lattice_configurations.clone()),
             resolved_configuration: resolved_configuration(record),
             // "The resources created and managed by Amazon ECS when you create an Express
-            // service": an Express service is a resource of its own here, and no revision
-            // of an ECS service owns any of them.
-            ecs_managed_resources: None,
+            // service": the ingress Amazon ECS provisioned for the Express service this
+            // revision belongs to ([`super::express_managed_resources`]), and nothing at all
+            // for a revision of a service a client created through `CreateService`, which
+            // Amazon ECS manages no resource of.
+            ecs_managed_resources: self
+                .express_gateway_services
+                .values()
+                .find(|service| service.arn == record.service_arn)
+                .and_then(|service| express_managed_resources(service, now)),
             // "The effective runtime overrides that Amazon ECS applies to this service
             // revision. This value is present only when Amazon ECS detects a difference
             // between the task definition and the actual runtime" — nothing runs a

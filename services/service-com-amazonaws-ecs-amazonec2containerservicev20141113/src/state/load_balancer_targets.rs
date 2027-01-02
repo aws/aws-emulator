@@ -242,7 +242,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 // host's and not the container's.
                 let host_ports = self.declared_host_ports(task);
                 for binding in self.placement_load_balancers(service, task) {
-                    let Some(arn) = self.placement_target_group(service, task, binding) else {
+                    let Some(arn) = self.placement_target_group(service, task, &binding) else {
                         continue;
                     };
                     let arn = arn.as_str();
@@ -414,12 +414,19 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
     /// The `loadBalancers` bindings the placement that placed `task` registers it into: the
     /// TASK SET's own when a task set placed it (`Task$startedBy` carries that set's id),
     /// the service's otherwise.
-    pub(super) fn placement_load_balancers<'a>(
-        &'a self,
-        service: &'a ServiceRecord,
+    ///
+    /// A service AMAZON ECS manages binds none of its own: the target group an Express service's
+    /// tasks are registered in is the one Amazon ECS provisioned for it
+    /// ([`super::express_infrastructure`]) rather than one a client bound to the service, so the
+    /// binding it is registered under is read off that ingress — which is what makes the group
+    /// behind the service's published endpoint hold the tasks serving it.
+    pub(super) fn placement_load_balancers(
+        &self,
+        service: &ServiceRecord,
         task: &TaskRecord,
-    ) -> &'a [LoadBalancer] {
-        task.started_by
+    ) -> Vec<LoadBalancer> {
+        let declared = task
+            .started_by
             .as_deref()
             .and_then(|started_by| {
                 self.task_sets.get(&(
@@ -430,7 +437,38 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             })
             .map_or(service.load_balancers.as_slice(), |task_set| {
                 task_set.load_balancers.as_slice()
-            })
+            });
+        if !declared.is_empty() {
+            return declared.to_vec();
+        }
+        self.express_managed_binding(service)
+            .into_iter()
+            .collect()
+    }
+
+    /// The `loadBalancers` binding the ingress Amazon ECS manages for the Express service
+    /// `service` is served by stands for, and `None` for any other service.
+    ///
+    /// The group is the one that ingress provisioned, the port the one its tasks receive traffic
+    /// on, and the container the one an Express service's revision publishes that port on
+    /// ([`EXPRESS_MAIN_CONTAINER_NAME`]) — so a task of the service is registered in it exactly
+    /// as a task of a service a client bound a target group to is.
+    fn express_managed_binding(&self, service: &ServiceRecord) -> Option<LoadBalancer> {
+        if service.resource_management_type != RESOURCE_MANAGEMENT_ECS {
+            return None;
+        }
+        let infrastructure = self
+            .express_gateway_services
+            .get(&(service.cluster_name.clone(), service.name.clone()))?
+            .managed_infrastructure
+            .as_ref()?;
+        Some(LoadBalancer {
+            target_group_arn: Some(infrastructure.target_group_arn.clone()),
+            load_balancer_name: None,
+            container_name: Some(EXPRESS_MAIN_CONTAINER_NAME.to_string()),
+            container_port: Some(infrastructure.port),
+            advanced_configuration: None,
+        })
     }
 
     /// The security groups the placement that placed `task` gave its elastic network
@@ -588,6 +626,12 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
     // for and what identifies it: recorded on that task once the store below is unlocked, so
     // no later reconcile makes it again.
     let mut placed: Vec<(String, PlacedRegistration)> = Vec::new();
+    // What this reconcile did that the services' own event streams account for: the targets it
+    // put in service and the ones it took out of service
+    // ([`super::service_target_group_events`]). Each is collected where the write is made and
+    // recorded once this store is unlocked, so the entries name exactly the work of this pass.
+    let mut announced_registrations: Vec<TargetRegistrationReport> = Vec::new();
+    let mut announced_deregistrations: Vec<TargetRegistrationReport> = Vec::new();
     for (arn, group) in store.target_groups.iter_mut() {
         // What the clock already owes this group: a registration whose drain is over has
         // left it, so it occupies neither a key nor the group's quota.
@@ -620,7 +664,21 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
                 continue;
             }
             if !wanted.iter().any(|(held, _)| *held == key) {
+                // Whether an earlier pass already took this target out of service: a
+                // deregistered registration stays in the group while its drain runs
+                // (`TargetGroupRecord::deregister`), so it is still answered here — and the
+                // service's stream accounts for the deregistration once, where it was made.
+                let in_service = group
+                    .targets
+                    .get(&key)
+                    .is_some_and(|held| held.draining_until.is_none());
                 group.deregister(&key, now);
+                if in_service {
+                    announced_deregistrations.push(TargetRegistrationReport {
+                        task_arn: workload.clone(),
+                        target_group_arn: arn.clone(),
+                    });
+                }
             }
         }
         for (key, registration) in wanted {
@@ -670,6 +728,12 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
             }
             if registered {
                 added.push((arn.clone(), key));
+                // The registration was MADE by this pass, which is what the service's stream
+                // accounts for ([`super::service_target_group_events`]).
+                announced_registrations.push(TargetRegistrationReport {
+                    task_arn: registration.task_arn.clone(),
+                    target_group_arn: registration.target_group_arn.clone(),
+                });
             }
             // The placement's registration is MADE once this group holds it, whether this
             // call put it there or it was already in service: either way the scheduler owes
@@ -698,6 +762,15 @@ pub fn reconcile_target_group_registrations<Eng: Send + Sync + 'static>(
     // itself.
     drop(store);
     record_placed_registrations(engine, placed);
+    // The entries the services whose tasks those targets stand for owe their own event streams,
+    // written with the guard above RELEASED: it takes THIS store's lock and no other, which is
+    // the lock order this module's header states.
+    super::record_target_registration_events(
+        engine,
+        &announced_registrations,
+        &announced_deregistrations,
+        now,
+    );
     ::service_com_amazonaws_elasticloadbalancingv2_elasticloadbalancing_v10::state::check_registrations(
         engine,
         &added,

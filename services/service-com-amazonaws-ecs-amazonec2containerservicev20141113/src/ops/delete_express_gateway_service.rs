@@ -181,7 +181,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is written under ITS OWN lock, which this block takes and releases: the
         // call after it reaches another service of this emulator and is made with no guard of
         // this store held.
-        let (view, cluster_name, name) = {
+        let (view, cluster_name, name, released_infrastructure) = {
         let mut guard = state.lock();
         guard.advance_clock(now);
 
@@ -254,8 +254,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // through ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::drain_service`]).
         let key = (cluster_name.clone(), name.clone());
         guard.drain_service(&key, now);
-        (view, cluster_name, name)
+        // "After all tasks stop, the service and infrastructure are permanently removed": the
+        // ingress Amazon ECS provisioned for this service goes with it, taken off the record
+        // here and released below with this guard dropped. The SHARED load balancer goes only
+        // when this was the last Express service published behind it
+        // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::express_infrastructure_to_release`]).
+        let released_infrastructure = guard.express_infrastructure_to_release(&key);
+        (view, cluster_name, name, released_infrastructure)
         };
+
+        // The rule and target group of this service, and the balancer behind which no Express
+        // service is left — released in the service that OWNS them, with OUR guard dropped
+        // ([`crate::state::release_express_infrastructure`]).
+        if let Some((infrastructure, release_balancer)) = &released_infrastructure {
+            crate::state::release_express_infrastructure(
+                &*self.engine,
+                infrastructure,
+                *release_balancer,
+                now,
+            );
+        }
 
         // And the scalable target Amazon ECS registered for it is deregistered, which takes the
         // scaling policies on it with it — with OUR guard dropped, since the hop is a call into

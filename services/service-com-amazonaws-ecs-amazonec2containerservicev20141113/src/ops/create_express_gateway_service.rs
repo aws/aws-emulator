@@ -396,7 +396,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is written under ITS OWN lock, which this block takes and releases: the
         // calls after it reach other services of this emulator and are made with no guard of
         // this store held.
-        let (view, scaling_target, name) = {
+        let (view, scaling_target, name, owed_infrastructure) = {
         let mut guard = state.lock();
         guard.advance_clock(now);
 
@@ -534,6 +534,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             tags: input.tags.clone().unwrap_or_default(),
             created_at,
             updated_at: created_at,
+            // The ingress this create provisions is created in the services that own those
+            // resources, with this store's guard dropped, and recorded on the service after
+            // that ([`crate::state::provision_express_infrastructure`]).
+            managed_infrastructure: None,
             // Nothing is being replaced, and nothing is draining.
             rollout_due_at: None,
             removal_due_at: None,
@@ -553,8 +557,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let scaling_target = record
             .target_configuration()
             .and_then(|configuration| configuration.scaling_target.clone());
-        (view, scaling_target, name)
+        // What the INGRESS this create provisions is to be made of, read off the stored record
+        // before this store is unlocked ([`crate::state::express_infrastructure_owed`]).
+        let owed_infrastructure = guard.express_infrastructure_owed(&region, &key);
+        (view, scaling_target, name, owed_infrastructure)
         };
+
+        // The INGRESS this create provisions — the load balancer this cluster's Express services
+        // share, its listener, and this service's own target group and rule — created in the
+        // services that OWN those resources with OUR guard dropped, and recorded on the service
+        // afterwards ([`crate::state::provision_express_infrastructure`]).
+        if let Some(wanted) = &owed_infrastructure {
+            let provisioned =
+                crate::state::provision_express_infrastructure(&*self.engine, ctx, wanted, now)
+                    .await;
+            if let Some(provisioned) = provisioned {
+                let recorded = state
+                    .lock()
+                    .record_express_infrastructure(&wanted.service, provisioned.clone());
+                if !recorded {
+                    // The service it was created for is gone, or has been given its ingress
+                    // since: the resources are released rather than left with nothing reporting
+                    // them. The shared balancer stays, since the other services of the cluster
+                    // are published behind it.
+                    crate::state::release_express_infrastructure(
+                        &*self.engine,
+                        &provisioned,
+                        false,
+                        now,
+                    );
+                }
+            }
+        }
 
         // The scalable target and the scaling policy the service's `scalingTarget` states,
         // registered in the service that OWNS them — with OUR guard dropped, since the hop is a

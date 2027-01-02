@@ -392,8 +392,12 @@ fn provision_route_resources<Eng: ::std::marker::Send + ::std::marker::Sync + 's
                 target_group_name: wanted.target_group_name.clone(),
                 host: published.name.clone(),
                 target_port: wanted.target_port,
-                vpc_id: vpc_of_subnets(engine, &wanted.service_subnets),
+                vpc_id: super::super::vpc_of_subnets(engine, &wanted.service_subnets),
                 certificate_arn: wanted.certificate_arn.clone(),
+                // A gateway states no health-check path for the routes it carries, so the group
+                // it creates keeps the default every member of a managed group's health check
+                // carries.
+                health_check_path: None,
             },
             now,
         )
@@ -504,23 +508,6 @@ fn route_service_url(published_address: &str, reached: &str) -> String {
         false => reached,
     };
     format!("{SERVICE_URL_SCHEME}{host}")
-}
-
-/// The VPC the subnets a route's service runs in belong to, as the Amazon EC2 inventory holds
-/// it — `None` where there is no inventory to ask or it holds none of them, which is a target
-/// group this emulator reports no `VpcId` for rather than one in an invented network.
-fn vpc_of_subnets<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
-    engine: &Eng,
-    subnets: &[String],
-) -> Option<String> {
-    let state = ec2::service_state(engine)?;
-    let store = state.lock();
-    subnets.iter().find_map(|subnet| {
-        store
-            .subnets
-            .get(subnet.as_str())
-            .and_then(|held| held.vpc_id.clone())
-    })
 }
 
 /// Manage the gateway's ingress rule in the security group the route's service runs under, and

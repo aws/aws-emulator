@@ -1774,6 +1774,14 @@ pub struct ExpressGatewayServiceRecord {
     /// revision"): the load balancer is the service's, so every revision of it is reached at
     /// the same address and two reads of two configurations cannot publish two.
     pub ingress_paths: Vec<IngressPathSummary>,
+    /// The INGRESS Amazon ECS provisioned for this service — the load balancer its cluster's
+    /// Express services share, its listener, and this service's own target group and rule — and
+    /// `None` before the create that asked for it has stood it up, or once a delete has given it
+    /// back ([`ExpressManagedInfrastructure`]).
+    ///
+    /// Each ARN names a resource the service that OWNS it answers for; this is what the service's
+    /// revisions report it through (`ServiceRevision$ecsManagedResources`).
+    pub managed_infrastructure: Option<ExpressManagedInfrastructure>,
     pub current_deployment: String,
     pub tags: Vec<Tag>,
     pub created_at: DateTime,

@@ -359,6 +359,11 @@ pub use express_backing_services::*;
 mod express_scaling;
 pub use express_scaling::*;
 
+/// The INGRESS Amazon ECS manages for an Express service: the load balancer its cluster's Express
+/// services share, its listener, and the target group and rule of this one service.
+mod express_infrastructure;
+pub use express_infrastructure::*;
+
 /// What a REQUEST is refused for, and the wording of each refusal: the cross-field rules
 /// no model can express, the resource-not-found sentences, and the derived counters a
 /// refusal is weighed against.
@@ -774,6 +779,11 @@ mod service_steady_state;
 /// task it took out of the set.
 mod service_scheduler_task_reports;
 pub use service_scheduler_task_reports::*;
+
+/// What it reports about the LOAD-BALANCER side of that work: the entries naming the targets it
+/// registered in a service's target group and the ones it took out again.
+mod service_target_group_events;
+pub use service_target_group_events::*;
 
 /// How often that scheduler tries again for a service whose tasks keep failing to START: the
 /// throttle a launch nothing can make earns, and what the scheduler says about it.

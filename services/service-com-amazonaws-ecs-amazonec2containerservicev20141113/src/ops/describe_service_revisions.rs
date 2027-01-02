@@ -206,7 +206,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut guard = state.lock();
-        guard.advance_clock(::std::time::SystemTime::now());
+        let now = ::std::time::SystemTime::now();
+        guard.advance_clock(now);
 
         // A service-revision ARN carries the cluster whose service the revision belongs to
         // (`service-revision/<cluster>/<service>/<id>`), so this read resolves that cluster
@@ -241,7 +242,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             match guard.service_revisions.get(reference) {
-                Some(record) => service_revisions.push(guard.service_revision_view(record)),
+                Some(record) => service_revisions.push(guard.service_revision_view(record, now)),
                 // "Any failures associated with the call" — and the one this operation's
                 // own doc names is a revision it cannot describe ("You can't describe a
                 // service revision that was created before October 25, 2024"), reported

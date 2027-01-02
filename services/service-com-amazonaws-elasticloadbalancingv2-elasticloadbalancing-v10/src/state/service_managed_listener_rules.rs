@@ -118,6 +118,12 @@ pub struct ServiceManagedListenerRuleSpec {
     /// The certificate the listener is to present for that host, as AWS Certificate Manager
     /// minted its ARN, and `None` for a managing service that holds none.
     pub certificate_arn: Option<String>,
+    /// The path the workload's target group is health-checked at, and `None` to leave it at the
+    /// default every member of a managed group's health check carries
+    /// ([`TargetGroupRecord::settle_health_check_http_members`]) — the same member
+    /// [`ServiceManagedTargetGroupSpec::health_check_path`] carries, so a managing service that
+    /// states a path for the workload it routes has that path on the group this creates.
+    pub health_check_path: Option<String>,
 }
 
 /// What the account now holds for such a request: the two ARNs the managing service reports.
@@ -171,7 +177,7 @@ pub fn provision_service_managed_listener_rule<
             protocol: None,
             target_type: None,
             vpc_id: spec.vpc_id.clone(),
-            health_check_path: None,
+            health_check_path: spec.health_check_path.clone(),
         },
     )?;
     let rule_arn = provision_service_managed_host_rule(
