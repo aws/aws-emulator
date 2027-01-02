@@ -51,6 +51,7 @@ mod dense_nvme_storage_rows;
 mod eighth_generation_graviton_extended_storage_rows;
 mod eighth_generation_graviton_general_purpose_rows;
 mod eighth_generation_graviton_memory_rich_rows;
+mod eighth_generation_graviton_memory_storage_rows;
 mod eighth_generation_graviton_network_rows;
 mod eighth_generation_amd_frequency_optimized_rows;
 mod eighth_generation_graviton_storage_rows;
@@ -83,6 +84,8 @@ mod memory_optimized_nvme_rows;
 mod network_optimized_rows;
 mod neuron_accelerated_rows;
 mod newest_generation_graviton_memory_rows;
+mod newest_generation_graviton_extended_storage_rows;
+mod newest_generation_graviton_storage_rows;
 mod newest_generation_graviton_general_purpose_rows;
 mod newest_generation_graviton_rows;
 mod newest_generation_graviton_storage_compute_rows;
@@ -1621,7 +1624,10 @@ const EIGHT_SOCKET_MINIMUM_CORES: i32 = 16;
 /// the host those two share, and the seventh generation Intel GENERAL PURPOSE family offered with
 /// a flexible share of the host its full-share sibling is carved out of, and the eighth generation
 /// MEMORY-RICH families — the AWS Graviton4 one and the Intel Xeon 6 one — and the high frequency
-/// family with local NVMe devices.
+/// family with local NVMe devices, and the eighth generation
+/// AWS Graviton MEMORY optimized family with local NVMe devices, and the storage optimized
+/// families on the newest AWS Graviton hardware — the one whose local store is the EXTENDED one
+/// its `e` names and the one without that letter.
 /// A row is reached by its instance
 /// type alone, so which table it is written in is nothing but where the figures of one group
 /// of families are kept together.
@@ -1701,6 +1707,9 @@ static PUBLISHED_ROW_TABLES: &[&[PublishedInstanceTypeFacts]] = &[
     eighth_generation_graviton_memory_rich_rows::EIGHTH_GENERATION_GRAVITON_MEMORY_RICH_INSTANCE_TYPE_FACTS,
     eighth_generation_intel_memory_rich_rows::EIGHTH_GENERATION_INTEL_MEMORY_RICH_INSTANCE_TYPE_FACTS,
     high_frequency_nvme_rows::HIGH_FREQUENCY_NVME_INSTANCE_TYPE_FACTS,
+    eighth_generation_graviton_memory_storage_rows::EIGHTH_GENERATION_GRAVITON_MEMORY_STORAGE_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_storage_rows::NEWEST_GENERATION_GRAVITON_STORAGE_INSTANCE_TYPE_FACTS,
+    newest_generation_graviton_extended_storage_rows::NEWEST_GENERATION_GRAVITON_EXTENDED_STORAGE_INSTANCE_TYPE_FACTS,
 ];
 
 /// The published facts of `instance_type`, or `None` where the catalog holds no row for it

@@ -598,7 +598,11 @@ pub(super) static EIGHTH_GENERATION_GRAVITON_GENERAL_PURPOSE_INSTANCE_TYPE_FACTS
 /// The size, in GB, of ONE local NVMe device of the AWS Graviton4 general purpose host: the
 /// device the sizes from the `8xlarge` up hold whole ones of, and whose fractions the narrower
 /// sizes hold one of.
-const GRAVITON4_LOCAL_DEVICE_GB: i64 = 1_900;
+///
+/// Read by the memory optimized family on the same host
+/// ([`super::eighth_generation_graviton_memory_storage_rows`]) as well: one host, one published
+/// device.
+pub(super) const GRAVITON4_LOCAL_DEVICE_GB: i64 = 1_900;
 
 /// The EBS bandwidth, in Mbps, the sizes below the host's dedicated share can REACH: the ceiling
 /// the rows of those sizes name, whatever share of it each of them sustains.
