@@ -5,8 +5,9 @@
 //! repository-link id that resolves to no link, the `ConnectionArn` a repository-link
 //! request would associate a link with that resolves to no connection, the connection ARN
 //! that is outside the expression this service advertises for one, the connection ARN that
-//! resolves to no connection, the pagination cursor this service cannot interpret, and the
-//! value outside one of its enumerated types.
+//! resolves to no connection, the `ResourceArn` of a tagging call that resolves to no
+//! resource of ANY kind this service holds, the pagination cursor this service cannot
+//! interpret, and the value outside one of its enumerated types.
 //!
 //! Every call goes over the wire through the same `MultiServiceRouter` the emulator's
 //! front door builds (`POST /` + `X-Amz-Target`, awsJson1_0 body), reusing the
@@ -1999,5 +2000,369 @@ async fn a_drawn_absent_connection_arn_reads_the_same_fixed_sentence() {
     assert_eq!(
         status, 200,
         "expected the surviving connection to still resolve, got {status} {response:?}"
+    );
+}
+
+/// The status this service answers an ARN resolving to no resource with — HTTP 400, not the
+/// `@httpError(404)` the `ResourceNotFoundException` shape declares (see
+/// `state::RESOURCE_NOT_FOUND_STATUS` for the recorded wire behind that).
+const ABSENT_RESOURCE_STATUS: u16 = 400;
+
+/// The wording an ARN that resolves to no HOST reads, as a LITERAL: the point of asserting
+/// it is to pin what a client reads, so it is written out here rather than read back out of
+/// the formatter the handlers answer from. Its one variable part is the ARN the request
+/// supplied.
+fn absent_host_message(host_arn: &str) -> String {
+    format!("No host exists with the ARN: {host_arn}")
+}
+
+/// The wording an ARN that resolves to no REPOSITORY LINK reads, as a LITERAL (see
+/// [`absent_host_message`]); its one variable part is the ARN the request supplied. A link
+/// addressed by its ID reads the link surface's own id template
+/// ([`an_absent_repository_link_reads_the_same_template_in_every_operation`]); this is what
+/// an ARN naming one reads.
+fn absent_repository_link_message(repository_link_arn: &str) -> String {
+    format!("No repository link exists with the ARN: {repository_link_arn}")
+}
+
+/// One row of the absence table: an ARN that satisfies the modelled `AmazonResourceName`
+/// pattern ([`ARN_PATTERN`]) and resolves to no resource this service holds, with the
+/// refusal the KIND it names reads.
+struct AbsentResource {
+    case: String,
+    arn: String,
+    message: String,
+}
+
+/// The tags every resource in the table below is created with, as the (key, value) pairs
+/// `ListTagsForResource` reports them in.
+fn seeded_tags() -> Vec<(String, String)> {
+    vec![
+        ("env".to_string(), "dev".to_string()),
+        ("team".to_string(), "platform".to_string()),
+    ]
+}
+
+/// [`seeded_tags`] as the modelled `TagList` of a create request.
+fn seeded_tag_list() -> Value {
+    Value::Array(
+        seeded_tags()
+            .into_iter()
+            .map(|(key, value)| json!({ "Key": key, "Value": value }))
+            .collect(),
+    )
+}
+
+/// `UntagResource` against a resource that IS there, asserting it succeeds and that exactly
+/// the key it named is gone afterwards — the same call the table drives against that ARN
+/// once the resource is deleted, so what is refused there is the resource's absence and not
+/// the call itself.
+async fn untag_a_resource_that_exists(emulator: &Emulator, case: &str, resource_arn: &str) {
+    let (status, response) = emulator
+        .call(
+            "UntagResource",
+            json!({ "ResourceArn": resource_arn, "TagKeys": ["env"] }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected UntagResource on a resource that exists to answer 200, got \
+         {status} {response:?}"
+    );
+    let remaining: Vec<(String, String)> = seeded_tags()
+        .into_iter()
+        .filter(|(key, _)| key != "env")
+        .collect();
+    assert_eq!(
+        reported_tags(emulator, case, resource_arn).await,
+        remaining,
+        "case {case:?}: expected UntagResource to remove exactly the key it named"
+    );
+}
+
+/// One resource of every kind this service holds, each created with tags, untagged through
+/// the live resource and then DELETED — so each returned ARN is one a caller really reached
+/// and that now resolves to nothing, the way the tagging surface meets an absent resource.
+async fn deleted_resource_arns(emulator: &Emulator) -> Vec<AbsentResource> {
+    let mut rows = Vec::new();
+
+    let case = "a connection created, tagged and then deleted";
+    let connection = emulator
+        .create(
+            case,
+            json!({
+                "ConnectionName": "tagged-doomed",
+                "ProviderType": "GitHub",
+                "Tags": seeded_tag_list(),
+            }),
+        )
+        .await;
+    untag_a_resource_that_exists(emulator, case, &connection).await;
+    let (status, response) = emulator
+        .call("DeleteConnection", json!({ "ConnectionArn": &connection }))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DeleteConnection to answer 200, got {status} {response:?}"
+    );
+    rows.push(AbsentResource {
+        case: case.to_string(),
+        arn: connection,
+        message: ABSENT_CONNECTION_SENTENCE.to_string(),
+    });
+
+    // A host no connection holds, so its delete is allowed.
+    let case = "a host created, tagged and then deleted";
+    let host = emulator
+        .create_host_from(
+            case,
+            json!({
+                "Name": "tagged-doomed-host",
+                "ProviderType": "GitHubEnterpriseServer",
+                "ProviderEndpoint": "https://tagged-doomed-host.example.com",
+                "Tags": seeded_tag_list(),
+            }),
+        )
+        .await;
+    untag_a_resource_that_exists(emulator, case, &host).await;
+    let (status, response) = emulator.call("DeleteHost", json!({ "HostArn": &host })).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DeleteHost to answer 200, got {status} {response:?}"
+    );
+    rows.push(AbsentResource {
+        case: case.to_string(),
+        message: absent_host_message(&host),
+        arn: host,
+    });
+
+    let case = "a repository link created, tagged and then deleted";
+    let backing = emulator
+        .create(
+            case,
+            json!({ "ConnectionName": "link-backing", "ProviderType": "GitHub" }),
+        )
+        .await;
+    let (status, response) = emulator
+        .call(
+            "CreateRepositoryLink",
+            json!({
+                "ConnectionArn": backing,
+                "OwnerId": "owner-absent-tags",
+                "RepositoryName": "repo-absent-tags",
+                "Tags": seeded_tag_list(),
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected CreateRepositoryLink to answer 200, got {status} {response:?}"
+    );
+    let info = &response["RepositoryLinkInfo"];
+    let link_id = info["RepositoryLinkId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no RepositoryLinkId in {response:?}"))
+        .to_string();
+    let link_arn = info["RepositoryLinkArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: no RepositoryLinkArn in {response:?}"))
+        .to_string();
+    untag_a_resource_that_exists(emulator, case, &link_arn).await;
+    let (status, response) = emulator
+        .call(
+            "DeleteRepositoryLink",
+            json!({ "RepositoryLinkId": link_id }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected DeleteRepositoryLink to answer 200, got {status} {response:?}"
+    );
+    rows.push(AbsentResource {
+        case: case.to_string(),
+        message: absent_repository_link_message(&link_arn),
+        arn: link_arn,
+    });
+
+    rows
+}
+
+/// ARNs this emulator never minted at all: each satisfies the modelled `AmazonResourceName`
+/// pattern ([`ARN_PATTERN`]) and they differ in partition, region, account field and the
+/// resource kind their last field names — including a kind belonging to another service
+/// entirely, which is no resource of THIS service and so reads as a connection's absence.
+fn never_minted_resource_arns() -> Vec<AbsentResource> {
+    let connection_arns = [
+        (
+            "a connection id this emulator never minted",
+            format!(
+                "arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:connection/00000000-0000-0000-0000-000000000000"
+            ),
+        ),
+        (
+            "a connection in another region",
+            format!(
+                "arn:aws:codestar-connections:eu-west-1:{ACCOUNT_ID}:connection/11111111-2222-3333-4444-555555555555"
+            ),
+        ),
+        (
+            "a connection in another partition",
+            format!("arn:aws-cn:codestar-connections:cn-north-1:{ACCOUNT_ID}:connection/deadbeef"),
+        ),
+        (
+            "a connection in another account",
+            "arn:aws:codestar-connections:us-east-1:123456789012:connection/33333333-4444-4444-4444-555555555555"
+                .to_string(),
+        ),
+        (
+            "a resource kind of another service entirely",
+            format!("arn:aws:codebuild:{REGION}:{ACCOUNT_ID}:project/some-project"),
+        ),
+    ];
+    let mut rows: Vec<AbsentResource> = connection_arns
+        .into_iter()
+        .map(|(case, arn)| AbsentResource {
+            case: case.to_string(),
+            arn,
+            message: ABSENT_CONNECTION_SENTENCE.to_string(),
+        })
+        .collect();
+
+    let host_arn = format!("arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:host/never-minted");
+    rows.push(AbsentResource {
+        case: "a host this emulator never minted".to_string(),
+        message: absent_host_message(&host_arn),
+        arn: host_arn,
+    });
+    let far_host_arn =
+        "arn:aws-us-gov:codestar-connections:us-gov-west-1:123456789012:host/elsewhere".to_string();
+    rows.push(AbsentResource {
+        case: "a host in another partition and account".to_string(),
+        message: absent_host_message(&far_host_arn),
+        arn: far_host_arn,
+    });
+
+    let link_arn = format!(
+        "arn:aws:codestar-connections:{REGION}:{ACCOUNT_ID}:repository-link/66666666-7777-4888-9999-aaaaaaaaaaaa"
+    );
+    rows.push(AbsentResource {
+        case: "a repository link this emulator never minted".to_string(),
+        message: absent_repository_link_message(&link_arn),
+        arn: link_arn,
+    });
+
+    rows
+}
+
+/// Every tagging request the table drives against one absent ARN: `TagKeys` is modelled
+/// `len 0..200`, so a request naming no key at all is as valid as one naming several, and a
+/// key no resource ever held is not what makes the call fail.
+fn tagging_requests(resource_arn: &str) -> Vec<(&'static str, &'static str, Value)> {
+    vec![
+        (
+            "UntagResource naming no keys at all (the modelled TagKeyList minimum)",
+            "UntagResource",
+            json!({ "ResourceArn": resource_arn, "TagKeys": [] }),
+        ),
+        (
+            "UntagResource naming one key the resource carried",
+            "UntagResource",
+            json!({ "ResourceArn": resource_arn, "TagKeys": ["team"] }),
+        ),
+        (
+            "UntagResource naming several keys, some never held",
+            "UntagResource",
+            json!({
+                "ResourceArn": resource_arn,
+                "TagKeys": ["env", "team", "never-held", "also-never-held"],
+            }),
+        ),
+        (
+            "TagResource with one tag",
+            "TagResource",
+            json!({ "ResourceArn": resource_arn, "Tags": [{ "Key": "env", "Value": "dev" }] }),
+        ),
+        (
+            "TagResource with several tags",
+            "TagResource",
+            json!({
+                "ResourceArn": resource_arn,
+                "Tags": [
+                    { "Key": "env", "Value": "prod" },
+                    { "Key": "team", "Value": "platform" },
+                    { "Key": "cost-centre", "Value": "1234" },
+                ],
+            }),
+        ),
+        (
+            "ListTagsForResource",
+            "ListTagsForResource",
+            json!({ "ResourceArn": resource_arn }),
+        ),
+    ]
+}
+
+/// RULE: a tagging operation resolves its `ResourceArn` against EVERY resource kind this
+/// service holds, and an ARN that resolves to none of them is the modelled
+/// `ResourceNotFoundException` at this service's absent-resource status, worded by the
+/// template the operations owning that KIND refuse an absent one with — the same refusal
+/// whatever tag payload the request carries, whatever tags the resource held before it went
+/// away and however the ARN came to resolve to nothing.
+///
+/// The table spans what the rule generalises over: the kind the ARN names (connection,
+/// host, repository link, and a kind of another service), its partition, region and
+/// account, why it resolves to nothing (never minted, or created and tagged and then
+/// deleted), and the payload of the refused request (no keys, one key, keys never held, one
+/// tag, several tags, none at all).
+#[tokio::test]
+async fn a_tagging_arn_that_resolves_to_nothing_is_refused_for_the_kind_it_names() {
+    let emulator = Emulator::new();
+
+    // Resources that STAY, so every refusal below comes from resolving the ARN against a
+    // populated store and not from an empty one.
+    let surviving_connection = emulator
+        .create(
+            "a connection that stays",
+            json!({
+                "ConnectionName": "surviving",
+                "ProviderType": "GitLab",
+                "Tags": [{ "Key": "env", "Value": "prod" }],
+            }),
+        )
+        .await;
+    let surviving_host = emulator.create_host("surviving-host").await;
+
+    let mut rows = deleted_resource_arns(&emulator).await;
+    rows.extend(never_minted_resource_arns());
+
+    for row in &rows {
+        for (payload_case, operation, body) in tagging_requests(&row.arn) {
+            let case = format!("{} / {payload_case}", row.case);
+            let (status, response) = emulator.call(operation, body).await;
+            assert_eq!(
+                (status, error_code(&response).as_str()),
+                (ABSENT_RESOURCE_STATUS, "ResourceNotFoundException"),
+                "case {case:?}: expected the modelled absence of {}, got {status} {response:?}",
+                row.arn
+            );
+            assert_eq!(
+                error_message(&response),
+                row.message,
+                "case {case:?}: wrong refusal message in {response:?}"
+            );
+        }
+    }
+
+    // None of the refused calls touched a resource that is there: the surviving connection
+    // still reports the tag it was created with, and the surviving host still carries none.
+    assert_eq!(
+        reported_tags(&emulator, "a connection that stays", &surviving_connection).await,
+        vec![("env".to_string(), "prod".to_string())],
+        "a refused tagging call changed the surviving connection's tags"
+    );
+    assert_eq!(
+        reported_tags(&emulator, "the host that stays", &surviving_host).await,
+        Vec::<(String, String)>::new(),
+        "a refused tagging call gave the surviving host tags"
     );
 }
