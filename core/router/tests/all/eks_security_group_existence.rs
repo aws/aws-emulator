@@ -641,21 +641,12 @@ fn eks_refuses_a_security_group_id_the_account_holds_no_group_for() {
                      flight, got {}",
                     accepted.text
                 );
-                // The read that FOLLOWS the accepted update sees the cluster HANDED BACK:
-                // Amazon EKS states both states as ones its clients read, and WHICH of them
-                // a given call reads is decided by the request sequence rather than by this
-                // host's speed — the accepting call above answers with the update in
-                // flight, and every request after it finds the move the clock owed
-                // materialised.
-                let under_update =
-                    eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
-                assert_eq!(
-                    under_update.body["cluster"]["status"],
-                    serde_json::json!("ACTIVE"),
-                    "case {case:?}: the request after the accepted update finds the cluster \
-                     handed back, got {}",
-                    under_update.text
-                );
+                // The read that FOLLOWS the accepted update finds the cluster in one of the
+                // two statuses Amazon EKS states as ones its clients read — `UPDATING` while
+                // the change it accepted is still running, `ACTIVE` once the clock has owed
+                // it the completion — so this suite, which is about the groups rather than
+                // about that window, asserts neither here and waits for the configuration
+                // the completion writes below.
                 // The update the accepting call reported is the cluster's OWN update.
                 let described = eks(
                     &router,

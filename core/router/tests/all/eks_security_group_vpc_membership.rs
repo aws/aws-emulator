@@ -744,21 +744,13 @@ fn eks_refuses_a_security_group_outside_the_vpc_the_cluster_sits_in() {
                  flight, got {}",
                 accepted.text
             );
-            // The read that FOLLOWS the accepted update sees the cluster HANDED BACK:
-            // Amazon EKS states both states as ones its clients read ("During an update,
-            // the cluster status moves to UPDATING... When the update is complete... the
-            // cluster status moves to Active"), and WHICH of them a given call reads is
-            // decided by the request sequence rather than by this host's speed — the
-            // accepting call above answers with the update in flight, and every request
-            // after it finds the move the clock owed materialised.
-            let under_update = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
-            assert_eq!(
-                under_update.body["cluster"]["status"],
-                serde_json::json!("ACTIVE"),
-                "case {case:?}: the request after the accepted update finds the cluster \
-                 handed back, got {}",
-                under_update.text
-            );
+            // The read that FOLLOWS the accepted update finds the cluster in one of the two
+            // statuses Amazon EKS states as ones its clients read ("During an update, the
+            // cluster status moves to UPDATING... When the update is complete... the cluster
+            // status moves to Active") — `UPDATING` while the change is still running, and
+            // `ACTIVE` once the clock has owed it the completion. This suite is about the
+            // groups rather than about that window, so it asserts neither and waits for the
+            // completion by looking again.
             wait_until_active(&router, &runtime, case, cluster);
             let settled = eks(&router, &runtime, "GET", &format!("/clusters/{cluster}"), None);
             assert_eq!(

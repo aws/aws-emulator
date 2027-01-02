@@ -452,11 +452,12 @@ pub fn already_due() -> std::time::SystemTime {
 /// Hold EVERY move this service's clock owes the records of the Region `region` at
 /// `when` — the instant each of them is owed its next status at.
 ///
-/// Every owed move of this service falls due inside the gap before the accepting
-/// caller's next request ([`service_com_amazonaws_eks_awswesleyfrontend::state::PROMPT_MOVE_SPAN`]),
-/// so a suite that has to observe a record MID-MOVE cannot race the span: it DRIVES the
-/// clock. Held at [`not_yet_due`] every record of the store stays where the call that
-/// accepted its move left it, and held in the past the next call materialises all of
+/// Every owed move of this service falls due inside one window
+/// ([`service_com_amazonaws_eks_awswesleyfrontend::state::PROMPT_MOVE_SPAN`]), so a suite
+/// that has to observe a record MID-MOVE for longer than that window DRIVES the
+/// clock rather than racing it. Held at [`not_yet_due`] every record of the store stays
+/// where the call that accepted its move left it, and held in the past the next call
+/// materialises all of
 /// them — which is the whole of what a suite needs either side of the assertion it is
 /// about, without knowing which record kind carries the instant.
 ///

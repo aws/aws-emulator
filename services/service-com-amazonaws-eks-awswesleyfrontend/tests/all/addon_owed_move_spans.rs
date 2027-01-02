@@ -316,35 +316,29 @@ fn complete_now(
 }
 
 // ---------------------------------------------------------------------------
-// RULE: the span a chosen move of this service is owed in is NON-ZERO — the move is owed
-// at a strictly later instant than the call that accepted it, so that call answers with
-// the transitional status and the refusals that status carries stand for the whole span —
-// and no longer than the gap before the accepting caller's NEXT request, so the probe a
-// client makes after that call finds the move settled: a span that outlasts the probe
-// costs the flow a whole poll interval of that client's own per move, and a flow of four
-// such moves then reaches no verdict at all inside one session.
+// RULE: the span a chosen move of this service is owed in OUTLASTS the accepting caller's
+// NEXT request — the move is owed at an instant that caller's following reads arrive
+// before, so those reads answer the transitional status and the refusals that status
+// carries stand for the whole span — and still falls due inside the one window every move
+// of this service falls due inside, so a client that polls for the move reaches its
+// verdict inside the session it gives the flow.
 // ---------------------------------------------------------------------------
 
-/// The shortest gap there can be before the accepting caller's NEXT request: that caller
-/// has to be answered first, so nothing it sends arrives sooner than one round trip.
+/// The longest gap there can be before the accepting caller's NEXT request: a client that
+/// is not waiting sends it as soon as it is answered.
 ///
 /// WRITTEN OUT rather than named, so raising or lowering the constants this suite guards
 /// cannot keep it green.
-const SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(10);
+const LONGEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(500);
 
 #[test]
-fn the_span_a_driven_move_is_owed_in_closes_before_the_next_request() {
+fn the_span_a_driven_move_is_owed_in_outlasts_the_next_request() {
     assert!(
-        DRIVEN_MOVE_SETTLEMENT_DELAY > Duration::ZERO,
-        "a move a client drives a flow through is owed at a strictly later instant than \
-         the call that accepted it, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
-    );
-    assert!(
-        DRIVEN_MOVE_SETTLEMENT_DELAY <= SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST,
-        "and it closes before the accepting caller's next request \
-         ({SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST:?}): a span that outlasts the probe after \
-         the accepting call costs the flow a whole poll interval per move, got \
-         {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
+        DRIVEN_MOVE_SETTLEMENT_DELAY > LONGEST_GAP_BEFORE_THE_NEXT_REQUEST,
+        "a move a client drives a flow through is owed at an instant the next request that \
+         caller sends ({LONGEST_GAP_BEFORE_THE_NEXT_REQUEST:?}) arrives before, so that \
+         request reads the transitional status rather than a move that was made \
+         instantaneously, got {DRIVEN_MOVE_SETTLEMENT_DELAY:?}"
     );
     assert_eq!(
         DRIVEN_MOVE_SETTLEMENT_DELAY, UPDATE_COMPLETION_DELAY,

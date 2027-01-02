@@ -3,19 +3,22 @@
 //! WHAT AN ADD-ON FLOW COSTS A CLIENT THAT DRIVES IT: the settlement each of its
 //! asynchronous moves is owed.
 //!
-//! The RULE under test: **each asynchronous move this service owes an add-on is owed in
-//! the span the thing a client does next can OBSERVE it in. The install and the change are
-//! observed in the accepting call's own answer (`CREATING`, `InProgress`), so they are owed
-//! in the span a client's next call lands inside and the PROBE after that call already
-//! finds settled — the span this service owes the other moves a client waits on (a
-//! cluster's activation, a node group's, a cluster update's). A REMOVAL is not: every call
-//! that observes a teardown — the read that reports the add-on `DELETING`, the repeat
-//! delete, the install of the same name refused while it is still on the cluster — arrives
-//! AFTER the accepting one, so it is owed a span that OUTLASTS that call, and inside the
-//! window every owed move of this service falls due in. A client drives such a flow by
-//! making the accepting call and then polling for its terminal state, on an interval of its
-//! own sized for a service that takes minutes over these moves: only the moves whose span
-//! closes before the probe cost the flow none of those intervals.**
+//! The RULE under test: **every asynchronous move this service owes an add-on — the
+//! install, the change and the removal — is owed in a span that OUTLASTS the accepting
+//! caller's next request and still falls due inside the one window every move of this
+//! service falls due inside, which is the span this service owes the other moves a client
+//! waits on (a cluster's activation, a node group's, a cluster update's). A client drives
+//! such a flow by making the accepting call and then polling for its terminal state: the
+//! reads it makes while the move runs are where it observes `CREATING`, `InProgress` and
+//! `DELETING`, where it meets the refusals those statuses carry, and — for a REMOVAL —
+//! the ONLY place it can observe the move at all, since every call that observes a
+//! teardown (the read that reports the add-on `DELETING`, the repeat delete, the install
+//! of the same name refused while it is still on the cluster) arrives AFTER the accepting
+//! one. So a span that closed before the probe after the accepting call would publish an
+//! install, a change and a removal as instantaneous and leave every state gate behind them
+//! unreachable. The add-on flow is no slower to settle than the cluster and node group it
+//! runs on, so install, reconfigure and remove still reach their verdicts inside one
+//! client session.**
 //!
 //! The rows differ along what the rule generalises over: WHICH move of the flow is owed —
 //! the install `CreateAddon` answers `CREATING` with, the change `UpdateAddon` answers
@@ -23,10 +26,9 @@
 //! bounds are WRITTEN OUT rather than named, so a change to any of the constants in the
 //! alias chain behind them cannot keep this suite green.
 //!
-//! The other half of the rule — that the span still OUTLASTS the calls made inside the
-//! accepting call's own reply, so the transitional status and the state refusals it carries
-//! stay readable — is pinned next door by `addon_owed_move_spans.rs`, which reads each of
-//! them back with no wait at all; and that the configured replica count reaches the
+//! The other half of the rule — that the transitional status and the state refusals it
+//! carries stay readable — is pinned next door by `addon_owed_move_spans.rs`, which reads
+//! each of them back with no wait at all; and that the configured replica count reaches the
 //! workload is pinned by `addon_configuration_reaches_the_workload.rs`, whose helpers the
 //! driven case below reuses rather than copying.
 //!
@@ -52,40 +54,53 @@ use crate::kubernetes_cluster_resources::{
     active_nodegroup, instance, published_cluster, register_nodes,
 };
 
-/// The shortest gap there can be before the accepting caller's NEXT request: that caller
-/// has to be answered first, so nothing it sends arrives sooner than one round trip.
+/// The longest gap there can be before the accepting caller's NEXT request: a client that
+/// is not waiting sends it as soon as it is answered.
 /// Written out rather than named — see the module docs.
-const SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(10);
+const LONGEST_GAP_BEFORE_THE_NEXT_REQUEST: Duration = Duration::from_millis(500);
 
-/// RULE: each move of the add-on flow is owed in a span bounded on BOTH sides — NON-ZERO,
-/// so the accepting call answers with the transitional status and the refusals that status
-/// carries stand for the whole span, and bounded above by the LAST call that has to
-/// observe that move: the probe after the accepting call for the moves it reports settled,
-/// and the window every owed move falls due in for the removal, whose observers all arrive
-/// after the call that accepted it.
+/// RULE: each move of the add-on flow is owed in a span bounded on BOTH sides — it
+/// OUTLASTS the accepting caller's next request, so that caller reads the transitional
+/// status and meets the refusals that status carries, and it falls due inside the one
+/// window every move of this service falls due inside, so a polling client still reaches
+/// its verdict in one session — and that span is the one this service owes the other moves
+/// a client waits on.
 #[test]
 fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_moves() {
-    // The rows: the two moves an add-on's clock owes that the accepting call itself
-    // reports, with the span each is owed in.
-    let settled_for_the_probe: [(&str, Duration); 2] = [
+    // The rows: the three moves an add-on's clock owes, with the span each is owed in.
+    let rows: [(&str, Duration); 3] = [
+        ("the install, answered CREATING", ADDON_ACTIVATION_DELAY),
+        (
+            "the change, answered InProgress",
+            ADDON_UPDATE_COMPLETION_DELAY,
+        ),
+        ("the removal, answered DELETING", ADDON_DELETION_DELAY),
+    ];
+    for (case, span) in rows {
+        assert!(
+            span > LONGEST_GAP_BEFORE_THE_NEXT_REQUEST,
+            "case {case:?}: a move owed inside {LONGEST_GAP_BEFORE_THE_NEXT_REQUEST:?} is \
+             settled before the probe the accepting caller sends next, so no client ever \
+             reads the transitional status or meets the refusals it carries, got {span:?}"
+        );
+        assert!(
+            span <= OWED_MOVE_SETTLEMENT_WINDOW,
+            "case {case:?}: and every move of this service falls due inside one window \
+             ({OWED_MOVE_SETTLEMENT_WINDOW:?}), got {span:?}"
+        );
+    }
+
+    // The two moves the accepting call itself reports are owed the span this service owes
+    // every move a client drives a flow through; the removal is owed its own span of the
+    // same length ([`TEARDOWN_SPAN`]), which the bounds above pin.
+    let driven: [(&str, Duration); 2] = [
         ("the install, answered CREATING", ADDON_ACTIVATION_DELAY),
         (
             "the change, answered InProgress",
             ADDON_UPDATE_COMPLETION_DELAY,
         ),
     ];
-    for (case, span) in settled_for_the_probe {
-        assert!(
-            span > Duration::ZERO,
-            "case {case:?}: a move owed at the instant of the call that accepted it reports \
-             no transitional status at all, got {span:?}"
-        );
-        assert!(
-            span <= SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST,
-            "case {case:?}: a move owed in more than {SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST:?} \
-             is not settled when the client's probe arrives, which costs the flow a whole \
-             poll interval, got {span:?}"
-        );
+    for (case, span) in driven {
         assert_eq!(
             span, UPDATE_COMPLETION_DELAY,
             "case {case:?}: expected the span a cluster update is owed in \
@@ -97,22 +112,6 @@ fn every_move_of_an_addon_flow_is_owed_in_the_span_this_service_owes_its_chosen_
              flow through ({DRIVEN_MOVE_SETTLEMENT_DELAY:?}), got {span:?}"
         );
     }
-
-    // And the removal, whose observers are all later REQUESTS: the span has to outlast
-    // the accepting call for any of them to find the add-on at all, and stay inside the
-    // window every owed move of this service falls due in.
-    let case = "the removal, answered DELETING";
-    assert!(
-        ADDON_DELETION_DELAY > SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST,
-        "case {case:?}: a removal owed within {SHORTEST_GAP_BEFORE_THE_NEXT_REQUEST:?} is over \
-         before the first call that reads it arrives, so the add-on is never observed \
-         DELETING, got {ADDON_DELETION_DELAY:?}"
-    );
-    assert!(
-        ADDON_DELETION_DELAY < OWED_MOVE_SETTLEMENT_WINDOW,
-        "case {case:?}: every move this service owes falls due inside \
-         {OWED_MOVE_SETTLEMENT_WINDOW:?}, got {ADDON_DELETION_DELAY:?}"
-    );
 }
 
 /// RULE, driven: a client that makes all three accepting calls on one cluster in ONE

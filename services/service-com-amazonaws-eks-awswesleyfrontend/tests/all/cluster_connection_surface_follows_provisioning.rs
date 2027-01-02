@@ -177,8 +177,7 @@ fn assert_surface(case: &str, what: &str, answer: &Answer, present: bool) {
 /// call after the create would report the whole connection surface and no client could ever
 /// read the state Amazon EKS answers with while it provisions. The bound is WRITTEN OUT
 /// rather than named, so changing the constant this guards cannot keep it green: the longest
-/// a client takes between the create and the call after it is far less than a second, and
-/// this service's own compressed spans are nanoseconds.
+/// a client takes between the create and the call after it is far less than a second.
 #[test]
 fn the_provisioning_span_outlasts_the_request_after_the_create() {
     /// The longest gap there can be before the creating caller's NEXT request: a client that

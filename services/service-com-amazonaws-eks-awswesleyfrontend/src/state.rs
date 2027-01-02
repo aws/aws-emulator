@@ -357,10 +357,10 @@ pub fn authentication_mode_rank(mode: &str) -> Option<usize> {
 /// No duration is published for an EKS update — `DescribeUpdate` says only "When
 /// the status of the update is `Successful`, the update is complete" — so this
 /// span is CHOSEN rather than cited, and it is the one every move a client drives
-/// a flow through is owed in ([`PROMPT_MOVE_SPAN`]): non-zero, so the call that
-/// starts the update answers with the `InProgress` update and the `UPDATING`
-/// cluster it goes with, and closed before that caller's next request, so the
-/// first `DescribeUpdate` it makes reads the terminal status.
+/// a flow through is owed in ([`PROMPT_MOVE_SPAN`]): it outlasts the call that
+/// started the update and the next requests that caller makes, so a client reads
+/// the `InProgress` update and the `UPDATING` cluster it goes with, and meets the
+/// refusals an update in flight carries, before the clock owes the change.
 pub const UPDATE_COMPLETION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long a newly created cluster reports `CREATING` — and so withholds every member
@@ -368,20 +368,20 @@ pub const UPDATE_COMPLETION_DELAY: Duration = PROMPT_MOVE_SPAN;
 /// `ACTIVE`.
 ///
 /// CreateCluster's own documentation says only "In most cases, it takes several
-/// minutes to create a cluster", so this span is CHOSEN rather than cited. It is the one
-/// span of this service that is NOT compressed to the next request
-/// ([`PROMPT_MOVE_SPAN`]), because what the move carries is not only a status: reaching
-/// `ACTIVE` is what provisions the control plane, and the `endpoint`, `identity`,
-/// `certificateAuthority` and cluster security group a provisioned control plane has are
-/// withheld until then ([`ClusterRecord::to_cluster`]). A span that closed before the
-/// creating caller's very next request would publish that whole connection surface to a
-/// client whose cluster is still being created — telling a kubeconfig builder, an IRSA
-/// bootstrapper or a node-group path to proceed against a control plane that does not exist
-/// yet, which is exactly what Amazon EKS does not do and what its clients are written
-/// against. So the span outlasts a client's next call and is still short enough to be worth
-/// waiting for: every EKS client waits for this move anyway, because the real service takes
-/// minutes over it. The due instant is stored on the record; nothing sleeps for it.
-pub const CLUSTER_ACTIVATION_DELAY: Duration = Duration::from_secs(3);
+/// minutes to create a cluster", so this span is CHOSEN rather than cited. It is the span
+/// every move of this service is owed in ([`PROMPT_MOVE_SPAN`]), and what the move
+/// carries here is not only a status: reaching `ACTIVE` is what provisions the control
+/// plane, and the `endpoint`, `identity`, `certificateAuthority` and cluster security
+/// group a provisioned control plane has are withheld until then
+/// ([`ClusterRecord::to_cluster`]). A span that closed before the creating caller's very
+/// next request would publish that whole connection surface to a client whose cluster is
+/// still being created — telling a kubeconfig builder, an IRSA bootstrapper or a
+/// node-group path to proceed against a control plane that does not exist yet, which is
+/// exactly what Amazon EKS does not do and what its clients are written against. So the
+/// span outlasts a client's next call and is still short enough to be worth waiting for:
+/// every EKS client waits for this move anyway, because the real service takes minutes
+/// over it. The due instant is stored on the record; nothing sleeps for it.
+pub const CLUSTER_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long an accepted cluster deletion runs for: the window in which the
 /// cluster reports `DELETING` and remains describable, after which the clock
@@ -392,9 +392,9 @@ pub const CLUSTER_ACTIVATION_DELAY: Duration = Duration::from_secs(3);
 /// `DescribeCluster` until the name answers 404, which requires the deleting
 /// cluster to be readable until then. A span CHOSEN rather than cited — AWS takes
 /// minutes — and the one every other owed move of this service is owed in
-/// ([`PROMPT_MOVE_SPAN`]): non-zero, so the call that accepted the delete answers
-/// with the `DELETING` cluster, and closed before that caller's next request, so the
-/// first `DescribeCluster` a waiting client makes reads the not-found.
+/// ([`PROMPT_MOVE_SPAN`]): it outlasts the call that accepted the delete and the
+/// next requests that caller makes, so a client that polls the teardown reads the
+/// `DELETING` cluster before the name answers the not-found.
 pub const CLUSTER_DELETION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// The `CapabilityStatus` members this slice uses. The model's enum
@@ -445,10 +445,9 @@ pub const UPDATE_PARAM_DISABLED_SERVICES: &str = "DisabledServices";
 /// `CreateCapability` publishes no duration for the provisioning it starts ("Amazon
 /// EKS provisions and manages the infrastructure required to run the capability
 /// outside of your cluster"), so this span is CHOSEN rather than cited, and is the one
-/// every move a client drives a flow through is owed in: non-zero, so the create answers
-/// with the `CREATING`
-/// capability, and closed before the next request that caller sends, so the first
-/// read a waiting client makes finds it settled ([`PROMPT_MOVE_SPAN`]). The due
+/// every move a client drives a flow through is owed in: it outlasts the create and the
+/// next requests that caller makes, so a client reads the `CREATING` capability and
+/// meets the refusals that status carries ([`PROMPT_MOVE_SPAN`]). The due
 /// instant is stored on the record; nothing sleeps for it.
 pub const CAPABILITY_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
@@ -471,10 +470,11 @@ pub const INSIGHTS_REFRESH_FAILED: &str = "FAILED";
 /// `StartInsightsRefresh` publishes no duration for the analysis it starts
 /// ("Initiates an on-demand refresh operation for cluster insights, getting the
 /// latest analysis outside of the standard refresh schedule"), so this span is
-/// CHOSEN rather than cited, and matches [`CLUSTER_ACTIVATION_DELAY`]: non-zero, so
-/// the start answers with the `IN_PROGRESS` refresh — and the conflict that goes
-/// with it — and closed before that caller's next request, so the first read it
-/// makes finds the refresh settled ([`PROMPT_MOVE_SPAN`]).
+/// CHOSEN rather than cited, and is the one every move of this service is owed in
+/// ([`PROMPT_MOVE_SPAN`]): it outlasts the call that started the refresh and the next
+/// requests that caller makes, so a client reads the refresh as `IN_PROGRESS`, with an
+/// `endedAt` it has not reached yet, and a second start inside that window is refused
+/// the conflict a refresh already running carries.
 pub const INSIGHTS_REFRESH_DURATION: Duration = PROMPT_MOVE_SPAN;
 
 /// The `Category` members a cluster insight reports. The model's enum
@@ -781,11 +781,13 @@ pub const DEFAULT_LIST_PAGE_SIZE: i32 = 100;
 /// How long a newly created node group reports `CREATING` before the clock owes
 /// it `ACTIVE`.
 ///
+/// A managed node group is an Amazon EC2 Auto Scaling group of real instances, and
 /// `CreateNodegroup` publishes no duration for the transition, so this span is
 /// CHOSEN rather than cited, on the same grounds as every other move a client
-/// drives a flow through: the create answers with the `CREATING` node group,
-/// and the first read a waiting client makes finds it `ACTIVE`
-/// ([`PROMPT_MOVE_SPAN`]).
+/// drives a flow through: it outlasts the create and the next requests that caller
+/// makes, so a client that polls `DescribeNodegroup` reads the `CREATING` node group
+/// — and meets the refusals a node group that has not settled carries — before the
+/// clock owes it `ACTIVE` ([`PROMPT_MOVE_SPAN`]).
 pub const NODEGROUP_ACTIVATION_DELAY: Duration = PROMPT_MOVE_SPAN;
 
 /// How long a node group whose delete has been accepted reports `DELETING`

@@ -340,7 +340,11 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
             // the control plane's principal above is handed a role that trusts the
             // capabilities principal, and then one no capability can use. An update
             // starts only from a settled capability, so the clock-owed
-            // `CREATING` -> `ACTIVE` move is polled out first.
+            // `CREATING` -> `ACTIVE` move is polled out first — and again between the two
+            // updates, because the accepted one runs asynchronously too: otherwise the
+            // refusal below would be the one a capability that is still taking a change
+            // earns rather than the one its role earns. The wait LOOKS AGAIN until the
+            // status holds or a generous deadline passes; it never waits a span out.
             let read_capability = || {
                 eks(
                     &router,
@@ -350,20 +354,22 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                     None,
                 )
             };
-            let mut settled = false;
-            for _ in 0..40 {
-                if read_capability().body["capability"]["status"]
-                    == serde_json::json!("ACTIVE")
-                {
-                    settled = true;
-                    break;
+            let settle_capability = |what: &str| {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+                loop {
+                    if read_capability().body["capability"]["status"]
+                        == serde_json::json!("ACTIVE")
+                    {
+                        return;
+                    }
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "setup: the capability must {what}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            assert!(
-                settled,
-                "setup: the capability must reach ACTIVE before it is updated"
-            );
+            };
+            settle_capability("reach ACTIVE before it is updated");
             let update = |role: &str| {
                 eks(
                     &router,
@@ -381,6 +387,7 @@ fn a_capability_role_may_trust_any_principal_eks_publishes_for_one() {
                  accepted, got {answer:?} ({})",
                 answer.message()
             );
+            settle_capability("settle again before the next update");
             let refused_role = role_arn("capability-lambda-role");
             assert_role_refusal(
                 "UpdateCapability with a role that trusts another service only",
