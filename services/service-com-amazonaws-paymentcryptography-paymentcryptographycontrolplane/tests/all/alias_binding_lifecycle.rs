@@ -164,12 +164,19 @@ async fn create_alias_registers_a_name_that_binds_no_key() {
             !bound.contains(&name),
             "case {case}: an unbound alias is listed for no key, got {bound:?}"
         );
-        // Binding nothing, it resolves to no key.
+        // Binding nothing, it resolves to no key: the identifier RESOLVED, and the key it
+        // resolved to is null, which is a failure of the identifier rather than a resource
+        // that is not there.
         let (status, parsed) = call(&router, "GetKey", &json!({"KeyIdentifier": name})).await;
         assert_eq!(
             (status, error_code(&parsed).as_str()),
-            (400, "ResourceNotFoundException"),
+            (400, "ValidationException"),
             "case {case}: an unbound alias resolves to no key, got {status} {parsed}"
+        );
+        assert_eq!(
+            parsed.get("Message").and_then(Value::as_str),
+            Some(format!("Alias {name} does not have a KeyArn assigned to it.").as_str()),
+            "case {case}: the refusal must say the alias has no key assigned, got {parsed}"
         );
 
         // The name is taken all the same: a second create of it conflicts, whether or not
@@ -502,12 +509,18 @@ async fn update_alias_moves_the_one_stored_binding() {
             reported,
             "case {case}: GetAlias must report the alias as unbound"
         );
-        // An alias bound to nothing resolves to no key.
+        // An alias bound to nothing resolves to no key, which is a failure of the
+        // identifier rather than a resource that is not there.
         let (status, parsed) = call(&router, "GetKey", &json!({"KeyIdentifier": name})).await;
         assert_eq!(
             (status, error_code(&parsed).as_str()),
-            (400, "ResourceNotFoundException"),
+            (400, "ValidationException"),
             "case {case}: an unbound alias resolves to no key, got {status} {parsed}"
+        );
+        assert_eq!(
+            parsed.get("Message").and_then(Value::as_str),
+            Some(format!("Alias {name} does not have a KeyArn assigned to it.").as_str()),
+            "case {case}: the refusal must say the alias has no key assigned, got {parsed}"
         );
 
         // The keys themselves are untouched by any of it: both still answer by their own

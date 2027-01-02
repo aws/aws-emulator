@@ -49,8 +49,8 @@ use super::{
     attribute_rejection, is_symmetric_algorithm, key_algorithm_family, key_usage_class,
     material_len, tag_map, AlgorithmFamily,
     ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore,
-    ExportRejection, KeyMaterial, KeyRecord, MintRejection, RsaEncryptionScheme, StoredKey,
-    TagRejection, KEY_CLASS_SYMMETRIC, KEY_ORIGIN_EXTERNAL,
+    ExportRejection, KeyIdentifierRejection, KeyMaterial, KeyRecord, MintRejection,
+    RsaEncryptionScheme, StoredKey, TagRejection, KEY_CLASS_SYMMETRIC, KEY_ORIGIN_EXTERNAL,
 };
 
 /// The `KeyAlgorithm` values of a key encryption key an AS 2805 key cryptogram is
@@ -85,6 +85,18 @@ pub enum ImportRejection {
     /// The request is admissible and this service could not store the key: nothing the
     /// caller named is wrong, so the answer is a server error rather than a refusal.
     Internal(String),
+}
+
+impl From<KeyIdentifierRejection> for ImportRejection {
+    /// The two classes a key identifier that named no key can have earned, lifted into
+    /// this rejection's own: an alias bound to no key is an inadmissible identifier, a
+    /// name that resolves to nothing is the resource that is not there.
+    fn from(rejection: KeyIdentifierRejection) -> Self {
+        match rejection {
+            KeyIdentifierRejection::Unbound(message) => Self::Invalid(message),
+            KeyIdentifierRejection::NotFound(identifier) => Self::NotFound(identifier),
+        }
+    }
 }
 
 impl From<ExportRejection> for ImportRejection {

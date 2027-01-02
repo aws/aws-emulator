@@ -931,6 +931,40 @@ pub struct ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState {
     counter: u64,
 }
 
+/// Why a key identifier names no key of this store.
+///
+/// The two states [`ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState::resolve_key_arn`]
+/// collapses into one `None`, kept apart: an alias the registry HOLDS that is bound to no
+/// key resolved — and resolved to a null key — which is a failure of the identifier the
+/// caller submitted, while an identifier that resolves to no alias and no key names a
+/// resource that is not there. Each operation lifts this into the modelled error its own
+/// model declares for that class: `ValidationException` for the first,
+/// `ResourceNotFoundException` for the second.
+#[derive(Debug, Clone)]
+pub enum KeyIdentifierRejection {
+    /// The identifier names an alias bound to no key; the string is the sentence the
+    /// refusal carries ([`unbound_alias_message`]).
+    Unbound(String),
+    /// The identifier resolves to no alias and no key; the string is the identifier AS THE
+    /// REQUEST GAVE IT, which is what the modelled `ResourceNotFoundException.ResourceId`
+    /// reports.
+    NotFound(String),
+}
+
+/// The sentence this service refuses a key identifier naming a keyless alias with.
+///
+/// Fixed text — `Alias ` and ` does not have a KeyArn assigned to it.` — around one
+/// variable part: the ALIAS the identifier named, which is what the sentence is about.
+/// Both forms the modelled `KeyArnOrKeyAliasType` admits for an alias name the same alias,
+/// so the name is taken from the identifier ([`alias_name_from_identifier`]) rather than
+/// echoed with an ARN's partition, region and account around it.
+#[must_use]
+pub fn unbound_alias_message(identifier: &str) -> String {
+    let alias =
+        alias_name_from_identifier(identifier).unwrap_or_else(|| identifier.to_string());
+    format!("Alias {alias} does not have a KeyArn assigned to it.")
+}
+
 impl ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState {
     /// The `KeyArn` `identifier` names, accepting every form the modelled
     /// `KeyArnOrKeyAliasType` admits: a key ARN, an alias ARN, or a bare
@@ -979,6 +1013,52 @@ impl ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState {
     pub fn key_mut(&mut self, identifier: &str) -> Option<&mut StoredKey> {
         let arn = self.resolve_key_arn(identifier)?;
         self.keys.get_mut(&arn)
+    }
+
+    /// Why `identifier` names no key of this store: the two refusals an identifier that
+    /// resolved to nothing can have earned, told apart by [`Self::names_an_unbound_alias`].
+    ///
+    /// The ONE place that distinction is drawn, so every member of the modelled
+    /// `KeyArnOrKeyAliasType` — whichever operation it reaches this store through — earns
+    /// the same refusal for the same state.
+    pub fn key_identifier_rejection(&self, identifier: &str) -> KeyIdentifierRejection {
+        if self.names_an_unbound_alias(identifier) {
+            KeyIdentifierRejection::Unbound(unbound_alias_message(identifier))
+        } else {
+            KeyIdentifierRejection::NotFound(identifier.to_string())
+        }
+    }
+
+    /// The `KeyArn` `identifier` names, or the refusal it earned.
+    ///
+    /// [`Self::resolve_key_arn`] with the two refusals kept apart: an alias this registry
+    /// holds that is bound to no key is an invalid identifier, not a missing resource.
+    pub fn resolve_key_identifier(
+        &self,
+        identifier: &str,
+    ) -> Result<String, KeyIdentifierRejection> {
+        self.resolve_key_arn(identifier)
+            .ok_or_else(|| self.key_identifier_rejection(identifier))
+    }
+
+    /// The key `identifier` names, for a reporting operation, or the refusal it earned.
+    pub fn addressed_key(&self, identifier: &str) -> Result<&StoredKey, KeyIdentifierRejection> {
+        let arn = self.resolve_key_identifier(identifier)?;
+        self.keys
+            .get(&arn)
+            .ok_or_else(|| KeyIdentifierRejection::NotFound(identifier.to_string()))
+    }
+
+    /// The key `identifier` names, for an operation the spec says mutates it, or the
+    /// refusal it earned.
+    pub fn addressed_key_mut(
+        &mut self,
+        identifier: &str,
+    ) -> Result<&mut StoredKey, KeyIdentifierRejection> {
+        let arn = self.resolve_key_identifier(identifier)?;
+        self.keys
+            .get_mut(&arn)
+            .ok_or_else(|| KeyIdentifierRejection::NotFound(identifier.to_string()))
     }
 
     /// Mint a key in `region` from `request`, store it, and answer the stored

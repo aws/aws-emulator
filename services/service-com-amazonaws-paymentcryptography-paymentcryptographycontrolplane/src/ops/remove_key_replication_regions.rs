@@ -217,13 +217,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now();
         let mut store = state.lock();
-        let key = store.key_mut(&input.key_identifier).ok_or_else(|| {
-            RemoveKeyReplicationRegionsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    resource_id: Some(input.key_identifier.clone()),
-                },
-            )
-        })?;
+        let key = store
+            .addressed_key_mut(&input.key_identifier)
+            .map_err(refused)?;
 
         // Only a key that is still active has a replication configuration a caller
         // can change: the replicas of one scheduled for deletion are already being
@@ -264,4 +260,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_mutation(ctx.parts(), Self::NAME, &key.key_arn);
         Ok(RemoveKeyReplicationRegionsOutput { key })
     }
+}
+
+/// The refusal a key identifier that named no key earned, lifted into this operation's
+/// own modelled errors: see [`crate::state::KeyIdentifierRejection`] for why the two are
+/// different refusals.
+fn refused(
+    rejection: crate::state::KeyIdentifierRejection,
+) -> RemoveKeyReplicationRegionsError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            RemoveKeyReplicationRegionsErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => {
+            RemoveKeyReplicationRegionsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    resource_id: Some(identifier),
+                },
+            )
+        }
+    }
+    .into()
 }

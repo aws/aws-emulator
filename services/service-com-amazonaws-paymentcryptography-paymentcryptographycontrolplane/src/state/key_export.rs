@@ -21,7 +21,7 @@ use super::key_block::{self, KeyBlock, KEY_VERSION_UNUSED};
 use super::{
     default_kcv_algorithm, dukpt, is_symmetric_algorithm, key_check_value,
     ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore,
-    StoredKey, KEY_STATE_DELETE_COMPLETE,
+    KeyIdentifierRejection, StoredKey, KEY_STATE_DELETE_COMPLETE,
 };
 
 /// The `WrappedKeyMaterialFormat` of a key exported in a TR-31 key block, from
@@ -68,15 +68,6 @@ pub const WRAPPING_KEY_ALGORITHMS: &[&str] =
 /// key, which is what an IPEK export wraps rather than the base derivation key it was
 /// derived from.
 const TR31_USAGE_INITIAL_DUKPT_KEY: &str = "B1";
-
-/// The sentence this service refuses a key identifier that resolved to a NULL key with:
-/// an alias the registry holds that is bound to no key.
-///
-/// Fixed text with no variable part — it names the two members a key identifier reaches
-/// this store through (`KeyIdentifier` on the operations that address a key, `KeyArn` on
-/// the alias that resolves to one) and nothing of the request, because what the caller
-/// learns is that the identifier resolved to no key, not which spelling it used.
-const UNBOUND_KEY_IDENTIFIER: &str = "KeyIdentifier or KeyArn must not be null";
 
 /// How many bytes of padding one key block payload can need: one cipher block less one
 /// byte, so a whole block is always enough whichever binding method is in use.
@@ -134,6 +125,18 @@ pub enum ExportRejection {
     NotFound(String),
     /// The request is inadmissible; the message says why, naming the member.
     Invalid(String),
+}
+
+impl From<KeyIdentifierRejection> for ExportRejection {
+    /// The two classes a key identifier that named no key can have earned are the two
+    /// this rejection already draws: an alias bound to no key is an inadmissible
+    /// identifier, a name that resolves to nothing is the resource that is not there.
+    fn from(rejection: KeyIdentifierRejection) -> Self {
+        match rejection {
+            KeyIdentifierRejection::Unbound(message) => Self::Invalid(message),
+            KeyIdentifierRejection::NotFound(identifier) => Self::NotFound(identifier),
+        }
+    }
 }
 
 /// One exported key, as `ExportKey`'s `WrappedKey` reports it.
@@ -331,11 +334,7 @@ impl KeyStore {
         now: SystemTime,
     ) -> Result<(), ExportRejection> {
         self.exportable_key(export.export_key_identifier, now)?;
-        let authority = self
-            .live_key(certificate_authority_identifier, now)
-            .ok_or_else(|| {
-                ExportRejection::NotFound(certificate_authority_identifier.to_string())
-            })?;
+        let authority = self.live_addressed_key(certificate_authority_identifier, now)?;
         let attributes = &authority.key_attributes;
         if attributes.key_class != KEY_CLASS_PUBLIC_KEY
             || attributes.key_usage != KEY_USAGE_DIGITAL_SIGNATURE
@@ -361,6 +360,22 @@ impl KeyStore {
             .filter(|key| key.effective_state(now) != KEY_STATE_DELETE_COMPLETE)
     }
 
+    /// The key `identifier` names at `now`, or the refusal the identifier earned.
+    ///
+    /// [`Self::live_key`] with the store's one reading of WHY an identifier named no key
+    /// ([`KeyStore::key_identifier_rejection`]), so every identifier of the modelled
+    /// `KeyArnOrKeyAliasType` this module resolves — the key under export, a key
+    /// encryption key, a certificate authority public key — tells an alias bound to no
+    /// key from a name that is not there the same way.
+    pub fn live_addressed_key(
+        &self,
+        identifier: &str,
+        now: SystemTime,
+    ) -> Result<&StoredKey, KeyIdentifierRejection> {
+        self.live_key(identifier, now)
+            .ok_or_else(|| self.key_identifier_rejection(identifier))
+    }
+
     /// The key `identifier` names, refusing one this store does not hold and one the
     /// caller may not take out of the service.
     ///
@@ -372,9 +387,7 @@ impl KeyStore {
         identifier: &str,
         now: SystemTime,
     ) -> Result<&StoredKey, ExportRejection> {
-        let key = self
-            .live_key(identifier, now)
-            .ok_or_else(|| ExportRejection::NotFound(identifier.to_string()))?;
+        let key = self.live_addressed_key(identifier, now)?;
         if !key.exportable {
             return Err(ExportRejection::Invalid(format!(
                 "Export is not enabled for the key {}.",
@@ -407,15 +420,9 @@ impl KeyStore {
         // An identifier that RESOLVES and resolves to a null key is not a resource that is
         // not there: an alias the registry holds whose binding is unset resolved, and the
         // key it names is null, which is a validation failure about the identifier rather
-        // than a missing resource ([`UNBOUND_KEY_IDENTIFIER`]).
-        if self.names_an_unbound_alias(identifier) {
-            return Err(ExportRejection::Invalid(
-                UNBOUND_KEY_IDENTIFIER.to_string(),
-            ));
-        }
-        let key = self
-            .live_key(identifier, now)
-            .ok_or_else(|| ExportRejection::NotFound(identifier.to_string()))?;
+        // than a missing resource — the distinction [`KeyStore::key_identifier_rejection`]
+        // draws for every key identifier alike.
+        let key = self.live_addressed_key(identifier, now)?;
         let attributes = &key.key_attributes;
         if !WRAPPING_KEY_USAGES.contains(&attributes.key_usage.as_str()) {
             return Err(ExportRejection::Invalid(format!(

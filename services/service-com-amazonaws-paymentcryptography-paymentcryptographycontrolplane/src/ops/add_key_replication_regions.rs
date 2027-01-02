@@ -220,13 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now();
         let mut store = state.lock();
-        let key = store.key_mut(&input.key_identifier).ok_or_else(|| {
-            AddKeyReplicationRegionsErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    resource_id: Some(input.key_identifier.clone()),
-                },
-            )
-        })?;
+        let key = store
+            .addressed_key_mut(&input.key_identifier)
+            .map_err(refused)?;
 
         // "The key must be in an active state to add Replication Regions" (this
         // operation's own documentation).
@@ -266,4 +262,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_mutation(ctx.parts(), Self::NAME, &key.key_arn);
         Ok(AddKeyReplicationRegionsOutput { key })
     }
+}
+
+/// The refusal a key identifier that named no key earned, lifted into this operation's
+/// own modelled errors: see [`crate::state::KeyIdentifierRejection`] for why the two are
+/// different refusals.
+fn refused(
+    rejection: crate::state::KeyIdentifierRejection,
+) -> AddKeyReplicationRegionsError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            AddKeyReplicationRegionsErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => {
+            AddKeyReplicationRegionsErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    resource_id: Some(identifier),
+                },
+            )
+        }
+    }
+    .into()
 }

@@ -22308,6 +22308,7 @@ name = "service-com-amazonaws-paymentcryptography-paymentcryptographycontrolplan
 version = "0.1.0"
 dependencies = [
  "aes 0.8.4",
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",

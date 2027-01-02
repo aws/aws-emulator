@@ -198,11 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now();
         let mut store = state.lock();
-        let key = store.key_mut(&input.key_identifier).ok_or_else(|| {
-            RestoreKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                resource_id: Some(input.key_identifier.clone()),
-            })
-        })?;
+        let key = store
+            .addressed_key_mut(&input.key_identifier)
+            .map_err(refused)?;
 
         // Only a key still inside its deletion window can be taken back: one that
         // was never scheduled, and one whose window has already elapsed, both have
@@ -227,4 +225,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_mutation(ctx.parts(), Self::NAME, &key.key_arn);
         Ok(RestoreKeyOutput { key })
     }
+}
+
+/// The refusal a key identifier that named no key earned, lifted into this operation's
+/// own modelled errors: see [`crate::state::KeyIdentifierRejection`] for why the two are
+/// different refusals.
+fn refused(rejection: crate::state::KeyIdentifierRejection) -> RestoreKeyError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            RestoreKeyErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => {
+            RestoreKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                resource_id: Some(identifier),
+            })
+        }
+    }
+    .into()
 }

@@ -188,14 +188,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Reporting only: the `KeyState` a key scheduled for deletion reports once
         // its `DeletePendingTimestamp` has passed is derived from the clock, so this
         // read changes nothing a later caller sees.
-        let key = store.key(&input.key_identifier).ok_or_else(|| {
-            GetKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                resource_id: Some(input.key_identifier.clone()),
-            })
-        })?;
+        let key = store
+            .addressed_key(&input.key_identifier)
+            .map_err(refused)?;
 
         Ok(GetKeyOutput {
             key: key.to_key(now),
         })
     }
+}
+
+/// The refusal a key identifier that named no key earned, as this operation's model
+/// declares it: an alias the registry holds that is bound to no key is an invalid
+/// identifier (`ValidationException`, saying which alias has no key assigned), while an
+/// identifier that resolves to no alias and no key is the resource that is not there.
+fn refused(rejection: crate::state::KeyIdentifierRejection) -> GetKeyError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            GetKeyErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => {
+            GetKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                resource_id: Some(identifier),
+            })
+        }
+    }
+    .into()
 }

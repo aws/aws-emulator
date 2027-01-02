@@ -190,11 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = crate::state::now();
         let mut store = state.lock();
-        let key = store.key_mut(&input.key_identifier).ok_or_else(|| {
-            StartKeyUsageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                resource_id: Some(input.key_identifier.clone()),
-            })
-        })?;
+        let key = store
+            .addressed_key_mut(&input.key_identifier)
+            .map_err(refused)?;
 
         // Only a key that is still active can be made active for cryptographic
         // operations: one waiting to be deleted has to be restored first, and one the
@@ -221,4 +219,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_mutation(ctx.parts(), Self::NAME, &key.key_arn);
         Ok(StartKeyUsageOutput { key })
     }
+}
+
+/// The refusal a key identifier that named no key earned, lifted into this operation's
+/// own modelled errors: see [`crate::state::KeyIdentifierRejection`] for why the two are
+/// different refusals.
+fn refused(rejection: crate::state::KeyIdentifierRejection) -> StartKeyUsageError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            StartKeyUsageErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => {
+            StartKeyUsageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                resource_id: Some(identifier),
+            })
+        }
+    }
+    .into()
 }

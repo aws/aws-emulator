@@ -29,8 +29,9 @@ use std::time::{Duration, SystemTime};
 
 use super::{
     certificate, distinguished_name, CertifiedKeyUse,
-    ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore, KeyMaterial,
-    RsaKeyPairDer, StoredKey, KEY_CLASS_ASYMMETRIC_PAIR, KEY_STATE_DELETE_COMPLETE,
+    ComAmazonawsPaymentcryptographyPaymentcryptographycontrolplaneState as KeyStore,
+    KeyIdentifierRejection, KeyMaterial, RsaKeyPairDer, StoredKey, KEY_CLASS_ASYMMETRIC_PAIR,
+    KEY_STATE_DELETE_COMPLETE,
 };
 
 /// How long an issued public key certificate is valid.
@@ -188,6 +189,18 @@ pub enum PublicKeyCertificateRejection {
     Internal,
 }
 
+impl From<KeyIdentifierRejection> for PublicKeyCertificateRejection {
+    /// The two classes a key identifier that named no key can have earned, lifted into
+    /// this rejection's own: an alias bound to no key is an inadmissible identifier, a
+    /// name that resolves to nothing is the resource that is not there.
+    fn from(rejection: KeyIdentifierRejection) -> Self {
+        match rejection {
+            KeyIdentifierRejection::Unbound(message) => Self::Invalid(message),
+            KeyIdentifierRejection::NotFound(identifier) => Self::NotFound(identifier),
+        }
+    }
+}
+
 impl StoredKey {
     /// The common name the certificate of this key carries: the id of the account the key
     /// belongs to, read out of the key's own ARN.
@@ -313,9 +326,7 @@ impl KeyStore {
         identifier: &str,
         now: SystemTime,
     ) -> Result<Option<IssuedPublicKeyCertificate>, PublicKeyCertificateRejection> {
-        let key = self.live_key(identifier, now).ok_or_else(|| {
-            PublicKeyCertificateRejection::NotFound(identifier.to_string())
-        })?;
+        let key = self.live_addressed_key(identifier, now)?;
         key.public_key_to_certify()?;
         Ok(key.reusable_public_key_certificate(now).cloned())
     }
@@ -334,9 +345,7 @@ impl KeyStore {
         minted_authority: Option<PublicKeyCertificateAuthority>,
         now: SystemTime,
     ) -> Result<IssuedPublicKeyCertificate, PublicKeyCertificateRejection> {
-        let arn = self.resolve_key_arn(identifier).ok_or_else(|| {
-            PublicKeyCertificateRejection::NotFound(identifier.to_string())
-        })?;
+        let arn = self.resolve_key_identifier(identifier)?;
         // The key is judged before anything is installed, so a call this store cannot
         // serve leaves it exactly as it was.
         self.keys

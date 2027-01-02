@@ -199,9 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key = {
             let store = state.lock();
             store
-                .live_key(&input.key_identifier, now)
+                .live_addressed_key(&input.key_identifier, now)
                 .cloned()
-                .ok_or_else(|| not_found(&input.key_identifier))?
+                .map_err(refused)?
         };
 
         let certificate_signing_request = key
@@ -233,6 +233,21 @@ fn not_found(identifier: &str) -> GetCertificateSigningRequestError {
         },
     )
     .into()
+}
+
+/// The refusal a key identifier that named no key earned, lifted into this operation's
+/// own modelled errors: see [`crate::state::KeyIdentifierRejection`] for why an alias
+/// bound to no key and a name that is not there are different refusals.
+fn refused(rejection: crate::state::KeyIdentifierRejection) -> GetCertificateSigningRequestError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            GetCertificateSigningRequestErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => not_found(&identifier),
+    }
 }
 
 /// This service's own failure, which is the modelled `InternalServerException`.

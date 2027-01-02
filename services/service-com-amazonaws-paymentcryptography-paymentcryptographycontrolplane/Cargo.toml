@@ -80,6 +80,9 @@ emulator-core-build-support = { workspace = true }
 # which the integration tests reach through this crate's own public helpers rather than
 # through a primitive of their own.
 service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = true }
+# Declares one module per `tests/all/<name>.rs`, so this crate's one integration-test
+# target needs no hand-written list of its suites.
+automod = { workspace = true }
 
 [lints]
 workspace = true

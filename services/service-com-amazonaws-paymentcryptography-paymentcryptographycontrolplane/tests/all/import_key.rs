@@ -1766,36 +1766,36 @@ async fn an_import_tells_a_wrapping_key_that_is_null_from_one_that_is_not_there(
     );
 
     // (case, the identifier the material names, the error code, the prose it carries)
-    let cases: Vec<(&str, String, &str, &str)> = vec![
+    let cases: Vec<(&str, String, &str, String)> = vec![
         (
             "an alias the registry holds that is bound to no key",
             unbound.to_string(),
             "ValidationException",
-            "KeyIdentifier or KeyArn must not be null",
+            format!("Alias {unbound} does not have a KeyArn assigned to it."),
         ),
         (
             "the alias ARN of that same unbound name",
             format!("arn:aws:payment-cryptography:{region}:{account}:{unbound}"),
             "ValidationException",
-            "KeyIdentifier or KeyArn must not be null",
+            format!("Alias {unbound} does not have a KeyArn assigned to it."),
         ),
         (
             "an alias name the registry does not hold at all",
             "alias/import-wrap-absent".to_string(),
             "ResourceNotFoundException",
-            "",
+            String::new(),
         ),
         (
             "the alias ARN of a name the registry does not hold",
             format!("arn:aws:payment-cryptography:{region}:{account}:alias/import-wrap-gone"),
             "ResourceNotFoundException",
-            "",
+            String::new(),
         ),
         (
             "a key ARN no key was ever minted under",
             format!("arn:aws:payment-cryptography:{region}:{account}:key/neverminted00000"),
             "ResourceNotFoundException",
-            "",
+            String::new(),
         ),
     ];
 

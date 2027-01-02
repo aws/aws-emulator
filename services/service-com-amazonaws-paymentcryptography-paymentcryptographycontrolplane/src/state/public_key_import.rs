@@ -99,9 +99,7 @@ impl KeyStore {
     ) -> Result<StoredKey, ImportRejection> {
         let certificate = parse_certificate(&request.public_key_certificate)?;
         let identifier = &request.certificate_authority_public_key_identifier;
-        let authority = self
-            .live_key(identifier, now)
-            .ok_or_else(|| ImportRejection::NotFound(identifier.to_string()))?;
+        let authority = self.live_addressed_key(identifier, now)?;
         let attributes = &authority.key_attributes;
         if attributes.key_class != KEY_CLASS_PUBLIC_KEY
             || attributes.key_usage != KEY_USAGE_DIGITAL_SIGNATURE

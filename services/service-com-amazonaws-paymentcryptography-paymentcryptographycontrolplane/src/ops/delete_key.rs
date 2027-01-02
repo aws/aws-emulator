@@ -213,11 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The one refusal a request naming no stored key earns, constructed once and
         // used by the single resolution below.
         let not_found = || {
-            DeleteKeyError::from(DeleteKeyErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    resource_id: Some(input.key_identifier.clone()),
-                },
-            ))
+            crate::state::KeyIdentifierRejection::NotFound(input.key_identifier.clone())
         };
 
         let mut store = state.lock();
@@ -225,11 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record is fetched by below. A key the account does not hold is reported
         // absent BEFORE the waiting period is judged: the resource's existence is the
         // first thing the caller asked about, so a request naming no key earns the
-        // not-found refusal it has actually earned whatever `DeleteKeyInDays` says.
+        // refusal it has actually earned whatever `DeleteKeyInDays` says.
         let key_arn = store
-            .resolve_key_arn(&input.key_identifier)
-            .ok_or_else(not_found)?;
-        let key = store.keys.get_mut(&key_arn).ok_or_else(not_found)?;
+            .resolve_key_identifier(&input.key_identifier)
+            .map_err(refused)?;
+        let key = store
+            .keys
+            .get_mut(&key_arn)
+            .ok_or_else(|| refused(not_found()))?;
 
         // Only a key that has been created and that nothing has scheduled yet has a
         // deletion to schedule: the service gates this call on the key's `KeyState`
@@ -270,4 +269,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::record_mutation(ctx.parts(), Self::NAME, &key.key_arn);
         Ok(DeleteKeyOutput { key })
     }
+}
+
+/// The refusal a key identifier that named no key earned, lifted into this operation's
+/// own modelled errors: see [`crate::state::KeyIdentifierRejection`] for why the two are
+/// different refusals.
+fn refused(rejection: crate::state::KeyIdentifierRejection) -> DeleteKeyError {
+    match rejection {
+        crate::state::KeyIdentifierRejection::Unbound(message) => {
+            DeleteKeyErrorModeled::ValidationException(ValidationException {
+                message: Some(message),
+            })
+        }
+        crate::state::KeyIdentifierRejection::NotFound(identifier) => {
+            DeleteKeyErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                resource_id: Some(identifier),
+            })
+        }
+    }
+    .into()
 }
