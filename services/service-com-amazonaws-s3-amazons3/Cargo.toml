@@ -29,7 +29,10 @@ aws-smithy-types = { workspace = true }
 # `rt-multi-thread`: a long digest over a whole object's bytes is taken off the worker the
 # runtime is serving other requests on (`service::digest_work`), which is what
 # `tokio::task::block_in_place` does on the multi-threaded runtime that serves this emulator.
-tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread"] }
+# `sync`: the permits those fan-out tasks take their turn through
+# (`state::notifications::MAX_IN_FLIGHT_DELIVERY_TASKS`) are a semaphore, so a fan-out beyond
+# the ceiling waits for one rather than dropping the events it owes.
+tokio = { workspace = true, features = ["time", "rt", "rt-multi-thread", "sync"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }

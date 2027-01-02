@@ -31,3 +31,33 @@ Error: Check timed out after 60.0s — the check reached no graded phase of the 
 1. Create the role, bucket and converter function and arm an S3 ObjectCreated notification on the raw/ prefix.
 2. Put a CSV object under raw/.
 3. Poll for the function invocation and for the converted object; observe that no phase settles.
+
+## Fix status
+
+Cause 1 (the lifecycle reaching no terminal state before the harness's 60 s cap) — DECLINED: what
+differs is a per-run wall-clock reading under the harness's own cut, not an answer this emulator
+computes. No call of this trajectory is left pending and none is refused: the replay reports no AWS
+error code, no non-2xx status and no asserted value, and the frame the cap lands in
+(`_watch_absent#9|Timeout|return found`) is a poll loop of the check's own, reached only AFTER a
+conversion has been observed, which then watches the keys the configuration's filter EXCLUDES for
+an absence over a window of its own. A hanging call would strand the cap inside the request rather
+than inside that loop, and an emulator that published for an excluded key would make that loop
+RETURN (its `found`) and fail an assertion instead of running out of clock. The same key was
+adjudicated the same way in `20261110T153718Z-…`, `20261112T160256Z-…`, `20261123T111903Z-…`,
+`20261126T050240Z-…`, `20261130T221842Z-…`, `20261205T200624Z-…`, `20261211T152413Z-…`,
+`20261213T211944Z-…`, `20261217T035410Z-…`, `20261224T023143Z-…` and `20261227T195714Z-…`.
+
+Measured on this checkout: the suite that drives exactly this estate and exactly this trajectory —
+the execution role, the function from its uploaded package to `Active`, the grant, the bucket, the
+armed configuration, three rounds of probe writes and every conversion they owe, then a quiet
+window over the keys the filter excludes —
+(`services/service-com-amazonaws-s3-amazons3/tests/all/notification_probe_rounds_convert_each_admitted_write.rs`)
+runs in 7.69 s, of which 4 s is its own absence window; all 1738 integration suites of the Amazon S3
+crate together run in 119 s.
+
+What this change adds is the one dimension of the delivery rule no suite varied: how many writes are
+in flight TOGETHER. An object event notification is designed to be delivered at least once, so a
+write made while this process is already carrying out as many fan-outs as it runs at once is owed
+its notification all the same; it was being dropped. Pinned by
+`services/service-com-amazonaws-s3-amazons3/tests/all/notification_delivers_every_concurrent_write.rs`.
+

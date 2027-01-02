@@ -1169,13 +1169,16 @@ const EVENT_TIME_FORMAT: &str = "%Y-%m-%dT%H:%M:%S%.3fZ";
 /// An EMULATOR ceiling, not an AWS quota, and the companion to
 /// [`MAX_DELIVERIES_PER_REQUEST`]: that bounds the work ONE request can ask for, this
 /// bounds how many requests' worth of it can be running at the same time, so a caller
-/// looping on writes cannot spawn tasks without end. A request that finds every permit
-/// taken delivers nothing and says so in the log, which is the same outcome as a
-/// destination that cannot be reached — delivery is best effort either way, and what the
-/// caller is told about its write does not depend on it.
+/// looping on writes cannot have this process carry out every fan-out it asks for at once.
+/// It bounds CONCURRENCY and nothing else: a fan-out that finds every permit taken WAITS
+/// for one rather than being dropped, because an object event is owed to its destination
+/// whether or not another bucket's events are being delivered at that instant. What still
+/// bounds the waiting is [`DELIVERY_DEADLINE`], which covers a fan-out's whole life, its
+/// turn included.
 pub const MAX_IN_FLIGHT_DELIVERY_TASKS: usize = 32;
 
-/// How long one request's whole fan-out may take before it is abandoned.
+/// How long one request's whole fan-out may take — its WAIT for one of
+/// [`MAX_IN_FLIGHT_DELIVERY_TASKS`]'s permits included — before it is abandoned.
 ///
 /// An EMULATOR ceiling as well: the transport is in-process, so a delivery waits only on
 /// another handler of this same emulator, and the clients below disable the SDK's own retries
@@ -1207,18 +1210,45 @@ pub const DELIVERY_ATTEMPT_WINDOW: ::std::time::Duration = ::std::time::Duration
 pub const DELIVERY_ATTEMPT_INTERVAL: ::std::time::Duration =
     ::std::time::Duration::from_millis(100);
 
-/// How many delivery tasks are in flight right now; see [`MAX_IN_FLIGHT_DELIVERY_TASKS`].
-static IN_FLIGHT_DELIVERY_TASKS: ::std::sync::atomic::AtomicUsize =
+/// The permits the delivery tasks of this process take their turn through; see
+/// [`MAX_IN_FLIGHT_DELIVERY_TASKS`].
+///
+/// A queue rather than a try-and-drop counter: a task that finds every permit taken waits
+/// behind the tasks holding them, and a permit is returned however its holder ends —
+/// including by panicking or by being dropped at runtime shutdown, because the release is
+/// the permit guard's own `Drop`.
+static DELIVERY_PERMITS: ::std::sync::OnceLock<::tokio::sync::Semaphore> =
+    ::std::sync::OnceLock::new();
+
+/// [`DELIVERY_PERMITS`], created on first use.
+fn delivery_permits() -> &'static ::tokio::sync::Semaphore {
+    DELIVERY_PERMITS.get_or_init(|| ::tokio::sync::Semaphore::new(MAX_IN_FLIGHT_DELIVERY_TASKS))
+}
+
+/// How many fan-outs this process may OWE at once — the ones running
+/// ([`MAX_IN_FLIGHT_DELIVERY_TASKS`]) and the ones waiting their turn behind them together.
+///
+/// The bound on what the delivery path can cost the host, and the one that is not the
+/// concurrency ceiling: each owed fan-out holds the events it is to deliver (at most
+/// [`MAX_DELIVERIES_PER_REQUEST`] of them) until it is delivered or abandoned
+/// ([`DELIVERY_DEADLINE`]), so this is what keeps a caller looping on writes from having this
+/// process hold an unbounded number of them. It is far above the fan-outs a client has in
+/// flight at one instant — a fan-out is owed only between the answer of the call that produced
+/// it and its delivery — so reaching it means a destination has stopped taking publications
+/// altogether, which is the one case where dropping is the same outcome as the destination
+/// being unreachable.
+pub const MAX_OWED_DELIVERY_FAN_OUTS: usize = 1_024;
+
+/// How many fan-outs are owed right now; see [`MAX_OWED_DELIVERY_FAN_OUTS`].
+static OWED_DELIVERY_FAN_OUTS: ::std::sync::atomic::AtomicUsize =
     ::std::sync::atomic::AtomicUsize::new(0);
 
-/// One task's claim on an in-flight permit, released when the task ends — including when
-/// it ends by panicking or by being dropped at runtime shutdown, because the release is a
-/// `Drop`.
-struct DeliveryPermit;
+/// One fan-out's place among the owed ones, given up when its task ends — including when it
+/// ends by panicking or by being dropped at runtime shutdown, because the release is a `Drop`.
+struct OwedFanOut;
 
-impl DeliveryPermit {
-    /// Claim a permit, or `None` when [`MAX_IN_FLIGHT_DELIVERY_TASKS`] are already in
-    /// flight.
+impl OwedFanOut {
+    /// Take a place, or `None` when [`MAX_OWED_DELIVERY_FAN_OUTS`] are already owed.
     //
     // The compare-and-update this bound needs is the long-standing atomic method,
     // which a newer toolchain renames and so reports as deprecated here. It is kept
@@ -1226,20 +1256,20 @@ impl DeliveryPermit {
     // the name says nothing about the bound, and only the old one compiles on both.
     #[allow(deprecated)]
     fn claim() -> Option<Self> {
-        IN_FLIGHT_DELIVERY_TASKS
+        OWED_DELIVERY_FAN_OUTS
             .try_update(
                 ::std::sync::atomic::Ordering::SeqCst,
                 ::std::sync::atomic::Ordering::SeqCst,
-                |in_flight| (in_flight < MAX_IN_FLIGHT_DELIVERY_TASKS).then_some(in_flight + 1),
+                |owed| (owed < MAX_OWED_DELIVERY_FAN_OUTS).then_some(owed + 1),
             )
             .ok()
             .map(|_| Self)
     }
 }
 
-impl Drop for DeliveryPermit {
+impl Drop for OwedFanOut {
     fn drop(&mut self) {
-        IN_FLIGHT_DELIVERY_TASKS.fetch_sub(1, ::std::sync::atomic::Ordering::SeqCst);
+        OWED_DELIVERY_FAN_OUTS.fetch_sub(1, ::std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -1253,13 +1283,16 @@ impl Drop for DeliveryPermit {
 /// depends on it.
 ///
 /// What bounds the task: it carries at most [`MAX_DELIVERIES_PER_REQUEST`] deliveries,
-/// at most [`MAX_IN_FLIGHT_DELIVERY_TASKS`] of them run at once, the re-attempts a
+/// at most [`MAX_OWED_DELIVERY_FAN_OUTS`] fan-outs are owed at once, at most
+/// [`MAX_IN_FLIGHT_DELIVERY_TASKS`] of them run at once — a fan-out beyond that WAITS for its
+/// turn rather than being dropped, which is what makes a write's notification owed however
+/// many other fan-outs are in flight when it is made — the re-attempts a
 /// destination that cannot take its publication yet earns are bounded by the ONE budget the
 /// whole fan-out shares ([`DELIVERY_ATTEMPT_WINDOW`]) — the grant is asked of each DISTINCT
 /// destination once ([`delivery_admitted`]), so the reads are bounded by the destination
-/// count and not by the event count — and the whole fan-out is abandoned after
-/// [`DELIVERY_DEADLINE`] — so one request's deliveries cannot outlive that deadline, hold
-/// their permit past it, or keep the runtime from shutting down.
+/// count and not by the event count — and the whole fan-out, its wait for a permit included,
+/// is abandoned after [`DELIVERY_DEADLINE`] — so one request's deliveries cannot outlive that
+/// deadline, hold their permit past it, or keep the runtime from shutting down.
 pub fn publish(ctx: &smithy_server_runtime::OperationContext<'_>, pending: Pending) {
     // The CHAIN these deliveries belong to, read off the request that produced the events
     // while it is still here to be read: a delivery is a call Amazon S3 makes, and it is one
@@ -1293,12 +1326,12 @@ pub fn publish_on(
         );
         return;
     };
-    let Some(permit) = DeliveryPermit::claim() else {
+    let Some(owed) = OwedFanOut::claim() else {
         ::tracing::warn!(
             deliveries = pending.len(),
-            in_flight = MAX_IN_FLIGHT_DELIVERY_TASKS,
-            "this emulator is already delivering as many object-event fan-outs as it \
-             runs at once; these deliveries are dropped"
+            owed = MAX_OWED_DELIVERY_FAN_OUTS,
+            "this emulator already owes as many object-event fan-outs as it holds at once; \
+             these deliveries are dropped"
         );
         return;
     };
@@ -1306,13 +1339,19 @@ pub fn publish_on(
     let deliveries = pending.len();
     let pending = pending.on_the_chain(chain);
     runtime.spawn(async move {
-        // Moved into the task, so the permit is held for exactly as long as the task
-        // runs and is released however it ends.
-        let _permit = permit;
-        if ::tokio::time::timeout(DELIVERY_DEADLINE, deliver(&callback, pending))
-            .await
-            .is_err()
-        {
+        // Moved into the task, so this fan-out is owed for exactly as long as the task runs
+        // and the place is given up however it ends.
+        let _owed = owed;
+        let carried_out = ::tokio::time::timeout(DELIVERY_DEADLINE, async move {
+            // This fan-out's TURN: at most [`MAX_IN_FLIGHT_DELIVERY_TASKS`] run at once, and
+            // one that finds every permit taken waits behind the fan-outs holding them
+            // rather than dropping the events it owes. The guard is held for exactly as long
+            // as the deliveries take and is returned however the task ends.
+            let _permit = delivery_permits().acquire().await;
+            deliver(&callback, pending).await;
+        })
+        .await;
+        if carried_out.is_err() {
             ::tracing::warn!(
                 deliveries,
                 deadline_secs = DELIVERY_DEADLINE.as_secs(),
