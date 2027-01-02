@@ -372,6 +372,21 @@ impl AppVersionContents {
             .cloned()
             .or_else(|| (id == APP_COMMON_COMPONENT_ID).then(app_common_component))
     }
+
+    /// Every Application Component of this app version, keyed by the `id` each one
+    /// is addressed by ([`Self::app_component_by_id`]): the components the version
+    /// holds, plus the AppCommon component every app version carries unless the
+    /// version holds one under that id.
+    ///
+    /// A `BTreeMap`, so one iteration over it IS a total order over the whole
+    /// component set — what a paginated reader resumes through.
+    pub fn app_component_index(&self) -> BTreeMap<String, AppComponent> {
+        let mut index = self.app_components.clone();
+        index
+            .entry(APP_COMMON_COMPONENT_ID.to_string())
+            .or_insert_with(app_common_component);
+        index
+    }
     /// The resources this version holds that are IN the application — what its
     /// template's `resources` reports and what an assessment walks.
     pub fn included_resources(&self) -> Vec<&PhysicalResource> {
@@ -702,6 +717,26 @@ impl ComAmazonawsResiliencehubAwsresiliencehubState {
         match self.app_version(app_arn, app_version) {
             Some(contents) => contents.app_component_by_id(id),
             None => AppVersionContents::default().app_component_by_id(id),
+        }
+    }
+
+    /// Every Application Component of `app_version` of `app_arn`, keyed by the `id`
+    /// each one is addressed by — the whole set a listing of that version reports,
+    /// in one stable total order ([`AppVersionContents::app_component_index`]).
+    ///
+    /// A version that EXISTS while holding nothing — a draft nobody has written to
+    /// — still carries the AppCommon component, for the same reason
+    /// [`Self::app_version_app_component`] answers one for it. The caller has
+    /// already established that the version exists
+    /// ([`Self::app_version_exists`]).
+    pub fn app_version_app_components(
+        &self,
+        app_arn: &str,
+        app_version: &str,
+    ) -> BTreeMap<String, AppComponent> {
+        match self.app_version(app_arn, app_version) {
+            Some(contents) => contents.app_component_index(),
+            None => AppVersionContents::default().app_component_index(),
         }
     }
 

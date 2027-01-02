@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAppVersionAppComponents
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAppVersionAppComponents`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAppVersionAppComponents::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the Application Components of one app version from
+//! [`crate::state::ComAmazonawsResiliencehubAwsresiliencehubState::app_versions`] —
+//! the components created in that version plus the AppCommon component every
+//! version carries — one page at a time, in the stable order they are stored in.
 //!
 //! ## Shape of an operation
 //!
@@ -173,18 +169,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAppVersionAppComponents` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAppVersionAppComponentsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAppVersionAppComponents"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(internal_failure());
+        };
+
+        let resume_from = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(decode_token(token).ok_or_else(|| {
+                invalid("nextToken: not a token this operation issued".to_string())
+            })?),
+        };
+        // `maxResults` is modeled `@range(min: 1, max: 100)`, which the boundary
+        // validator already enforces; absent means "as many as a page allows". A
+        // value that reaches here outside the range is refused rather than clamped,
+        // so a validator regression cannot be masked by silently narrowing a page.
+        let page_size = match input.max_results {
+            None => MAX_PAGE_SIZE,
+            Some(requested) if (1..=MAX_PAGE_SIZE).contains(&requested) => requested,
+            Some(requested) => {
+                return Err(invalid(format!(
+                    "maxResults: {requested} is outside the modeled range of 1 to {MAX_PAGE_SIZE}"
+                )))
+            }
+        } as usize;
+
+        let store = state.lock();
+
+        // The components listed are the components OF an app version OF an
+        // application, so each link of that path has to resolve before anything is
+        // reported: an empty list would say "this version groups nothing", which is
+        // not what "there is no such application, or no such version of it" means.
+        if !store.apps.contains_key(&input.app_arn) {
+            return Err(app_not_found(&input.app_arn));
+        }
+        if !store.app_version_exists(&input.app_arn, &input.app_version) {
+            return Err(app_version_not_found(&input.app_arn, &input.app_version));
+        }
+
+        // The version's whole component set, keyed by the id each component is
+        // addressed by: the ones created in it and the AppCommon component every
+        // app version carries — so a version nothing has been added to still
+        // answers that one. The map's iteration order IS a total order over the
+        // page, so a `nextToken` resumes at exactly the component after the last
+        // one returned.
+        let components = store.app_version_app_components(&input.app_arn, &input.app_version);
+        let listed: Vec<(&String, &AppComponent)> = components.iter().collect();
+        let start = match resume_from.as_deref() {
+            None => 0,
+            Some(token) => listed
+                .iter()
+                .position(|(id, _)| id.as_str() > token)
+                .unwrap_or(listed.len()),
+        };
+        let page = &listed[start..];
+        let returned = &page[..page_size.min(page.len())];
+
+        let next_token = (page.len() > returned.len())
+            .then(|| returned.last().map(|(id, _)| encode_token(id)))
+            .flatten();
+
+        Ok(ListAppVersionAppComponentsOutput {
+            app_arn: input.app_arn,
+            app_version: input.app_version,
+            app_components: Some(
+                returned
+                    .iter()
+                    .map(|(_, component)| crate::state::reported_app_component(component))
+                    .collect(),
+            ),
+            next_token,
+        })
     }
+}
+
+/// The largest page `maxResults` allows. Source: the `maxResults` member's
+/// `@range(min: 1, max: 100)` (smithy_query query="operation"
+/// operation="ListAppVersionAppComponents").
+const MAX_PAGE_SIZE: i32 = 100;
+
+/// The `nextToken` form of the stored id a page stopped at: hex-encoded with the
+/// workspace `hex` crate, the same codec this service's other paginated reads use
+/// for their tokens. Hex is an ENCODING, not a secret, so the safety comes from
+/// [`decode_token`] doing bounded work: a token it cannot read is refused with a
+/// 400, and one it reads that no longer addresses a stored component simply
+/// resumes past everything up to it. The result carries no whitespace, so it
+/// satisfies `NextToken`'s `^\S{1,2000}$`.
+fn encode_token(id: &str) -> String {
+    ::hex::encode(id)
+}
+
+/// Parse a token this operation issued; `None` for anything else. Bounded work:
+/// one hex decode and one UTF-8 check.
+fn decode_token(token: &str) -> Option<String> {
+    let id = String::from_utf8(::hex::decode(token).ok()?).ok()?;
+    (!id.is_empty()).then_some(id)
+}
+
+/// The 500 for a service mounted on an engine that holds no state for it.
+fn internal_failure() -> ListAppVersionAppComponentsError {
+    ListAppVersionAppComponentsErrorModeled::InternalServerException(InternalServerException {
+        message: Some("resiliencehub state is unavailable on this engine".to_string()),
+    })
+    .into()
+}
+
+/// A 400 `ValidationException` carrying `message`.
+///
+/// The MODELED error, not `crate::scaffolded::Scaffolded::validation`: this
+/// operation declares `ValidationException`, so the modeled shape is what a client
+/// deserializes (see the note in `crate::scaffolded`).
+fn invalid(message: impl Into<String>) -> ListAppVersionAppComponentsError {
+    ListAppVersionAppComponentsErrorModeled::ValidationException(ValidationException {
+        message: Some(message.into()),
+    })
+    .into()
+}
+
+/// A 404 `ResourceNotFoundException` for an `appArn` that was never created, or was
+/// deleted, worded as this service words that error class.
+fn app_not_found(app_arn: &str) -> ListAppVersionAppComponentsError {
+    ListAppVersionAppComponentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::app_not_found_message(app_arn)),
+        resource_id: Some(app_arn.to_string()),
+        resource_type: Some("App".to_string()),
+    })
+    .into()
+}
+
+/// A 404 for an `appVersion` the application does not have.
+fn app_version_not_found(app_arn: &str, app_version: &str) -> ListAppVersionAppComponentsError {
+    ListAppVersionAppComponentsErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(crate::state::app_version_not_found_message(
+            app_arn,
+            app_version,
+        )),
+        resource_id: Some(app_version.to_string()),
+        resource_type: Some("AppVersion".to_string()),
+    })
+    .into()
 }

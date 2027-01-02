@@ -12,12 +12,21 @@
 //! `DescribeAppVersionAppComponent` of the same `appArn`/`appVersion`/`id` returns
 //! that stored component member-for-member, and refuses with the modelled 404 for
 //! each link of the path that does not resolve.
+//!
+//! The second rule under test: `ListAppVersionAppComponents` reports the WHOLE
+//! component set of the addressed app version — every component that version holds,
+//! however it came to hold it, plus the AppCommon component the service maintains in
+//! every version — one page of at most `maxResults` components per call, in one
+//! order that is stable across calls, with a `nextToken` that resumes at exactly the
+//! component after the last one returned; each component it reports is the one a
+//! `DescribeAppVersionAppComponent` of that id returns.
 
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_resiliencehub_awsresiliencehub::state::{
-    DRAFT_APP_VERSION, MAX_APP_COMPONENTS_PER_APP_VERSION,
+    APP_COMMON_COMPONENT_ID, APP_COMMON_COMPONENT_TYPE, DRAFT_APP_VERSION,
+    MAX_APP_COMPONENTS_PER_APP_VERSION, RELEASE_APP_VERSION,
 };
 use service_com_amazonaws_resiliencehub_awsresiliencehub::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -765,5 +774,459 @@ async fn describing_a_component_changes_nothing() {
         &first,
         "two reads of one component must agree, got {:?}",
         second.body
+    );
+}
+
+/// The most components one `ListAppVersionAppComponents` page holds when the
+/// request names no `maxResults`. Source: that member's `@range(min: 1, max: 100)`
+/// (`smithy_query query="operation" operation="ListAppVersionAppComponents"`).
+const MAX_LIST_PAGE: usize = 100;
+
+/// The AppCommon component every app version carries, as a listing reports it.
+fn app_common_component() -> Value {
+    json!({
+        "id": APP_COMMON_COMPONENT_ID,
+        "name": APP_COMMON_COMPONENT_ID,
+        "type": APP_COMMON_COMPONENT_TYPE,
+        "additionalInfo": {},
+    })
+}
+
+/// Every page of `ListAppVersionAppComponents` for one app version, concatenated.
+///
+/// Asserts the per-page invariants on the way through: the echoed `appArn` and
+/// `appVersion`, a page no longer than `max_results`, and a `nextToken` only while
+/// there is more to come.
+async fn list_components(
+    router: &MultiServiceRouter,
+    app_arn: &str,
+    app_version: &str,
+    max_results: Option<i64>,
+    case: &str,
+) -> Vec<Value> {
+    let mut listed: Vec<Value> = Vec::new();
+    let mut next_token: Option<String> = None;
+    let mut pages = 0usize;
+    loop {
+        let mut body = json!({"appArn": app_arn, "appVersion": app_version});
+        if let Some(limit) = max_results {
+            body["maxResults"] = json!(limit);
+        }
+        if let Some(token) = next_token.as_deref() {
+            body["nextToken"] = json!(token);
+        }
+        let reply = post(router, "/list-app-version-app-components", &body).await;
+        let page = reply.ok(case).clone();
+        assert_eq!(
+            (page["appArn"].clone(), page["appVersion"].clone()),
+            (json!(app_arn), json!(app_version)),
+            "case {case:?}: a page must echo the addressed application and version, got {page:?}"
+        );
+        let components = page["appComponents"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no appComponents array in {page:?}"))
+            .clone();
+        if let Some(limit) = max_results {
+            assert!(
+                components.len() as i64 <= limit,
+                "case {case:?}: a page holds at most maxResults ({limit}) components, got {}",
+                components.len()
+            );
+        }
+        listed.extend(components);
+        pages += 1;
+        assert!(
+            pages <= MAX_APP_COMPONENTS_PER_APP_VERSION + 2,
+            "case {case:?}: pagination must terminate, got {pages} pages so far"
+        );
+        match page["nextToken"].as_str() {
+            Some(token) => next_token = Some(token.to_string()),
+            None => break,
+        }
+    }
+    listed
+}
+
+/// `expected` sorted the way a listing orders the set, so a comparison is about
+/// WHICH components are reported rather than about the iteration order of the test's
+/// own bookkeeping.
+fn by_id(mut expected: Vec<Value>) -> Vec<Value> {
+    expected.sort_by_key(|component| {
+        component["id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    });
+    expected
+}
+
+/// Every page size lists the same component set, and that set is every component of
+/// the version: the ones `CreateAppVersionAppComponent` created (the whole table
+/// above), the one a resource named and the draft did not hold, and the AppCommon
+/// component the service maintains.
+#[tokio::test]
+async fn every_page_size_lists_the_whole_component_set_of_the_version() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "avac-listing").await;
+
+    let mut expected: Vec<Value> = vec![app_common_component()];
+    for row in component_table() {
+        let case = row.label;
+        let mut request = (row.request)();
+        request["appArn"] = json!(app_arn);
+        let created = post(&router, "/create-app-version-app-component", &request).await;
+        let id = created.ok(case)["appComponent"]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no minted id in {:?}", created.body))
+            .to_string();
+        expected.push(expected_component(&request, &id));
+    }
+
+    // A component the draft came to hold WITHOUT anyone creating it directly: a
+    // resource naming one the draft does not hold adds it to the draft, and a
+    // listing of the version reports every component it holds.
+    post(
+        &router,
+        "/create-app-version-resource",
+        &json!({
+            "appArn": app_arn,
+            "resourceName": "orders-function",
+            "logicalResourceId": {"identifier": "OrdersFunction"},
+            "physicalResourceId": "arn:aws:lambda:us-east-1:000000000000:function:orders",
+            "resourceType": "AWS::Lambda::Function",
+            "appComponents": ["implicit-tier"],
+        }),
+    )
+    .await
+    .ok("a resource naming a component the draft does not hold");
+    let described = post(
+        &router,
+        "/describe-app-version-app-component",
+        &json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "id": "implicit-tier"}),
+    )
+    .await;
+    // Taken from the service's own read of that component, so the listing is
+    // compared with what the service stores rather than with a second guess at it.
+    expected.push(
+        described.ok("the implicitly added component")["appComponent"].clone(),
+    );
+    let expected = by_id(expected);
+
+    for max_results in [None, Some(1), Some(2), Some(3), Some(7), Some(100)] {
+        let case = format!("maxResults {max_results:?}");
+        let listed = list_components(&router, &app_arn, DRAFT_APP_VERSION, max_results, &case).await;
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: every page size must walk the same component set, got {listed:?}"
+        );
+    }
+}
+
+/// A listing is a listing OF the addressed version: a published version reports the
+/// components it froze, under the release label and under its publish number, while
+/// later draft edits show up only in the draft.
+#[tokio::test]
+async fn each_app_version_lists_its_own_components() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "avac-listing-versions").await;
+
+    post(
+        &router,
+        "/create-app-version-app-component",
+        &json!({
+            "appArn": app_arn,
+            "id": "frozen-tier",
+            "name": "frozen-tier",
+            "type": "AWS::ResilienceHub::ComputeAppComponent",
+        }),
+    )
+    .await
+    .ok("the component the publish freezes");
+    // A publish needs the draft to map a resource.
+    post(
+        &router,
+        "/create-app-version-resource",
+        &json!({
+            "appArn": app_arn,
+            "resourceName": "orders-queue",
+            "logicalResourceId": {"identifier": "OrdersQueue"},
+            "physicalResourceId": "arn:aws:sqs:us-east-1:000000000000:orders",
+            "resourceType": "AWS::SQS::Queue",
+            "appComponents": ["frozen-tier"],
+        }),
+    )
+    .await
+    .ok("a resource to publish");
+    let published = post(&router, "/publish-app-version", &json!({"appArn": app_arn})).await;
+    let first_identifier = published.ok("the first publish")["identifier"]
+        .as_i64()
+        .expect("the publish sequence number")
+        .to_string();
+
+    post(
+        &router,
+        "/create-app-version-app-component",
+        &json!({
+            "appArn": app_arn,
+            "id": "later-tier",
+            "name": "later-tier",
+            "type": "AWS::ResilienceHub::DatabaseAppComponent",
+        }),
+    )
+    .await
+    .ok("a component added after the first publish");
+    // A second publish, so the first snapshot is addressable by its own sequence
+    // number while the release label names the newest one.
+    post(&router, "/publish-app-version", &json!({"appArn": app_arn}))
+        .await
+        .ok("the second publish");
+
+    post(
+        &router,
+        "/create-app-version-app-component",
+        &json!({
+            "appArn": app_arn,
+            "id": "newest-tier",
+            "name": "newest-tier",
+            "type": "AWS::ResilienceHub::StorageAppComponent",
+        }),
+    )
+    .await
+    .ok("a component added after the second publish");
+
+    let first_snapshot = by_id(vec![
+        app_common_component(),
+        json!({
+            "id": "frozen-tier",
+            "name": "frozen-tier",
+            "type": "AWS::ResilienceHub::ComputeAppComponent",
+            "additionalInfo": {},
+        }),
+    ]);
+    let mut release = first_snapshot.clone();
+    release.push(json!({
+        "id": "later-tier",
+        "name": "later-tier",
+        "type": "AWS::ResilienceHub::DatabaseAppComponent",
+        "additionalInfo": {},
+    }));
+    let release = by_id(release);
+    let mut draft = release.clone();
+    draft.push(json!({
+        "id": "newest-tier",
+        "name": "newest-tier",
+        "type": "AWS::ResilienceHub::StorageAppComponent",
+        "additionalInfo": {},
+    }));
+    let draft = by_id(draft);
+
+    for (case, app_version, expected) in [
+        (
+            "the first publish's sequence number",
+            first_identifier.as_str(),
+            &first_snapshot,
+        ),
+        ("the release label", RELEASE_APP_VERSION, &release),
+        ("the draft", DRAFT_APP_VERSION, &draft),
+    ] {
+        for max_results in [None, Some(1)] {
+            let case = format!("{case} with maxResults {max_results:?}");
+            let listed =
+                list_components(&router, &app_arn, app_version, max_results, &case).await;
+            assert_eq!(
+                &listed, expected,
+                "case {case:?}: a listing reports the components of the addressed version, \
+                 got {listed:?}"
+            );
+        }
+    }
+}
+
+/// With no `maxResults` a page holds at most the modelled maximum, and the
+/// `nextToken` resumes past exactly what was already returned: no component is
+/// repeated and none is skipped.
+#[tokio::test]
+async fn a_default_page_is_bounded_and_resumes_without_repeating() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "avac-listing-pages").await;
+
+    // One component past a full default page once the AppCommon component is
+    // counted, so the walk takes two pages.
+    let created = MAX_LIST_PAGE;
+    for index in 0..created {
+        post(
+            &router,
+            "/create-app-version-app-component",
+            &json!({
+                "appArn": app_arn,
+                "id": format!("page-{index:03}"),
+                "name": format!("page-{index:03}"),
+                "type": "AWS::ResilienceHub::ComputeAppComponent",
+            }),
+        )
+        .await
+        .ok(&format!("component {index} of {created}"));
+    }
+
+    let first = post(
+        &router,
+        "/list-app-version-app-components",
+        &json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION}),
+    )
+    .await;
+    let first = first.ok("the first default page").clone();
+    assert_eq!(
+        first["appComponents"].as_array().map(Vec::len),
+        Some(MAX_LIST_PAGE),
+        "a default page holds at most {MAX_LIST_PAGE} components, got {first:?}"
+    );
+    let token = first["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a page that stopped short must carry a nextToken: {first:?}"))
+        .to_string();
+
+    let second = post(
+        &router,
+        "/list-app-version-app-components",
+        &json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "nextToken": token}),
+    )
+    .await;
+    let second = second.ok("the resumed page").clone();
+    assert_eq!(
+        second["appComponents"].as_array().map(Vec::len),
+        Some(created + 1 - MAX_LIST_PAGE),
+        "the resumed page holds the rest of the set, got {second:?}"
+    );
+    assert_eq!(
+        second["nextToken"],
+        Value::Null,
+        "the last page carries no nextToken, got {second:?}"
+    );
+
+    let mut walked: Vec<String> = list_components(&router, &app_arn, DRAFT_APP_VERSION, None, "the whole walk")
+        .await
+        .iter()
+        .map(|component| component["id"].as_str().unwrap_or_default().to_string())
+        .collect();
+    let mut expected: Vec<String> = (0..created)
+        .map(|index| format!("page-{index:03}"))
+        .chain(std::iter::once(APP_COMMON_COMPONENT_ID.to_string()))
+        .collect();
+    expected.sort();
+    walked.sort();
+    assert_eq!(
+        walked, expected,
+        "a paginated walk must report every component exactly once, got {walked:?}"
+    );
+}
+
+/// What a listing refuses: each link of the path that does not resolve, a
+/// `nextToken` this operation never issued, and a `maxResults` outside the modelled
+/// range — while a version that exists and holds nothing is a 200 reporting the
+/// AppCommon component.
+#[tokio::test]
+async fn a_listing_refuses_an_unresolvable_path_and_a_bad_page_request() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "avac-listing-refusals").await;
+    let unknown_app = format!(
+        "arn:aws:resiliencehub:{REGION}:000000000000:app/00000000-0000-0000-0000-000000000000"
+    );
+
+    for (case, body, resource_type) in [
+        (
+            "an unknown appArn",
+            json!({"appArn": unknown_app, "appVersion": DRAFT_APP_VERSION}),
+            "App",
+        ),
+        (
+            "an app version that was never published",
+            json!({"appArn": app_arn, "appVersion": "1"}),
+            "AppVersion",
+        ),
+        (
+            "the release label of an application that never published",
+            json!({"appArn": app_arn, "appVersion": RELEASE_APP_VERSION}),
+            "AppVersion",
+        ),
+    ] {
+        let reply = post(&router, "/list-app-version-app-components", &body).await;
+        reply.refused(case, 404, "ResourceNotFoundException");
+        assert_eq!(
+            reply.body["resourceType"],
+            json!(resource_type),
+            "case {case:?}: the refusal names the link that did not resolve, got {:?}",
+            reply.body
+        );
+    }
+
+    for (case, body) in [
+        (
+            "a nextToken this operation never issued",
+            json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "nextToken": "not-a-token"}),
+        ),
+        (
+            "maxResults one below the modelled range",
+            json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "maxResults": 0}),
+        ),
+        (
+            "maxResults one past the modelled range",
+            json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "maxResults": 101}),
+        ),
+    ] {
+        post(&router, "/list-app-version-app-components", &body)
+            .await
+            .refused(case, 400, "ValidationException");
+    }
+
+    // Each published bound of `maxResults` is accepted.
+    for limit in [1, MAX_LIST_PAGE as i64] {
+        let reply = post(
+            &router,
+            "/list-app-version-app-components",
+            &json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "maxResults": limit}),
+        )
+        .await;
+        assert_eq!(
+            reply.ok(&format!("maxResults {limit}"))["appComponents"],
+            json!([app_common_component()]),
+            "case {limit:?}: a draft nobody wrote to still carries the AppCommon component, \
+             got {:?}",
+            reply.body
+        );
+    }
+}
+
+/// Listing changes nothing a later caller sees: two walks agree, and a refused
+/// listing in between leaves the set as it was.
+#[tokio::test]
+async fn listing_components_changes_nothing() {
+    let router = emulator();
+    let app_arn = create_an_app(&router, "avac-listing-read-only").await;
+    post(
+        &router,
+        "/create-app-version-app-component",
+        &json!({
+            "appArn": app_arn,
+            "id": "read-only-tier",
+            "name": "read-only-tier",
+            "type": "AWS::ResilienceHub::ComputeAppComponent",
+        }),
+    )
+    .await
+    .ok("the component to list");
+
+    let first = list_components(&router, &app_arn, DRAFT_APP_VERSION, None, "the first walk").await;
+    post(
+        &router,
+        "/list-app-version-app-components",
+        &json!({"appArn": app_arn, "appVersion": DRAFT_APP_VERSION, "nextToken": "zz"}),
+    )
+    .await
+    .refused("a refused listing in between", 400, "ValidationException");
+    let second =
+        list_components(&router, &app_arn, DRAFT_APP_VERSION, Some(1), "the second walk").await;
+    assert_eq!(
+        second, first,
+        "two listings of one version must agree, got {second:?}"
     );
 }
