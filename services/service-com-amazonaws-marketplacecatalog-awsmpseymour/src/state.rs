@@ -741,53 +741,104 @@ pub const ENTITY_ID_PREFIX: &str = "ent-";
 /// offer belongs to in, declares the same form behind a tighter `@length`.
 pub const OFFER_SET_ID_PREFIX: &str = "offerset-";
 
-/// The entity types whose own entity id the model states a PREFIXED form for,
-/// each paired with that prefix.
+/// The prefix the model states a SUBSIDIARY AUTHORIZATION's own id carries.
+///
+/// `SubsidiaryAuthorizationEntityIdFilter`, the filter `ListEntities` takes an
+/// id of that type back through, states the form in words ("Each ID begins with
+/// `subauthz-` followed by 13 alphanumeric characters"), and
+/// `OfferSubsidiaryAuthorizationIdString` — the shape
+/// `OfferSummary$SubsidiaryAuthorizationId` reports "the ID of the subsidiary
+/// authorization that the offer was created from" through — declares the same
+/// form as a pattern, `^subauthz-[a-zA-Z0-9]{13}$` inside
+/// `@length(min: 1, max: 22)` (`smithy_query(query="shape",
+/// shape="SubsidiaryAuthorizationEntityIdFilter,OfferSubsidiaryAuthorizationIdString")`).
+pub const SUBSIDIARY_AUTHORIZATION_ID_PREFIX: &str = "subauthz-";
+
+/// How many alphanumerics the form stated for a subsidiary authorization's id
+/// counts behind [`SUBSIDIARY_AUTHORIZATION_ID_PREFIX`] — the `{13}` of
+/// `^subauthz-[a-zA-Z0-9]{13}$`, which with the prefix is the whole
+/// `@length(max: 22)` that shape declares.
+pub const SUBSIDIARY_AUTHORIZATION_ID_DIGITS: usize = 13;
+
+/// The entity types whose own entity id the model states a form of its own for,
+/// each paired with the prefix such an id carries and how many digits follow it.
 ///
 /// The model declares one `EntityId` filter per shaped entity type
-/// ([`SHAPED_ENTITY_TYPES`]), and the value list each takes states the form an
-/// id of THAT type has: ten of them bound their member with the bare
-/// [`ENTITY_ID_PATTERN`] (`OfferEntityIdString`, `AmiProductEntityIdString`,
+/// ([`SHAPED_ENTITY_TYPES`]), and what that filter states — the `@pattern` of
+/// the member of the value list it takes, and the filter's own documented
+/// sentence — is the form an id of THAT type has. Nine of them bound their
+/// member with the bare [`ENTITY_ID_PATTERN`] and document no form in words
+/// (`OfferEntityIdString`, `AmiProductEntityIdString`,
 /// `DataProductEntityIdString`, `SaaSProductEntityIdString`,
 /// `ContainerProductEntityIdString`, `MachineLearningProductEntityIdString`,
 /// `PrincipalOfferEntityIdString`, `ResaleAuthorizationEntityIdString`,
-/// `ExpressPrivateOfferConfigurationEntityIdString`,
-/// `SubsidiaryAuthorizationEntityIdString`), and `OfferSetEntityIdString` is the
-/// one that puts a prefix in front of it
+/// `ExpressPrivateOfferConfigurationEntityIdString`), so they state no narrower
+/// form at all; `OfferSetEntityIdString` puts a prefix in front of that pattern
 /// (`smithy_query(query="shape",
-/// shape="OfferSetEntityIdFilterValueList,OfferEntityIdFilterValueList")`).
+/// shape="OfferSetEntityIdFilterValueList,OfferEntityIdFilterValueList")`); and
+/// `SubsidiaryAuthorizationEntityIdFilter` documents a prefix and a COUNT for
+/// the ids it filters on — the very form the member that reports such an id
+/// elsewhere declares as a pattern
+/// ([`SUBSIDIARY_AUTHORIZATION_ID_PREFIX`]).
 ///
-/// A type absent from this table takes [`ENTITY_ID_PREFIX`].
-pub const PREFIXED_ENTITY_ID_TYPES: &[(&str, &str)] = &[("OfferSet", OFFER_SET_ID_PREFIX)];
+/// A type absent from this table takes [`ENTITY_ID_PREFIX`] and
+/// [`MINTED_ID_DIGITS`].
+pub const PREFIXED_ENTITY_ID_TYPES: &[(&str, &str, usize)] = &[
+    ("OfferSet", OFFER_SET_ID_PREFIX, MINTED_ID_DIGITS),
+    (
+        "SubsidiaryAuthorization",
+        SUBSIDIARY_AUTHORIZATION_ID_PREFIX,
+        SUBSIDIARY_AUTHORIZATION_ID_DIGITS,
+    ),
+];
 
-/// The prefix an entity id minted for an entity of `entity_type` carries: the
-/// prefix the model states for the ids of that type ([`PREFIXED_ENTITY_ID_TYPES`]),
-/// or [`ENTITY_ID_PREFIX`] for a type the model states none for.
+/// The form an entity id minted for an entity of `entity_type` takes: the prefix
+/// and digit count the model states for the ids of that type
+/// ([`PREFIXED_ENTITY_ID_TYPES`]), or [`ENTITY_ID_PREFIX`] and
+/// [`MINTED_ID_DIGITS`] for a type the model states none for.
 ///
 /// This is the same rule every other value this service mints follows (the one
 /// `MINTED_ARN_MAX` states for a minted ARN): a minted value has to satisfy every member
 /// that takes it back, or it would be answered in a member that reports it and
 /// then refused as input by the very operation that reported it. An entity's id
-/// is reported by `ListEntities` / `DescribeEntity` / `BatchDescribeEntities`
-/// and taken back by the `EntityId` filter the model provides for exactly that
-/// entity type, so the form that filter declares is the form the id is minted
-/// in.
-pub fn entity_id_prefix(entity_type: &str) -> &'static str {
+/// is reported by `ListEntities` / `DescribeEntity` / `BatchDescribeEntities`,
+/// taken back by the `EntityId` filter the model provides for exactly that
+/// entity type, and — where a member of another entity's summary reports the
+/// entity it was created from — reported through that member too, so the form
+/// those members state is the form the id is minted in. A count is part of that
+/// form: a prefix with the wrong number of characters behind it is as far
+/// outside a counted pattern as the wrong prefix is.
+pub fn entity_id_form(entity_type: &str) -> (&'static str, usize) {
     PREFIXED_ENTITY_ID_TYPES
         .iter()
-        .find(|(named, _)| *named == entity_type)
-        .map_or(ENTITY_ID_PREFIX, |(_, prefix)| *prefix)
+        .find(|(named, _, _)| *named == entity_type)
+        .map_or((ENTITY_ID_PREFIX, MINTED_ID_DIGITS), |(_, prefix, digits)| {
+            (*prefix, *digits)
+        })
 }
 
 /// How many hex digits of its counter an id this service mints carries after its
-/// prefix — the width every minter writes
+/// prefix, unless the model states a counted form of its own for the ids of that
+/// kind ([`PREFIXED_ENTITY_ID_TYPES`]) — the width every minter writes
 /// ([`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_change_set_id`],
 /// [`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_entity_id`],
 /// [`ComAmazonawsMarketplacecatalogAwsmpseymourState::mint_assessment_id`]),
-/// each masking its counter to exactly that many digits. So every minted id is
-/// of a FIXED width, which is what gives the ARNs built around one a longest
-/// form known before any of them is minted ([`MINTED_ID_MAX`]).
+/// each masking its counter to exactly that many digits ([`counter_mask`]). So
+/// every minted id is of a FIXED width, which is what gives the ARNs built
+/// around one a longest form known before any of them is minted
+/// ([`MINTED_ID_MAX`]).
 pub const MINTED_ID_DIGITS: usize = 12;
+
+/// The counter values an id carrying `digits` hex digits can be written from:
+/// the low `digits` nibbles, so a counter past them wraps rather than widening
+/// the id past the form it is minted in.
+pub const fn counter_mask(digits: usize) -> u64 {
+    if digits * 4 >= u64::BITS as usize {
+        u64::MAX
+    } else {
+        (1u64 << (digits * 4)) - 1
+    }
+}
 
 /// The policy document a resource carrying no resource-based policy reports.
 ///
@@ -2495,18 +2546,22 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     }
 
     /// Mint an unused entity id for an entity of `entity_type`, in the form the
-    /// model states for the ids of THAT type ([`entity_id_prefix`]) — a prefix
-    /// and [`MINTED_ID_DIGITS`] hex digits, which is inside `ResourceId`'s
-    /// `^[\w\-]+$` and inside [`ENTITY_ID_PATTERN`] whichever prefix it
-    /// carries.
+    /// model states for the ids of THAT type ([`entity_id_form`]) — that type's
+    /// prefix and exactly as many hex digits as the form counts, which is inside
+    /// `ResourceId`'s `^[\w\-]+$` and inside [`ENTITY_ID_PATTERN`] whichever
+    /// prefix it carries, and inside a counted `[a-zA-Z0-9]{n}` where the form
+    /// states one, since a hex digit is an alphanumeric.
     ///
     /// The loop also skips an id a running change set has already reserved, so
     /// two change sets in flight never name the same new entity.
     pub fn mint_entity_id(&mut self, entity_type: &str) -> String {
-        let prefix = entity_id_prefix(entity_type);
+        let (prefix, digits) = entity_id_form(entity_type);
         loop {
             self.entity_seq = self.entity_seq.wrapping_add(1);
-            let id = format!("{prefix}{:012x}", self.entity_seq & 0xffff_ffff_ffff);
+            let id = format!(
+                "{prefix}{:0digits$x}",
+                self.entity_seq & counter_mask(digits)
+            );
             if !self.entities.contains_key(&id) && self.locking_change_set(&id).is_none() {
                 return id;
             }

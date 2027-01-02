@@ -298,7 +298,10 @@ pub(super) const OFFER_SET_ID: DetailContract = DetailContract {
 pub(super) const SUBSIDIARY_AUTHORIZATION_ID: DetailContract = DetailContract {
     values: &[],
     length: (1, 22),
-    syntax: &[DetailSyntax::PrefixedCode("subauthz-", 13)],
+    syntax: &[DetailSyntax::PrefixedCode(
+        SUBSIDIARY_AUTHORIZATION_ID_PREFIX,
+        SUBSIDIARY_AUTHORIZATION_ID_DIGITS,
+    )],
     items: None,
 };
 

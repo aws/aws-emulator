@@ -548,30 +548,32 @@ const MINTED_RESOURCE_TYPE_MAX: usize = {
     }
 };
 
-/// The widest ID one of these ARNs carries: a kind prefix and
-/// [`MINTED_ID_DIGITS`] hex digits, which is every id this service mints.
+/// The widest ID one of these ARNs carries: the widest of the forms this service
+/// mints an id in, each a kind prefix and the digits that form counts.
 ///
 /// The id in one of these ARNs is always a minted one — a change set's and an
 /// assessment's are minted where the resource is created, and an entity's is
 /// either minted with the entity or the id of an entity this catalog already
-/// holds — so no caller-chosen value stands here. An ENTITY's prefix is the one
-/// the model states for its type ([`entity_id_prefix`]), so every prefix an
-/// entity id can be minted with is measured here beside the two fixed ones.
+/// holds — so no caller-chosen value stands here. An ENTITY's form is the one
+/// the model states for its type ([`entity_id_form`]), so every form an entity
+/// id can be minted in is measured here beside the two fixed ones, prefix and
+/// digit count together.
 const MINTED_ID_MAX: usize = {
     let fixed = longest(&[
         CHANGE_SET_ID_PREFIX,
         ENTITY_ID_PREFIX,
         ASSESSMENT_ID_PREFIX,
-    ]);
+    ]) + MINTED_ID_DIGITS;
     let mut widest = fixed;
     let mut index = 0;
     while index < PREFIXED_ENTITY_ID_TYPES.len() {
-        if PREFIXED_ENTITY_ID_TYPES[index].1.len() > widest {
-            widest = PREFIXED_ENTITY_ID_TYPES[index].1.len();
+        let stated = PREFIXED_ENTITY_ID_TYPES[index].1.len() + PREFIXED_ENTITY_ID_TYPES[index].2;
+        if stated > widest {
+            widest = stated;
         }
         index += 1;
     }
-    widest + MINTED_ID_DIGITS
+    widest
 };
 
 /// How long the region field of a minted ARN may be: what [`MINTED_ARN_MAX`]

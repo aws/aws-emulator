@@ -7,12 +7,15 @@
 //! client takes. Nothing seeds the store: every id read back is one the catalog minted.
 //!
 //! The rule under test: an id this catalog MINTS for a resource satisfies every member
-//! that takes it back, so an entity id is minted in the form the model states for the ids
-//! of that entity's own TYPE — the per-type `EntityId` filter `ListEntities` provides for
-//! exactly that type takes back the very id the listing reported, and selects the entity
-//! with it. The model states that form per type on the value list each per-type `EntityId`
-//! filter takes (`smithy_query(query="shape",
-//! shape="OfferSetEntityIdFilterValueList,OfferEntityIdFilterValueList")`).
+//! that reports or takes it back, so an entity id is minted in the form the model states
+//! for the ids of that entity's own TYPE — the per-type `EntityId` filter `ListEntities`
+//! provides for exactly that type takes back the very id the listing reported and selects
+//! the entity with it, and the member of another entity's summary that reports an id of
+//! that type carries it too. The model states that form per type on the value list each
+//! per-type `EntityId` filter takes, in the documented sentence that filter itself carries,
+//! and on the members reporting such an id elsewhere (`smithy_query(query="shape",
+//! shape="OfferSetEntityIdFilterValueList,OfferEntityIdFilterValueList,\
+//! SubsidiaryAuthorizationEntityIdFilter,OfferSummary")`).
 //!
 //! Nothing here waits a fixed span or asserts on the wall clock: each wait polls the
 //! service until the condition it waits for holds, under a generous deadline.
@@ -41,28 +44,48 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 /// How long a poll sleeps between looks. Only ever slept INSIDE a poll loop.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// The prefix the model states for the ids of each entity type that has a per-type
-/// `EntityId` filter, read off the `@pattern` of the member of the value list that filter
-/// takes (`smithy_query(query="shape", shape="<Type>EntityIdFilterValueList")`): ten of
-/// them bound their member with the bare entity-id pattern
-/// `^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$` and so state no prefix at all, while
-/// `OfferSetEntityIdString` states `^offerset-[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$`.
+/// The form the model states for the ids of each entity type that has a per-type
+/// `EntityId` filter: the prefix such an id carries, and how many characters the stated
+/// form COUNTS behind that prefix (`None` where it counts none).
 ///
-/// An empty prefix is the bare form: the test asserts only the prefix the model states,
-/// never a whole minted value, so the id each case feeds back is the one the catalog
-/// itself answered.
-const MODELLED_ID_PREFIX: &[(&str, &str)] = &[
-    ("AmiProduct", ""),
-    ("ContainerProduct", ""),
-    ("DataProduct", ""),
-    ("ExpressPrivateOfferConfiguration", ""),
-    ("MachineLearningProduct", ""),
-    ("Offer", ""),
-    ("OfferSet", "offerset-"),
-    ("PrincipalOffer", ""),
-    ("ResaleAuthorization", ""),
-    ("SaaSProduct", ""),
-    ("SubsidiaryAuthorization", ""),
+/// Read off what the model states about the ids of each type — the `@pattern` of the member
+/// of the value list that type's filter takes (`smithy_query(query="shape",
+/// shape="<Type>EntityIdFilterValueList")`), the sentence the filter itself documents
+/// (`smithy_query(query="shape", shape="<Type>EntityIdFilter")`), and the member of another
+/// entity's summary that reports an id of that type. Nine of them bind their member with
+/// the bare entity-id pattern `^[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$` and document no
+/// form in words, so they state no prefix at all; `OfferSetEntityIdString` states
+/// `^offerset-[a-zA-Z0-9][.a-zA-Z0-9/-]+[a-zA-Z0-9]$`; and
+/// `SubsidiaryAuthorizationEntityIdFilter` documents "Each ID begins with `subauthz-`
+/// followed by 13 alphanumeric characters", the very form
+/// `OfferSummary$SubsidiaryAuthorizationId`'s target declares as a pattern,
+/// `^subauthz-[a-zA-Z0-9]{13}$` inside `@length(min: 1, max: 22)`.
+///
+/// An empty prefix with no count is the bare form: the test asserts only the form the model
+/// states, never a whole minted value, so the id each case feeds back is the one the
+/// catalog itself answered.
+const MODELLED_ID_FORM: &[(&str, &str, Option<usize>)] = &[
+    ("AmiProduct", "", None),
+    ("ContainerProduct", "", None),
+    ("DataProduct", "", None),
+    ("ExpressPrivateOfferConfiguration", "", None),
+    ("MachineLearningProduct", "", None),
+    ("Offer", "", None),
+    ("OfferSet", "offerset-", None),
+    ("PrincipalOffer", "", None),
+    ("ResaleAuthorization", "", None),
+    ("SaaSProduct", "", None),
+    ("SubsidiaryAuthorization", "subauthz-", Some(13)),
+];
+
+/// The entity types whose own id a member of ANOTHER entity's summary reports, each paired
+/// with that member: `OfferSummary$OfferSetId` reports "the offer set ID of the offer" and
+/// `OfferSummary$SubsidiaryAuthorizationId` "the ID of the subsidiary authorization that
+/// the offer was created from" (`smithy_query(query="shape", shape="OfferSummary")`). Each
+/// member has a filter of its own on `OfferFilters`, named after it.
+const REPORTED_BY_AN_OFFER: &[(&str, &str)] = &[
+    ("OfferSet", "OfferSetId"),
+    ("SubsidiaryAuthorization", "SubsidiaryAuthorizationId"),
 ];
 
 /// An entity type the model declares no per-type filter for at all, so the ids of its
@@ -179,11 +202,17 @@ fn create_change_type(entity_type: &str) -> &'static str {
 }
 
 /// Start a change set of ONE change that names no entity — so the catalog MINTS the id of
-/// the entity it creates — wait for the run to succeed, and answer the id it minted.
+/// the entity it creates — carrying `details`, wait for the run to succeed, and answer the
+/// id it minted.
 ///
 /// The wait is for the CONDITION the change set reports, under a deadline generous enough
 /// for a loaded host.
-async fn minted_entity_id(router: &MultiServiceRouter, case: &str, entity_type: &str) -> String {
+async fn created_entity_id(
+    router: &MultiServiceRouter,
+    case: &str,
+    entity_type: &str,
+    details: Value,
+) -> String {
     let started = call(
         router,
         "POST",
@@ -193,7 +222,7 @@ async fn minted_entity_id(router: &MultiServiceRouter, case: &str, entity_type: 
             "ChangeSet": [{
                 "ChangeType": create_change_type(entity_type),
                 "Entity": {"Type": format!("{entity_type}@1.0")},
-                "DetailsDocument": {"Name": format!("{entity_type} under test")},
+                "DetailsDocument": details,
             }],
         })),
     )
@@ -238,13 +267,35 @@ async fn minted_entity_id(router: &MultiServiceRouter, case: &str, entity_type: 
             );
             return minted;
         }
-        assert!(
-            status != "FAILED" && status != "CANCELLED" && Instant::now() < deadline,
-            "case {case:?}: the change set {change_set_id} must succeed, last reported \
-             {status:?} with {summary:?}"
-        );
+        if status == "FAILED" || status == "CANCELLED" || Instant::now() >= deadline {
+            // What the change set refused, member by member, is in the described change.
+            let described = call(
+                router,
+                "GET",
+                &format!("/DescribeChangeSet?catalog={CATALOG}&changeSetId={change_set_id}"),
+                None,
+            )
+            .await;
+            panic!(
+                "case {case:?}: the change set {change_set_id} must succeed, last reported \
+                 {status:?} with {:?}",
+                described.body
+            );
+        }
         std::thread::sleep(POLL_INTERVAL);
     }
+}
+
+/// The id the catalog mints for a new entity of `entity_type` whose details name only the
+/// entity's own name.
+async fn minted_entity_id(router: &MultiServiceRouter, case: &str, entity_type: &str) -> String {
+    created_entity_id(
+        router,
+        case,
+        entity_type,
+        json!({"Name": format!("{entity_type} under test")}),
+    )
+    .await
 }
 
 /// Whether `value` is inside the service-wide `EntityId` form every per-type entity-id
@@ -268,13 +319,16 @@ fn is_entity_id(value: &str) -> bool {
 /// takes it back and selects the entity the listing just reported.
 ///
 /// The rows differ along what the rule generalises over: the entity TYPE whose id is
-/// minted, including the one type whose ids the model states a prefix for and ten that
-/// state none. `SubsidiaryAuthorization` and `ExpressPrivateOfferConfiguration` are types
-/// the issue behind this test cited no case for.
+/// minted, including the one type whose ids the model states a bare prefix for, the one it
+/// states a prefix and a COUNT for, and nine that state no form of their own.
+/// `ExpressPrivateOfferConfiguration` is a type the issues behind this test cited no case
+/// for.
 #[tokio::test]
 async fn a_minted_entity_id_is_taken_back_by_its_own_type_filter() {
-    for (entity_type, prefix) in MODELLED_ID_PREFIX {
-        let case = format!("{entity_type} ids, prefixed {prefix:?} by the model");
+    for (entity_type, prefix, counted) in MODELLED_ID_FORM {
+        let case = format!(
+            "{entity_type} ids, stated by the model as {prefix:?} and {counted:?} characters"
+        );
         let router = emulator();
         let minted = minted_entity_id(&router, &case, entity_type).await;
 
@@ -283,6 +337,14 @@ async fn a_minted_entity_id_is_taken_back_by_its_own_type_filter() {
             "case {case:?}: the minted id must carry the prefix the model states for this \
              type, got {minted:?}"
         );
+        if let Some(count) = counted {
+            let code = minted.strip_prefix(prefix).unwrap_or_default();
+            assert!(
+                code.chars().count() == *count && code.chars().all(|c| c.is_ascii_alphanumeric()),
+                "case {case:?}: the minted id must carry exactly {count} alphanumerics behind \
+                 the stated prefix, got {minted:?}"
+            );
+        }
         assert!(
             is_entity_id(&minted),
             "case {case:?}: the minted id must be inside the modelled entity-id form, got \
@@ -373,9 +435,9 @@ async fn an_unshaped_type_keeps_the_bare_minted_form() {
          {minted:?}"
     );
     assert!(
-        MODELLED_ID_PREFIX
+        MODELLED_ID_FORM
             .iter()
-            .all(|(_, prefix)| prefix.is_empty() || !minted.starts_with(prefix)),
+            .all(|(_, prefix, _)| prefix.is_empty() || !minted.starts_with(prefix)),
         "case {case:?}: a type the model states no prefix for must not borrow another \
          type's, got {minted:?}"
     );
@@ -401,16 +463,17 @@ async fn an_unshaped_type_keeps_the_bare_minted_form() {
 }
 
 /// Why the minted form has to follow the type: the per-type filter of a type whose ids the
-/// model states a prefix for REFUSES a value without it, so an id minted in the bare form
-/// could never be fed back into the filter the model provides for it.
+/// model states a prefix for in its own `@pattern` REFUSES a value without it, so an id
+/// minted in the bare form could never be fed back into the filter the model provides for
+/// it.
 #[tokio::test]
 async fn the_prefixed_type_filter_refuses_an_unprefixed_value() {
     let router = emulator();
-    let prefix = MODELLED_ID_PREFIX
+    let prefix = MODELLED_ID_FORM
         .iter()
-        .find(|(_, prefix)| !prefix.is_empty())
-        .expect("one entity type's ids are stated with a prefix");
-    let (entity_type, stated) = *prefix;
+        .find(|(_, prefix, counted)| !prefix.is_empty() && counted.is_none())
+        .expect("one entity type's ids are stated with a prefix in the filter's own pattern");
+    let (entity_type, stated, _) = *prefix;
 
     // (case, the value fed into the per-type filter, the status it must answer). A value
     // the boundary walk refuses against the shape's own `@pattern` is a 400, the status
@@ -470,5 +533,91 @@ async fn the_prefixed_type_filter_refuses_an_unprefixed_value() {
                 answer.body
             );
         }
+    }
+}
+
+/// The other half of the same rule: the member of ANOTHER entity's summary that reports an
+/// id of this type carries the minted id too. An offer created from an entity this catalog
+/// minted keeps that entity's id, reports it through the member the model gives for it, and
+/// is selected by the filter of that very member.
+///
+/// The rows are the two types whose own id an offer's summary reports
+/// ([`REPORTED_BY_AN_OFFER`]), which differ in what the member's target states: a bare
+/// prefix (`OfferSetIdString`, `@length(max: 50)`) and a prefix with a counted repetition
+/// (`OfferSubsidiaryAuthorizationIdString`, `@length(max: 22)`). Every value fed back here
+/// is one the catalog itself minted, never a hand-written id.
+#[tokio::test]
+async fn an_offer_carries_the_minted_id_of_the_entity_it_was_created_from() {
+    for (entity_type, member) in REPORTED_BY_AN_OFFER {
+        let case = format!("an offer reporting a minted {entity_type} id through {member}");
+        let router = emulator();
+        let minted = minted_entity_id(&router, &case, entity_type).await;
+
+        let offer = created_entity_id(
+            &router,
+            &case,
+            "Offer",
+            json!({
+                "Name": "an offer created from a minted id",
+                "ProductId": "prod-aaa111",
+                member.to_string(): minted.clone(),
+            }),
+        )
+        .await;
+
+        // The offer the change set created reports the id it was created from.
+        let listed = list_entities(
+            &router,
+            json!({"Catalog": CATALOG, "EntityType": "Offer", "MaxResults": 50}),
+        )
+        .await;
+        let summary = listed
+            .list("/EntitySummaryList")
+            .into_iter()
+            .find(|item| item["EntityId"].as_str() == Some(offer.as_str()))
+            .unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the offer {offer} must be listed, got {:?}",
+                    listed.body
+                )
+            });
+        assert_eq!(
+            summary["OfferSummary"][*member],
+            json!(minted),
+            "case {case:?}: the offer must report the id the catalog minted, got {summary:?}"
+        );
+
+        // And the filter of that member selects the offer by the same minted id.
+        let selected = list_entities(
+            &router,
+            json!({
+                "Catalog": CATALOG,
+                "EntityType": "Offer",
+                "EntityTypeFilters": {
+                    "OfferFilters": {member.to_string(): {"ValueList": [minted.clone()]}},
+                },
+            }),
+        )
+        .await;
+        assert_eq!(
+            (selected.status, selected.listed_ids()),
+            (200, vec![offer.clone()]),
+            "case {case:?}: the {member} filter must select the offer created from that id, \
+             got {} ({:?}) with {:?}",
+            selected.status,
+            selected.error_code(),
+            selected.body
+        );
+
+        // The entity that id names is still the one this catalog holds under it.
+        let described = describe_entity(&router, &minted).await;
+        let reported_type = described.text("/EntityType");
+        assert!(
+            described.status == 200 && reported_type.starts_with(&format!("{entity_type}@")),
+            "case {case:?}: the minted id must still name the {entity_type} it was minted \
+             for, got {} with {:?}",
+            described.status,
+            described.body
+        );
     }
 }
