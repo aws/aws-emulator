@@ -297,10 +297,12 @@ pub const PRICING_BUCKET_ADVANCED: &str = "Advanced";
 /// a premium-tier FEATURE of its operation is charged in, whatever tier that operation's
 /// plain queries fall in.
 ///
-/// Recorded behavior charges a waypoint-optimization query that constrains its stops in
-/// this tier rather than in [`PRICING_BUCKET_ADVANCED`], which is what the plain ordering
-/// query costs: the constraints are the premium feature set of that operation. The model
-/// enumerates no value, so the token is the one recorded behavior carries.
+/// Recorded behavior charges a waypoint-optimization query that asks for a SCHEDULE over
+/// its stops — one that constrains when and how they are visited, or that plans around the
+/// driver's working time — in this tier rather than in [`PRICING_BUCKET_ADVANCED`], which is
+/// what the plain ordering query costs: those scheduling features are the premium feature
+/// set of that operation. The model enumerates no value, so the token is the one recorded
+/// behavior carries.
 pub const PRICING_BUCKET_PREMIUM: &str = "Premium";
 
 /// Precision of the Flexible Polyline encoding: 6 decimal digits, the default of the

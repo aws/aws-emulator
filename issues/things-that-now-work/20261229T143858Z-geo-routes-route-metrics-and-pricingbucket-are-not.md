@@ -104,3 +104,50 @@ Every distance, duration, offset, coordinate and road label quoted above is the 
 3. Cause 2: replay geo-routes-optimize-waypoints-long-cycle-rest-duration-range-rejected#task#1 (and #task#3, and the long-cycle-work-duration fixture's #task#1/#task#3) — POST /v2/optimize-waypoints with the driver long-cycle options. The Connections order matches but every Connections[*].Distance/TravelDuration, the top-level Distance/Duration, TimeBreakdown.TravelDuration and the x-amz-geo-pricing-bucket response header diverge.
 4. Cause 3: replay geo-routes-optimize-waypoints-short-cycle-rest-duration-out-of-range-rejected#task#1 (and geo-routes-optimize-waypoints-short-cycle-work-duration-bounds#task#5) — here the body matches entirely and only x-amz-geo-pricing-bucket diverges ('Advanced' instead of 'Premium'), isolating the bucket as its own defect.
 5. All three are deterministic (no clock or random source participates). Re-replay ALL THREE representatives to confirm a fix; fixing the cost model alone leaves Cause 3 diverging, and fixing the bucket alone leaves Causes 1 and 2 diverging.
+
+## Resolution: Cause 3 FIXED, Cause 2 part FIXED / part DECLINED, Cause 1 DECLINED
+
+### Cause 3 — FIXED: the charged tier is read off the request's feature set
+
+`PricingBucket` is "the pricing bucket for which the query is charged at", so the tier is a
+property of the QUERY: a waypoint-optimization request that asks this operation to SCHEDULE the
+journey — by constraining when and how its stops are visited, or by planning around the driver's
+working time — is charged in the service's premium tier, and a request that asks only for an ORDER
+over the stops is charged in the tier this operation's plain queries cost. The handler already
+classified the first of those two scheduling feature sets (the per-stop and per-destination visit
+constraints, from the earlier impeding-waypoints report) but not the second, so a request stating a
+driver's work-rest schedule was charged as a plain ordering query.
+`services/service-com-amazonaws-georoutes-routesservice/src/ops/optimize_waypoints.rs` now reads
+the `Driver` block as part of the same premium feature set, and the tier tokens and the fallback
+stay where they were (`src/state.rs`, `pricing_bucket_of_features`). The rule is spanned over a
+table in `tests/all/pricing_tier_features.rs`: every scheduling member on either side of the rule,
+the request shapes that are not scheduling features (stop count, travel mode and vehicle profile,
+clustering, traffic usage, departure time), and the independence of the tier from what the answer
+turned out to contain. Both of this cause's units now replay clean, and the header no longer
+diverges on Cause 2's units either.
+
+### Causes 1 and 2 (metrics) — DECLINED: the residual values are AWS's road data, not a rule
+
+Every rule these two causes state is implemented and spanned by a test; what is left diverging is
+the road network itself, which is AWS's map data and not something this emulator can compute:
+
+* each leg's `Summary` is the sum of the steps that leg produced, each step covers one run of road
+  with an offset that indexes the leg geometry, and the steps tile the leg —
+  `tests/all/travel_steps.rs` (`the_steps_of_a_leg_tile_it_for_every_shape_of_request`);
+* `Route.Summary` aggregates the legs — `tests/all/data_plane.rs`
+  (`a_waypoint_stop_is_part_of_the_route_duration`, leg overviews summing to the route duration);
+* each connection's `Distance`/`TravelDuration` is the cost of that hop over the network for the
+  requested mode, and `Distance`, `Duration` and `TimeBreakdown.TravelDuration` aggregate the chain
+  — `tests/all/road_graph_metrics.rs` and `tests/all/routing.rs`;
+* a leg `Place.Position` is the network match of the requested position and `OriginalPosition` is
+  that position echoed verbatim — `tests/all/response_detail.rs`
+  (`a_leg_place_echoes_the_request_and_terminates_the_leg_geometry`), the rule the earlier
+  `OriginalPosition` report closed on.
+
+The recording's numbers are the costs of AWS's own roads: the divergence is confined to the part of
+each answer the network decides, and the parts the REQUEST decides agree exactly — on Cause 2's
+representative the non-travel time of the journey (the rest the stated schedule owes) is identical
+on both sides, and only the travel component differs, in step with the per-hop distances. Fitting
+those distances would mean deriving AWS's road graph from one recording's totals, which is neither a
+rule nor reproducible for any other request. Status, member presence, shape, ordering and every
+request-derived value already agree; these keys stay value-only differences on a 200.

@@ -63,8 +63,10 @@
 //! under the phase whose own rule failed.
 //!
 //! The `PricingBucket` the answer reports is the tier THIS QUERY is charged in, read off
-//! the features the request asked for: a request that constrains its stops is charged in
-//! the premium tier, and one that only asks for an order in the tier the plain query costs
+//! the features the request asked for: a request that asks this operation to SCHEDULE the
+//! journey — by constraining when and how its stops are visited, or by planning around the
+//! driver's working time — is charged in the premium tier, and one that only asks for an
+//! order in the tier the plain query costs
 //! ([`crate::state::ComAmazonawsGeoroutesRoutesserviceState::pricing_bucket_of_features`]).
 //!
 //! `Clustering` is HONOURED: the clusters the requested algorithm forms are what the
@@ -463,18 +465,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // Whether this request used the operation's CONSTRAINT feature set at all — the one
-        // the waypoint maximum is documented against, read off the destination's option
-        // block as well as the waypoints, since that block declares the same constraint
-        // members a waypoint does (bar `Before`, which only orders waypoints among
-        // themselves). It is what the pricing tier of the query is read from below.
-        let uses_constraint_features = uses_constraints
+        // Whether this request asked this operation to SCHEDULE the journey rather than only
+        // to order it, which is the feature set the premium tier of this query is read from
+        // below. Two things put a request in it:
+        //
+        // * constraining the visits themselves — the constraint members of a waypoint (the
+        //   set the waypoint maximum is documented against) and the same members on the
+        //   destination's own option block, which declares all of them bar `Before`, that one
+        //   ordering waypoints among themselves;
+        // * planning around the DRIVER's working time — the `Driver` block, whose members
+        //   state the work-rest schedule to obey, the rest profile to obey it under and how
+        //   the time spent at a stop counts against it.
+        //
+        // Either makes the answer a schedule over the stops and not merely a sequence of
+        // them, so a request that asks for neither is the plain ordering query.
+        let uses_premium_features = uses_constraints
             || input.destination_options.as_ref().is_some_and(|options| {
                 options.access_hours.is_some()
                     || options.appointment_time.is_some()
                     || options.side_of_street.is_some()
                     || options.service_duration != 0
                     || options.heading != 0.0
+            })
+            || input.driver.as_ref().is_some_and(|driver| {
+                driver.rest_cycles.is_some()
+                    || driver.rest_profile.is_some()
+                    || driver.treat_service_time_as.is_some()
             });
 
         // A stop's `ServiceDuration` is capped by the maximum this service documents for a
@@ -792,7 +808,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let routed: Vec<(i64, i64)> = visiting.windows(2).map(|pair| hops[pair[0]][pair[1]]).collect();
         let pricing_bucket = state_handle
             .lock()
-            .pricing_bucket_of_features(Self::NAME, uses_constraint_features);
+            .pricing_bucket_of_features(Self::NAME, uses_premium_features);
 
         let treat_service_time_as_rest = input
             .driver
