@@ -12,28 +12,39 @@
 //! process on the machine it runs on: a client that follows a URI rooted there leaves the
 //! emulator for public AWS, where the resource does not exist, or reaches nothing at all.
 //!
-//! So the SCHEME and the HOST are the ones this request reached, and only the PATH beneath
-//! them is the resource's own ([`location_uri`]). A caller that resolves AWS's own hostnames
-//! on an emulator served at no address of its own is the one case where there is no endpoint
-//! of this process to name, and it is answered the service's published host — the address
-//! such a caller is already resolving.
+//! So the SCHEME and the HOST are the ones the CALLER reached this emulator at, and only the
+//! PATH beneath them is the resource's own ([`location_uri`]). A caller that resolves AWS's own
+//! hostnames on an emulator served at no address of its own is the one case where there is no
+//! endpoint of this process to name, and it is answered the service's published host — the
+//! address such a caller is already resolving.
+
+use ::service_common::data_plane_addressing as addressing;
 
 use super::SERVICE_ENDPOINT;
 
 /// The `scheme://host[:port]` — no path — every URI this service announces is rooted on:
-/// the endpoint serving THIS request.
+/// the endpoint the caller reached THIS request's answer at.
 ///
-/// [`::smithy_server_runtime::OperationContext::endpoint`] is "the base URL a later request
-/// addresses… Callers send normally signed requests to it", so it is the authoritative
-/// answer. Ahead of it comes the emulator's own endpoint the request REALLY reached, read
-/// through the tree's one reading of that question
-/// (`service_common::data_plane_addressing::reached_emulator_endpoint`): a client configured
-/// with one local endpoint URL resolves nothing else, so it is handed back the very address
-/// it is already talking to, port included. That reading answers `None` for a host that
-/// names a service — which this service's own published host does — and such a request is
-/// answered the address this process is served at, so a resource created through an
-/// in-process call of another service is announced an address that caller's own client can
-/// reach too.
+/// The whole composition is the tree's one reading of the base an emulator announces an
+/// address of its own at (`service_common::data_plane_addressing::announced_emulator_base`),
+/// so this service writes no second rule for where a client is talking to this process:
+///
+/// * the address a forwarding FRONT END states the client dialled IT at, over the scheme that
+///   front end presents — a hop that re-addresses a request to the socket this process is
+///   served on replaces the `Host` the client wrote with its own upstream, so that statement is
+///   then the only surviving account of the address the client is holding, and a URI rooted at
+///   the upstream socket instead names an address that client never dialled and cannot reach;
+/// * else the emulator's own endpoint the REQUEST itself states, port included — a client
+///   configured with one local endpoint URL resolves nothing else, so it is handed back the
+///   very address it is already talking to;
+/// * else this process's own host carrying the PORT such a request was dialled at on one of
+///   AWS's own endpoint hosts, which is the front door that caller reached through its own
+///   resolution of that name;
+/// * else the address this process is SERVED at
+///   ([`::smithy_server_runtime::OperationContext::endpoint`], "the base URL a later request
+///   addresses… Callers send normally signed requests to it"), which is the answer for a caller
+///   that addressed one of AWS's own hosts and for a resource created through an in-process
+///   call of another service, so that caller's own client can reach the resource too.
 ///
 /// An emulator served on no port at all ([`::smithy_server_runtime::UNSERVED_URL_BASE`]) has
 /// no address of its own to name, and the caller that reached it on a service host resolves
@@ -43,16 +54,9 @@ pub fn announced_base(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
     let endpoint = ctx.endpoint();
     // Without the trailing slash, which would double the separator in front of the path.
     let base = endpoint.as_str().trim_end_matches('/');
-    // The base's own authority, read through the same shared reading rather than a second
-    // split of a URL in this crate; the scheme is whatever precedes it.
-    let served = ::service_common::data_plane_addressing::url_authority(base);
-    let scheme = match base.strip_suffix(served) {
-        Some(scheme) if !scheme.is_empty() => scheme,
-        _ => "https://",
-    };
-    match announced_endpoint_authority(ctx) {
-        Some(authority) => format!("{scheme}{authority}"),
-        None => format!("https://{SERVICE_ENDPOINT}"),
+    match has_an_address_of_its_own(ctx.parts(), base) {
+        true => addressing::announced_emulator_base(ctx.parts(), base),
+        false => format!("https://{SERVICE_ENDPOINT}"),
     }
 }
 
@@ -60,12 +64,11 @@ pub fn announced_base(ctx: &::smithy_server_runtime::OperationContext<'_>) -> St
 /// address every value this service announces for a caller to dial is rooted at — or `None`
 /// for a request this emulator has no address of its own to name to.
 ///
-/// The one reading behind [`announced_base`], so every URI this service announces for a caller
-/// to follow is rooted at one endpoint: the endpoint the request REALLY reached first (a client
-/// configured with one local endpoint URL resolves nothing else, so it is handed back the very
-/// address it is already talking to, port included), and the address this process is served at
-/// behind it, so a resource created through an in-process call of another service is announced
-/// an address that caller's own client can reach too.
+/// The authority half of [`announced_base`], read the same way and in the same order, so every
+/// URI this service announces for a caller to follow is rooted at the one endpoint that caller
+/// reached: what a forwarding front end states the client dialled it at, then the endpoint the
+/// request states itself, then the port it was dialled at on one of AWS's own hosts, and behind
+/// all three the address this process is served at.
 ///
 /// A distribution's `DomainName` is NOT rooted here: it is a DNS name rather than a URI, so it
 /// names no address of this emulator at all, and what decides whether a listener is opened for
@@ -81,8 +84,21 @@ pub fn announced_endpoint_authority(
 ) -> Option<String> {
     let endpoint = ctx.endpoint();
     let base = endpoint.as_str().trim_end_matches('/');
-    reached_emulator_endpoint(ctx.parts())
-        .or_else(|| ::service_common::data_plane_addressing::served_endpoint_authority(base))
+    has_an_address_of_its_own(ctx.parts(), base)
+        .then(|| addressing::announced_emulator_authority(ctx.parts(), base))
+}
+
+/// Whether this emulator has an address of ITS OWN to name to the request `parts`, on a process
+/// served at `served_base` — the one question both readings above branch on.
+///
+/// It has one when the request reached it at an address of this emulator rather than at a host
+/// that names some service (`addressing::reached_emulator_endpoint_of_parts`, which reads what a
+/// forwarding front end states ahead of what the request states itself), and it has one whenever
+/// this process is SERVED somewhere. Only a caller that resolves AWS's own hostnames, reaching a
+/// process served on no port at all, leaves this emulator with no address to name.
+fn has_an_address_of_its_own(parts: &::http::request::Parts, served_base: &str) -> bool {
+    addressing::reached_emulator_endpoint_of_parts(parts).is_some()
+        || addressing::served_endpoint_authority(served_base).is_some()
 }
 
 /// The fully qualified URI a `Location` header reports for `path`: the resource's own path
@@ -92,22 +108,4 @@ pub fn announced_endpoint_authority(
 #[must_use]
 pub fn location_uri(ctx: &::smithy_server_runtime::OperationContext<'_>, path: &str) -> String {
     format!("{}{path}", announced_base(ctx))
-}
-
-/// The EMULATOR'S OWN endpoint this request reached — an address or a loopback name, which
-/// is what a client configured with one local endpoint URL sends — and `None` for a request
-/// whose host names a service, which is a client that resolves AWS's own hostnames.
-///
-/// The host travels in the `Host` header or in the authority of an absolute-form URI, and
-/// both are read by the tree's one reading of the question
-/// (`service_common::data_plane_addressing::reached_emulator_endpoint`), so this service
-/// writes no second rule for which host is the emulator's own.
-fn reached_emulator_endpoint(parts: &::http::request::Parts) -> Option<String> {
-    ::service_common::data_plane_addressing::reached_emulator_endpoint(
-        &parts.uri.to_string(),
-        parts
-            .headers
-            .get(::http::header::HOST)
-            .and_then(|value| value.to_str().ok()),
-    )
 }

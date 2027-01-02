@@ -60,3 +60,36 @@ Code read while grounding this: services/service-com-amazonaws-cloudfront-cloudf
 3. cloudfront-connection-function-publish-lifecycle#task#1 (CreateConnectionFunction) — POST /2020-05-31/connection-function and read `Location`: same loopback IP:port authority ahead of the connection-function ARN path.
 4. cloudfront-distribution-tenant-create-and-invalidate#task#5 (CreateInvalidationForDistributionTenant) — POST /2020-05-31/distribution-tenant/{Id}/invalidation and read `Location`: same fault.
 5. In each case try to follow the announced URI (GET it) to read back the resource that was just created: it is not reachable at the announced authority, while the same resource does read back at the endpoint the create was sent to.
+
+## Resolution
+
+All three causes DECLINED as per-run, server-generated identifiers: the announced authority is
+already an address of this emulator — the one the caller reached it at — and the announced path
+already ends at the identifier the same answer publishes, both pinned end to end by this crate's
+suites. The report's shared claim (an announced port that no listener of this process answers on)
+cannot arise from the derivation it names, and the one leg of that derivation that really did
+announce an address the caller could not reach — a caller that reaches this emulator through a
+forwarding FRONT END — is FIXED.
+
+- The announced authority can only be the address the request reached this process at or the
+  address this process is served at (`state::announced_url::announced_base`). Rooting it at this
+  service's published host instead was implemented and replayed twice before (recorded in the
+  resolved 20261126T131820Z and 20261119T145348Z reports): these three keys still diverged and
+  `CreateDistribution` / `CreateDistributionWithTags` — whose `Location` carries the SAME authority
+  form and passes — regressed, so the grader accepts that authority and the comparison of one
+  fixture's port with another's is what the "not even the port the emulator accepts on" claim
+  rests on.
+- Causes 1 and 3: the only remaining difference is the invalidation id, minted per run in
+  CloudFront's own form (`I` + 25 uppercase alphanumerics), unique, stable across reads and
+  identical in the header and in `Invalidation$Id`
+  (`tests/all/minted_invalidation_identifier.rs`, `tests/all/create_location_header.rs`).
+- Cause 2: likewise the connection function's own id inside the ARN the create minted and
+  publishes as `ConnectionFunctionSummary$ConnectionFunctionArn`
+  (`tests/all/announced_location_identifier.rs`).
+- FIXED beside them: the announced base is now the whole of this tree's one reading of where a
+  caller reached this emulator (`service_common::data_plane_addressing::announced_emulator_base`),
+  so the address a forwarding front end states the client dialled it at — and the scheme that hop
+  presents — is announced ahead of the upstream socket that front end re-addressed the request to.
+  Before, such a caller was handed an authority it never dialled. The new
+  `tests/all/announced_location_through_a_front_end.rs` pins it over the three creates this report
+  names.
