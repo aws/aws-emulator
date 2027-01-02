@@ -25,7 +25,11 @@
 //! interactions can be ingested through a tracking id at all is a property of the input,
 //! and Amazon Personalize answers that before (and instead of) reporting a missing
 //! resource — so no path of this operation answers the modelled 404. A tracker marked in
-//! use answers the modelled `ResourceInUseException` (409).
+//! use answers the modelled `ResourceInUseException` (409), and so does the Action
+//! interactions DATASET the stream belongs to while IT is marked in use
+//! ([`crate::state::dataset_in_use_message`]) — a put into a busy dataset is refused
+//! whichever of that dataset's collections or streams the records were bound for, exactly
+//! as the metadata puts refuse one addressed by its own ARN.
 //!
 //! ## Shape of an operation
 //!
@@ -212,18 +216,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // action interactions is a CAPABILITY of what the tracking id names rather than of
         // the registry holding it: the stream belongs to an Action interactions dataset, so
         // a tracking id with no such dataset behind it
-        // ([`crate::state::EventTracker::ingests_action_interactions`]) can ingest no
+        // ([`crate::state::EventTracker::action_interactions_dataset`]) can ingest no
         // action-interaction stream however well it resolves. Both faults are one fault to
         // the caller — this operation cannot serve the submitted id — so both answer the
         // same sentence, as the items and users puts answer one message for an unresolvable
-        // ARN and for one naming a dataset of the wrong type. Asked BEFORE the tracker's
-        // busy state, a passing condition, so a call no retry could serve is never reported
-        // as one that is merely busy.
-        if !tracker.ingests_action_interactions(datasets) {
+        // ARN and for one naming a dataset of the wrong type. Asked BEFORE the busy state of
+        // either resource, a passing condition, so a call no retry could serve is never
+        // reported as one that is merely busy.
+        let Some(dataset) = tracker.action_interactions_dataset(datasets) else {
             return Err(invalid_input(
                 crate::state::ACTION_INTERACTIONS_NOT_SUPPORTED_MESSAGE,
             ));
-        }
+        };
+        // Both resources this put writes through can be busy, and each answers the modelled
+        // `ResourceInUseException` (409) naming the resource that is: the tracker the
+        // request addressed, and — exactly as a metadata put answers for the dataset it was
+        // handed by ARN — the Action interactions DATASET the stream belongs to, which this
+        // put reaches through the tracking id instead of naming. The tracker comes first
+        // because it is the resource the request names. The dataset's busy state is read off
+        // the resolution just made and its ARN copied out, so the ingestion pass below reads
+        // the registry for the dataset's schema with nothing borrowed from it here.
+        let busy_dataset = dataset.in_use.then(|| dataset.arn.clone());
         if tracker.in_use {
             return Err(PutActionInteractionsErrorModeled::ResourceInUseException(
                 ResourceInUseException {
@@ -231,6 +244,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         "The event tracker with the tracking ID {} is in use.",
                         input.tracking_id
                     )),
+                },
+            )
+            .into());
+        }
+        if let Some(dataset_arn) = busy_dataset {
+            return Err(PutActionInteractionsErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(crate::state::dataset_in_use_message(&dataset_arn)),
                 },
             )
             .into());

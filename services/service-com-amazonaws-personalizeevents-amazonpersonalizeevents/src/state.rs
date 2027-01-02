@@ -68,6 +68,14 @@
 //! of the type its records are, and answers it before the tracker's transient busy state
 //! for the same reason.
 //!
+//! A put is then refused while the DATASET it writes into is marked in use
+//! ([`Dataset::in_use`]) — the modelled `ResourceInUseException` (409), worded by
+//! [`dataset_in_use_message`] — however the request addressed that dataset: by its own ARN
+//! for the three metadata puts, and through the tracking id of the stream belonging to it
+//! for `PutActionInteractions` ([`EventTracker::action_interactions_dataset`]). A busy
+//! dataset is a busy dataset whichever of its collections or streams the records were
+//! bound for.
+//!
 //! ## What this store retains
 //!
 //! Ingestion never stops, so every place this store can grow is bounded and the bound
@@ -440,12 +448,28 @@ impl EventTracker {
     /// [`dataset_group_schema_columns`] asks to find the dataset a stream's records are
     /// records OF, which is why both go through one resolution.
     pub fn ingests_action_interactions(&self, datasets: &BTreeMap<String, Dataset>) -> bool {
+        self.action_interactions_dataset(datasets).is_some()
+    }
+
+    /// The Action interactions DATASET standing behind this tracker's tracking id — the
+    /// dataset whose stream `PutActionInteractions` writes into — or `None` when none
+    /// does, which is the whole of [`EventTracker::ingests_action_interactions`].
+    ///
+    /// The dataset itself rather than the bare capability, because a put writing into a
+    /// dataset is judged by that dataset's own state as well as by its existence: its
+    /// transient busy state is the modelled `ResourceInUseException` (409)
+    /// ([`dataset_in_use_message`]) for the stream exactly as it is for the metadata
+    /// collections of the same dataset, whether the request addressed the dataset by its
+    /// own ARN or reached it through the tracking id of the stream that belongs to it.
+    pub fn action_interactions_dataset<'a>(
+        &self,
+        datasets: &'a BTreeMap<String, Dataset>,
+    ) -> Option<&'a Dataset> {
         dataset_group_dataset(
             datasets,
             self.dataset_group_arn.as_deref(),
             DatasetType::ActionInteractions,
         )
-        .is_some()
     }
 
     /// Append an action-interaction event, retaining the most recent
@@ -714,6 +738,11 @@ pub struct Dataset {
     pub actions: BTreeMap<String, Record>,
     /// Set by whoever registered the dataset while it is busy (an import job running,
     /// say), to make the modelled `ResourceInUseException` (409) reachable from state.
+    ///
+    /// Read by every put that writes into this dataset, whether it addressed the dataset
+    /// by its own ARN ([`put_metadata_records`]) or reached it through the tracking id of
+    /// the stream that belongs to it
+    /// ([`EventTracker::action_interactions_dataset`]).
     pub in_use: bool,
 }
 
@@ -900,13 +929,18 @@ impl Dataset {
     }
 }
 
-/// What a metadata put answers for a `datasetArn` that resolves to a dataset of the type
-/// the put serves while that dataset is marked in use: the sentence naming the submitted
-/// ARN, which is the whole of the modelled `ResourceInUseException` (409) body.
+/// What a put answers for a dataset it can write into while that dataset is marked in use:
+/// the sentence naming that dataset's ARN, which is the whole of the modelled
+/// `ResourceInUseException` (409) body.
 ///
-/// ONE rendering for all three puts, because it is one fault of one kind of resource: the
-/// three operations write into three collections of the same dataset, so the sentence
-/// states the dataset, not the records that were being put into it.
+/// ONE rendering for every put that writes into a dataset, because it is one fault of one
+/// kind of resource: the three metadata puts write into three collections of the same
+/// dataset and `PutActionInteractions` writes into the stream of an Action interactions
+/// dataset, so the sentence states the dataset — the ARN the control plane minted for it,
+/// whether the request named it ([`put_metadata_records`]) or reached it through the
+/// tracking id of the stream belonging to it
+/// ([`EventTracker::action_interactions_dataset`]) — and not the records that were being
+/// put into it.
 pub fn dataset_in_use_message(dataset_arn: &str) -> String {
     format!("The dataset with the ARN {dataset_arn} is in use.")
 }
@@ -1249,3 +1283,10 @@ mod dataset_columns_read_once;
 #[cfg(test)]
 #[path = "state/dataset_arn_resource_type.rs"]
 mod dataset_arn_resource_type;
+
+/// What a put answers while the dataset it writes into is marked in use, asked of every put
+/// that writes into one — the metadata puts, which name the dataset, and the
+/// action-interaction stream, which reaches it through a tracking id.
+#[cfg(test)]
+#[path = "state/busy_dataset_refusals.rs"]
+mod busy_dataset_refusals;
