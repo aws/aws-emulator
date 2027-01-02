@@ -41,18 +41,23 @@ use crate::support::{emulator, query};
 
 /// The shortest `HeartbeatTimeout` the member publishes ("the range is from 30 to 7200 seconds",
 /// `PutLifecycleHookType$HeartbeatTimeout`), which is the deadline these tests cross.
-const SHORTEST_HEARTBEAT: &str = "30";
+pub(crate) const SHORTEST_HEARTBEAT: &str = "30";
 
 /// How long a wait gives the condition it is about before calling it a failure: generously more
 /// than the deadline the hook states, so nothing here is asserted about how fast the host runs.
 const PAST_THE_DEADLINE: Duration = Duration::from_secs(120);
 
 /// How often it looks again while waiting.
-const LOOK_AGAIN: Duration = Duration::from_millis(250);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(250);
 
 /// Look until the group reports `instance_id` in the state `wanted` — or, for `None`, reports it
 /// no more — allowing for the whole of the hook's own deadline to pass first.
-async fn until_past_the_deadline(
+///
+/// THE ONE COPY of that wait for the suites about the DEADLINE itself: the hold harness's own
+/// waiter is bounded by a deadline SHORTER than this heartbeat, so a row about what the heartbeat
+/// does cannot use it ([`crate::a_quiet_notified_hook_times_out_to_its_default_result`] drives this
+/// one beside the rows here).
+pub(crate) async fn until_past_the_deadline(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,

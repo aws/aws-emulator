@@ -41,3 +41,32 @@ Cause 1 — check autoscaling__lambda.launch-hook-timed-out-with-default-continu
 4. PutLifecycleHook(AutoScalingGroupName=<group>, LifecycleHookName=<hook>, LifecycleTransition='autoscaling:EC2_INSTANCE_LAUNCHING', NotificationTargetARN=<function arn>, HeartbeatTimeout=30, DefaultResult='CONTINUE'); confirm DescribeLifecycleHooks reads back ('CONTINUE', 30).
 5. SetDesiredCapacity(AutoScalingGroupName=<group>, DesiredCapacity=1) and poll DescribeAutoScalingGroups until the new member shows LifecycleState 'Pending:Wait' (it does).
 6. Call nothing else — no CompleteLifecycleAction, no RecordLifecycleActionHeartbeat — and keep polling DescribeAutoScalingGroups: the member stays 'Pending:Wait' indefinitely (observed for 600 s against a 30 s HeartbeatTimeout) instead of going InService via the hook's CONTINUE default.
+
+## Resolution
+
+The cause as stated is NOT a defect of this code base, and the rule it states is now pinned by a
+test of the owning crate
+(`tests/all/a_quiet_notified_hook_times_out_to_its_default_result.rs`): a launching hook whose
+notification target is a function that is really invoked with the hold and never calls back is
+ended by the hook's own heartbeat — `DefaultResult=CONTINUE` admits that same instance to
+`InService` and settles its launch activity `Successful`, `ABANDON` gives it back — and the token
+that run was handed then names no active action, so a `CompleteLifecycleAction` carrying it is
+refused `ValidationError` "No active Lifecycle Action found with token <token>" without moving the
+group's membership.
+
+The same scenario was driven three further ways, each reaching `InService` about thirty seconds
+after the hold: on a router assembled in the test process, on the WHOLE mounted service set the
+binary assembles, and on the STARTED binary over TLS with signed calls (a VPC, a subnet in a zone
+offering the instance type, a launch template, the group placed by `VPCZoneIdentifier`, and a hook
+standing with a deployed function target).
+
+Why the recorded check still diverges here: its 600 s budget is spent before the emulator it talks
+to exists. With the store's own view instrumented temporarily and read back through the check's own
+assertion text, the held instance carries exactly one pending action whose deadline is 23 s away and
+which was taken 6 s earlier, it is the first instance the store ever launched, the store's due pass
+has run eleven times in the whole process, the first Auto Scaling call of that process was 6 s
+earlier, every other service (EC2, IAM, Lambda, CloudWatch Logs, Systems Manager) was first called
+within the same couple of seconds, and the emulator PROCESS is nine seconds old at the instant the
+check's deadline expires. So the whole recorded scenario ran against a nine-second-old emulator
+whose clock had had no 30 s window to cross; the heartbeat it is about had 23 s still to run. The
+instrumentation was removed and is not part of this change.

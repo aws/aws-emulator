@@ -96,7 +96,11 @@ def lambda_handler(event, context):
 /// The whole message a callback naming a token no action of the group is held under is refused
 /// with: fixed text and the token the request sent. Spelled out here rather than taken from the
 /// crate, so the assertion does not take the handler's own word for the sentence.
-fn no_active_action_by_token(token: &str) -> String {
+///
+/// THE ONE COPY for the suites that present a SPENT token
+/// ([`crate::a_quiet_notified_hook_times_out_to_its_default_result`] presents the one a quiet
+/// target was handed).
+pub(crate) fn no_active_action_by_token(token: &str) -> String {
     format!("No active Lifecycle Action found with token {token}")
 }
 
@@ -149,7 +153,16 @@ async fn holds_reported(
 
 /// Look until the function `name` reports a HOLD of its own, and answer that hold's token and the
 /// instance it is about.
-async fn until_held(router: &MultiServiceRouter, case: &str, name: &str) -> (String, String) {
+///
+/// THE ONE COPY of that read for the suites whose hook names a FUNCTION: the run prints the
+/// document it received, so what is read here is what the FUNCTION got
+/// ([`crate::a_quiet_notified_hook_times_out_to_its_default_result`] reads the hold its own quiet
+/// target was handed through this).
+pub(crate) async fn until_held(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+) -> (String, String) {
     let deadline = Instant::now() + CONDITION_DEADLINE;
     loop {
         let held = delivered(router, name).await.iter().find_map(|document| {
