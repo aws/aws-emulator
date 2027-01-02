@@ -200,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A malformed request is refused BEFORE the store is read, so
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in this service's other readers; so is every request that asks about an
-        // account this service cannot answer for (see [`foreign_account`]).
+        // account this service cannot answer for (see [`requested_account_id`]).
         let account_id = requested_account_id(
             &crate::state::organization_membership(&*self.engine),
             input.account_ids.as_deref(),
@@ -210,48 +210,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is an ARN, and one that names another account's instance asks about an account this
         // service cannot report on. WHICH resource an ARN of the requested account names is
         // not checked here: a well-formed ARN this service holds no license recommendation
-        // for selects nothing, and is not refused.
-        // The model bounds this list's length nowhere, so the service does: a request may
-        // name at most the crate's ceiling
-        // ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound every reader of this
-        // service applies to the identifier list it takes, so neither the answer nor the
-        // per-identifier work that builds it can be sized by the length of the list a caller
-        // sent. Refused before anything is parsed or allocated per identifier.
-        if let Some(reason) = crate::state::too_many_identifiers(
+        // for selects nothing, and is not refused. A list longer than the crate's ceiling is
+        // refused for its LENGTH before any entry is parsed, and the entries are judged in the
+        // order the list carries them.
+        //
+        // Every step of that is the crate's ONE rule for a reader whose selection is the set
+        // of ARNs it names ([`crate::state::requested_arns`]), so this reader cannot refuse a
+        // list a sibling reader answers, nor select a different set from the same list; what
+        // it states here is only the member's name, the sentence this surface words a value it
+        // cannot read an ARN from with ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`], which
+        // names neither the member the value arrived on nor the value itself, so no
+        // caller-supplied input is reflected back into the error body) and the account its ARN
+        // form names.
+        //
+        // The selection itself: the set of ARNs it names that this regional endpoint reports
+        // a licensed instance under, or `None` when it names none and so asks about every
+        // observed license of the account. The selection is membership in that set, so the
+        // order the entries arrived in, a repeated entry and an entry naming another Region's
+        // instance (which can equal no ARN reported here) all name the SAME selection; this
+        // one value is what the walk below is taken over and what its page tokens are minted
+        // for.
+        let selected_resources = crate::state::requested_arns(
             "resourceArns",
-            input.resource_arns.as_deref().unwrap_or_default().len(),
-        ) {
-            return Err(invalid_parameter(reason));
-        }
-        let resource_arns = input.resource_arns.clone().unwrap_or_default();
-        // The resources the request SELECTS: the set of ARNs it names that this regional
-        // endpoint reports a licensed instance under, or `None` when it names none and so asks
-        // about every observed license of the account ([`crate::state::selected_arns_in`]). The
-        // selection is membership in that set, so the order the entries arrived in, a repeated
-        // entry and an entry naming another Region's instance (which can equal no ARN reported
-        // here) all name the SAME selection; this one value is what the walk below is taken
-        // over and what its page tokens are minted for.
-        let selected_resources =
-            crate::state::selected_arns_in(input.resource_arns.as_deref(), &region);
-        for value in &resource_arns {
-            // The refusal is the crate's one sentence for the condition
-            // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the sentence every reader of
-            // this service answers a value its ARN member cannot resolve a resource from: it
-            // names neither the member the value arrived on nor the value itself, so no
-            // caller-supplied input is reflected back into the error body.
-            let Some(parsed) = crate::state::parse_arn(value) else {
-                return Err(invalid_parameter(
-                    crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string(),
-                ));
-            };
-            // Whether the ARN names ANOTHER account is the crate's one rule for the condition
-            // ([`crate::state::arn_names_other_account`]): an ARN whose account field is empty
-            // names no account at all, so it names no other account either and is a resource
-            // this service holds no license recommendation for, not a refusal.
-            if crate::state::arn_names_other_account(parsed.account_id, &account_id) {
-                return Err(foreign_account());
-            }
-        }
+            crate::state::INVALID_RESOURCE_ARN_MESSAGE,
+            input.resource_arns.as_deref(),
+            &account_id,
+            &region,
+            &|arn| crate::state::parse_arn(arn).map(|parsed| parsed.account_id.to_string()),
+        )
+        .map_err(invalid_parameter)?;
 
         // The filter vocabulary is the model's own; a name or value outside it is refused
         // rather than silently matching nothing. The modelled `@enum` on
@@ -443,28 +430,15 @@ fn invalid_parameter(message: String) -> GetLicenseRecommendationsError {
     .into()
 }
 
-/// A 400 `InvalidParameterValueException` for a request that asks about an account other
-/// than the one this service answers for.
-///
-/// `accountIds` is how a MANAGEMENT account names a member account of its organization: "If
-/// your account is the management account of an organization, use this parameter to specify
-/// the member account for which you want to return license recommendations." The accounts
-/// this service answers for are the one the emulator presents
-/// (`::engine::emulator_account_id`) and the member accounts of the organization it records,
-/// so an `accountIds` outside that set — or a `resourceArns` entry whose account field names
-/// an account other than the one the request is about — is refused. The refusal is worded once
-/// for the whole crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so no two readers differ.
-fn foreign_account() -> GetLicenseRecommendationsError {
-    invalid_parameter(crate::state::CROSS_ACCOUNT_MESSAGE.to_string())
-}
-
 /// The account whose recommendations this request asks for: the one id `accountIds` carries,
 /// or the caller's own account when it carries none.
 ///
 /// The rule is the crate's ([`crate::state::requested_account_id`]): "Only one account ID can
 /// be specified per request" (`GetLicenseRecommendations$accountIds`), an `AccountId` is a
 /// 12-digit Amazon Web Services account id (`Scope$value`), and an id that is well-formed but
-/// names an account this service answers nothing about is refused by [`foreign_account`]
+/// names an account this service answers nothing about is refused with the crate's one
+/// cross-account sentence ([`crate::state::CROSS_ACCOUNT_MESSAGE`], the refusal a
+/// `resourceArns` entry of another account is answered with too)
 /// rather than used as a filter key.
 /// This wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(

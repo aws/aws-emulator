@@ -28,7 +28,8 @@
 //! member account of the organization this service records — or the caller's own when it names
 //! none. A request that asks about any other account — in `accountIds`, or through a
 //! `resourceArns` entry whose account field names one — is refused with
-//! `InvalidParameterValueException` (see [`foreign_account`]), as every other reader of this
+//! `InvalidParameterValueException` (see [`requested_account_id`] and the one rule this reader
+//! admits its ARN list by, [`crate::state::requested_arns`]), as every other reader of this
 //! service refuses it, and no recommendation recorded against another account is reported.
 //!
 //! ## Shape of an operation
@@ -343,50 +344,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A malformed request is refused BEFORE the store is read, so
         // InvalidParameterValueException takes precedence over the opt-in gate below, as it
         // does in the other read operations of this service; so is every request that asks
-        // about an account this service cannot answer for (see [`foreign_account`]).
+        // about an account this service cannot answer for (see [`requested_account_id`]).
         let account_id = requested_account_id(
             &crate::state::organization_membership(&*self.engine),
             input.account_ids.as_deref(),
         )?;
 
+        // The Region this request addressed: Compute Optimizer is regional, so the ARNs in
+        // its answer name the Region its SigV4 credential scope does.
+        let region = crate::state::request_region(ctx);
+
         // `resourceArns`: "The ARN that identifies the idle resource" — so each value is an
         // ARN, and one whose account field names another account asks about an account this
         // service cannot report on. WHICH resource an ARN of the requested account names is
         // NOT checked here: a well-formed ARN the service holds no recommendation for is not
-        // refused — it is answered, as the `errors` entry that says it has none.
-        // The model bounds this list's length nowhere, so the service does: a request may
-        // name at most the crate's ceiling
-        // ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound every reader of this
-        // service applies to the identifier list it takes, so neither the answer nor the
-        // per-identifier work that builds it can be sized by the length of the list a caller
-        // sent. Refused before anything is parsed or allocated per identifier.
-        if let Some(reason) = crate::state::too_many_identifiers(
+        // refused — it is answered, as the `errors` entry that says it has none. A list longer
+        // than the crate's ceiling is refused for its LENGTH before any entry is parsed, and
+        // the entries are judged in the order the list carries them.
+        //
+        // Every step of that is the crate's ONE rule for a reader whose selection is the set
+        // of ARNs it names ([`crate::state::requested_arns`]), so this reader cannot refuse a
+        // list a sibling reader answers, nor select a different set from the same list; what
+        // it states here is only the member's name, the sentence this surface words a value it
+        // cannot read an ARN from with ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`], which
+        // names neither the member the value arrived on nor the value itself, so no
+        // caller-supplied input is reflected back into the error body) and the account its ARN
+        // form names — the account field of an ARN being EMPTY for the resources of a service
+        // that does not scope them to an account, which names no OTHER account and so is just
+        // a resource this service holds no idle recommendation for.
+        //
+        // The selection itself: the set of ARNs it names that this regional endpoint reports
+        // a resource under, or `None` when it names none and so asks about every analysed
+        // resource of the account. The selection is membership in that set, so the order the
+        // entries arrived in, a repeated entry and an entry naming another Region's resource
+        // (which can equal no ARN reported here) all name the SAME selection; this one value
+        // is what the walk below is taken over and what its page tokens are minted for. It is
+        // also the set the resources with no recommendation are read out of below, so the
+        // whole answer — recommendations and errors alike — is a function of this one
+        // selection.
+        let selected_resources = crate::state::requested_arns(
             "resourceArns",
-            input.resource_arns.as_deref().unwrap_or_default().len(),
-        ) {
-            return Err(invalid_parameter(reason));
-        }
-        let resource_arns = input.resource_arns.unwrap_or_default();
-        for value in &resource_arns {
-            // The refusal is the crate's one sentence for the condition
-            // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the sentence every reader of
-            // this service answers a value its ARN member cannot resolve a resource from: it
-            // names neither the member the value arrived on nor the value itself, so no
-            // caller-supplied input is reflected back into the error body.
-            let Some(parsed) = crate::state::parse_arn(value) else {
-                return Err(invalid_parameter(
-                    crate::state::INVALID_RESOURCE_ARN_MESSAGE.to_string(),
-                ));
-            };
-            // The account field of an ARN is empty for the resources of a service that does
-            // not scope them to an account, so such an ARN names no OTHER account — the
-            // crate's one rule for the condition
-            // ([`crate::state::arn_names_other_account`]): it is just a resource this service
-            // holds no idle recommendation for.
-            if crate::state::arn_names_other_account(parsed.account_id, &account_id) {
-                return Err(foreign_account());
-            }
-        }
+            crate::state::INVALID_RESOURCE_ARN_MESSAGE,
+            input.resource_arns.as_deref(),
+            &account_id,
+            &region,
+            &|arn| crate::state::parse_arn(arn).map(|parsed| parsed.account_id.to_string()),
+        )
+        .map_err(invalid_parameter)?;
 
         // The filter vocabulary is the model's own; a name or value outside it is refused
         // rather than silently matching nothing. The modelled `@enum` on
@@ -396,21 +400,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(reason) = crate::state::idle_filter_rejection(&filters) {
             return Err(invalid_parameter(reason));
         }
-
-        // The Region this request addressed: Compute Optimizer is regional, so the ARNs in
-        // its answer name the Region its SigV4 credential scope does.
-        let region = crate::state::request_region(ctx);
-
-        // The resources the request SELECTS: the set of ARNs it names that this regional
-        // endpoint reports a resource under, or `None` when it names none and so asks about
-        // every analysed resource of the account ([`crate::state::selected_arns_in`]). The
-        // selection is membership in that set, so the order the entries arrived in, a repeated
-        // entry and an entry naming another Region's resource (which can equal no ARN reported
-        // here) all name the SAME selection; this one value is what the walk below is taken
-        // over and what its page tokens are minted for. It is also the set the resources with
-        // no recommendation are read out of below, so the whole answer — recommendations and
-        // errors alike — is a function of this one selection.
-        let selected_resources = crate::state::selected_arns_in(Some(&resource_arns), &region);
 
         // The ordering this request asks for: the dimension to sort the recommendations on,
         // with the direction that dimension is sorted in. "The order to sort the idle
@@ -539,7 +528,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service readers resolve it.
         //
         // Only the requested account's analysis is reported. This service answers for ONE
-        // account (see [`foreign_account`]), so a recommendation recorded against another
+        // account (see [`requested_account_id`]), so a recommendation recorded against another
         // account is not part of what this caller can be told — scoping, not a selection the
         // request can widen.
         let idle_analyses = crate::state::analysed_idle_resources(
@@ -692,22 +681,6 @@ fn invalid_parameter(message: String) -> GetIdleRecommendationsError {
     .into()
 }
 
-/// A 400 `InvalidParameterValueException` for a request that asks about an account other
-/// than the one this service answers for.
-///
-/// `accountIds` is how a MANAGEMENT account names a member account of its organization: "If
-/// your account is the management account or the delegated administrator of an organization,
-/// use this parameter to return the idle resource recommendations to specific member
-/// accounts." The accounts this service answers for are the one the emulator presents
-/// (`::engine::emulator_account_id`) and the member accounts of the organization it records,
-/// so an `accountIds` outside that set — or a `resourceArns` entry whose account field names
-/// an account other than the one the request is about — is refused. The refusal is
-/// worded once for the whole crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so no two
-/// readers differ.
-fn foreign_account() -> GetIdleRecommendationsError {
-    invalid_parameter(crate::state::CROSS_ACCOUNT_MESSAGE.to_string())
-}
-
 /// One `IdleRecommendationError` entry: one resource the request named that this service has
 /// no idle resource recommendation for.
 ///
@@ -739,7 +712,9 @@ fn no_idle_recommendation(resource_arn: &str) -> IdleRecommendationError {
 /// The rule is the crate's ([`crate::state::requested_account_id`]): "You can only specify
 /// one account ID per request" (`GetIdleRecommendations$accountIds`), an `AccountId` is a
 /// 12-digit Amazon Web Services account id (`Scope$value`), and an id that is well-formed but
-/// names an account this service answers nothing about is refused by [`foreign_account`]
+/// names an account this service answers nothing about is refused with the crate's one
+/// cross-account sentence ([`crate::state::CROSS_ACCOUNT_MESSAGE`], the refusal a
+/// `resourceArns` entry of another account is answered with too)
 /// rather than used as a filter key.
 /// This wrapper only lifts the reason into this operation's error channel.
 fn requested_account_id(

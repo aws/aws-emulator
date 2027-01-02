@@ -271,39 +271,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whose ACCOUNT field names an account other than the one this request is about
         // asks about a service this request cannot report on, exactly as an `accountIds`
         // naming an account this service answers nothing about does, so it is refused with
-        // the crate's cross-account message rather than reported in `errors`.
-        let mut requested: Vec<crate::state::EcsServiceRef> = Vec::new();
-        // The model bounds this list's length nowhere, so the service does: a request may
-        // name at most the crate's ceiling
-        // ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound every reader of
-        // this service applies to the identifier list it takes, so neither the answer nor
-        // the per-identifier work that builds it can be sized by the length of the list a
-        // caller sent. Refused before anything is parsed or allocated per identifier.
-        if let Some(reason) = crate::state::too_many_identifiers(
+        // the crate's cross-account message rather than reported in `errors`. A list longer
+        // than the crate's ceiling is refused for its LENGTH before any entry is parsed, and
+        // the entries are judged in the order the list carries them.
+        //
+        // Every step of that is the crate's ONE admission of a reader's ARN list
+        // ([`crate::state::admitted_arns`]), so this reader cannot refuse a list a sibling
+        // reader answers; what it states here is only the member's name, the sentence this
+        // surface words a value it cannot read an ARN from with
+        // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`], the same text the reader of this
+        // service's projected metrics answers the same class of value: it names neither the
+        // member the value arrived on nor the value itself, so no caller-supplied input is
+        // reflected back into the error body) and the account its ARN form names — which
+        // [`crate::state::parse_ecs_service_arn`] already requires to be an account id, so no
+        // ARN the admission lets through names no account at all.
+        //
+        // What this reader selects by is neither the ARN set nor a set of ids but the
+        // cluster/service PAIRS its entries name, so the admitted entries are read back
+        // through the same parser into the references the candidates below are built from.
+        let requested: Vec<crate::state::EcsServiceRef> = match crate::state::admitted_arns(
             "serviceArns",
-            input.service_arns.as_deref().unwrap_or_default().len(),
+            crate::state::INVALID_RESOURCE_ARN_MESSAGE,
+            input.service_arns.as_deref(),
+            &account_id,
+            &|arn| {
+                crate::state::parse_ecs_service_arn(arn).map(|reference| reference.account_id)
+            },
         ) {
-            return Err(invalid(reason));
-        }
-        for arn in input.service_arns.iter().flatten() {
-            // The refusal is the crate's one sentence for the condition
-            // ([`crate::state::INVALID_RESOURCE_ARN_MESSAGE`]), the same text the reader of
-            // this service's projected metrics answers the same class of value: it names
-            // neither the member the value arrived on nor the value itself, so no
-            // caller-supplied input is reflected back into the error body.
-            let Some(reference) = crate::state::parse_ecs_service_arn(arn) else {
-                return Err(invalid(crate::state::INVALID_RESOURCE_ARN_MESSAGE));
-            };
-            // Whether the ARN names ANOTHER account is the crate's one rule for the
-            // condition ([`crate::state::arn_names_other_account`]). The documented form of
-            // this member's ARN carries an account id, which
-            // [`crate::state::parse_ecs_service_arn`] already requires, so no ARN reaching
-            // here names no account at all.
-            if crate::state::arn_names_other_account(&reference.account_id, &account_id) {
-                return Err(foreign_account());
-            }
-            requested.push(reference);
-        }
+            Ok(admitted) => admitted
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|arn| crate::state::parse_ecs_service_arn(arn))
+                .collect(),
+            Err(reason) => return Err(invalid(reason)),
+        };
         // The filters select "a more specific list of Amazon ECS service recommendations":
         // a name or a value outside the vocabulary the model declares is refused up front
         // ([`ecs_filters`]), and the admitted list is applied entry by entry below.
@@ -522,20 +523,6 @@ fn invalid(message: impl Into<String>) -> GetECSServiceRecommendationsError {
         },
     )
     .into()
-}
-
-/// A 400 `InvalidParameterValueException` for a request that asks about an account other
-/// than the one it is about.
-///
-/// The accounts this service answers for are the one the emulator presents
-/// (`::engine::emulator_account_id`) and the member accounts of the organization it records,
-/// and a request is about ONE of them: the id its `accountIds` names, or the caller's own when
-/// it names none. An `accountIds` outside that set, or a `serviceArns` entry whose account
-/// field names an account other than the one the request is about, is refused. The
-/// refusal is worded once for the whole crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so
-/// no two readers differ.
-fn foreign_account() -> GetECSServiceRecommendationsError {
-    invalid(crate::state::CROSS_ACCOUNT_MESSAGE)
 }
 
 /// One `GetRecommendationError` entry: why one requested service has no recommendation.

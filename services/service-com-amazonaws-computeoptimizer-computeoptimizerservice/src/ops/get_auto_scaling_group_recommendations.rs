@@ -234,46 +234,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whose ACCOUNT field names an account other than the one this request asks about
         // names a group this request cannot report on, exactly as an `accountIds` naming an
         // account this service answers nothing about does, so it is refused with the crate's
-        // cross-account message rather than selecting nothing.
-        // The model bounds this list's length nowhere, so the service does: a request may
-        // name at most the crate's ceiling
-        // ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound every reader of this
-        // service applies to the identifier list it takes, so neither the answer nor the
-        // per-identifier work that builds it can be sized by the length of the list a caller
-        // sent. Refused before anything is parsed or allocated per identifier.
-        if let Some(reason) = crate::state::too_many_identifiers(
+        // cross-account message rather than selecting nothing. A list longer than the crate's
+        // ceiling is refused for its LENGTH before any entry is parsed, and the entries are
+        // judged in the order the list carries them.
+        //
+        // Every step of that is the crate's ONE rule for a reader whose selection is the set
+        // of ARNs it names ([`crate::state::requested_arns`]), so this reader cannot refuse a
+        // list a sibling reader answers, nor select a different set from the same list; what
+        // it states here is only the member's name, the sentence this surface words a value it
+        // cannot read a group ARN from with, and the account its ARN form names — an ARN whose
+        // account field is empty naming no account at all, so no OTHER account either.
+        //
+        // The selection itself: the set of ARNs it names that this regional endpoint reports
+        // a group under, or `None` when it names none and so asks about every analysed group
+        // of the account. The selection is membership in that set, so the order the entries
+        // arrived in, a repeated entry and an entry naming another Region's group (which can
+        // equal no ARN reported here) all name the SAME selection; this one value is what the
+        // walk below is taken over and what its page tokens are minted for.
+        let selected_groups = crate::state::requested_arns(
             "autoScalingGroupArns",
-            input.auto_scaling_group_arns.as_deref().unwrap_or_default().len(),
-        ) {
-            return Err(invalid_parameter(reason));
-        }
-        let requested_arns: Vec<String> = input.auto_scaling_group_arns.clone().unwrap_or_default();
-        for arn in &requested_arns {
-            let parsed = crate::state::parse_resource_arn(arn).filter(|parsed| {
-                parsed.resource_type == crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP
-            });
-            let Some(parsed) = parsed else {
-                return Err(invalid_parameter(
-                    "Invalid Auto Scaling group ARN.".to_string(),
-                ));
-            };
-            // Whether the ARN names ANOTHER account is the crate's one rule for the condition
-            // ([`crate::state::arn_names_other_account`]): an ARN whose account field is empty
-            // names no account at all, so it names no other account either and is a group this
-            // service holds no recommendation for, not a refusal.
-            if crate::state::arn_names_other_account(parsed.account_id, &account_id) {
-                return Err(foreign_account());
-            }
-        }
-        // The groups the request SELECTS: the set of ARNs it names that this regional
-        // endpoint reports a group under, or `None` when it names none and so asks about
-        // every analysed group of the account ([`crate::state::selected_arns_in`]). The
-        // selection is membership in that set, so the order the entries arrived in, a
-        // repeated entry and an entry naming another Region's group (which can equal no ARN
-        // reported here) all name the SAME selection; this one value is what the walk below
-        // is taken over and what its page tokens are minted for.
-        let selected_groups =
-            crate::state::selected_arns_in(input.auto_scaling_group_arns.as_deref(), &region);
+            "Invalid Auto Scaling group ARN.",
+            input.auto_scaling_group_arns.as_deref(),
+            &account_id,
+            &region,
+            &|arn| {
+                crate::state::parse_resource_arn(arn)
+                    .filter(|parsed| {
+                        parsed.resource_type == crate::state::RESOURCE_TYPE_AUTO_SCALING_GROUP
+                    })
+                    .map(|parsed| parsed.account_id.to_string())
+            },
+        )
+        .map_err(invalid_parameter)?;
 
         // The filters are the `Filters` vocabulary of this surface, checked once in
         // [`crate::state::auto_scaling_group_filter_rejection`] so this reader and the export
@@ -502,19 +494,6 @@ fn invalid_parameter(message: String) -> GetAutoScalingGroupRecommendationsError
         },
     )
     .into()
-}
-
-/// A 400 `InvalidParameterValueException` for a request that asks about an account other
-/// than the one it is about.
-///
-/// The accounts this service answers for are the one the emulator presents
-/// (`::engine::emulator_account_id`) and the member accounts of the organization it records,
-/// and a request is about ONE of them: the id its `accountIds` names, or the caller's own when
-/// it names none. An `autoScalingGroupArns` entry whose account field names any other account
-/// asks about a group that request cannot report on. The refusal is worded once for the whole
-/// crate ([`crate::state::CROSS_ACCOUNT_MESSAGE`]) so no two readers differ.
-fn foreign_account() -> GetAutoScalingGroupRecommendationsError {
-    invalid_parameter(crate::state::CROSS_ACCOUNT_MESSAGE.to_string())
 }
 
 /// Whether `group` passes `filter` — the crate's one matcher for this surface's `Filters`
