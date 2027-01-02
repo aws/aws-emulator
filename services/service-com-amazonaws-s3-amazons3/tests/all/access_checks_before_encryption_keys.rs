@@ -253,18 +253,18 @@ async fn a_write_an_explicit_deny_refuses_is_answered_before_its_encryption_key_
     }
 }
 
-/// RULE, on a COPY: a copy's destination encryption key is resolved BEFORE its copy-source
-/// precondition is judged, so a copy naming a key the key store holds nothing for is answered
-/// about that key whether or not its conditions hold — and a copy whose destination key resolves
-/// is answered about a condition that does not hold, 412 with the code's fixed sentence and the
-/// header in `<Condition>`.
+/// RULE, on a COPY: a copy's copy-source precondition is judged BEFORE its destination encryption
+/// key is resolved, so a copy whose source condition does not hold is answered about that
+/// condition — 412 with the code's fixed sentence and the header in `<Condition>` — whatever key
+/// the destination object would have been encrypted under, and a copy whose conditions DO hold is
+/// still answered about a destination key the key store holds nothing for.
 ///
 /// The rows differ along which condition is stated and in which sense, which is what the rule
 /// generalises over: the entity tag the source carries and one it does not, in both the
 /// `if-match` and the `if-none-match` reading — each driven at BOTH destinations, the one whose
 /// default key resolves to nothing and the one that asks for no key at all.
 #[tokio::test]
-async fn a_copy_resolves_its_destination_key_before_judging_its_source_condition() {
+async fn a_copy_judges_its_source_condition_before_resolving_its_destination_key() {
     let router = router_with_kms();
     let source = "copy-source-before-the-key";
     let dangling = "copy-destination-before-the-key";
@@ -312,8 +312,9 @@ async fn a_copy_resolves_its_destination_key_before_judging_its_source_condition
     ];
 
     for (case, (header, value), condition) in rows {
-        // The destination whose own default names a key the key store holds nothing for: every
-        // row is answered about that key, the conditions that do not hold included.
+        // The destination whose own default names a key the key store holds nothing for: a row
+        // whose condition does not hold is answered about THAT condition, and only a row whose
+        // conditions hold reaches the key.
         let answer = send_bytes(
             &router,
             "PUT",
@@ -325,15 +326,28 @@ async fn a_copy_resolves_its_destination_key_before_judging_its_source_condition
             b"",
         )
         .await;
+        let expected = match condition {
+            Some(_) => (412, PRECONDITION_FAILED_CODE.to_string()),
+            None => (400, KMS_NOT_FOUND_CODE.to_string()),
+        };
         assert_eq!(
             (answer.status, answer.error_code()),
-            (400, KMS_NOT_FOUND_CODE.to_string()),
-            "case {case:?}: expected the copy to be answered about the destination key, HTTP \
-             400 {KMS_NOT_FOUND_CODE}, got {} {:?} with body {:?}",
+            expected,
+            "case {case:?}: expected HTTP {} {:?}, got {} {:?} with body {:?}",
+            expected.0,
+            expected.1,
             answer.status,
             answer.error_code(),
             text(&answer)
         );
+        if let Some(condition) = condition {
+            assert_eq!(
+                answer.element("Condition").as_deref(),
+                Some(condition),
+                "case {case:?}: expected <Condition> {condition:?}, got {:?}",
+                answer.element("Condition")
+            );
+        }
 
         // The destination that asks for no key at all: the condition is what the copy is
         // answered about.

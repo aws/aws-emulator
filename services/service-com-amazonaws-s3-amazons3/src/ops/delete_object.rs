@@ -19,10 +19,12 @@
 //! `x-amz-if-match-size` is CONDITIONAL on the version it addresses still being the one
 //! those members describe: it is carried out when every condition holds and refused with
 //! HTTP 412 `PreconditionFailed` when one does not
-//! ([`crate::state::unmet_delete_precondition`] carries the rule), taking nothing away. The
-//! last two are a DIRECTORY bucket's conditions, so a delete carrying either against a
-//! general purpose bucket is refused with HTTP 501 `NotImplemented` naming that header,
-//! whatever its value says.
+//! ([`crate::state::unmet_delete_precondition`] carries the rule), taking nothing away — and
+//! refused HTTP 404 `NoSuchKey` when the key holds no live object for any of them to be
+//! judged against, so a conditional delete never reports the unconditional 204 for an object
+//! that was never there. The last two are a DIRECTORY bucket's conditions, so a delete
+//! carrying either against a general purpose bucket is refused with HTTP 501 `NotImplemented`
+//! naming that header, whatever its value says.
 //!
 //! A delete that really would remove a stored version is subject to S3 OBJECT LOCK: while a
 //! legal hold is on that version, or its retention period is still running, the delete is
@@ -600,9 +602,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> DeleteObject<Eng>
                 input.if_match_size,
             ) {
                 return Err(match unmet {
-                    // An `If-Match` at an address holding no live object names the entity tag
-                    // of nothing at all, so what the caller is told is that the key is not
-                    // there — the same answer a conditional WRITE gives, which is what lets a
+                    // A condition at an address holding no live object has nothing to be
+                    // judged against — no tag, no size, no modification time — so what the
+                    // caller is told is that the key is not there, whichever member carried
+                    // it: the same answer a conditional WRITE gives, which is what lets a
                     // caller tell "someone else changed it" from "it is already gone".
                     crate::state::UnmetWriteCondition::NoSuchKey => {
                         crate::scaffolded::Scaffolded::no_such_key()

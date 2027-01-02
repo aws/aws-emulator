@@ -712,20 +712,25 @@ pub const IF_NONE_MATCH_VALUE_NOT_ACCEPTED_MESSAGE: &str =
 /// * "Deletes the object if the ETag (entity tag) value provided during the delete operation
 ///   matches the ETag of the object in S3. If the ETag values do not match, the operation
 ///   returns a `412 Precondition Failed` error" (`DeleteObjectRequest$IfMatch`), with
-///   [`ANY_ENTITY_TAG`] matching any tag — a tag is the tag OF an object, so a request that
-///   addresses no live object has none to compare: the address the condition is about is not
-///   there, which is [`UnmetWriteCondition::NoSuchKey`] ([`NO_SUCH_KEY_CODE`], 404) rather
-///   than a precondition that failed, exactly as it is for a conditional WRITE
-///   ([`unmet_write_precondition`]). A key whose current version is a delete marker holds no
-///   live object either, so it is answered the same way;
+///   [`ANY_ENTITY_TAG`] matching any tag;
 /// * "the object is deleted only if its modification times matches the provided `Timestamp`.
 ///   If the `Timestamp` values do not match, the operation returns a `412 Precondition
-///   Failed` error. If the `Timestamp` matches or if the object doesn't exist, the operation
-///   returns a `204 Success (No Content)` response"
-///   (`$IfMatchLastModifiedTime`), compared at the one-second resolution an HTTP date
-///   carries (RFC 9110 §5.6.7), which is the format that member is bound in;
+///   Failed` error" (`$IfMatchLastModifiedTime`), compared at the one-second resolution an
+///   HTTP date carries (RFC 9110 §5.6.7), which is the format that member is bound in;
 /// * "the object is deleted only if its size matches the provided size in bytes"
-///   (`$IfMatchSize`), with the same "or if the object doesn't exist" success.
+///   (`$IfMatchSize`).
+///
+/// A delete is made CONDITIONAL on the object it addresses by any of the three, so an address
+/// holding no live object has nothing for ANY of them to be judged against: whichever member
+/// carries the condition, what the caller is told is that the key is not there
+/// ([`UnmetWriteCondition::NoSuchKey`], [`NO_SUCH_KEY_CODE`], 404) rather than that the delete
+/// it asserted took place — the conditions' own documentation words the absent object as the
+/// unconditional `204` ("if the object doesn't exist, the operation returns a `204 Success (No
+/// Content)` response"), and the recorded refusal is this 404. That is what lets a caller
+/// asserting "this exact object is still here and still matches" tell "deleted as asserted"
+/// from "was never there", and it is the same answer a conditional WRITE gives for a tag at an
+/// address holding nothing ([`unmet_write_precondition`]). A key whose current version is a
+/// delete marker holds no live object either, so it is answered the same way.
 ///
 /// "You can use the `If-Match`, `x-amz-if-match-last-modified-time` and
 /// `x-amz-if-match-size` conditional headers in conjunction with each-other or individually"
@@ -741,27 +746,25 @@ pub fn unmet_delete_precondition(
     if_match_last_modified_time: Option<SystemTime>,
     if_match_size: Option<i64>,
 ) -> Option<UnmetWriteCondition> {
+    let conditional =
+        if_match.is_some() || if_match_last_modified_time.is_some() || if_match_size.is_some();
+    let Some(object) = held else {
+        return conditional.then_some(UnmetWriteCondition::NoSuchKey);
+    };
     if let Some(expected) = if_match {
-        let Some(object) = held else {
-            return Some(UnmetWriteCondition::NoSuchKey);
-        };
         if !names_one_entity_tag(expected, &object.etag) {
             return Some(UnmetWriteCondition::Condition(IF_MATCH_CONDITION));
         }
     }
-    let time_fails = if_match_last_modified_time.is_some_and(|expected| {
-        held.is_some_and(|object| !condition_states_instant(expected, object.last_modified))
-    });
+    let time_fails = if_match_last_modified_time
+        .is_some_and(|expected| !condition_states_instant(expected, object.last_modified));
     if time_fails {
         return Some(UnmetWriteCondition::Condition(
             IF_MATCH_LAST_MODIFIED_TIME_CONDITION,
         ));
     }
-    let size_fails = if_match_size.is_some_and(|expected| {
-        held.is_some_and(|object| {
-            i64::try_from(object.body.len()).unwrap_or(i64::MAX) != expected
-        })
-    });
+    let size_fails = if_match_size
+        .is_some_and(|expected| i64::try_from(object.body.len()).unwrap_or(i64::MAX) != expected);
     size_fails.then_some(UnmetWriteCondition::Condition(IF_MATCH_SIZE_CONDITION))
 }
 

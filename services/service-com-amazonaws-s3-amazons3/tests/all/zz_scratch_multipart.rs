@@ -161,7 +161,13 @@ async fn a_declared_checksum_is_judged_against_the_parts_the_manifest_names() {
             &router,
             "POST",
             &format!("/{name}/{key}?uploadId={upload_id}"),
-            &[("x-amz-checksum-crc32c", declared.as_str())],
+            &[
+                ("x-amz-checksum-crc32c", declared.as_str()),
+                // The declared value is the digest of the WHOLE object, so the completion
+                // states the composition it belongs to: the type the upload was created with
+                // ([`super::multipart_completion_object_checksum_values`] pins that rule).
+                ("x-amz-checksum-type", "FULL_OBJECT"),
+            ],
             &payload,
         )
         .await;

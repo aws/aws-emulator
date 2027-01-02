@@ -410,18 +410,22 @@ async fn a_copy_resolves_its_source_before_judging_the_copy_source_sse_c_members
 }
 
 /// One row of the precondition table: the case, the headers that state a condition which does
-/// not hold, and whether the DESTINATION key has to hold an object for it to be judged against.
-/// Every condition — the copy source's and the destination's alike — is judged AFTER the
-/// destination's key is resolved, so a request naming a key the key store holds none for is
-/// answered about that key whichever condition it also states.
+/// not hold, whether the condition is about the COPY SOURCE, and whether the DESTINATION key has
+/// to hold an object for it to be judged against.
+///
+/// A condition about the copy SOURCE is judged BEFORE the destination's key is resolved, so a
+/// request stating one that does not hold is answered about that condition whatever key it names;
+/// a condition about the DESTINATION is judged after, so such a request is answered about a key
+/// the key store holds none for.
 struct ConditionRow {
     case: &'static str,
     headers: Vec<(&'static str, String)>,
+    source_condition: bool,
     needs_destination_object: bool,
 }
 
 #[tokio::test]
-async fn a_copy_resolves_its_destination_key_before_evaluating_its_conditions() {
+async fn a_copy_judges_its_source_conditions_before_resolving_its_destination_key() {
     let router = router_with_kms();
     bucket(&router, "kms-order-origin").await;
     bucket(&router, "kms-order-target").await;
@@ -450,11 +454,13 @@ async fn a_copy_resolves_its_destination_key_before_evaluating_its_conditions() 
                 "x-amz-copy-source-if-match",
                 "\"d41d8cd98f00b204e9800998ecf8427e\"".to_string(),
             )],
+            source_condition: true,
             needs_destination_object: false,
         },
         ConditionRow {
             case: "a copy-source If-None-Match naming the tag the source does have",
             headers: vec![("x-amz-copy-source-if-none-match", etag.clone())],
+            source_condition: true,
             needs_destination_object: false,
         },
         ConditionRow {
@@ -463,6 +469,7 @@ async fn a_copy_resolves_its_destination_key_before_evaluating_its_conditions() 
                 "x-amz-copy-source-if-unmodified-since",
                 "Sat, 01 Jan 2000 00:00:00 GMT".to_string(),
             )],
+            source_condition: true,
             needs_destination_object: false,
         },
         ConditionRow {
@@ -471,6 +478,7 @@ async fn a_copy_resolves_its_destination_key_before_evaluating_its_conditions() 
                 "If-Match",
                 "\"d41d8cd98f00b204e9800998ecf8427e\"".to_string(),
             )],
+            source_condition: false,
             needs_destination_object: true,
         },
     ];
@@ -518,17 +526,28 @@ async fn a_copy_resolves_its_destination_key_before_evaluating_its_conditions() 
                 &absent,
             )
             .await;
-            // EVERY condition a copy states — the copy source's and the destination's alike —
-            // is judged after the destination's key is resolved, so a key the key store holds
-            // none for is what this request is answered about.
-            assert_refused(
-                &refused,
-                &format!("{} with a key KMS holds none for ({algorithm})", row.case),
-                400,
-                KMS_NOT_FOUND,
-                absent_key_message.as_str(),
-                None,
-            );
+            // A condition about the copy SOURCE is judged BEFORE the destination's key is
+            // resolved, so such a request is answered about the condition; one about the
+            // DESTINATION is judged after, so the key the key store holds none for is what
+            // that request is answered about.
+            match row.source_condition {
+                true => assert_refused(
+                    &refused,
+                    &format!("{} with a key KMS holds none for ({algorithm})", row.case),
+                    412,
+                    PRECONDITION_FAILED,
+                    PRECONDITION_FAILED_MESSAGE,
+                    None,
+                ),
+                false => assert_refused(
+                    &refused,
+                    &format!("{} with a key KMS holds none for ({algorithm})", row.case),
+                    400,
+                    KMS_NOT_FOUND,
+                    absent_key_message.as_str(),
+                    None,
+                ),
+            }
 
             // The control: the SAME request with a key KMS does hold is refused for the
             // condition, which is what proves the condition really did not hold.

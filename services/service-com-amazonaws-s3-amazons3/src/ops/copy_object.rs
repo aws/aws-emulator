@@ -1332,6 +1332,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // for the write.
         drop(store);
 
+        // The copy-source preconditions, judged against the version actually found, through
+        // the one rule every copy in this service judges them by. The refusal carries the
+        // code's own FIXED sentence and names the header that did not hold in its
+        // `<Condition>`, which is where S3 states which condition failed.
+        //
+        // Judged BEFORE the destination's encryption key is resolved below: a condition on the
+        // SOURCE is a statement about the state this request addresses, which S3 decides from
+        // the request and from what it addresses before it touches any key material (recorded
+        // behaviour), and a caller told instead that a KMS key is missing goes looking for a
+        // configuration fault rather than re-reading the source and retrying its conditional
+        // copy.
+        if let Some(unmet) = crate::state::unmet_copy_source_precondition(
+            &copy_source_conditions(&input),
+            &source_object,
+            now,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::precondition_failed(unmet));
+        }
+
         // The KEY the destination object's SSE-KMS encryption is performed under is resolved
         // against KMS here, exactly as a `PutObject` of the same object resolves its own and
         // through the same seam ([`crate::state::sse_kms::write_key`]): the copy writes a new
@@ -1342,11 +1361,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // copy and nothing is written; a reference KMS does resolve settles the key ARN the
         // destination object records. Asked HERE, with the guard given up, for the same reason
         // the decisions below are: it reads another service's store through the shared engine.
-        //
-        // Asked BEFORE the copy-source preconditions below: a key the key store holds nothing
-        // for is a key no copy of this request could ever be written under, whatever state the
-        // source happens to be in, so the answer is about that key rather than about a
-        // condition the caller could retry its way past.
         match crate::state::sse_kms::write_key(
             &*self.engine,
             &crate::state::request_region(ctx.parts()),
@@ -1363,18 +1377,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 encryption.kms_key_id = Some(key_arn);
             }
             crate::state::sse_kms::WriteKey::Unasked => {}
-        }
-
-        // The copy-source preconditions, judged against the version actually found, through
-        // the one rule every copy in this service judges them by. The refusal carries the
-        // code's own FIXED sentence and names the header that did not hold in its
-        // `<Condition>`, which is where S3 states which condition failed.
-        if let Some(unmet) = crate::state::unmet_copy_source_precondition(
-            &copy_source_conditions(&input),
-            &source_object,
-            now,
-        ) {
-            return Err(crate::scaffolded::Scaffolded::precondition_failed(unmet));
         }
 
         // A copy READS the source object's bytes, so a source stored under a CUSTOMER-PROVIDED

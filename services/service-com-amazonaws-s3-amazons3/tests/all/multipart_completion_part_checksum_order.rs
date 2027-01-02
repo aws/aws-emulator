@@ -858,7 +858,13 @@ async fn a_completion_stating_the_object_checksum_it_really_has_is_served() {
         key,
         &upload_id,
         &parts_list(&etag, &[]),
-        &[(checksum_header(ALGORITHM).as_str(), whole.as_str())],
+        &[
+            (checksum_header(ALGORITHM).as_str(), whole.as_str()),
+            // The whole-object digest belongs to the FULL_OBJECT composition, so the completion
+            // states it: a declared value is judged against the composition the request names
+            // ([`super::multipart_completion_object_checksum_values`] pins that rule).
+            ("x-amz-checksum-type", "FULL_OBJECT"),
+        ],
     )
     .await;
     assert_eq!(

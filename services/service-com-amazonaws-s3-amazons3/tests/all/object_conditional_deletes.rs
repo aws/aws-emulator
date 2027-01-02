@@ -13,14 +13,17 @@
 //!   matches the ETag of the object in S3. If the ETag values do not match, the operation
 //!   returns a 412 Precondition Failed error", and "`If-Match` does accept a string value of
 //!   an '*' (asterisk) character to denote a match of any ETag"
-//!   (`DeleteObjectRequest$IfMatch`) — a tag is the tag OF an object, so a request that
-//!   addresses no live object has none to compare and is refused `NoSuchKey` (404): what the
-//!   condition named is not there at all;
+//!   (`DeleteObjectRequest$IfMatch`);
 //! * "the object is deleted only if its modification times matches the provided `Timestamp`.
 //!   If the `Timestamp` values do not match, the operation returns a 412 Precondition Failed
-//!   error. If the `Timestamp` matches or if the object doesn't exist, the operation returns
-//!   a 204 Success (No Content) response" (`$IfMatchLastModifiedTime`);
+//!   error" (`$IfMatchLastModifiedTime`);
 //! * the same, over the object's size in bytes (`$IfMatchSize`).
+//!
+//! A delete made conditional by ANY of them has nothing for its condition to be judged against
+//! at a key holding no live object — no tag, no size, no modification time — so it is refused
+//! `NoSuchKey` (404) whichever member carried it, rather than reporting the unconditional 204
+//! for an object that was never there (recorded behaviour): a caller asserting "this exact
+//! object is still here" can tell "deleted as asserted" from "was never there".
 //!
 //! "You can use the `If-Match`, `x-amz-if-match-last-modified-time` and
 //! `x-amz-if-match-size` conditional headers in conjunction with each-other or individually"
@@ -212,12 +215,12 @@ async fn a_conditional_delete_is_carried_out_only_when_every_condition_holds() {
             status: 412,
         },
         Row {
-            case: "a size named against a key holding nothing, which still succeeds",
+            case: "a size named against a key holding nothing, which has no size to match",
             bytes: None,
             tag: Tag::Unnamed,
             size: Fact::Other,
             time: Fact::Unnamed,
-            status: 204,
+            status: 404,
         },
         Row {
             case: "the modification time the object really has",
@@ -236,12 +239,28 @@ async fn a_conditional_delete_is_carried_out_only_when_every_condition_holds() {
             status: 412,
         },
         Row {
+            case: "the size the key really holds named against a key holding nothing",
+            bytes: None,
+            tag: Tag::Unnamed,
+            size: Fact::Held,
+            time: Fact::Unnamed,
+            status: 404,
+        },
+        Row {
             case: "a modification time named against a key holding nothing",
             bytes: None,
             tag: Tag::Unnamed,
             size: Fact::Unnamed,
             time: Fact::Other,
-            status: 204,
+            status: 404,
+        },
+        Row {
+            case: "a size and a time named together against a key holding nothing",
+            bytes: None,
+            tag: Tag::Unnamed,
+            size: Fact::Other,
+            time: Fact::Other,
+            status: 404,
         },
         Row {
             case: "every member at once, all of them holding",
@@ -371,9 +390,26 @@ async fn a_conditional_delete_is_carried_out_only_when_every_condition_holds() {
                 "case {case:?}: expected the published sentence, got {:?}",
                 answer.error_message()
             );
+            // The `<Condition>` names WHICH member did not hold, which is the only
+            // machine-readable hint a client has of what to re-read: the members are judged in
+            // the model's own order, so the first one that does not hold is the one named.
+            let named = match (row.tag, row.time, row.size) {
+                (Tag::Other, _, _) => "If-Match",
+                (_, Fact::Other, _) => "x-amz-if-match-last-modified-time",
+                _ => "x-amz-if-match-size",
+            };
+            assert_eq!(
+                answer.element("Condition").as_deref(),
+                Some(named),
+                "case {case:?}: expected <Condition> {named:?}, got {:?} in body {:?}",
+                answer.element("Condition"),
+                text(&answer)
+            );
         }
-        // An `If-Match` at a key holding no live object names the entity tag of nothing at
-        // all, so the delete is refused about the KEY rather than about a precondition.
+        // A condition at a key holding no live object has nothing to be judged against, so the
+        // delete is refused about the KEY rather than about a precondition — and the refusal
+        // names the key the request addressed, which is where a client fanning a conditional
+        // delete out over many keys reads which one was not there.
         if row.status == 404 {
             assert_eq!(
                 answer.error_code(),
@@ -387,6 +423,12 @@ async fn a_conditional_delete_is_carried_out_only_when_every_condition_holds() {
                 NO_SUCH_KEY_MESSAGE,
                 "case {case:?}: expected the published sentence, got {:?}",
                 answer.error_message()
+            );
+            assert_eq!(
+                answer.element("Key").as_deref(),
+                Some(key.as_str()),
+                "case {case:?}: expected the refusal to name the key it addressed, got {:?}",
+                answer.element("Key")
             );
         }
 

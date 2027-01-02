@@ -10,13 +10,14 @@
 //! The rule under test, asserted over a SET of inputs rather than one request: a completion's
 //! `ChecksumType` "determines how part-level checksums are combined to create an object-level
 //! checksum for multipart objects" (`CompleteMultipartUploadRequest$ChecksumType`), and which
-//! composition that is was settled by the INITIATION — so a completion stating the OTHER mode
-//! is refused 400 `InvalidRequest` naming the mode the upload was CREATED with (the mode its
-//! own record carries, which is `null` for an upload created under no checksum algorithm), and
-//! stores no object, while one that repeats the upload's mode (or states none at all)
-//! completes. The refusal is about the MODE whatever digest the request also declares: a
-//! full-object digest offered to a composite upload is the wrong mode, not a wrong value, so the
-//! answer must not point at a digest mismatch and send the caller back with the same mode.
+//! composition that is was settled by the INITIATION — so a completion stating any mode but the
+//! one the upload's own record carries is refused 400 `InvalidRequest` naming that recorded mode
+//! (which is `null` for an upload created under no checksum algorithm, a mode no stated value
+//! can repeat — recorded behaviour), and stores no object, while one that repeats it (or states
+//! none at all) completes. The refusal is about the MODE whatever digest the request also
+//! declares: a full-object digest offered to a composite upload is the wrong mode, not a wrong
+//! value, so the answer must not point at a digest mismatch and send the caller back with the
+//! same mode.
 //!
 //! The rows differ along what the rule generalises over: the ALGORITHM the upload was created
 //! under (one that settles a composition, one that admits a full-object checksum, the one that
@@ -188,8 +189,9 @@ struct Row {
     /// under no algorithm at all it is the mode of the algorithm every object S3 stores is
     /// protected by, whose checksum "is always a full object checksum" (`ChecksumCRC64NVME`).
     upload_mode: &'static str,
-    /// The mode the upload's own record carries, which is what a REFUSED completion names: an
-    /// upload the initiation settled no mode for carries none, which the refusal spells `null`.
+    /// The mode the upload's own record carries, which is what a stated mode has to REPEAT and
+    /// what a REFUSED completion names: an upload the initiation settled no mode for carries
+    /// none, which the refusal spells `null` and which no stated mode can repeat.
     recorded_mode: &'static str,
 }
 
@@ -360,7 +362,7 @@ async fn a_completion_may_only_state_the_mode_its_upload_was_created_with() {
         let body = text(&answered);
         let mismatched = row
             .stated_type
-            .is_some_and(|stated| stated != row.upload_mode);
+            .is_some_and(|stated| stated != row.recorded_mode);
 
         if mismatched {
             assert_eq!(

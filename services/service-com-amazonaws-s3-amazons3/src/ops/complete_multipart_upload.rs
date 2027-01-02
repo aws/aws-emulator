@@ -775,10 +775,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
         // the upload in progress with every part it held.
         //
         // A completion stating NO type states nothing to contradict the upload: the mode is
-        // the upload's own, exactly as for one that repeats it.
+        // the upload's own, exactly as for one that repeats it. An upload that settled no mode
+        // at all — one initiated under no checksum algorithm — is contradicted by EVERY stated
+        // type, because there is no mode of its own for one to repeat: the sentence names that
+        // unsettled mode and the caller has to drop the header (recorded behaviour).
         if let Some(stated) = input.checksum_type.as_deref() {
-            let upload_mode = crate::state::upload_checksum_mode(upload.checksum_type.as_deref());
-            if stated != upload_mode {
+            if upload.checksum_type.as_deref() != Some(stated) {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::INVALID_REQUEST_CODE,
                     crate::state::INVALID_REQUEST_STATUS,
@@ -1199,6 +1201,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                 &assembled,
                 &body,
             );
+            // And the value a checksum this completion DECLARES is judged against, which is
+            // the same composition under the type THIS REQUEST states rather than the one the
+            // upload settled: a declared digest is a statement about the composition the
+            // request names ([`crate::state::multipart_checksum`] settles it from the
+            // `ChecksumType` header exactly as the initiation settles its own), so a
+            // completion that states no type has stated the default composition for the
+            // upload's algorithm — the composite over its parts wherever the algorithm has one
+            // — and a whole-object digest declared without the `FULL_OBJECT` type it belongs to
+            // describes neither the parts' composition nor anything the object carries
+            // (recorded behaviour). The same value as `checksum` whenever the two types
+            // settle alike, which is every completion that repeats the upload's own type.
+            let declared_against = match input.checksum_type.as_deref() {
+                None => crate::state::multipart_checksum(
+                    upload.checksum_algorithm.as_deref(),
+                    None,
+                    &assembled,
+                    &body,
+                ),
+                Some(_) => checksum.clone(),
+            };
             let parts: Vec<crate::state::ObjectPartRecord> = part_numbers
                 .iter()
                 .zip(assembled.iter())
@@ -1210,31 +1232,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
                     }),
                 })
                 .collect();
-            Some((body, etag, checksum, parts))
+            Some((body, etag, checksum, declared_against, parts))
         });
-        let Some((body, etag, checksum, parts)) = assembled_body else {
+        let Some((body, etag, checksum, declared_against, parts)) = assembled_body else {
             return Err(crate::service::object_write::store_full());
         };
         let reported = crate::state::reported_checksums(checksum.as_ref());
-        // The `Checksum*` member THIS request declared, judged against that computed
-        // checksum: a completion's checksum member "can be used as a data integrity check
-        // to verify that the data received is the same data that was originally sent"
+        // The `Checksum*` member THIS request declared, judged against the composition the
+        // REQUEST states: a completion's checksum member "can be used as a data integrity
+        // check to verify that the data received is the same data that was originally sent"
         // (`CompleteMultipartUploadRequest$ChecksumCRC64NVME` and its siblings), so a value
-        // that is not the digest the assembled object carries is refused — through the one
+        // that is not the digest that composition produces is refused — through the one
         // rule the store states for a declared digest that does not describe what was
         // received ([`crate::state::verify_declared_object_checksum`], which compares the VALUE
         // whichever member carried it and reports the mismatch under the algorithm the object's
         // checksum is computed in), with the code and the sentence every other mismatching
-        // digest in this service answers. Judged BEFORE the write, so a refused completion
-        // stores no object and leaves the upload in progress with every part it held.
-        crate::state::verify_declared_object_checksum(&declared_checksums(&input), checksum.as_ref())
-            .map_err(|rejection| {
-                crate::scaffolded::Scaffolded::unmodeled(
-                    rejection.code(),
-                    rejection.status(),
-                    rejection.to_string(),
-                )
-            })?;
+        // digest in this service answers. WHICH composition is the one this request's
+        // `ChecksumType` settles (`declared_against` above): a declaration is a statement
+        // about a composition, so a completion that names none has stated the default one for
+        // the upload's algorithm, and a whole-object digest declared without the `FULL_OBJECT`
+        // type that names it is not the value that composition produces. Judged BEFORE the
+        // write, so a refused completion stores no object and leaves the upload in progress
+        // with every part it held.
+        crate::state::verify_declared_object_checksum(
+            &declared_checksums(&input),
+            declared_against.as_ref(),
+        )
+        .map_err(|rejection| {
+            crate::scaffolded::Scaffolded::unmodeled(
+                rejection.code(),
+                rejection.status(),
+                rejection.to_string(),
+            )
+        })?;
         // "The expected total object size of the multipart upload request. If there's a
         // mismatch between the specified object size value and the actual object size
         // value, it results in an HTTP 400 InvalidRequest error"
