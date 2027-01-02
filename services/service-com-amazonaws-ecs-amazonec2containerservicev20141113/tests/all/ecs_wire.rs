@@ -755,6 +755,30 @@ pub(crate) async fn create_cluster(
     string(&body["cluster"], "clusterArn", case)
 }
 
+/// One capacity provider as `DescribeCapacityProviders` reports it, addressed by name.
+///
+/// The SHARED reading of a provider for the suites that wait for one to settle: the call
+/// answers the stored record rather than a failure, so a name the account holds is one entry
+/// and anything else is a failure of the assertion here rather than a `None` a caller has to
+/// spell its own panic for.
+pub(crate) async fn describe_capacity_provider(
+    router: &MultiServiceRouter,
+    name: &str,
+    case: &str,
+) -> Value {
+    let body = ok(
+        router,
+        "DescribeCapacityProviders",
+        json!({ "capacityProviders": [name] }),
+        case,
+    )
+    .await;
+    list(&body, "capacityProviders", case)
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| panic!("case {case:?}: expected the provider {name} back, got {body}"))
+}
+
 /// One cluster as `DescribeClusters` reports it, with the attachments a capacity-provider
 /// association leaves on it (`DescribeClusters$include`: the `ATTACHMENTS` field).
 pub(crate) async fn describe_cluster_attachments(
