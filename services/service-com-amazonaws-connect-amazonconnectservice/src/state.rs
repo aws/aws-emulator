@@ -515,6 +515,12 @@ pub use users::{
     LIST_USERS_DEFAULT_PAGE_SIZE, USERS_PER_INSTANCE_QUOTA, USER_SEGMENT,
 };
 
+/// What a search of an instance's USERS admits a stored account by, the summary it reports and
+/// the page it answers with: one concern of its own, so its own file, re-exported so a handler
+/// reaches it through `crate::state` like everything else here.
+mod user_search;
+pub use user_search::{SEARCH_USERS_DEFAULT_PAGE_SIZE, USER_SEARCH_FIELDS};
+
 /// The contacts at an agent's Contact Control Panel and the dismissal that clears one of
 /// them: one concern of its own, so its own file, re-exported so a handler reaches it through
 /// `crate::state` like everything else here. The record hangs off the user whose panel it is,
@@ -528,8 +534,9 @@ pub use user_contacts::{DismissRefusal, DISMISSED_CONTACTS_PER_USER};
 /// through `crate::state` like everything else here.
 mod resource_search;
 pub use resource_search::{
-    attribute_filter_admits, criteria_admits, criteria_admits_dated, criteria_admits_typed,
-    date_time_condition_admits,
+    attribute_filter_admits, attribute_filter_admits_in_hierarchy, criteria_admits,
+    criteria_admits_by, criteria_admits_dated, criteria_admits_typed,
+    date_time_condition_admits, hierarchy_group_condition_admits,
     string_condition_admits,
     tag_condition_admits, tag_filter_admits, AttributeAndCondition, AttributeFilter, SearchCriteria,
     SearchableDates, SearchableFields,

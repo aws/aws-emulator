@@ -21,6 +21,10 @@
 //! * A TYPE leaf, where the criteria shape models one (a queue search's `QueueTypeCondition`),
 //!   names the one value of the resource's own type it admits, compared against the type the
 //!   resource holds ([`criteria_admits_typed`]).
+//! * A HIERARCHY GROUP leaf, where the criteria or the attribute filter models one, names the
+//!   group a match belongs to ([`hierarchy_group_condition_admits`]).
+//! * A leaf of no kind above, which only one plane's criteria shape models, is read by that
+//!   plane against the resource it knows and hung in this same tree ([`criteria_admits_by`]).
 //! * `AndConditions` is "a list of conditions which would be applied together with an AND
 //!   condition" and `OrConditions` the same with OR
 //!   (`smithy_query(query="doc",shape="QuickConnectSearchCriteria",member="AndConditions")`),
@@ -39,7 +43,7 @@ use std::time::SystemTime;
 
 use crate::ops::types::{
     CommonAttributeAndCondition, ControlPlaneAttributeFilter, ControlPlaneTagFilter,
-    DateTimeCondition, StringCondition, TagCondition,
+    DateTimeCondition, HierarchyGroupCondition, StringCondition, TagCondition,
 };
 
 /// The comparison a `StringCondition` that names none is read as: the prefix match, the
@@ -137,6 +141,23 @@ pub fn criteria_admits_dated<C: SearchCriteria>(
     admits(criteria, fields, dates, None, SEARCH_CRITERIA_DEPTH)
 }
 
+/// Whether `criteria` admits a resource whose own LEAF conditions `leaf_admits` reads.
+///
+/// The TREE is the same for every plane — sub-conditions joined with AND, sub-conditions joined
+/// with OR, and the leaves a node carries — so the walk is written once here and `leaf_admits`
+/// says what ONE plane's leaves mean for the resource they are read against: handed a node, it
+/// answers whether every leaf that node carries admits it. The entry points above read the
+/// string, datetime and type leaves through this; a plane whose criteria shape models a leaf
+/// beyond them (a user search's hierarchy-group and list conditions) states its own reading and
+/// reaches the same walk.
+#[must_use]
+pub fn criteria_admits_by<C: SearchCriteria>(
+    criteria: &C,
+    leaf_admits: &impl Fn(&C) -> bool,
+) -> bool {
+    admits_by(criteria, leaf_admits, SEARCH_CRITERIA_DEPTH)
+}
+
 /// [`criteria_admits_dated`] with the depth still left to walk; a node past
 /// [`SEARCH_CRITERIA_DEPTH`] admits nothing.
 fn admits<C: SearchCriteria>(
@@ -146,29 +167,44 @@ fn admits<C: SearchCriteria>(
     held_type: Option<&str>,
     budget: usize,
 ) -> bool {
+    admits_by(
+        criteria,
+        &|node: &C| {
+            node.string_condition()
+                .is_none_or(|condition| string_condition_admits(condition, fields))
+                && node
+                    .date_time_condition()
+                    .is_none_or(|condition| date_time_condition_admits(condition, dates))
+                && node
+                    .type_condition()
+                    .is_none_or(|wanted| held_type == Some(wanted))
+        },
+        budget,
+    )
+}
+
+/// [`criteria_admits_by`] with the depth still left to walk; a node past
+/// [`SEARCH_CRITERIA_DEPTH`] admits nothing.
+fn admits_by<C: SearchCriteria>(
+    criteria: &C,
+    leaf_admits: &impl Fn(&C) -> bool,
+    budget: usize,
+) -> bool {
     let Some(deeper) = budget.checked_sub(1) else {
         return false;
     };
     let and = criteria.and_conditions();
     let or = criteria.or_conditions();
-    criteria
-        .string_condition()
-        .is_none_or(|condition| string_condition_admits(condition, fields))
-        && criteria
-            .date_time_condition()
-            .is_none_or(|condition| date_time_condition_admits(condition, dates))
-        && criteria
-            .type_condition()
-            .is_none_or(|wanted| held_type == Some(wanted))
+    leaf_admits(criteria)
         && (and
             .is_empty()
             || and
                 .iter()
-                .all(|child| admits(child, fields, dates, held_type, deeper)))
+                .all(|child| admits_by(child, leaf_admits, deeper)))
         && (or.is_empty()
             || or
                 .iter()
-                .any(|child| admits(child, fields, dates, held_type, deeper)))
+                .any(|child| admits_by(child, leaf_admits, deeper)))
 }
 
 /// Whether the leaf `condition` admits a resource whose searchable fields are `fields`.
@@ -178,6 +214,10 @@ fn admits<C: SearchCriteria>(
 /// name it. The value is compared as the resource holds it, the way the comparison the
 /// condition names reads it; a condition naming no field, or a field this resource does not
 /// publish or holds no value for, admits nothing.
+///
+/// A resource publishes one entry per value it holds under a name, so a condition on a field
+/// whose member is a LIST (the security profiles a user is granted) is admitted by ANY of the
+/// values it holds there — as a read of that resource reports all of them.
 #[must_use]
 pub fn string_condition_admits(
     condition: &StringCondition,
@@ -186,29 +226,24 @@ pub fn string_condition_admits(
     let Some(field_name) = condition.field_name.as_deref() else {
         return false;
     };
-    let Some((_, held)) = fields
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(field_name))
-    else {
-        return false;
-    };
-    let Some(held) = held else {
-        return false;
-    };
     let value = condition.value.as_deref().unwrap_or_default();
-    match condition
+    let comparison = condition
         .comparison_type
         .as_deref()
-        .unwrap_or(DEFAULT_STRING_COMPARISON)
-    {
-        "EXACT" => *held == value,
-        "CONTAINS" => held.contains(value),
-        "STARTS_WITH" => held.starts_with(value),
-        "RELEVANCE" => relevance_admits(held, value),
-        // The member targets an enum, so the request boundary has already refused every
-        // value but the four above by the time a handler asks this.
-        _ => false,
-    }
+        .unwrap_or(DEFAULT_STRING_COMPARISON);
+    fields
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case(field_name))
+        .filter_map(|(_, held)| *held)
+        .any(|held| match comparison {
+            "EXACT" => held == value,
+            "CONTAINS" => held.contains(value),
+            "STARTS_WITH" => held.starts_with(value),
+            "RELEVANCE" => relevance_admits(held, value),
+            // The member targets an enum, so the request boundary has already refused every
+            // value but the four above by the time a handler asks this.
+            _ => false,
+        })
 }
 
 /// The characters a `RELEVANCE` comparison reads as word separators, from the model's own list
@@ -385,6 +420,13 @@ pub fn tag_condition_admits(condition: &TagCondition, tags: &BTreeMap<String, St
 pub trait AttributeAndCondition {
     /// The tag conditions this node joins with AND, empty where it carries none.
     fn tag_conditions(&self) -> &[TagCondition];
+
+    /// The HIERARCHY GROUP condition this node joins with those tag conditions, where its own
+    /// plane models one and the node carries it. A plane whose AND node models none carries
+    /// none, which is what this default says.
+    fn hierarchy_group_condition(&self) -> Option<&HierarchyGroupCondition> {
+        None
+    }
 }
 
 /// A search filter's attribute conditions: an OR of AND nodes, one AND node, and a single tag
@@ -403,6 +445,13 @@ pub trait AttributeFilter {
     fn and_condition(&self) -> Option<&Self::And>;
     /// The single tag condition that has to admit a resource, where the filter carries one.
     fn tag_condition(&self) -> Option<&TagCondition>;
+
+    /// The single HIERARCHY GROUP condition that has to admit a resource, where this filter's
+    /// own plane models one and it carries it. A plane whose filter models none carries none,
+    /// which is what this default says.
+    fn hierarchy_group_condition(&self) -> Option<&HierarchyGroupCondition> {
+        None
+    }
 }
 
 /// Whether the attribute conditions `filter` carries admit a resource carrying `tags`.
@@ -415,25 +464,72 @@ pub fn attribute_filter_admits<F: AttributeFilter>(
     filter: &F,
     tags: &BTreeMap<String, String>,
 ) -> bool {
+    attribute_filter_admits_in_hierarchy(filter, tags, None)
+}
+
+/// [`attribute_filter_admits`] for a plane whose filter models a HIERARCHY GROUP condition as
+/// well: the same walk, with every such condition read against `hierarchy_group_id`, the group
+/// the resource belongs to.
+///
+/// The two entry points are one rule: a plane whose filter models no hierarchy condition carries
+/// none and reaches this through [`attribute_filter_admits`] with no group.
+#[must_use]
+pub fn attribute_filter_admits_in_hierarchy<F: AttributeFilter>(
+    filter: &F,
+    tags: &BTreeMap<String, String>,
+    hierarchy_group_id: Option<&str>,
+) -> bool {
     let or = filter.or_conditions();
     filter
         .tag_condition()
         .is_none_or(|condition| tag_condition_admits(condition, tags))
         && filter
+            .hierarchy_group_condition()
+            .is_none_or(|condition| {
+                hierarchy_group_condition_admits(condition, hierarchy_group_id)
+            })
+        && filter
             .and_condition()
-            .is_none_or(|and| and_condition_admits(and, tags))
-        && (or.is_empty() || or.iter().any(|and| and_condition_admits(and, tags)))
+            .is_none_or(|and| and_condition_admits(and, tags, hierarchy_group_id))
+        && (or.is_empty()
+            || or
+                .iter()
+                .any(|and| and_condition_admits(and, tags, hierarchy_group_id)))
 }
 
-/// Whether every tag condition one AND node carries admits a resource carrying `tags`. A node
-/// carrying none constrains nothing.
+/// Whether every condition one AND node carries admits a resource carrying `tags` and belonging
+/// to `hierarchy_group_id`. A node carrying none constrains nothing.
 fn and_condition_admits<A: AttributeAndCondition>(
     and: &A,
     tags: &BTreeMap<String, String>,
+    hierarchy_group_id: Option<&str>,
 ) -> bool {
     and.tag_conditions()
         .iter()
         .all(|condition| tag_condition_admits(condition, tags))
+        && and.hierarchy_group_condition().is_none_or(|condition| {
+            hierarchy_group_condition_admits(condition, hierarchy_group_id)
+        })
+}
+
+/// Whether a hierarchy group condition admits a resource belonging to `hierarchy_group_id`.
+///
+/// The condition names ONE group, and its match type
+/// (`smithy_query(query="shape",shape="HierarchyGroupMatchType")` -> EXACT, WITH_CHILD_GROUPS)
+/// says whether the groups BELOW the named one are admitted as well. No group this service
+/// holds lies below another — an instance's user hierarchy is stored nowhere, so nothing is any
+/// group's child — which leaves the two readings agreeing on the group the condition names. A
+/// condition naming no group, and a resource belonging to none, admit nothing, the reading every
+/// condition this search cannot evaluate gets.
+#[must_use]
+pub fn hierarchy_group_condition_admits(
+    condition: &HierarchyGroupCondition,
+    hierarchy_group_id: Option<&str>,
+) -> bool {
+    condition
+        .value
+        .as_deref()
+        .is_some_and(|value| hierarchy_group_id == Some(value))
 }
 
 impl AttributeAndCondition for CommonAttributeAndCondition {

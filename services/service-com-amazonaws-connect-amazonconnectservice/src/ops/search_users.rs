@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SearchUsers
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SearchUsers`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SearchUsers::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Searching the user accounts of one instance: the criteria and the search filter narrow the
+//! instance's own records ([`crate::state::InstanceRecord::searched_users`], which reads them
+//! the way every control-plane search of this service reads its own criteria —
+//! `crate::state::criteria_admits_by`), the matches are reported in ascending identifier order,
+//! and `ApproximateTotalCount` is how many of them matched rather than how many this page
+//! carries.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +159,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SearchUsers` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SearchUsersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SearchUsers"))
+        let _ = ctx;
+        // The instance this search is scoped to is checked BEFORE any state is resolved: a
+        // label the service could never have minted is a client-input fault, so it is
+        // answered as one (`InvalidParameterException`, HTTP 400) whatever the store holds.
+        if !crate::state::is_resource_id(&input.instance_id) {
+            return Err(invalid_parameter_member("InstanceId"));
+        }
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            SearchUsersErrorModeled::InternalServiceException(InternalServiceException {
+                message: Some("the Amazon Connect store is unavailable".to_string()),
+            })
+        })?;
+
+        // A cursor this service did not issue names no position in the scan, so the page is
+        // refused rather than answered from the start of the collection.
+        let cursor = match input.next_token.as_deref() {
+            Some(token) => {
+                Some(crate::state::decode_page_token(token).ok_or_else(invalid_next_token)?)
+            }
+            None => None,
+        };
+
+        let store = state.lock();
+        // The instance is resolved first, so a search naming an instance this account does
+        // not hold is refused rather than answered with an empty page.
+        let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
+            SearchUsersErrorModeled::ResourceNotFoundException(crate::state::resource_not_found())
+        })?;
+        let matched =
+            instance.searched_users(input.search_criteria.as_ref(), input.search_filter.as_ref());
+        drop(store);
+
+        // Every user that matched, counted before the page is cut: the output member is "the
+        // total number of users who matched your search query", which is not the number this
+        // page carries.
+        let approximate_total_count = i64::try_from(matched.len()).unwrap_or(i64::MAX);
+        let (users, next_token) = crate::state::paginate(
+            matched,
+            cursor.as_deref(),
+            input.max_results,
+            crate::state::SEARCH_USERS_DEFAULT_PAGE_SIZE,
+        );
+
+        Ok(SearchUsersOutput {
+            users: Some(users),
+            next_token,
+            approximate_total_count: Some(approximate_total_count),
+        })
     }
+}
+
+/// The modelled `InvalidParameterException` (HTTP 400) a label this operation cannot accept is
+/// refused with, naming the member ([`crate::state::invalid_parameter`]).
+fn invalid_parameter_member(member: &str) -> SearchUsersError {
+    SearchUsersErrorModeled::InvalidParameterException(crate::state::invalid_parameter(member))
+        .into()
+}
+
+/// The same modelled refusal for a page cursor that names no position in this scan, in the one
+/// sentence every paginated operation of this service states for one
+/// ([`crate::state::invalid_next_token`]).
+fn invalid_next_token() -> SearchUsersError {
+    SearchUsersErrorModeled::InvalidParameterException(crate::state::invalid_next_token()).into()
 }
