@@ -1676,19 +1676,22 @@ pub const DEFAULT_SUBSCRIBE_AUTH_LIST: EventConfigAuthList = EventConfigAuthList
     authorization: "default subscribe auth type",
 };
 
-/// The text a `BadRequestException` (HTTP 400) carries for an `EventConfig` authorization
-/// provider that repeats a way of authorizing the API the configuration already carries.
+/// The text a `BadRequestException` (HTTP 400) carries for an `EventConfig` whose
+/// `authProviders` set one authorization TYPE up more than once.
 ///
-/// The refusal names the provider by its 1-based POSITION in `authProviders`, the only way a
-/// caller can tell two entries apart, and by the type it set up. A GraphQL API's own providers
-/// state the same refusal in their own member's words
+/// An Event API resolves every call by the auth TYPE its authorization modes name —
+/// `connectionAuthModes`, `defaultPublishAuthModes` and `defaultSubscribeAuthModes` are each
+/// "a list of valid authorization modes" whose entries carry an `authType` and nothing else
+/// (`smithy_query(query="shape", shape="EventConfig,AuthMode")`) — so a type set up twice is
+/// ambiguous however the two entries are configured, and the configuration is refused whole.
+///
+/// The sentence is entirely FIXED: it names neither the repeated type nor the position of the
+/// entry that repeated it. A GraphQL API's additional providers are judged by another rule —
+/// a provider there is identified by its CONFIGURATION, so such an API may hold one per pool or
+/// issuer — and state their own refusal in their own member's words
 /// ([`duplicate_auth_provider_message`]).
-pub fn duplicate_event_auth_provider_message(auth_type: &str, position: usize) -> String {
-    format!(
-        "Authentication type {auth_type} for authorization provider {position} already \
-         specified on the API. It can only be specified once."
-    )
-}
+pub const DUPLICATE_EVENT_AUTH_TYPE_MESSAGE: &str =
+    "Event API configuration contains a duplicate auth type.";
 
 /// Why the Event API configuration a request carries is not well formed, as the text a
 /// `BadRequestException` (HTTP 400) states it with, or `None` when it is well formed.
@@ -1700,12 +1703,9 @@ pub fn duplicate_event_auth_provider_message(auth_type: &str, position: usize) -
 ///   ([`missing_auth_config`]) is not configured without that member — checked per
 ///   provider, which the refusal names by its 1-based position, the only way a caller
 ///   can tell two of them apart;
-/// * a provider is ONE way of authorizing the API, identified by the CONFIGURATION it names,
-///   so the API may set up several providers of one `authType` as long as each names a
-///   different pool, issuer or authorizer function, and only a provider repeating a
-///   configuration already carried is refused
-///   ([`duplicate_event_auth_provider_message`]) — the rule a GraphQL API's additional
-///   providers are judged by too ([`auth_provider_identity`]);
+/// * an authorization TYPE is set up at most once, because an Event API resolves a call by
+///   the type its authorization modes name, so a list carrying one type twice is refused
+///   whatever configurations its entries name ([`DUPLICATE_EVENT_AUTH_TYPE_MESSAGE`]);
 /// * an OIDC provider is identified by its issuer, an absolute URL;
 /// * `connectionAuthModes`, `defaultPublishAuthModes` and `defaultSubscribeAuthModes`
 ///   are each "a list of VALID authorization modes", i.e. modes the API's own
@@ -1715,11 +1715,10 @@ pub fn duplicate_event_auth_provider_message(auth_type: &str, position: usize) -
 ///   publish CloudWatch Logs in your account", so it has to name a role AppSync could
 ///   assume ([`cloud_watch_logs_role_refusal`]).
 pub fn event_config_refusal(event_config: &EventConfig) -> Option<String> {
+    // One entry per authorization TYPE the configuration sets up: the API's modes are resolved
+    // by type, so this is both what a second entry of a type is refused against and what the
+    // three mode lists below are judged against.
     let mut configured: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    // One entry per way of authorizing the API the configuration sets up, which is what tells
-    // two providers of the same `authType` apart ([`auth_provider_identity`]).
-    let mut specified: std::collections::BTreeSet<(String, String)> =
-        std::collections::BTreeSet::new();
     for (position, provider) in event_config.auth_providers.iter().enumerate() {
         if let Some(config) = missing_auth_config(
             Some(&provider.auth_type),
@@ -1739,36 +1738,16 @@ pub fn event_config_refusal(event_config: &EventConfig) -> Option<String> {
         {
             return Some("Issuer is not a valid URL".to_string());
         }
-        // A provider is ONE way of authorizing the API, and what identifies that way is the
-        // provider's CONFIGURATION — the pool a Cognito provider admits tokens of, the issuer
-        // an OIDC provider's tokens must carry, the function a Lambda provider calls — so an
-        // API may set up several providers of one `authType` as long as each names a different
-        // configuration, and only a provider repeating one the configuration already carries is
-        // refused. The reading is the one a GraphQL API's additional providers are judged by
-        // ([`auth_provider_identity`]), over the members an `AuthProvider` states the same
-        // configurations in.
-        let identity = auth_provider_identity(
-            &provider.auth_type,
-            provider
-                .open_id_connect_config
-                .as_ref()
-                .map(|config| config.issuer.as_str()),
-            provider
-                .cognito_config
-                .as_ref()
-                .map(|config| config.user_pool_id.as_str()),
-            provider
-                .lambda_authorizer_config
-                .as_ref()
-                .map(|config| config.authorizer_uri.as_str()),
-        );
-        if !specified.insert(identity) {
-            return Some(duplicate_event_auth_provider_message(
-                &provider.auth_type,
-                position + 1,
-            ));
+        // An Event API authorizes a call by the TYPE its modes name, so one type may be set up
+        // only once: a second entry of a type the list already carries is refused whatever
+        // configuration it names, and with a sentence that names neither the type nor the entry
+        // ([`DUPLICATE_EVENT_AUTH_TYPE_MESSAGE`]). A GraphQL API's additional providers are read
+        // the other way — identified by the configuration they carry
+        // ([`auth_provider_identity`]), so one per pool or issuer is a different way of
+        // authenticating that API — and this member is NOT judged by that rule.
+        if !configured.insert(provider.auth_type.clone()) {
+            return Some(DUPLICATE_EVENT_AUTH_TYPE_MESSAGE.to_string());
         }
-        configured.insert(provider.auth_type.clone());
     }
 
     // One table of the three `EventConfig` mode lists, each beside the AUTHORIZATION its

@@ -72,9 +72,10 @@ pub fn duplicate_auth_provider_message(authentication_type: &str, position: usiz
 /// value of `iss` in the ID token"), a user-pool provider's `userPoolId` and a Lambda
 /// provider's `authorizerUri`. A type configured by nothing is identified by the type.
 ///
-/// The ONE reading of that question for either API family: an `Api`'s own
-/// `EventConfig$authProviders` are judged by it too ([`super::event_config_refusal`]), over the
-/// members an `AuthProvider` states the same configurations in.
+/// This is the reading a GRAPHQL API's providers are judged by. An `Api`'s own
+/// `EventConfig$authProviders` are NOT: an Event API resolves a call by the auth TYPE its
+/// authorization modes name, so it sets each type up at most once
+/// ([`super::event_config_refusal`]).
 pub(crate) fn auth_provider_identity(
     authentication_type: &str,
     open_id_connect_issuer: Option<&str>,

@@ -20,9 +20,10 @@
 //! > (`null` for a user in none). So an `onPublish` handler can stamp or gate each event by the
 //! > publisher, and an `onSubscribe` handler can refuse a subscribe the caller's own identity
 //! > does not entitle it to.
-//! > An `authProviders` entry is one way of AUTHORIZING the API, identified by the
-//! > configuration it carries rather than by its `authType` alone, so an API may set up one
-//! > provider per user pool and a token of any of them authorizes its calls.
+//! > An Event API resolves a call by the auth TYPE its modes name, so `authProviders` sets
+//! > `AMAZON_COGNITO_USER_POOLS` up ONCE, for one pool: a configuration naming a second
+//! > provider of that type is refused `BadRequestException` (400) and changes nothing, so the
+//! > pool the API was created with keeps deciding its calls.
 //!
 //! The rows span what those rules generalise over: the token KIND (an identity token, whose
 //! user name travels in the pool's namespaced claim, and an access token, whose travels in the
@@ -30,7 +31,8 @@
 //! (a connection, a subscribe, a publish), how many pools the API configures (one, two) and
 //! what makes a value no token this API accepts (a token of a second pool this emulator holds,
 //! a token of this API's own pool whose claim set was rewritten after signing, a value that is
-//! no token at all, and no material at all).
+//! no token at all, and no material at all), and how many providers of the one type a
+//! configuration names (one, two).
 //!
 //! Nothing asserted here is a value this emulator filled in for the assertion's sake: every
 //! token is one `AdminInitiateAuth` minted for a user of a pool this suite created through
@@ -60,6 +62,10 @@ const INBOX: &str = "inbox";
 
 /// The subscription id a subscriber makes its subscription under.
 const SUBSCRIPTION_ID: &str = "sub-1";
+
+/// The fixed sentence a configuration setting one authorization type up twice is refused with;
+/// the service's own copy is `state::DUPLICATE_EVENT_AUTH_TYPE_MESSAGE`.
+const DUPLICATE_AUTH_TYPE: &str = "Event API configuration contains a duplicate auth type.";
 
 /// The refusal every unauthorized call on this plane earns: the status the publish route
 /// answers and the class both endpoints name. The service's own copies are
@@ -495,7 +501,7 @@ async fn only_a_token_of_a_pool_the_api_configured_authorizes_a_call() {
 }
 
 #[tokio::test]
-async fn an_api_accepts_one_provider_per_pool_and_admits_a_token_of_each() {
+async fn an_api_sets_one_pool_up_and_a_refused_second_provider_changes_nothing() {
     let Arranged {
         router,
         api,
@@ -504,14 +510,12 @@ async fn an_api_accepts_one_provider_per_pool_and_admits_a_token_of_each() {
     } = arranged("Events_user_pool_two_providers").await;
     let own = id_token(&signed_in(&router, &pool, "alice", &[ADMINS]).await);
     let second = id_token(&signed_in(&router, &foreign, "alice", &[ADMINS]).await);
-    // A THIRD pool, which the configuration below names nowhere.
-    let unconfigured = created_pool(&router, "Events_user_pool_two_providers-third").await;
-    let outsider = id_token(&signed_in(&router, &unconfigured, "alice", &[ADMINS]).await);
 
-    // An `authType` names a way of authorizing the API together with the CONFIGURATION it
-    // carries, so an API may set up one provider per pool: the update that states both is
-    // served.
-    let (status, updated) = crate::event_api_data_plane::appsync(
+    // An Event API resolves a call by the auth TYPE its modes name, so the type is set up once
+    // however many pools the account holds: the update naming a second
+    // `AMAZON_COGNITO_USER_POOLS` provider is refused, and the API keeps the one pool it was
+    // created with.
+    let (status, answered) = crate::event_api_data_plane::appsync(
         &router,
         "POST",
         &format!("/v2/apis/{}", api.api_id),
@@ -522,16 +526,30 @@ async fn an_api_accepts_one_provider_per_pool_and_admits_a_token_of_each() {
     )
     .await;
     assert_eq!(
-        status, 200,
-        "an API may set up one provider per pool, got {status} with {updated}"
+        (status, answered["message"].as_str()),
+        (400, Some(DUPLICATE_AUTH_TYPE)),
+        "one auth type is set up once: expected the duplicate refusal, got {status} with \
+         {answered}"
+    );
+    let (_, read) = crate::event_api_data_plane::appsync(
+        &router,
+        "GET",
+        &format!("/v2/apis/{}", api.api_id),
+        None,
+    )
+    .await;
+    assert_eq!(
+        read["api"]["eventConfig"]["authProviders"],
+        pools_event_config(&[&pool.user_pool_id])["authProviders"],
+        "the refused update changes nothing: expected the one configured pool, got {read}"
     );
 
-    // The rows span which of the three pools a token comes from: each of the two the API now
-    // configures, and one it configures nowhere.
+    // And the calls the stored configuration decides are decided by it still: a token of the
+    // API's OWN pool publishes, and a token of the pool the refused update would have added
+    // authorizes nothing.
     let rows: &[(&str, &String, bool)] = &[
-        ("a token of the first configured pool", &own, true),
-        ("a token of the second configured pool", &second, true),
-        ("a token of a pool neither provider names", &outsider, false),
+        ("a token of the configured pool", &own, true),
+        ("a token of the pool the refused update named", &second, false),
     ];
     for (case, token, admitted) in rows {
         let (status, published) =
