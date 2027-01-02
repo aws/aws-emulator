@@ -54,7 +54,9 @@
 use std::sync::Arc;
 
 use service_common::audited_operation::{AuditedService, AuditedTable, CallKind};
-use service_common::management_events::{ManagementEventLog, RecordedSession, ServedApiCall};
+use service_common::management_events::{
+    ManagementEventLog, RecordedSession, ServedApiCall, WithheldFromRecord,
+};
 use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatchProtocol};
 
 /// The `eventSource` every record of this service carries.
@@ -63,9 +65,16 @@ use smithy_server_runtime::{OperationContext, OperationRoutingTable, PreDispatch
 /// `smithy_query(query="service_info")` reports `awsService.endpointPrefix: nova-act`.
 pub const EVENT_SOURCE: &str = "nova-act.amazonaws.com";
 
-/// The members this service's records carry the redaction literal for instead of the value
-/// the caller sent or the answer carried: every member whose target this model marks
-/// `@sensitive`, wherever that name occurs.
+/// The members this service's records carry NO KEY for: every member whose target this model
+/// marks `@sensitive`, wherever that name occurs.
+///
+/// CloudTrail withholds such a member in one of two ways, and which one is the SERVING API's
+/// own: a record either carries the member with the redaction literal in place of the value,
+/// which still shows that the call carried it, or it carries no key for the member at all.
+/// This service's records do the latter — the record of a create that carried a description
+/// has no `description` member — so a reader of event history cannot tell from the record
+/// whether the call carried one ([`WithheldFromRecord`] states the difference, and
+/// [`NovaActAudit::withheld_from`] is where this service chooses).
 ///
 /// From the model itself (`smithy_query(query="operation", …)` /
 /// `smithy_query(query="shape", …)`): an act's `task` (`Task`), a workflow definition's and a
@@ -148,6 +157,21 @@ impl<Eng: Send + Sync + 'static> AuditedService for NovaActAudit<Eng> {
 
     fn sensitive_members(&self) -> &'static [&'static str] {
         SENSITIVE_MEMBERS
+    }
+
+    fn withheld_from(&self, operation: &str) -> WithheldFromRecord<'static> {
+        // The same answer for every operation: what this model marks `@sensitive` means the
+        // same thing wherever the member occurs, so the set is the service's rather than one
+        // operation's.
+        let _ = operation;
+        WithheldFromRecord {
+            // OMITTED, not redacted: a record of this service carries no key at all for a
+            // member it withholds, so the member is absent from the document a lookup reports
+            // rather than present with a mask as its value (see [`SENSITIVE_MEMBERS`]).
+            redacted: &[],
+            omitted: SENSITIVE_MEMBERS,
+            redacted_as: None,
+        }
     }
 
     fn resources(
@@ -268,8 +292,110 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
 
 #[cfg(test)]
 mod tests {
-    use super::audited_table;
+    use super::{audited_table, NovaActAudit, SENSITIVE_MEMBERS};
+    use service_common::audited_operation::AuditedService;
     use std::sync::Arc;
+
+    /// Every member name this model marks `@sensitive`, read off this service's own Smithy
+    /// model rather than written out here, so the catalog above cannot drift from the model.
+    ///
+    /// A member is sensitive when the member itself carries the trait, when the shape it
+    /// targets does, or when it targets a collection of such a shape.
+    fn modelled_sensitive_members() -> Vec<String> {
+        let path = ::std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("smithy-model/com-amazonaws-novaact-amazonnovaagentsdataplane.json");
+        let text = ::std::fs::read_to_string(&path).expect("this service's own Smithy model");
+        let model: ::serde_json::Value =
+            ::serde_json::from_str(&text).expect("a Smithy JSON AST model");
+        let shapes = model["shapes"].as_object().expect("the model's shapes");
+        // A member is sensitive when the member itself carries the trait, when the shape it
+        // targets does, or when it targets a COLLECTION of such a shape — a list of sensitive
+        // content is sensitive content, and the trait sits on the element's shape.
+        let marked = |shape_id: &str| {
+            shapes
+                .get(shape_id)
+                .is_some_and(|shape| !shape["traits"]["smithy.api#sensitive"].is_null())
+        };
+        let is_sensitive = |shape_id: &str| {
+            if marked(shape_id) {
+                return true;
+            }
+            let Some(shape) = shapes.get(shape_id) else {
+                return false;
+            };
+            ["member", "value"]
+                .into_iter()
+                .filter_map(|element| shape[element]["target"].as_str())
+                .any(marked)
+        };
+        let mut sensitive: Vec<String> = Vec::new();
+        for shape in shapes.values() {
+            let Some(members) = shape["members"].as_object() else {
+                continue;
+            };
+            for (name, member) in members {
+                let withheld = !member["traits"]["smithy.api#sensitive"].is_null()
+                    || member["target"].as_str().is_some_and(is_sensitive);
+                if withheld {
+                    sensitive.push(name.clone());
+                }
+            }
+        }
+        sensitive.sort();
+        sensitive.dedup();
+        sensitive
+    }
+
+    /// RULE: a record of a call to ANY operation of this service carries no key at all for a
+    /// member this model marks `@sensitive` — it is omitted from the document rather than
+    /// carried with a mask as its value — and no other member is withheld.
+    ///
+    /// The rows span the operations a member of that name travels on (a create that sends one,
+    /// a read that answers one, a data-plane call that carries several, and an operation that
+    /// carries none), because the withholding is stated for the SERVICE and has to answer for
+    /// every one of them; the member set itself is read off the model, so a member the model
+    /// marks and the catalog misses fails here.
+    #[test]
+    fn every_sensitive_member_is_omitted_from_this_services_records() {
+        let recorder = NovaActAudit::new(Arc::new(()));
+        assert_eq!(
+            modelled_sensitive_members(),
+            {
+                let mut cataloged: Vec<String> =
+                    SENSITIVE_MEMBERS.iter().map(|name| (*name).to_string()).collect();
+                cataloged.sort();
+                cataloged
+            },
+            "expected the catalog to hold exactly the members this model marks @sensitive"
+        );
+        for operation in [
+            "CreateWorkflowDefinition",
+            "GetWorkflowDefinition",
+            "ListWorkflowDefinitions",
+            "DeleteWorkflowDefinition",
+            "CreateAct",
+            "UpdateAct",
+            "InvokeActStep",
+            "ListModels",
+        ] {
+            let withheld = recorder.withheld_from(operation);
+            assert_eq!(
+                withheld.redacted,
+                &[] as &[&str],
+                "case {operation:?}: expected no member carried with a mask, got {withheld:?}"
+            );
+            assert_eq!(
+                withheld.omitted, SENSITIVE_MEMBERS,
+                "case {operation:?}: expected every sensitive member left out of the record, \
+                 got {withheld:?}"
+            );
+            assert!(
+                withheld.redacted_as.is_none(),
+                "case {operation:?}: a service that omits a member spells no mask, got \
+                 {withheld:?}"
+            );
+        }
+    }
 
     /// Every operation the service shape BINDS, read off this service's own Smithy model
     /// rather than written out here, so the enumeration above cannot drift from the model:

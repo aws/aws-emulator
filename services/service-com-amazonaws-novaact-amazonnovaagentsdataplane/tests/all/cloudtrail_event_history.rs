@@ -50,9 +50,6 @@ const ABSENT: &str = "audited-absent";
 /// (`WorkflowDescription` is `@sensitive`), so no record may carry it.
 const WITHHELD_DESCRIPTION: &str = "a sentence no audit record may repeat";
 
-/// The literal a record carries in place of a withheld value.
-const REDACTED: &str = "HIDDEN_DUE_TO_SECURITY_REASONS";
-
 /// What one call answered.
 struct Answer {
     status: u16,
@@ -312,13 +309,13 @@ async fn nova_act_workflow_management_calls_are_in_cloudtrail_event_history() {
         Some(&json!(EVENT_SOURCE)),
         "case \"the create\": expected the envelope of its own record, got {created_event}"
     );
-    // The value the serving API withholds is withheld from the record as well: the member is
-    // present, carrying the redaction literal, and the sentence the caller sent is nowhere in
-    // the record.
+    // The value the serving API withholds is withheld from the record as well: this service's
+    // records carry NO KEY for such a member, so the member is absent from the document a
+    // lookup reports and the sentence the caller sent is nowhere in the record.
     assert_eq!(
         create_record.pointer("/requestParameters/description"),
-        Some(&json!(REDACTED)),
-        "case \"the create\": expected the withheld member to carry the redaction literal, got \
+        None,
+        "case \"the create\": expected no key at all for the withheld member, got \
          {create_record}"
     );
     assert!(
