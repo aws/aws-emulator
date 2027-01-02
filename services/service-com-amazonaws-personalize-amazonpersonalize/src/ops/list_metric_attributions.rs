@@ -213,3 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// The kind tag this operation's `nextToken` carries, so a token issued by another paginated
 /// operation is refused rather than resumed against the wrong collection.
 const TOKEN_KIND: &str = "metric-attributions";
+
+#[cfg(test)]
+#[path = "list_metric_attributions/paging_is_terminal_in_one_session.rs"]
+mod paging_is_terminal_in_one_session;
