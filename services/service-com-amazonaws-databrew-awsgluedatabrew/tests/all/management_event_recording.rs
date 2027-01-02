@@ -9,13 +9,12 @@
 //! members the request carried as `requestParameters` under the names this API's own JSON
 //! document gives them, the document a mutating call answered as `responseElements`, the
 //! error code and message the caller was answered with, and the `requestID` that very
-//! response named. A call this emulator never served — one it answers as not implemented — is
-//! no call of the account's API, so event history holds none.
+//! response named.
 //!
 //! The rows span what the rule generalises over: which operation was called (a dataset
 //! create, a profile-job create, a read of one job, a listing that names no resource, a
-//! delete), the two outcomes a served call can have, and the operation's own read/write kind
-//! — with, on the other side of the rule, an operation this emulator answers 501 for.
+//! project update, a delete), the two outcomes a served call can have, and the operation's
+//! own read/write kind.
 //!
 //! Every call goes over the wire the way a client's does, and the records are read back out of
 //! the SHARED log in the engine the service is mounted on: the one store CloudTrail's
@@ -247,6 +246,21 @@ async fn every_control_plane_call_is_recorded_as_a_management_event() {
             response: vec![],
         },
         Audited {
+            case: "a project update the handler refuses for a project nothing holds",
+            operation: "UpdateProject",
+            method: "PUT",
+            uri: format!("/projects/{}", label("never-created")),
+            body: Some(json!({"RoleArn": ROLE_ARN})),
+            status: 404,
+            read_only: false,
+            error_code: Some("ResourceNotFoundException"),
+            parameters: vec![
+                ("/Name", json!("never-created")),
+                ("/RoleArn", json!(ROLE_ARN)),
+            ],
+            response: vec![],
+        },
+        Audited {
             case: "a delete whose answer names the resource it removed",
             operation: "DeleteJob",
             method: "DELETE",
@@ -396,35 +410,5 @@ async fn the_sensitive_member_of_a_project_session_is_recorded_redacted() {
         (Some(&json!(REDACTED)), Some(&json!(true))),
         "case \"a session action\": the session id must be withheld and the rest of the \
          request recorded, got {action_record}"
-    );
-}
-
-/// RULE: event history is the record of the calls an account's APIs actually SERVED, so an
-/// operation this emulator answers as not implemented leaves no record at all.
-///
-/// The probe is whichever operation of this service still carries the scaffold header; when
-/// `UpdateProject` is implemented, swap it for another stub rather than deleting the case —
-/// the rule is about the 501, not about that operation.
-#[tokio::test]
-async fn an_operation_this_emulator_does_not_serve_is_recorded_nowhere() {
-    let case = "an operation answered as not implemented";
-    let emulator = Emulator::new();
-    let before = recorded(&emulator).len();
-    let answered = emulator
-        .call(
-            "PUT",
-            &format!("/projects/{}", label("unserved-project")),
-            Some(json!({"RoleArn": ROLE_ARN})),
-        )
-        .await;
-    assert_eq!(
-        answered.status, 501,
-        "case {case:?}: expected the scaffold's 501, got {} {:?}",
-        answered.status, answered.body
-    );
-    assert_eq!(
-        recorded(&emulator).len(),
-        before,
-        "case {case:?}: a call nothing served must add no record to event history"
     );
 }

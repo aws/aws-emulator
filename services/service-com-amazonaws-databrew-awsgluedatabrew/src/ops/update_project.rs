@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateProject
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateProject`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateProject::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Applies the request's definition onto the project record `CreateProject` stored, keyed
+//! by `Name`, and stamps the record's last-modified audit pair, so a later
+//! `DescribeProject`/`ListProjects` serves what this call wrote.
+//!
+//! The role is resolved against this account's IAM before anything is written, exactly as
+//! the create resolves it: a project is acted upon AS the role it names, so a role this
+//! emulator's own IAM answers that DataBrew cannot assume backs no project at all.
+//!
+//! A name this account holds no project under is refused `ResourceNotFoundException`,
+//! worded the way every project lookup states a missing project
+//! ([`crate::state::not_found_message`]), and nothing is written.
 //!
 //! ## Shape of an operation
 //!
@@ -85,9 +88,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-databrew-awsgluedatabre
 // here — hence the `UpdateProjectError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.databrew#UpdateProject")]
+// `InternalServerException` (HTTP 500) is widened in: the service models it, this
+// operation does not list it, and it is the only honest answer for an engine that
+// holds no state — a mounting fault, never a client error.
+#[smithy_macros::operation_error(
+    "com.amazonaws.databrew#UpdateProject",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum UpdateProjectErrorModeled {
+    InternalServerException(InternalServerException),
     ResourceNotFoundException(ResourceNotFoundException),
     ValidationException(ValidationException),
 }
@@ -143,18 +153,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateProject` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateProjectErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateProject"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateProjectErrorModeled::InternalServerException(InternalServerException {
+                message: Some("DataBrew is mounted on an engine that holds no state".to_string()),
+            })
+        })?;
+
+        let region = crate::state::request_region(ctx);
+        // A project is acted upon AS the role it names (model: `RoleArn` — "the IAM role to
+        // be assumed for this request"), so the role this update points the project at is
+        // resolved against this account's IAM, and the trust policy it carries, before
+        // anything is written — the same reading `CreateProject` makes of the role a project
+        // is created with (`crate::state::role_is_unassumable`), awaited with no store guard
+        // held. `ResourceNotFoundException` is this operation's answer about the PROJECT it
+        // addresses, so a role DataBrew cannot assume is refused as the bad input it is.
+        if crate::state::role_is_unassumable(ctx, &region, &input.role_arn).await {
+            return Err(UpdateProjectErrorModeled::ValidationException(ValidationException {
+                message: Some(crate::state::untrusted_role_message(&input.role_arn)),
+            })
+            .into());
+        }
+
+        let now = ::std::time::SystemTime::now();
+        let principal = crate::state::request_principal();
+
+        let mut store = state.lock();
+        // `Name` carries only the modelled length bounds here, which are enforced before
+        // this handler runs: the documented character set is `CreateProject`'s rule for the
+        // name it MINTS, and a name this account holds no project under is answered by the
+        // lookup below with the modelled 404 rather than with a validation error.
+        let Some(record) = store.projects.get_mut(&input.name) else {
+            return Err(UpdateProjectErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::not_found_message("Project", &input.name)),
+                },
+            )
+            .into());
+        };
+
+        record.apply_update(input.role_arn.clone(), input.sample.clone(), now, principal);
+
+        Ok(UpdateProjectOutput {
+            // The instant this update stamped on the project, which is the modification
+            // every later read of it reports (model: `UpdateProjectResponse$
+            // LastModifiedDate` — "the date and time that the project was last modified").
+            last_modified_date: record.audit.wire_last_modified_date(),
+            name: input.name,
+        })
     }
 }

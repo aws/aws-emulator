@@ -19,7 +19,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{label, Emulator, Reply, ARN_PREFIX, CALLER_PRINCIPAL};
+use crate::databrew_harness::{answered_steps, label, Emulator, Reply, ARN_PREFIX, CALLER_PRINCIPAL};
 
 /// The version a recipe carries the moment it is created: the first minor of major 0,
 /// the working version no publish has frozen (`INITIAL_RECIPE_VERSION` in
@@ -145,7 +145,7 @@ async fn a_recipe_round_trips_every_shape_of_steps() {
         );
         assert_eq!(
             described.member("Steps"),
-            body["Steps"],
+            answered_steps(&body["Steps"]),
             "case {case:?}: expected the stored Steps back, got {:?}",
             described.body["Steps"]
         );
@@ -256,7 +256,7 @@ async fn a_recipe_version_resolves_only_a_version_the_recipe_holds() {
         );
         assert_eq!(
             described.member("Steps"),
-            steps,
+            answered_steps(&steps),
             "case {case:?}: expected that version's steps, got {:?}",
             described.body["Steps"]
         );
@@ -425,7 +425,7 @@ async fn a_recipe_name_is_unique_and_from_the_documented_character_set() {
     );
     assert_eq!(
         described.member("Steps"),
-        steps,
+        answered_steps(&steps),
         "case \"duplicate recipe name\": the stored steps must be the first create's, got {:?}",
         described.body["Steps"]
     );

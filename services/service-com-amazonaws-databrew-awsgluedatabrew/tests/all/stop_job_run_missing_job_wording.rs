@@ -16,7 +16,8 @@
 //! the job name may change which identifier the refusal reports or which sentence it is stated
 //! in. The neighbours that must NOT be reworded are asserted beside it: the run READ's and the
 //! run LISTING's own sentence, which ends in a period, the (job, run) PAIR sentence of a run an
-//! existing job never minted, and the bare-kind sentence every job-only lookup states.
+//! existing job never minted, and the bare-kind sentence every lookup of the job's own
+//! definition states.
 
 use serde_json::json;
 
@@ -227,8 +228,8 @@ async fn the_refusal_names_the_job_the_caller_asked_to_stop() {
 
 /// The site decides the wording, and nothing else does: the run READ and the run LISTING state
 /// their own period-ended sentence about the same job name, a run of an EXISTING job states the
-/// pair sentence, and the job-only lookups keep the bare-kind sentence their kind is worded
-/// with.
+/// pair sentence, and the lookups of the job's own definition keep the bare-kind sentence their
+/// kind is worded with.
 #[tokio::test]
 async fn the_neighbouring_sites_keep_their_own_sentences() {
     let emulator = Emulator::new();
@@ -313,11 +314,11 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
         stopped_unknown.status, stopped_unknown.body
     );
 
-    // An operation bound at the job itself addresses no run, so it states the sentence
-    // the job kind's own lookups state, about the job name.
+    // An operation bound at the job's own definition addresses no run, so it states the
+    // sentence the job kind's own lookups state, about the job name — while the run START,
+    // which mints a run of the job, states the run sites' sentence about the job name.
     for (case, method, uri) in [
         ("DescribeJob", "GET", format!("/jobs/{absent}")),
-        ("StartJobRun", "POST", format!("/jobs/{absent}/startJobRun")),
         ("DeleteJob", "DELETE", format!("/jobs/{absent}")),
     ] {
         let refused = emulator.call(method, &uri, None).await;
@@ -328,4 +329,13 @@ async fn the_neighbouring_sites_keep_their_own_sentences() {
             refused.error_message()
         );
     }
+    let started = emulator
+        .call("POST", &format!("/jobs/{absent}/startJobRun"), None)
+        .await;
+    assert_eq!(
+        started.error_message(),
+        described_missing_job_message(absent),
+        "case \"StartJobRun\": expected the run sites' article sentence, got {:?}",
+        started.error_message()
+    );
 }

@@ -33,6 +33,9 @@
 //! (`crate::state::job_execution`). The run is still ADMITTED — a schema mismatch is a
 //! failure of the run, not a refusal of the start.
 //!
+//! A name this account holds no job under is refused `ResourceNotFoundException`, worded
+//! the way this site states a missing job ([`crate::state::not_found_message_stated_by`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -216,7 +219,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(job) = store.jobs.get(&input.name).cloned() else {
                 return Err(StartJobRunErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::not_found_message("Job", &input.name)),
+                        message: Some(crate::state::not_found_message_stated_by(
+                            Self::NAME,
+                            "Job",
+                            &input.name,
+                        )),
                     },
                 )
                 .into());

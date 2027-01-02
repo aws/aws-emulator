@@ -581,6 +581,33 @@ pub async fn listed_run_ids(emulator: &Emulator, job: &str) -> Vec<String> {
 /// `len 20..2048`).
 pub const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/brew";
 
+/// The recipe steps `steps` as a READ of the stored recipe answers them: every step
+/// carries its `ConditionExpressions`, which is the empty list for a step written with
+/// none.
+///
+/// `RecipeStep$ConditionExpressions` is optional on a write while a read answers it for
+/// every step, so a case that states the steps it wrote and expects them back states the
+/// WRITE's shape and compares against this.
+pub fn answered_steps(steps: &Value) -> Value {
+    let Some(steps) = steps.as_array() else {
+        return steps.clone();
+    };
+    steps
+        .iter()
+        .map(|step| {
+            let mut step = step.clone();
+            // A step a case states as something other than an object is left exactly as it
+            // is, so a negative-shape row reports what it sent rather than panicking here.
+            if let Some(object) = step.as_object_mut() {
+                object
+                    .entry("ConditionExpressions")
+                    .or_insert_with(|| json!([]));
+            }
+            step
+        })
+        .collect()
+}
+
 /// The `Outputs` a recipe job writes to: one Amazon S3 location under `key`.
 ///
 /// `CreateRecipeJob` refuses a job that selects NO output at all — a job with nowhere to

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! THE RULE UNDER TEST: a `ResourceNotFoundException` about a missing JOB is worded by the
-//! SITE that states it, and the operations the model binds UNDER a job's run collection
-//! (`GET /jobs/{Name}/jobRuns`, `GET /jobs/{Name}/jobRun/{RunId}`,
-//! `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun` — `smithy_query(query="operation",
+//! SITE that states it, and the operations that address a job's RUNS rather than the job's
+//! own definition (`GET /jobs/{Name}/jobRuns`, `GET /jobs/{Name}/jobRun/{RunId}`,
+//! `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`, `POST /jobs/{Name}/startJobRun` —
+//! `smithy_query(query="operation",
 //! operation="ListJobRuns,DescribeJobRun,StopJobRun,StartJobRun")`) state it with the
-//! definite article and the kind in LOWER case, where an operation bound at the job itself
-//! (`/jobs/{Name}`, `POST /jobs/{Name}/startJobRun`) states the capitalised bare kind. The
-//! run LISTING and the run READ therefore answer one and the same sentence for one and the
-//! same missing job: fixed text `The job ` / ` wasn't found.` around the identifier the
+//! definite article and the kind in LOWER case, where an operation bound at the job's own
+//! definition (`/jobs/{Name}`) states the capitalised bare kind. The
+//! run LISTING, the run READ and the run START therefore answer one and the same sentence
+//! for one and the same missing job: fixed text `The job ` / ` wasn't found.` around the
+//! identifier the
 //! request carried in its `Name` path label, which is the only variable part. (The run STOP
 //! is worded in that same article form about that same `Name` label, without its terminating
 //! period, which `stop_job_run_missing_job_wording.rs` pins.)
@@ -150,9 +152,9 @@ async fn assert_run_listing_refuses(
     }
 }
 
-/// The two run LOOKUPS agree about a missing job and the neighbouring sites keep their own
-/// sentences: the run stop states the period-less form, and every operation bound at the job
-/// itself states the bare-kind sentence.
+/// The run LOOKUPS and the run START agree about a missing job and the neighbouring sites
+/// keep their own sentences: the run stop states the period-less form, and every operation
+/// bound at the job's own definition states the bare-kind sentence.
 #[tokio::test]
 async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences() {
     let emulator = Emulator::new();
@@ -166,12 +168,23 @@ async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences()
     let described = emulator
         .call("GET", &format!("/jobs/{absent}/jobRun/{run_id}"), None)
         .await;
+    let started = emulator
+        .call("POST", &format!("/jobs/{absent}/startJobRun"), None)
+        .await;
     assert_eq!(
         listed.error_message(),
         described.error_message(),
         "case \"the two run lookups\": both address the job's runs, so both state one \
          sentence, got {:?} and {:?}",
         listed.error_message(),
+        described.error_message()
+    );
+    assert_eq!(
+        started.error_message(),
+        described.error_message(),
+        "case \"the run start\": it mints a run of the job, so it states the run sites' \
+         sentence, got {:?} and {:?}",
+        started.error_message(),
         described.error_message()
     );
     assert_eq!(
@@ -198,10 +211,10 @@ async fn the_run_lookups_agree_and_the_neighbouring_sites_keep_their_sentences()
         stopped.error_message()
     );
 
-    // An operation bound at the JOB is no run site: it keeps the job kind's own sentence.
+    // An operation bound at the job's own definition is no run site: it keeps the job
+    // kind's own sentence.
     for (case, method, uri) in [
         ("DescribeJob", "GET", format!("/jobs/{absent}")),
-        ("StartJobRun", "POST", format!("/jobs/{absent}/startJobRun")),
         ("DeleteJob", "DELETE", format!("/jobs/{absent}")),
     ] {
         let refused = emulator.call(method, &uri, None).await;

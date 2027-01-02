@@ -26,7 +26,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{label, Emulator, Reply, ARN_PREFIX, CALLER_PRINCIPAL};
+use crate::databrew_harness::{answered_steps, label, Emulator, Reply, ARN_PREFIX, CALLER_PRINCIPAL};
 
 /// The version a recipe carries the moment it is created: the working draft, which no
 /// publish has frozen (`INITIAL_RECIPE_VERSION` in `src/state.rs`).
@@ -164,11 +164,11 @@ fn update_rows() -> Vec<UpdateRow> {
     rows
 }
 
-/// The definition a draft holds after an update row: an omitted `Steps` is the same
-/// definition as an empty list, because the request carries the draft's WHOLE
-/// definition.
+/// The definition a draft holds after an update row, as a READ of it answers: an omitted
+/// `Steps` is the same definition as an empty list, because the request carries the draft's
+/// WHOLE definition, and every step answers its own condition list.
 fn expected_steps(row: &UpdateRow) -> Value {
-    row.2.clone().unwrap_or_else(|| json!([]))
+    answered_steps(&row.2.clone().unwrap_or_else(|| json!([])))
 }
 
 /// Assert the draft of `name` reports the definition `row` asked for, and that the
@@ -383,7 +383,7 @@ async fn an_update_leaves_every_published_version_alone() {
         );
         assert_eq!(
             draft.member("Steps"),
-            updated_steps,
+            answered_steps(&updated_steps),
             "case {case:?}: the draft must hold what the update wrote, got {:?}",
             draft.body["Steps"]
         );
@@ -398,7 +398,7 @@ async fn an_update_leaves_every_published_version_alone() {
         );
         assert_eq!(
             by_number.member("Steps"),
-            updated_steps,
+            answered_steps(&updated_steps),
             "case {case:?}: the draft addressed by number must hold what the update wrote, \
              got {:?}",
             by_number.body["Steps"]
@@ -423,7 +423,7 @@ async fn an_update_leaves_every_published_version_alone() {
         let frozen = describe_recipe(&emulator, &name, Some("1.0")).await;
         assert_eq!(
             frozen.member("Steps"),
-            frozen_steps,
+            answered_steps(&frozen_steps),
             "case {case:?}: version 1.0 keeps the definition it froze, got {:?}",
             frozen.body["Steps"]
         );
@@ -444,7 +444,7 @@ async fn an_update_leaves_every_published_version_alone() {
         let second = describe_recipe(&emulator, &name, Some("2.0")).await;
         assert_eq!(
             second.member("Steps"),
-            updated_steps,
+            answered_steps(&updated_steps),
             "case {case:?}: version 2.0 must freeze what the update wrote, got {:?}",
             second.body["Steps"]
         );
@@ -522,7 +522,7 @@ async fn the_draft_revises_the_highest_published_major_however_long_the_history(
             let frozen = describe_recipe(&emulator, &name, Some(&frozen_version)).await;
             assert_eq!(
                 frozen.member("Steps"),
-                steps,
+                answered_steps(&steps),
                 "case {case:?}: version {frozen_version} must hold round {round}'s definition, \
                  got {:?}",
                 frozen.body["Steps"]
@@ -537,7 +537,7 @@ async fn the_draft_revises_the_highest_published_major_however_long_the_history(
             );
             assert_eq!(
                 draft.member("Steps"),
-                steps,
+                answered_steps(&steps),
                 "case {case:?}: the draft keeps round {round}'s definition across the publish, \
                  got {:?}",
                 draft.body["Steps"]
@@ -630,7 +630,7 @@ async fn updating_a_recipe_nobody_created_is_refused() {
     let sibling = describe_recipe(&emulator, "right", Some(LATEST_WORKING)).await;
     assert_eq!(
         sibling.member("Steps"),
-        steps,
+        answered_steps(&steps),
         "case \"two siblings\": recipe right keeps its definition, got {:?}",
         sibling.body["Steps"]
     );

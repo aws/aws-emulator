@@ -138,7 +138,10 @@ fn not_found_cases() -> Vec<NotFoundCase> {
                 format!("/jobs/{}/startJobRun", label(name)),
                 None,
             ),
-            expected: |name| format!("Job {name} wasn't found."),
+            // The run START mints a RUN of the job rather than reading the job's own
+            // definition, so a missing job is stated in the run sites' definite-article
+            // form; see `tests/all/job_run_lookup_missing_job_wording.rs`.
+            expected: |name| missing_job_message(name),
             name_max: 240,
         },
         NotFoundCase {
@@ -548,12 +551,11 @@ async fn each_sentence_varies_with_the_request_and_leaves_job_lookups_alone() {
         error_message(&other_job)
     );
 
-    // An operation bound at the JOB itself addresses no run, so it keeps the sentence the
-    // job kind's own lookups state: the run sites' sentences reach the operations bound
-    // under the job's run collection, and no further.
+    // An operation bound at the job's own DEFINITION addresses no run, so it keeps the
+    // sentence the job kind's own lookups state, while the run START — which mints a run of
+    // the job — states the run sites' sentence.
     for (case, method, uri) in [
         ("DescribeJob", "GET", "/jobs/absent-job"),
-        ("StartJobRun", "POST", "/jobs/absent-job/startJobRun"),
         ("DeleteJob", "DELETE", "/jobs/absent-job"),
     ] {
         let refused = emulator.call(method, uri, None).await;
@@ -564,6 +566,15 @@ async fn each_sentence_varies_with_the_request_and_leaves_job_lookups_alone() {
             error_message(&refused)
         );
     }
+    let started = emulator
+        .call("POST", "/jobs/absent-job/startJobRun", None)
+        .await;
+    assert_eq!(
+        error_message(&started),
+        missing_job_message("absent-job"),
+        "case \"StartJobRun\": expected the run sites' article sentence, got {:?}",
+        error_message(&started)
+    );
 }
 
 /// Which of the two sentences a run lookup states is decided by the IDENTIFIER that did

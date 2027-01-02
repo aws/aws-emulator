@@ -200,8 +200,9 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// the kind alone — but not quite every one: the recipe PUBLISH states the recipe sentence
 /// without its terminating period while every recipe read ends in one, the operations that
 /// address a job's RUNS state a missing JOB with the definite article and the kind in lower
-/// case where every lookup of the job itself states the bare kind (the run READ and the run
-/// LISTING ending in a period and the run STOP not), and the project-session START states
+/// case where every lookup of the job itself states the bare kind (the run READ, the run
+/// LISTING and the run START ending in a period and the run STOP not), and the
+/// project-session START states
 /// the project sentence without its terminating period while every project read ends in one,
 /// and the ruleset writes and listings that resolve the DATASET a ruleset targets state a
 /// missing dataset in the past tense where every dataset
@@ -211,21 +212,24 @@ pub fn not_found_message(kind: &str, identifier: &str) -> String {
 /// stated at, and a site off this list keeps its kind's form, so one row here can never
 /// reword another operation.
 ///
-/// The run sites are the operations the model binds UNDER the job's run collection
+/// The run sites are the operations that address a job's RUNS rather than the job's own
+/// definition — the operations the model binds under the job's run collection
 /// (`GET /jobs/{Name}/jobRuns`, `GET /jobs/{Name}/jobRun/{RunId}`,
-/// `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`); an operation bound at the job itself
-/// (`/jobs/{Name}`, `POST /jobs/{Name}/startJobRun`) is no run site and keeps the job
-/// kind's own sentence.
+/// `POST /jobs/{Name}/jobRun/{RunId}/stopJobRun`) and the run START bound beside it
+/// (`POST /jobs/{Name}/startJobRun`), which mints a run rather than reading the job. An
+/// operation bound at the job's own definition (`/jobs/{Name}`) is no run site and keeps
+/// the job kind's own sentence.
 ///
 /// The TAG-plane sites are the operations the model binds at `/tags/{ResourceArn}`: they
 /// address their resource by ARN rather than by name, and their refusal is the fixed
 /// sentence about the resource that ARN addressed, naming neither the kind nor the name the
 /// ARN carries. A row's kind is therefore `None` — the form answers for EVERY kind an ARN
 /// can address, since the kind is no part of what it states.
-const SITE_NOT_FOUND_FORMS: [(&str, Option<&str>, NotFoundForm); 11] = [
+const SITE_NOT_FOUND_FORMS: [(&str, Option<&str>, NotFoundForm); 12] = [
     ("PublishRecipe", Some("Recipe"), NotFoundForm::KindPredicate),
     ("DescribeJobRun", Some("Job"), NotFoundForm::ArticleSentence),
     ("ListJobRuns", Some("Job"), NotFoundForm::ArticleSentence),
+    ("StartJobRun", Some("Job"), NotFoundForm::ArticleSentence),
     ("StopJobRun", Some("Job"), NotFoundForm::ArticlePredicate),
     (
         "StartProjectSession",
@@ -1210,6 +1214,33 @@ pub struct ProjectRecord {
 }
 
 impl ProjectRecord {
+    /// Apply an `UpdateProject` request's definition onto this record and stamp the audit's
+    /// last-modified pair, so a later `DescribeProject`/`ListProjects` serves what the
+    /// update wrote.
+    ///
+    /// `UpdateProject` is a PUT carrying the project's whole changeable definition (model:
+    /// `UpdateProject` `PUT /projects/{Name}` with `RoleArn` required and `Sample`
+    /// optional), so each of those members is REPLACED by what the request carries: an
+    /// omitted `Sample` leaves the project reading the documented default rather than the
+    /// sample it was last given, exactly as a create carrying none does
+    /// ([`ProjectRecord::effective_sample`]). The members this request carries none of —
+    /// the name, the dataset it acts upon, the recipe it develops, the ARN, the tags, the
+    /// create pair and any session opened on it — are not the operation's to change.
+    pub fn apply_update(
+        &mut self,
+        role_arn: String,
+        sample: Option<Sample>,
+        at: SystemTime,
+        principal: String,
+    ) {
+        self.role_arn = role_arn;
+        // Stored as the request carried it, for the reason the create stores it that way:
+        // a project asking for no sample keeps reading the documented default rather than
+        // a frozen copy of it.
+        self.sample = sample;
+        self.audit.modified(at, principal);
+    }
+
     /// Record one session action performed on this project and answer the `ActionId` that
     /// identifies it — "a unique identifier for the action that was performed" (model:
     /// `SendProjectSessionActionResponse$ActionId`).
@@ -1907,6 +1938,29 @@ impl JobRecord {
     }
 }
 
+/// A recipe step as the store HOLDS it: the action the request carried, and the step's
+/// condition list made EXPLICIT — a step stated with no conditions holds the empty list.
+///
+/// `ConditionExpressions` is "one or more conditions that must be met for the recipe step
+/// to succeed" (model: `RecipeStep$ConditionExpressions`, a `ConditionExpressionList`) and
+/// is optional on a write, while a READ answers the conditions the step carries for every
+/// step it reports: the conditions of a step are a LIST, and a step carrying none carries
+/// the empty one rather than nothing at all. Normalising on the way IN is what keeps the
+/// reads of a step from drifting apart — `DescribeRecipe`, `ListRecipes` and
+/// `ListRecipeVersions` each serve the stored step as it stands — and what makes a step
+/// appended by a session action read like one a write carried.
+fn stored_recipe_step(step: RecipeStep) -> RecipeStep {
+    RecipeStep {
+        action: step.action,
+        condition_expressions: Some(step.condition_expressions.unwrap_or_default()),
+    }
+}
+
+/// Every step of a recipe definition as the store holds it ([`stored_recipe_step`]).
+fn stored_recipe_steps(steps: Vec<RecipeStep>) -> Vec<RecipeStep> {
+    steps.into_iter().map(stored_recipe_step).collect()
+}
+
 impl RecipeRecord {
     /// The recipe `principal` created at `at`: one working version holding the
     /// definition the request carried, and no published version, since a create
@@ -1928,7 +1982,7 @@ impl RecipeRecord {
             working: RecipeVersionRecord {
                 version: INITIAL_RECIPE_VERSION.to_string(),
                 description,
-                steps,
+                steps: stored_recipe_steps(steps),
                 publish_description: None,
                 published_by: None,
                 published_date: None,
@@ -1960,7 +2014,7 @@ impl RecipeRecord {
         principal: String,
     ) {
         self.working.description = description;
-        self.working.steps = steps;
+        self.working.steps = stored_recipe_steps(steps);
         self.working.audit.modified(at, principal);
     }
 
@@ -1977,7 +2031,7 @@ impl RecipeRecord {
     ///
     /// The caller appends only while the draft has room ([`RecipeRecord::working_steps_at_capacity`]).
     pub fn append_working_step(&mut self, step: RecipeStep, at: SystemTime, principal: String) {
-        self.working.steps.push(step);
+        self.working.steps.push(stored_recipe_step(step));
         self.working.audit.modified(at, principal);
     }
 

@@ -19,7 +19,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{label, Emulator, Reply, ARN_PREFIX, CALLER_PRINCIPAL};
+use crate::databrew_harness::{answered_steps, label, Emulator, Reply, ARN_PREFIX, CALLER_PRINCIPAL};
 
 /// The alias naming the version development continues on (model:
 /// `Recipe$RecipeVersion`), which this listing never reports.
@@ -281,7 +281,7 @@ async fn the_listing_reports_every_published_version_and_never_the_draft() {
                     );
                     assert_eq!(
                         item.get("Steps"),
-                        Some(&steps),
+                        Some(&answered_steps(&steps)),
                         "case {case:?}: item {version} must hold the definition it froze, \
                          got {item:?}"
                     );
@@ -412,7 +412,7 @@ async fn each_listed_version_holds_the_definition_it_froze() {
         let item = &listed(&listing)[index];
         assert_eq!(
             item.get("Steps"),
-            Some(steps),
+            Some(&answered_steps(steps)),
             "case {case:?}: version {version} must hold the definition it froze, got {item:?}"
         );
     }

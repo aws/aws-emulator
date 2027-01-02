@@ -34,7 +34,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{label, Emulator, Reply, CALLER_PRINCIPAL};
+use crate::databrew_harness::{answered_steps, label, Emulator, Reply, CALLER_PRINCIPAL};
 
 /// The alias naming the most recent published version (model: `Recipe$RecipeVersion`).
 const LATEST_PUBLISHED: &str = "LATEST_PUBLISHED";
@@ -231,7 +231,7 @@ async fn a_publish_freezes_the_working_definition_at_the_next_whole_version() {
                     );
                     assert_eq!(
                         frozen.member("Steps"),
-                        steps,
+                        answered_steps(&steps),
                         "case {case:?}: version {expected_version} must hold the definition it \
                          froze, got {:?}",
                         frozen.body["Steps"]
@@ -316,7 +316,7 @@ async fn a_publish_freezes_the_working_definition_at_the_next_whole_version() {
                 );
                 assert_eq!(
                     draft.member("Steps"),
-                    steps,
+                    answered_steps(&steps),
                     "case {case:?}: the draft keeps its definition across publish \
                      {publish_index}, got {:?}",
                     draft.body["Steps"]
@@ -441,7 +441,7 @@ async fn an_earlier_version_keeps_the_definition_it_was_frozen_with() {
         );
         assert_eq!(
             held.member("Steps"),
-            *steps,
+            answered_steps(steps),
             "case {case:?}: version {version} must hold the definition it froze, got {:?}",
             held.body["Steps"]
         );

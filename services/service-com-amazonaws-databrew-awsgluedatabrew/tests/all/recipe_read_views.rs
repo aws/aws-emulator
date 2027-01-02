@@ -31,7 +31,7 @@
 
 use serde_json::{json, Value};
 
-use crate::databrew_harness::{label, Emulator, Reply};
+use crate::databrew_harness::{answered_steps, label, Emulator, Reply};
 
 /// The alias naming the most recent published version (model: `Recipe$RecipeVersion`).
 const LATEST_PUBLISHED: &str = "LATEST_PUBLISHED";
@@ -372,7 +372,7 @@ async fn an_edited_draft_leaves_each_frozen_version_with_the_body_it_took() {
         assert_description(&draft, case, addressed, Some("the second draft"));
         assert_eq!(
             draft.member("Steps"),
-            second_steps,
+            answered_steps(&second_steps),
             "case {case:?}: the draft read {addressed} must hold what the update wrote, got {:?}",
             draft.body["Steps"]
         );
