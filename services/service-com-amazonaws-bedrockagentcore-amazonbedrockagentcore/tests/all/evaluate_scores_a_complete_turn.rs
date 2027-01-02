@@ -2,13 +2,14 @@
 
 //! What `Evaluate` ANSWERS for a unit whose span data is complete.
 //!
-//! The rule under test: **a unit of a service-provided evaluator whose own spans each carry
-//! their log event is RATED — the result carries a `label`, a `value` inside the evaluator's
-//! scale and the `explanation` saying what was measured, and no `errorCode` at all — and that
-//! value is the MEASUREMENT of what the unit's spans recorded against the ground truth the
-//! request supplied for it, so it moves with what was recorded and with what was expected.** A
-//! unit missing a log event of its own span data still carries `LogEventMissingException` and no
-//! rating, beside the rated one, because completeness is decided per unit.
+//! The rule under test: **a unit of a service-provided evaluator is RATED where the span data
+//! the request submitted is complete — the result carries a `label`, a `value` inside the
+//! evaluator's scale and the `explanation` saying what was measured, and no `errorCode` at all —
+//! and that value is the MEASUREMENT of what the unit's spans recorded against the ground truth
+//! the request supplied for it, so it moves with what was recorded and with what was expected.**
+//! Where the submitted span data has a gap, no unit of that request is rated: every result
+//! carries `LogEventMissingException` naming the span that arrived without its log event, whether
+//! or not that span belongs to the unit the result is about.
 //!
 //! The rows differ along what the measurement generalises over: which kind of ground truth the
 //! request supplies (none at all, an expected response, assertions, an expected trajectory), how
@@ -44,7 +45,8 @@ const SPAN_SILENT: &str = "a2fb4a1d1a96d312";
 /// alternative spells one.
 const EVALUATOR: &str = "Builtin.Helpfulness";
 
-/// The `errorCode` a result carries when a span of the unit arrived without its log event.
+/// The `errorCode` a result carries when a span of the submitted data arrived without its log
+/// event.
 const LOG_EVENTS_MISSING: &str = "LogEventMissingException";
 
 /// What the rated turn answered with.
@@ -177,11 +179,10 @@ struct Row<'a> {
     value: f64,
 }
 
-/// RULE: see this module's header — a complete unit is rated, the rating is the measurement of
-/// what it recorded against what was expected of it, and an incomplete sibling unit is still
-/// reported as missing its log event rather than rated.
+/// RULE: see this module's header — a unit of a request whose span data is complete is rated, and
+/// the rating is the measurement of what it recorded against what was expected of it.
 #[tokio::test]
-async fn a_complete_turn_is_rated_by_what_it_recorded_beside_an_incomplete_one() {
+async fn a_complete_turn_is_rated_by_what_it_recorded() {
     let rows: Vec<Row> = vec![
         Row {
             case: "no ground truth at all, so the turn's own span data is measured",
@@ -241,11 +242,10 @@ async fn a_complete_turn_is_rated_by_what_it_recorded_beside_an_incomplete_one()
     for row in &rows {
         let router = emulator();
         let case = row.case;
-        let mut spans = scored_turn(row.answer, row.called);
-        spans.push(silent_turn());
+        let spans = scored_turn(row.answer, row.called);
         let mut body = json!({
             "evaluationInput": {"sessionSpans": spans},
-            "evaluationTarget": {"traceIds": [TRACE_SCORED, TRACE_SILENT]},
+            "evaluationTarget": {"traceIds": [TRACE_SCORED]},
         });
         if let Some(reference) = &row.reference {
             body["evaluationReferenceInputs"] = json!([reference]);
@@ -259,7 +259,7 @@ async fn a_complete_turn_is_rated_by_what_it_recorded_beside_an_incomplete_one()
         let answered_results = results(&answered);
         assert_eq!(
             answered_results.len(),
-            2,
+            1,
             "case {case:?}: expected one result per targeted trace, got {answered}"
         );
 
@@ -300,26 +300,6 @@ async fn a_complete_turn_is_rated_by_what_it_recorded_beside_an_incomplete_one()
             "case {case:?}: expected the result to report the turn it is about, got {rated}"
         );
         verdicts.push((value, label));
-
-        // The sibling turn that arrived without its log events is NOT rated, whatever the other
-        // one scored.
-        let silent = &answered_results[1];
-        assert_eq!(
-            text(silent, "errorCode"),
-            LOG_EVENTS_MISSING,
-            "case {case:?}: expected the turn with no log event to say so, got {silent}"
-        );
-        for missing in ["value", "label", "explanation"] {
-            assert!(
-                absent(silent, missing),
-                "case {case:?}: an unrated result carries no {missing}, got {silent}"
-            );
-        }
-        assert!(
-            text(silent, "errorMessage").contains(SPAN_SILENT),
-            "case {case:?}: expected the sentence to name the span missing its log event, got \
-             {silent}"
-        );
     }
 
     // The label is the verdict the score falls under: every row that measured everything it was
@@ -347,21 +327,19 @@ async fn a_complete_turn_is_rated_by_what_it_recorded_beside_an_incomplete_one()
     );
 }
 
-/// A span targeted on its own is rated over that span alone, so a tool call that recorded the
-/// tool it called is rated beside the sibling that recorded nothing — the same rule a level
-/// down from the turn.
+/// A span targeted on its own is rated too where the submitted span data is complete, so a tool
+/// call that recorded the tool it called is rated — the same rule a level down from the turn.
 #[tokio::test]
 async fn a_targeted_span_that_recorded_its_tool_is_rated() {
     let router = emulator();
-    let mut spans = scored_turn(ANSWER, &["search"]);
-    spans.push(silent_turn());
+    let spans = scored_turn(ANSWER, &["search"]);
     let tool_span = tool_span_id(0);
 
     let (status, answered) = evaluate(
         &router,
         json!({
             "evaluationInput": {"sessionSpans": spans},
-            "evaluationTarget": {"spanIds": [tool_span, SPAN_SILENT]},
+            "evaluationTarget": {"spanIds": [tool_span, SPAN_SCORED]},
         }),
     )
     .await;
@@ -375,16 +353,83 @@ async fn a_targeted_span_that_recorded_its_tool_is_rated() {
         2,
         "expected one result per targeted span, got {answered}"
     );
-    let rated = &answered_results[0];
-    assert!(
-        absent(rated, "errorCode")
-            && rated.get("value").and_then(Value::as_f64) == Some(1.0)
-            && !text(rated, "label").is_empty(),
-        "expected the tool call that recorded its tool to be rated, got {rated}"
-    );
-    assert_eq!(
-        text(&answered_results[1], "errorCode"),
-        LOG_EVENTS_MISSING,
-        "expected the span that recorded nothing to say so, got {answered}"
-    );
+    for (at, rated) in answered_results.iter().enumerate() {
+        assert!(
+            absent(rated, "errorCode")
+                && rated.get("value").and_then(Value::as_f64) == Some(1.0)
+                && !text(rated, "label").is_empty(),
+            "result {at}: expected the span that recorded what happened inside it to be rated, \
+             got {rated}"
+        );
+    }
+}
+
+/// RULE: where the submitted span data has a gap, NO unit of that request is rated — every result
+/// reports the span that arrived without its log event, whether or not it belongs to the unit
+/// that result is about.
+///
+/// The rows differ along the level the request asks at (the traces of the session, one targeted
+/// turn, and the whole session with nothing targeted), because the gap is in the submitted data
+/// at every one of them.
+#[tokio::test]
+async fn a_gap_in_the_submitted_span_data_leaves_every_unit_unrated() {
+    // (case, what the request targets, how many results it is answered with)
+    let rows: Vec<(&str, Option<Value>, usize)> = vec![
+        (
+            "both traces of the session targeted",
+            Some(json!({"traceIds": [TRACE_SCORED, TRACE_SILENT]})),
+            2,
+        ),
+        (
+            "the complete turn targeted on its own",
+            Some(json!({"traceIds": [TRACE_SCORED]})),
+            1,
+        ),
+        (
+            "the span of the complete turn targeted",
+            Some(json!({"spanIds": [SPAN_SCORED]})),
+            1,
+        ),
+        ("nothing targeted, so the whole session", None, 1),
+    ];
+
+    for (case, target, expected) in rows {
+        let router = emulator();
+        let mut spans = scored_turn(ANSWER, &["search"]);
+        spans.push(silent_turn());
+        let mut body = json!({"evaluationInput": {"sessionSpans": spans}});
+        if let Some(target) = target {
+            body["evaluationTarget"] = target;
+        }
+
+        let (status, answered) = evaluate(&router, body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} with {answered}"
+        );
+        let answered_results = results(&answered);
+        assert_eq!(
+            answered_results.len(),
+            expected,
+            "case {case:?}: expected {expected} result(s), got {answered}"
+        );
+        for (at, result) in answered_results.iter().enumerate() {
+            assert_eq!(
+                text(result, "errorCode"),
+                LOG_EVENTS_MISSING,
+                "case {case:?}: result {at} is answered on incomplete span data, got {result}"
+            );
+            assert!(
+                text(result, "errorMessage").contains(SPAN_SILENT),
+                "case {case:?}: result {at} must name the span the submitted data is missing a \
+                 log event for, got {result}"
+            );
+            for missing in ["value", "label", "explanation"] {
+                assert!(
+                    absent(result, missing),
+                    "case {case:?}: an unrated result carries no {missing}, got {result}"
+                );
+            }
+        }
+    }
 }
