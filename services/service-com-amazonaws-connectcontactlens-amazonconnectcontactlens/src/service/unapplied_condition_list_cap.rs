@@ -24,7 +24,10 @@
 //!
 //! What still bounds a filter: this service's OWN ceiling on how many condition entries one
 //! request may carry into evaluation ([`MAX_EVALUATED_CONDITIONS`]), checked before such a
-//! request is served. Relaxing the modelled maximum MOVES the clamp from the model's walk to
+//! request is served — whether or not the model's own walk found anything to complain about,
+//! since a filter breaking no modelled maximum can still carry far more entries than the
+//! ceiling admits ([`clause_over_the_ceiling`]). Relaxing the modelled maximum MOVES the clamp
+//! from the model's walk to
 //! that ceiling rather than removing it — the shape
 //! `services/service-com-amazonaws-appconfig-amazonappconfig/src/service/unenforced_treatments_bound.rs`
 //! takes for its own relaxed bound. The cost a filter drives is the PRODUCT of the conditions
@@ -135,12 +138,42 @@ pub(super) fn stated_over_the_ceiling(violations: &[Violation]) -> Vec<Violation
         .collect()
 }
 
+/// The clause a filter past [`MAX_EVALUATED_CONDITIONS`] is refused with where the walk found
+/// nothing to restate, and `None` for a filter this service evaluates.
+///
+/// The ceiling is this service's OWN requirement, so it is broken by a filter the model's walk
+/// is content with as much as by one it complains about: every condition list of the filter is
+/// `@length(max: 25)` and the filter nests one list inside each element of another, so a filter
+/// breaking no modelled maximum still carries far more entries than the ceiling admits. Such a
+/// request has no clause of the walk's to restate ([`stated_over_the_ceiling`] restates what the
+/// walk found, which is nothing), and refusing it is what makes relaxing the modelled maximum a
+/// MOVE of the clamp rather than its removal.
+///
+/// The clause is stated at the member the request carries the filter on, because the count is
+/// over the filter as a WHOLE rather than over one of its lists, and echoes the entries counted
+/// the way the walk renders a collection it length-checked (`<n> items`), so a client reads one
+/// wording whichever side of the walk answered.
+#[must_use]
+pub(super) fn clause_over_the_ceiling(members: Option<&Map<String, Value>>) -> Option<Violation> {
+    let carried = carried_conditions(members);
+    (carried > MAX_EVALUATED_CONDITIONS).then(|| Violation {
+        path: path::member(LIST_FILTER_MEMBER),
+        kind: ViolationKind::MaxLength(i64::try_from(MAX_EVALUATED_CONDITIONS).unwrap_or(i64::MAX)),
+        value: Some(format!("{carried} items")),
+        sensitive: false,
+    })
+}
+
 /// Whether the filter the request carries is one this service evaluates at all: at most
 /// [`MAX_EVALUATED_CONDITIONS`] condition entries, counted over every condition list of it.
 ///
 /// Read from the request's body as it arrived ([`super::front_door::body_members`]), because
 /// this is asked ahead of the walk that builds the operation's input. A body carrying no filter
 /// carries no condition and is within the ceiling.
+///
+/// The complement of [`clause_over_the_ceiling`], which states the clause such a filter is
+/// refused with: both read the one count, so the request a refusal is stated for is exactly the
+/// request this answers `false` for.
 #[must_use]
 pub(super) fn within_the_evaluated_ceiling(members: Option<&Map<String, Value>>) -> bool {
     carried_conditions(members) <= MAX_EVALUATED_CONDITIONS
@@ -393,6 +426,82 @@ mod tests {
                 "case {case:?}: expected within_the_evaluated_ceiling == {evaluated} for \
                  {} entries, got {found}",
                 carried_conditions(Some(&members))
+            );
+        }
+    }
+
+    /// RULE: a filter breaking no modelled maximum is refused all the same once it carries more
+    /// condition entries than this service evaluates — the clause states that ceiling, at the
+    /// member the filter was carried on, echoing the entries counted.
+    ///
+    /// The rows span what the rule generalises over: each side of the ceiling, filters the
+    /// model's own maxima admit (at most 25 entries per condition list, each or-condition
+    /// carrying a list of its own) as well as ones they do not, and which of the filter's lists
+    /// the entries sit in.
+    #[test]
+    fn a_model_valid_filter_past_the_ceiling_states_the_ceilings_own_clause() {
+        let ceiling = i64::try_from(MAX_EVALUATED_CONDITIONS).unwrap_or(i64::MAX);
+        // (case, the body's members, the entries the clause must echo — none for a filter
+        //  this service evaluates)
+        let rows: [(&str, Map<String, Value>, Option<usize>); 6] = [
+            ("no filter at all", Map::new(), None),
+            ("a model-valid filter at the ceiling", carried(16, 15), None),
+            (
+                "the largest filter every modelled maximum admits",
+                carried(25, 25),
+                Some(650),
+            ),
+            (
+                "a model-valid filter just past the ceiling",
+                carried(17, 15),
+                Some(272),
+            ),
+            (
+                "entries spread over nested lists, past the ceiling",
+                carried(MAX_EVALUATED_CONDITIONS / 2 + 1, 1),
+                Some(MAX_EVALUATED_CONDITIONS + 2),
+            ),
+            (
+                "the nested tag conditions of one or-condition past it",
+                carried(1, MAX_EVALUATED_CONDITIONS),
+                Some(MAX_EVALUATED_CONDITIONS + 1),
+            ),
+        ];
+
+        for (case, members, echoed) in rows {
+            let clause = clause_over_the_ceiling(Some(&members));
+            let Some(entries) = echoed else {
+                assert!(
+                    clause.is_none(),
+                    "case {case:?}: expected no clause for {} entries, got {clause:?}",
+                    carried_conditions(Some(&members))
+                );
+                continue;
+            };
+            let clause = clause.unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: expected the ceiling's own clause for {} entries, got none",
+                    carried_conditions(Some(&members))
+                )
+            });
+            assert_eq!(
+                clause.kind,
+                ViolationKind::MaxLength(ceiling),
+                "case {case:?}: expected the clause to state the ceiling {ceiling}, got {:?}",
+                clause.kind
+            );
+            assert_eq!(
+                clause.path,
+                path::member(LIST_FILTER_MEMBER),
+                "case {case:?}: expected the clause at the member the filter was carried on, \
+                 got {:?}",
+                clause.path
+            );
+            assert_eq!(
+                clause.value.as_deref(),
+                Some(format!("{entries} items").as_str()),
+                "case {case:?}: expected the entries counted to be echoed, got {:?}",
+                clause.value
             );
         }
     }

@@ -53,7 +53,9 @@
 //! `CategoriesAttributeFilter` carries ([`super::unapplied_condition_list_cap`], which states
 //! that rule and the recorded behaviour behind it). Every refusal here is worded over the
 //! APPLIED violations alone ([`applied_requirements`]), and a request whose only violation is
-//! that bound is not refused at all — [`judged`] answers it [`BodyStage::PastTheWalk`].
+//! that bound is not refused at all — [`judged`] answers it [`BodyStage::PastTheWalk`] — while
+//! a filter past the ceiling that bound moved to is refused on the ceiling's own clause,
+//! whether the walk found something to restate or nothing at all.
 
 use ::aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use ::aws_smithy_schema::{Schema, ShapeType};
@@ -127,14 +129,23 @@ pub(super) fn judged<O: Operation>(
     if applied.is_empty() && !violations.is_empty() && !at_the_collecting_bound && evaluated {
         return BodyStage::PastTheWalk;
     }
-    let stated = if applied.is_empty() {
+    let stated = if !applied.is_empty() {
+        applied
+    } else if violations.is_empty() {
+        // The walk found nothing at all, so there is no clause of its own to restate — and a
+        // filter the walk is content with can still be past the ceiling, since the modelled
+        // maxima together admit more entries than it. The ceiling states its own clause
+        // ([`super::unapplied_condition_list_cap::clause_over_the_ceiling`]), and a filter
+        // within it leaves this empty, which is not a refusal at all.
+        super::unapplied_condition_list_cap::clause_over_the_ceiling(members)
+            .into_iter()
+            .collect()
+    } else {
         // Nothing this service applies was found, so what refused the request is its OWN
         // ceiling: the clause states the bound the request was measured against rather than
         // the modelled maximum it was not
         // ([`super::unapplied_condition_list_cap::stated_over_the_ceiling`]).
         super::unapplied_condition_list_cap::stated_over_the_ceiling(&violations)
-    } else {
-        applied
     };
     match refusal_for(&stated, O::INPUT_SCHEMA, members).and_then(|refused| {
         protocol

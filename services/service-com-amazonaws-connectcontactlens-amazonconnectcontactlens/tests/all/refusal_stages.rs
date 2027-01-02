@@ -27,7 +27,8 @@
 //!    it reaches the contact lookup, and a request breaking it beside a requirement this
 //!    service does apply is refused for that requirement alone — while relaxing it MOVES the
 //!    clamp to this service's own ceiling on how many conditions one request carries into
-//!    evaluation, past which a filter is refused;
+//!    evaluation, past which a filter is refused — whether or not it breaks a modelled maximum
+//!    as well;
 //! 5. a tag condition of that filter states the comparison it is — the tag it reads and the
 //!    value that tag is compared against — and a filter carrying one that does not is refused
 //!    `InvalidRequestException` (HTTP 400) with the fixed sentence `Bad request.` ahead of the
@@ -76,6 +77,11 @@ const CONTACT: &str = "b5f87632-2a3b-4c5d-9e8f-0a1b2c3d4e5f";
 
 /// The fixed sentence the lookup stage refuses a contact with no stored session with.
 const NOT_FOUND_MESSAGE: &str = "Real-time contact analysis not found.";
+
+/// This service's own ceiling on how many condition entries one request's filter carries into
+/// evaluation (`src/service/unapplied_condition_list_cap.rs`), which is not a figure the model
+/// declares anywhere.
+const MAX_EVALUATED_CONDITIONS: usize = 256;
 
 /// What one call answered: its status, the restJson1 error discriminator and the parsed body.
 #[derive(Debug)]
@@ -1255,6 +1261,17 @@ fn or_conditions(count: usize) -> Value {
     )
 }
 
+/// `count` or-conditions, each carrying `each` tag conditions of its own — so the filter
+/// carries `count * (1 + each)` condition entries while every one of its lists stays inside
+/// the modelled maximum as long as neither number exceeds it.
+fn nested_or_conditions(count: usize, each: usize) -> Value {
+    Value::Array(
+        (0..count)
+            .map(|_| json!({ "TagConditions": tag_conditions(each) }))
+            .collect(),
+    )
+}
+
 /// The request of [`request`] carrying `filter` as its `ListFilter`.
 fn filtered(instance: &str, contact: &str, filter: Value) -> Value {
     let mut body = request(instance, Some(contact), None);
@@ -1645,6 +1662,108 @@ async fn a_filter_past_the_services_own_ceiling_is_refused() {
             );
             assert_no_segments(case, &reply);
         }
+    }
+}
+
+/// RULE: the ceiling is this service's OWN requirement, so a filter satisfying every modelled
+/// maximum is refused all the same once it carries more condition entries than the service
+/// evaluates — the refusal states that ceiling and reports nothing of the contact.
+///
+/// Every row stays inside each condition list's modelled `@length(max: 25)`
+/// (`smithy_query(query="shape",shape="CategoriesAttributeFilter,CategoriesAttributeAndCondition")`),
+/// so the model's own walk finds nothing to complain about; the rows span each side of the
+/// ceiling — at it, one entry past it, and the largest filter those maxima admit (25
+/// or-conditions of 25 tag conditions each) — and which of the filter's lists the entries sit
+/// in.
+#[tokio::test]
+async fn a_filter_within_every_modelled_maximum_is_refused_past_the_ceiling() {
+    let emulator = Emulator::new();
+    emulator.seed(INSTANCE, CONTACT);
+    // (case, the `ListFilter`, the condition entries it carries, whether it is evaluated)
+    let rows: [(&str, Value, usize, bool); 5] = [
+        (
+            "an and-condition's tag conditions at their modelled maximum",
+            categories_filter(json!({ "AndCondition": { "TagConditions": tag_conditions(25) } })),
+            26,
+            true,
+        ),
+        (
+            "a model-valid filter at the ceiling",
+            categories_filter(json!({ "OrConditions": nested_or_conditions(16, 15) })),
+            MAX_EVALUATED_CONDITIONS,
+            true,
+        ),
+        (
+            "a model-valid filter one entry past the ceiling",
+            categories_filter(json!({
+                "OrConditions": Value::Array(
+                    nested_or_conditions(16, 15)
+                        .as_array()
+                        .expect("the or-conditions are a list")
+                        .iter()
+                        .cloned()
+                        .chain(std::iter::once(json!({ "TagConditions": [] })))
+                        .collect(),
+                )
+            })),
+            MAX_EVALUATED_CONDITIONS + 1,
+            false,
+        ),
+        (
+            "the largest filter every modelled maximum admits",
+            categories_filter(json!({ "OrConditions": nested_or_conditions(25, 25) })),
+            650,
+            false,
+        ),
+        (
+            "25 or-conditions of 24 tag conditions each",
+            categories_filter(json!({ "OrConditions": nested_or_conditions(25, 24) })),
+            625,
+            false,
+        ),
+    ];
+
+    for (case, filter, entries, evaluated) in rows {
+        let reply = emulator
+            .list(ACCOUNT_KEY, &filtered(INSTANCE, CONTACT, filter))
+            .await;
+        if evaluated {
+            assert_eq!(
+                reply.status, 200,
+                "case {case:?}: {entries} entries are within the ceiling, so the session must \
+                 be reported, got {} {:?} with {:?}",
+                reply.status, reply.error_code, reply.body
+            );
+            assert!(
+                reply.body.get("Segments").is_some(),
+                "case {case:?}: expected the reported page, got {:?}",
+                reply.body
+            );
+            continue;
+        }
+        assert_eq!(
+            (reply.status, reply.error_code.as_str()),
+            (400, "InvalidRequestException"),
+            "case {case:?}: {entries} entries are past the ceiling, so the modelled refusal is \
+             owed, got {} {:?} with {:?}",
+            reply.status,
+            reply.error_code,
+            reply.body
+        );
+        // The clause states the bound the request was measured against — this service's own
+        // ceiling — and echoes the entries counted over the whole filter.
+        let echoed = format!("{entries} items");
+        let expected = format!(
+            r#"Invalid request body: [string "{echoed}" is too long (length: {}, maximum allowed: {MAX_EVALUATED_CONDITIONS})]"#,
+            echoed.chars().count()
+        );
+        assert_eq!(
+            reply.message(),
+            expected,
+            "case {case:?}: expected {expected:?}, got {:?}",
+            reply.message()
+        );
+        assert_no_segments(case, &reply);
     }
 }
 
