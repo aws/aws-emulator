@@ -133,6 +133,20 @@ fn names_the_query_protocol() -> RtRequest {
     marker
 }
 
+/// A request that names the JSON protocol and nothing else, for the same question.
+///
+/// The OpenTelemetry protocol's metrics export ([`super::otlp_metrics`]) carries its own media
+/// type and names none of this service's protocols, yet this endpoint SERVES it: the route is
+/// claimed in front of dispatch, so the request is not one in no protocol of this service, which
+/// the router refuses before any operation is named. The protocol it is answered under is the
+/// JSON one — the protocol the batch it is read as is handed to the modelled publish in — and it
+/// is asked FOR here rather than constructed, exactly as the query one is.
+fn names_the_json_protocol() -> RtRequest {
+    let mut marker = RtRequest::new(SdkBody::empty());
+    marker.headers_mut().insert(RPC_TARGET_HEADER, "export");
+    marker
+}
+
 /// The header that names the Smithy RPC v2 CBOR protocol, and the value it carries: "the
 /// `smithy-protocol` header… MUST be set to `rpc-v2-cbor`" (that protocol's specification).
 ///
@@ -273,6 +287,15 @@ impl<D: ErasedServiceDefinition> ErasedServiceDefinition for TheProtocolOfTheReq
     }
 
     fn wire_protocol(&self, req: &RtRequest) -> WireProtocol<'_> {
+        // The one route of this endpoint the model declares no operation for is served in the
+        // JSON protocol ([`names_the_json_protocol`]), whatever media type the exporter that
+        // posted it named.
+        if super::otlp_metrics::is_export(req) {
+            let json = self.inner.wire_protocol(&names_the_json_protocol());
+            if !json.is_unrecognised() {
+                return json;
+            }
+        }
         if is_form_encoded(req) {
             let query = self.inner.wire_protocol(&names_the_query_protocol());
             if !query.is_unrecognised() {

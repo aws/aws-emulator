@@ -125,9 +125,15 @@ const DIMENSIONLESS: &str = "1";
 
 /// The pairs that identify WHICH metric a data point reports: the two halves of a metric's name
 /// and its dimension set.
-const NAMESPACE_KEY: &str = "Namespace";
-const METRIC_NAME_KEY: &str = "MetricName";
-const DIMENSIONS_KEY: &str = "Dimensions";
+///
+/// Public because the INGEST of this protocol reads the identity back out of them
+/// (`crate::service::otlp_metrics`): a data point carrying these pairs names the series it
+/// reports, so the two directions cannot key a series on two different pairs.
+pub const NAMESPACE_KEY: &str = "Namespace";
+/// See [`NAMESPACE_KEY`].
+pub const METRIC_NAME_KEY: &str = "MetricName";
+/// See [`NAMESPACE_KEY`].
+pub const DIMENSIONS_KEY: &str = "Dimensions";
 
 /// Which release of the OpenTelemetry protocol a stream's records are framed in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,6 +260,44 @@ fn ucum_code(unit: &str) -> &str {
         .iter()
         .find(|(name, _)| *name == unit)
         .map_or(unit, |(_, code)| code)
+}
+
+/// The two halves of the series an AWS-QUALIFIED metric name names — `(namespace, metric
+/// name)` — or `None` for a name that is not one.
+///
+/// The inverse of [`qualified_name`], for the INGEST of this protocol
+/// (`crate::service::otlp_metrics`): a namespace may itself carry the separator (`AWS/EC2`), so
+/// what closes the namespace is the LAST one, after which the rest is the metric name. One
+/// statement of the format serves both directions.
+#[must_use]
+pub fn qualified_name_parts(name: &str) -> Option<(String, String)> {
+    let cloud = format!("{QUALIFIED_NAME_CLOUD}{QUALIFIED_NAME_SEPARATOR}");
+    let series = name.strip_prefix(&cloud)?;
+    let (namespace, metric_name) = series.rsplit_once(QUALIFIED_NAME_SEPARATOR)?;
+    (!namespace.is_empty() && !metric_name.is_empty())
+        .then(|| (namespace.to_string(), metric_name.to_string()))
+}
+
+/// The enumerated unit NAME a measurement stated in the UCUM code `code` was published under,
+/// or `None` for a code no enumerated name is stated in.
+///
+/// The inverse of [`exported_unit`], over the SAME table ([`UCUM_CODES`]), so a series this
+/// service exported and then took back in is published under the unit it left with. A rate is
+/// the quantity its code opens with, per second ([`PER_SECOND_CODE`]).
+#[must_use]
+pub fn unit_name_for_code(code: &str) -> Option<String> {
+    match code.strip_suffix(PER_SECOND_CODE) {
+        Some(quantity) => unit_name_of(quantity).map(|name| format!("{name}{PER_SECOND_NAME}")),
+        None => unit_name_of(code).map(str::to_string),
+    }
+}
+
+/// The unit name one UCUM code stands for, where the table holds one.
+fn unit_name_of(code: &str) -> Option<&'static str> {
+    UCUM_CODES
+        .iter()
+        .find(|(_, held)| *held == code)
+        .map(|(name, _)| *name)
 }
 
 /// The period's data point, encoded: which metric it reports, the span it covers and the

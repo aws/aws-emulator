@@ -88,6 +88,9 @@ pub mod cbor_error_envelope;
 pub mod cbor_request_types;
 pub mod compressed_request;
 pub mod decimal_floats;
+/// The OpenTelemetry protocol's metrics export, which this endpoint serves at a route the model
+/// does not declare (see [`otlp_metrics`]).
+pub mod otlp_metrics;
 pub mod published_pattern;
 pub mod query_compatible_errors;
 pub mod request_protocol;
@@ -170,6 +173,17 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// ([`TheUnroutedRequest`]). Unmetered and unauthorized, because a request that named no
     /// operation of this service is not a call it served.
     unrouted: TheUnroutedRequest,
+    /// Serves the OpenTelemetry protocol's metrics export, which this endpoint takes in at a
+    /// route the model does not declare (see [`otlp_metrics`]). Held on the service because
+    /// [`Service::override_operation`] hands back a borrow of one of its own operations, and
+    /// built from the shared engine because the authentication of the API key in front of it and
+    /// the authorization decision it takes both read that engine. This one takes an export
+    /// authenticated by a CloudWatch API KEY, which it verifies itself.
+    otlp_metrics: otlp_metrics::OtlpMetrics<Eng>,
+    /// The same export, for a SIGV4-SIGNED request: the front door verifies the signature before
+    /// this dispatch is reached, exactly as it does for every modelled operation
+    /// ([`otlp_metrics::Credential`]).
+    otlp_metrics_signed: otlp_metrics::OtlpMetrics<Eng>,
 }
 
 /// Wire one `crate::ops::<module>::<Operation>` per line into `$table`, each served the way
@@ -571,6 +585,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
             describe_alarms::DescribeAlarms,
             describe_alarms_for_metric::DescribeAlarmsForMetric,
         );
+        // The export endpoint outside the model reads the SAME shared engine: the API key it
+        // authenticates is IAM's, and the policies it decides the export against are IAM's too.
+        let metrics_engine = Arc::clone(&engine);
         Self {
             metered: the_way_every_operation_is_served(Arc::clone(&engine), TheModelledOperation),
             entry: service_common::authentication_refusal::AuthenticationRefusalDefinition::per_route(
@@ -582,6 +599,14 @@ impl EmulatedService<::engine::InMemoryEngine> {
             ),
             overridden,
             unrouted: TheUnroutedRequest,
+            otlp_metrics: otlp_metrics::OtlpMetrics::new(
+                Arc::clone(&metrics_engine),
+                otlp_metrics::Credential::BearerApiKey,
+            ),
+            otlp_metrics_signed: otlp_metrics::OtlpMetrics::new(
+                metrics_engine,
+                otlp_metrics::Credential::SigV4,
+            ),
         }
     }
 
@@ -2876,10 +2901,16 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // Claim a request whose resolved route key is this service's signing
         // name. Edit this for anything the model does not express — a signing
         // name shared by several services, or access-key-id-based routing.
-        match smithy_server_runtime::resolve_route_key(parts) {
-            Some(key) => key == self.entry.identity().signing_name(),
-            None => false,
+        if let Some(key) = smithy_server_runtime::resolve_route_key(parts) {
+            if key == self.entry.identity().signing_name() {
+                return true;
+            }
         }
+        // And the OpenTelemetry protocol's metrics export, which this service's model binds no
+        // operation for: such a request may carry a bearer credential rather than a SigV4 one and
+        // addresses a path of its own, so the front door can resolve no target service for it
+        // ([`otlp_metrics`]).
+        otlp_metrics::claims_parts(parts)
     }
 
     fn override_operation(
@@ -2914,6 +2945,18 @@ impl Service for EmulatedService<::engine::InMemoryEngine> {
         // body — the same body the operation is then served from.
         let inflated = compressed_request::inflated(req);
         let addressed = inflated.as_ref().unwrap_or(req);
+        // The OpenTelemetry protocol's metrics export is an HTTP route this endpoint serves that
+        // the model does not declare, so the routing key names no operation for it and it is
+        // named here instead ([`otlp_metrics`]). WHICH dispatch serves it is the credential it
+        // presents: a SIGNED export is served by the dispatch the front door authenticates (it
+        // declares no scheme override, so the router verifies the signature before the dispatch is
+        // reached), and anything else by the dispatch that verifies a CloudWatch API key itself.
+        if otlp_metrics::is_export(req) {
+            if otlp_metrics::presents_sigv4(req) {
+                return Some(&self.otlp_metrics_signed);
+            }
+            return Some(&self.otlp_metrics);
+        }
         let key = self
             .entry
             .wire_protocol(addressed)

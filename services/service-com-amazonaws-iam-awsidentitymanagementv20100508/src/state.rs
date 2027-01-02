@@ -935,7 +935,7 @@ pub struct ServiceWithCredentials {
 /// keys" — the API keys "for Amazon Web Services services" that documentation
 /// points at, which are issued for the services whose own endpoints authenticate
 /// one as a bearer token: Amazon Bedrock's runtime, and the OpenTelemetry protocol
-/// ingestion endpoints CloudWatch Logs and X-Ray each serve.
+/// ingestion endpoints CloudWatch, CloudWatch Logs and X-Ray each serve.
 /// `ServiceSpecificCredential$ExpirationDate` and `$ServiceCredentialAlias`
 /// illustrate that form with two of them ("Bedrock API keys and CloudWatch Logs API
 /// keys"); illustrating a member is not the list of services that issue the form,
@@ -949,6 +949,10 @@ pub const SERVICES_WITH_SPECIFIC_CREDENTIALS: &[ServiceWithCredentials] = &[
     ServiceWithCredentials {
         service_name: "cassandra.amazonaws.com",
         form: ServiceCredentialForm::UserNameAndPassword,
+    },
+    ServiceWithCredentials {
+        service_name: "cloudwatch.amazonaws.com",
+        form: ServiceCredentialForm::LongTermApiKey,
     },
     ServiceWithCredentials {
         service_name: "codecommit.amazonaws.com",

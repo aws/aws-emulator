@@ -158,6 +158,18 @@ sqlparser = "0.59"
 # pure-Rust inflater rather than a second one written here.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
+# The OpenTelemetry protocol's own message definitions, for the OTLP/HTTP metrics export this
+# service's `POST /v1/metrics` endpoint takes in (`src/service/otlp_metrics.rs`): the request is
+# decoded, and the response written, with the protocol's PUBLISHED messages rather than with a
+# protobuf reading of this crate's own. `with-serde` is the protocol's own JSON encoding of those
+# same messages, which an exporter may send instead of protobuf (OTLP/HTTP defines both). Only the
+# generated messages are taken (no transport, no SDK pipeline).
+opentelemetry-proto = { version = "0.33", default-features = false, features = [
+    "gen-tonic-messages",
+    "metrics",
+    "with-serde",
+] }
+
 # `minicbor`: the error envelope of the `rpcv2Cbor` route reads an ANSWERED CBOR map back
 # whatever members it carries (`service::cbor_error_envelope`), which the schema-driven codec
 # cannot do — it reads a body against a shape it knows. This is the maintained CBOR codec that
@@ -180,15 +192,6 @@ chrono = { version = "0.4", default-features = false, features = ["std", "now"] 
 # The query front door undoes a client's `Content-Encoding: gzip`, so the suite that drives a
 # compressed publish COMPRESSES its form body with the same maintained coder.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-# The OpenTelemetry protocol's own message definitions, used ONLY by the unit test that decodes
-# an exported `opentelemetry1.0` record with them: that is what holds the records this crate
-# renders (`state::metric_stream_export::open_telemetry`) to the published field numbers and wire
-# types, instead of reading them back with the same declarations that wrote them. Only the
-# generated messages are taken (no transport, no SDK pipeline).
-opentelemetry-proto = { version = "0.33", default-features = false, features = [
-    "gen-tonic-messages",
-    "metrics",
-] }
 # SNS is mounted beside CloudWatch on one engine in the alarm-action tests, because an
 # alarm's action is an SNS topic and a notification is asserted where a client sees it: on
 # the topic's subscription.

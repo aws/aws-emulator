@@ -42,8 +42,8 @@ struct Issuer {
 /// which names CodeCommit and Amazon Keyspaces (for Apache Cassandra) for the
 /// user-name-and-password form and then "services that support long-term API keys" —
 /// the API keys a client presents as a bearer token, issued for Amazon Bedrock's runtime
-/// and for the OpenTelemetry protocol ingestion endpoints CloudWatch Logs and X-Ray each
-/// serve.
+/// and for the OpenTelemetry protocol ingestion endpoints CloudWatch, CloudWatch Logs and
+/// X-Ray each serve.
 ///
 /// Stated here as well as in the service's own catalog
 /// (`state::SERVICES_WITH_SPECIFIC_CREDENTIALS`) because a catalog cannot test itself: a
@@ -56,6 +56,10 @@ const ISSUERS: &[Issuer] = &[
     Issuer {
         principal: "cassandra.amazonaws.com",
         form: ServiceCredentialForm::UserNameAndPassword,
+    },
+    Issuer {
+        principal: "cloudwatch.amazonaws.com",
+        form: ServiceCredentialForm::LongTermApiKey,
     },
     Issuer {
         principal: "codecommit.amazonaws.com",

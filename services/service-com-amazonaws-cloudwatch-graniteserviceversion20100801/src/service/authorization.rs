@@ -222,61 +222,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         return None;
     }
     let action = action_for(operation);
-    let caller = caller(engine, ctx);
-    // Nothing this gate can read bears on the request: there is no document that could deny
-    // it, no scope that could cap it, no boundary that could cap it, and the credential is
-    // one the gate does not bound.
-    if caller.documents.is_empty()
-        && caller.scope.caps_nothing()
-        && caller.boundary.is_none()
-        && caller.unbounded()
-    {
-        return None;
-    }
-    // The principal spellings travel with the request because that is what a statement's
-    // `Principal` element would be matched against; an identity-based document states no such
-    // element, so the decision rests on the action and the resource.
-    let request = iam::Request::new(&action, EVERY_RESOURCE, &caller.principals);
-    let identity_said = iam::identity_decision(&caller.documents, &request);
-    // Taken FIRST, so an explicit `Deny` in a document that CAN be read refuses the request
-    // whatever else the principal carries — including a grant this emulator cannot read, which
-    // only lifts the DEFAULT deny of a request no readable statement allows.
-    let reason = if identity_said == Decision::Denied {
-        iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
-    } else if let Some(capped) = session_scope_reason(&caller.scope, &request, &action) {
-        // The cap on THIS CREDENTIAL is named before the identity's own documents: a session
-        // the mint scoped is refused by that scope, which is the narrower of the two the
-        // session's permissions are the intersection of, and is what a caller holding such a
-        // credential has to read to know its call was withheld by the scope rather than by
-        // the policies of the principal it speaks for.
-        capped
-    } else if !(iam::is_allowed(identity_said, Decision::NotStated) || caller.unbounded()) {
-        iam::no_identity_policy_allows(&action)
-    } else {
-        // "A permissions boundary sets the maximum permissions that an identity-based policy
-        // can grant" (IAM, permissions boundaries): a grant the boundary does not also allow
-        // is not a permission the principal has. The account's own credential carries none.
-        match caller
-            .boundary
-            .as_ref()
-            .map(|boundary| iam::identity_decision(::std::slice::from_ref(boundary), &request))
-        {
-            None | Some(Decision::Allowed) => return None,
-            // An explicit deny is a fact about the boundary document, so the refusal names it;
-            // a boundary that merely states nothing withheld the grant the policies gave.
-            Some(Decision::Denied) => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
-            Some(Decision::NotStated) => iam::no_permissions_boundary_allows(&action),
-        }
-    };
-    // The sentence names the principal, the action and the rule that withheld the grant, and
-    // NO resource: the operations this gate decides are the ones IAM judges over every
-    // resource, so there is no single resource for the sentence to name
-    // ([`::service_common::iam_authorization::not_authorized_to_perform_action`], the wording
-    // of this family for a call that addresses none).
-    let message = format!(
-        "{} {reason}",
-        iam::not_authorized_to_perform_action(&caller.arn, &action)
-    );
+    let message = action_refusal(engine, ctx, &action).err()?;
     tracing::info!(
         operation = %operation,
         action = %action,
@@ -292,6 +238,100 @@ pub fn refusal<Eng: Send + Sync + 'static>(
             message,
         }),
         req,
+    ))
+}
+
+/// IAM's decision about the fully qualified `action` — `<service>:<Action>` — for the
+/// principal THIS REQUEST's own credential speaks for: `Ok(())` where the policies in force
+/// permit it, and the sentence stating the refusal otherwise.
+///
+/// A request whose handling performs an action the routing key does not name asks for that
+/// action, and AWS decides it against the same identity-based policies as the call's own: the
+/// data-plane endpoint this service serves outside the model ([`super::otlp_metrics`]) performs
+/// the publish, so it asks here rather than reaching a decision of its own.
+pub fn action_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &OperationContext<'_>,
+    action: &str,
+) -> Result<(), String> {
+    decided(&caller(engine, ctx), action)
+}
+
+/// The same decision for a request whose principal is named by something other than a SigV4
+/// credential scope: the IAM identity `identity_arn`, whose own identity-based policies are
+/// what it may do.
+///
+/// A request presenting a long-term API key as a bearer credential is such a request — the
+/// account issued that key to an IAM USER ([`super::otlp_metrics`]), so the principal is that
+/// user rather than whatever an access key id would resolve to. Everything past resolving the
+/// principal is shared with [`action_refusal`], so the two cannot decide the same action
+/// differently. Such a credential belongs to no session, so nothing scoped it beyond the
+/// policies and the boundary in force on the identity itself.
+pub fn identity_action_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    identity_arn: &str,
+    action: &str,
+) -> Result<(), String> {
+    decided(&identity(engine, identity_arn), action)
+}
+
+/// IAM's decision about `action` for `caller`, judged over every resource: `Ok(())` where it is
+/// permitted, the sentence stating the refusal otherwise — the one body every form above
+/// reaches it through, so no caller of this gate decides the same action two ways.
+fn decided(caller: &Caller, action: &str) -> Result<(), String> {
+    // Nothing this gate can read bears on the request: there is no document that could deny
+    // it, no scope that could cap it, no boundary that could cap it, and the credential is
+    // one the gate does not bound.
+    if caller.documents.is_empty()
+        && caller.scope.caps_nothing()
+        && caller.boundary.is_none()
+        && caller.unbounded()
+    {
+        return Ok(());
+    }
+    // The principal spellings travel with the request because that is what a statement's
+    // `Principal` element would be matched against; an identity-based document states no such
+    // element, so the decision rests on the action and the resource.
+    let request = iam::Request::new(action, EVERY_RESOURCE, &caller.principals);
+    let identity_said = iam::identity_decision(&caller.documents, &request);
+    // Taken FIRST, so an explicit `Deny` in a document that CAN be read refuses the request
+    // whatever else the principal carries — including a grant this emulator cannot read, which
+    // only lifts the DEFAULT deny of a request no readable statement allows.
+    let reason = if identity_said == Decision::Denied {
+        iam::IDENTITY_POLICY_EXPLICIT_DENY.to_string()
+    } else if let Some(capped) = session_scope_reason(&caller.scope, &request, action) {
+        // The cap on THIS CREDENTIAL is named before the identity's own documents: a session
+        // the mint scoped is refused by that scope, which is the narrower of the two the
+        // session's permissions are the intersection of, and is what a caller holding such a
+        // credential has to read to know its call was withheld by the scope rather than by
+        // the policies of the principal it speaks for.
+        capped
+    } else if !(iam::is_allowed(identity_said, Decision::NotStated) || caller.unbounded()) {
+        iam::no_identity_policy_allows(action)
+    } else {
+        // "A permissions boundary sets the maximum permissions that an identity-based policy
+        // can grant" (IAM, permissions boundaries): a grant the boundary does not also allow
+        // is not a permission the principal has. The account's own credential carries none.
+        match caller
+            .boundary
+            .as_ref()
+            .map(|boundary| iam::identity_decision(::std::slice::from_ref(boundary), &request))
+        {
+            None | Some(Decision::Allowed) => return Ok(()),
+            // An explicit deny is a fact about the boundary document, so the refusal names it;
+            // a boundary that merely states nothing withheld the grant the policies gave.
+            Some(Decision::Denied) => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
+            Some(Decision::NotStated) => iam::no_permissions_boundary_allows(action),
+        }
+    };
+    // The sentence names the principal, the action and the rule that withheld the grant, and
+    // NO resource: the actions this gate decides are the ones IAM judges over every
+    // resource, so there is no single resource for the sentence to name
+    // ([`::service_common::iam_authorization::not_authorized_to_perform_action`], the wording
+    // of this family for a call that addresses none).
+    Err(format!(
+        "{} {reason}",
+        iam::not_authorized_to_perform_action(&caller.arn, action)
     ))
 }
 
@@ -392,6 +432,32 @@ impl Caller {
         }
         self.boundary = store.permissions_boundary_document(identity_arn);
     }
+}
+
+/// The caller an IAM IDENTITY names, with the identity-based policies in force on it: what a
+/// request authenticated by something other than a credential scope speaks for (a long-term API
+/// key presented as a bearer token, [`identity_action_refusal`]).
+///
+/// The documents, the attachment this emulator cannot read and the permissions boundary are
+/// read through the same accessors [`caller`] reads them through, so the two resolutions cannot
+/// disagree about what one principal may do. Such a credential belongs to no session, so
+/// nothing caps it beyond what the identity itself carries; an engine holding no IAM store
+/// holds no identity either, and the caller is left with no document at all — which grants
+/// nothing, because the identity is not the account's own credential.
+fn identity<Eng: Send + Sync + 'static>(engine: &Eng, identity_arn: &str) -> Caller {
+    let mut caller = Caller {
+        arn: identity_arn.to_string(),
+        principals: vec![identity_arn.to_string()],
+        documents: Vec::new(),
+        boundary: None,
+        scope: iam_store::ScopingPolicies::default(),
+        account_credential: false,
+        unreadable_attachment: false,
+    };
+    if let Some(iam) = iam_store::service_state(engine) {
+        caller.read_policies_of(&iam.lock(), identity_arn);
+    }
+    caller
 }
 
 /// The principal this request speaks for, with the identity-based policies in force on it.
