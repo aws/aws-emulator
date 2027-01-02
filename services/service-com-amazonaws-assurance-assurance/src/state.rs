@@ -27,6 +27,10 @@ pub mod evidence;
 /// project's own state, and the remediation tasks its gaps open. See that module's own docs.
 pub mod assessments;
 
+/// How a listing selects and pages the remediation tasks a project holds. See that module's own
+/// docs.
+pub mod tasks;
+
 /// The region an ARN is minted in when the request carries no SigV4 credential scope to
 /// read one from.
 pub const DEFAULT_REGION: &str = "us-east-1";

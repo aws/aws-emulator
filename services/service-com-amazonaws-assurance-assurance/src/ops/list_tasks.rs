@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListTasks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListTasks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListTasks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the remediation tasks the named project holds, in the identity order
+//! the store keeps them in, selected by the criteria the request carries — every attribute it
+//! names must match, on any one of the values given for that attribute — and paged with
+//! `maxResults` and `nextToken` as real pagination: the token is the identity of the first task
+//! the page did not carry, and it is absent on the last page. An `assessment-id` criterion
+//! reports the task history of one assessment of the project. An unknown environment or project
+//! is the modelled `ResourceNotFoundException`.
 //!
 //! ## Shape of an operation
 //!
@@ -164,20 +162,77 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListTasks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListTasksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListTasks"))
+        use crate::state::tasks;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListTasksErrorModeled::InternalServerException(InternalServerException {
+                message: crate::state::no_store_message(),
+            })
+        })?;
+
+        let not_found = |message: String| -> ListTasksError {
+            ListTasksErrorModeled::ResourceNotFoundException(ResourceNotFoundException { message })
+                .into()
+        };
+
+        // The request is judged BEFORE anything is looked up: a criterion that cannot hold
+        // together, and a token no listing of this service issued, are malformed requests rather
+        // than pages that hold nothing, and a reader has to be able to tell those apart.
+        let criteria = tasks::TaskCriteria::of(input.filters.as_deref());
+        if !criteria.assessment_criterion_holds() {
+            return Err(ListTasksErrorModeled::ValidationException(ValidationException {
+                message: tasks::assessment_criterion_message(),
+            })
+            .into());
+        }
+        let resume_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(tasks::token_identity(token).ok_or_else(|| {
+                ListTasksErrorModeled::ValidationException(ValidationException {
+                    message: tasks::invalid_next_token_message(),
+                })
+            })?),
+        };
+
+        // The instant this emulator's owed transitions are measured against, read before the store
+        // is locked.
+        let now = ::service_common::clock::now(&*self.engine);
+        let at = crate::state::now();
+        let mut store = state.lock();
+        let environment = store
+            .environment_mut(&input.environment_arn)
+            .ok_or_else(|| {
+                not_found(crate::state::environment_not_found_message(
+                    &input.environment_arn,
+                ))
+            })?;
+        // A task is opened by the run that found the gap it is about, so a listing materialises
+        // every run the clock has already made due before it reads: that transition was owed at
+        // its own instant whether or not this call ever came.
+        environment.settle_due_assessments(now, at);
+        // "Each request is scoped to one project" (`ListTasksInput$project`), so the project is
+        // resolved before its tasks are: there is nothing to report otherwise.
+        let project = environment
+            .projects
+            .get(&input.project)
+            .ok_or_else(|| not_found(crate::state::project_not_found_message(&input.project)))?;
+
+        let (tasks, next_token) = tasks::page_of_tasks(
+            project,
+            &criteria,
+            resume_at,
+            // `TaskSummaryList` carries at most as many entries as a project listing's page does
+            // (`@length ..1000`, and `maxResults` ranges to 1000), so one bound serves both.
+            crate::state::page_size(input.max_results),
+        );
+
+        Ok(ListTasksOutput {
+            // The member always carries the page, which is empty for a project holding no task the
+            // criteria select — a definite answer, not an absent one.
+            tasks,
+            next_token,
+        })
     }
 }
