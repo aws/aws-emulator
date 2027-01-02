@@ -13,8 +13,16 @@
 //! with the modelled `ValidationException` (HTTP 400) by the centralized validating
 //! walk BEFORE this handler runs — never served as a filter that matched nothing. The
 //! value set is therefore not re-checked here; `tests/all/enum_input_validation.rs`
-//! pins that refusal over the forms a client gets wrong, and over the service's other
-//! enum-valued member. Every value the handler below sees is one the enum admits.
+//! pins that refusal over the forms a client gets wrong, and over every enum-valued
+//! input member this service models — three of them, which that suite derives from the
+//! shipped model rather than from prose. This one and `ProtectedActionsVersion` on
+//! `PutMpaConfiguration` merely carry data, so both earn the 400 above; the third,
+//! `AlternateContactType` on the three alternate-contact operations, NAMES what its
+//! call acts on, so a value outside ITS value set leaves the call's authorization
+//! undecidable and is refused earlier and under another class — the modelled
+//! `AccessDeniedException` (HTTP 403) of `src/service/target_authorization.rs`, decided
+//! ahead of the request walk. Every value the handler below sees is one the enum
+//! admits.
 //!
 //! ## Shape of an operation
 //!

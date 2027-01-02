@@ -197,7 +197,7 @@ fn configuration_request(team_arn: &str, version: &str) -> Value {
 }
 
 /// Values no string enum admits, derived from the enum's OWN value set plus a
-/// value of the other enum this service models: the forms a client gets wrong.
+/// value of ANOTHER enum this service models: the forms a client gets wrong.
 ///
 /// Returns `(case label, the value)` pairs, each `(label, value)` a row of the
 /// class "a value outside the modelled value set". A form that an enum happens to
@@ -860,5 +860,307 @@ async fn an_inadmissible_contact_type_is_refused_the_same_way_on_all_three_opera
             Some(&not_authorized(MASKED_OPERATION, INVALID_CONTACT_TYPE_NOTE)),
             "case {label:?}: unexpected fixed text, got {masked:?}"
         );
+    }
+}
+
+// --- the census the tables above are driven over -----------------------------
+//
+// Every table above names its member by hand. What makes those members the WHOLE
+// set of this service's enum-valued input members is the MODEL, so the set is
+// derived from the shipped model here and both pinned against the census this file
+// states and driven over HTTP for the refusal each member earns. A member the model
+// gains, or an enum whose value set changes, fails these two tests rather than
+// quietly escaping every table above and leaving a handler's note to claim a
+// smaller service than the one that ships.
+
+/// One enum-valued input member of one operation: the operation carrying it, the
+/// member as the model declares it, and the values its enum admits in the order the
+/// model declares them.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct EnumMember {
+    operation: String,
+    member: String,
+    admitted: Vec<String>,
+}
+
+/// How many operations this service models, from `smithy_query(query="digest")`
+/// (`operation_count: 21`) and the crate's generated `OPERATIONS.md`: the surface
+/// the census below is taken over, so a shrunken or grown model is not mistaken for
+/// a service with no further enum-valued member.
+const MODELLED_OPERATIONS: usize = 21;
+
+/// The enum-valued member that names WHAT its call acts on, per
+/// `src/service/target_authorization.rs`: `AlternateContactType` selects the contact
+/// the call reads, writes or removes, so a value outside its set names no contact
+/// and the call's authorization cannot be decided. (`RegionName` names a target too,
+/// but it is modelled `@length`-constrained rather than enumerated, so the rule at
+/// the top of this file does not reach it.)
+const NAMES_ITS_TARGET: [&str; 1] = ["AlternateContactType"];
+
+/// This crate's shipped Smithy model — the one `build.rs` and
+/// `smithy_macros::smithy_model!` read — parsed from the crate's own directory at
+/// run time, so no test binary carries a second copy of it.
+fn shipped_model() -> Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("smithy-model/com-amazonaws-account-account.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("the shipped model must be readable at {path:?}: {error}"));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("the shipped model at {path:?} must be JSON: {error}"))
+}
+
+/// A shape id's short name (`com.amazonaws.account#ListRegions` → `ListRegions`).
+fn short_name(shape_id: &str) -> &str {
+    shape_id.split('#').next_back().unwrap_or(shape_id)
+}
+
+/// The values `target` admits when it is a string enum, and `None` when it is no
+/// enum at all.
+///
+/// Smithy spells such a shape two ways — a `string` shape carrying the
+/// `smithy.api#enum` trait, which is what this model uses, and a 2.0 `enum` shape
+/// whose members carry `smithy.api#enumValue` — and both are read here, so neither
+/// spelling can hide a member from the census.
+fn admitted_values(shapes: &Value, target: &str) -> Option<Vec<String>> {
+    let shape = shapes.get(target)?;
+    match shape["type"].as_str()? {
+        "string" => Some(
+            shape["traits"]
+                .get("smithy.api#enum")?
+                .as_array()?
+                .iter()
+                .map(|entry| entry["value"].as_str().unwrap_or_default().to_string())
+                .collect(),
+        ),
+        "enum" => Some(
+            shape["members"]
+                .as_object()?
+                .iter()
+                .map(|(name, member)| {
+                    member["traits"]["smithy.api#enumValue"]
+                        .as_str()
+                        .unwrap_or(name)
+                        .to_string()
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Every operation `shape` binds, collected into `into`: one bound directly, one
+/// bound through a resource lifecycle (`create`, `read`, `update`, `delete`,
+/// `list`, `put`), and one bound to a resource the shape carries — this service
+/// binds all twenty-one of its operations to resources rather than to the service
+/// shape itself.
+fn bound_operations(shapes: &Value, shape: &Value, into: &mut BTreeSet<String>) {
+    for bound in ["operations", "collectionOperations"] {
+        for operation in shape[bound].as_array().into_iter().flatten() {
+            if let Some(target) = operation["target"].as_str() {
+                into.insert(target.to_string());
+            }
+        }
+    }
+    for lifecycle in ["create", "read", "update", "delete", "list", "put"] {
+        if let Some(target) = shape[lifecycle]["target"].as_str() {
+            into.insert(target.to_string());
+        }
+    }
+    for child in shape["resources"].as_array().into_iter().flatten() {
+        if let Some(target) = child["target"].as_str() {
+            bound_operations(shapes, &shapes[target].clone(), into);
+        }
+    }
+}
+
+/// Every enum-valued input member of every operation bound to this service: a
+/// member whose own target is a string enum, and a member targeting a LIST whose
+/// ELEMENT target is one — the two shapes the rule at the top of this file covers.
+fn modelled_enum_members() -> Vec<EnumMember> {
+    let model = shipped_model();
+    let shapes = model["shapes"].clone();
+    let service = shapes
+        .as_object()
+        .expect("the model carries a shape map")
+        .values()
+        .find(|shape| shape["type"] == "service")
+        .expect("the model declares this service")
+        .clone();
+    let mut operations: BTreeSet<String> = BTreeSet::new();
+    bound_operations(&shapes, &service, &mut operations);
+    assert_eq!(
+        operations.len(),
+        MODELLED_OPERATIONS,
+        "case \"the modelled surface\": expected {MODELLED_OPERATIONS} bound operations, got {}",
+        operations.len()
+    );
+
+    let mut members = Vec::new();
+    for operation in &operations {
+        let operation = operation.as_str();
+        let Some(input) = shapes[operation]["input"]["target"].as_str() else {
+            continue;
+        };
+        let Some(declared) = shapes[input]["members"].as_object() else {
+            continue;
+        };
+        for (member, declaration) in declared {
+            let target = declaration["target"].as_str().unwrap_or_default();
+            let admitted = match admitted_values(&shapes, target) {
+                Some(values) => Some(values),
+                None if shapes[target]["type"] == "list" => {
+                    let element = shapes[target]["member"]["target"]
+                        .as_str()
+                        .unwrap_or_default();
+                    admitted_values(&shapes, element)
+                }
+                None => None,
+            };
+            if let Some(admitted) = admitted {
+                members.push(EnumMember {
+                    operation: short_name(operation).to_string(),
+                    member: member.clone(),
+                    admitted,
+                });
+            }
+        }
+    }
+    members.sort();
+    members
+}
+
+/// The census stated at the top of this file, as rows — the members the tables
+/// above are written for, with the value set each was written against.
+fn stated_census() -> Vec<EnumMember> {
+    let row = |operation: &str, member: &str, admitted: &[&str]| EnumMember {
+        operation: operation.to_string(),
+        member: member.to_string(),
+        admitted: admitted.iter().map(|value| (*value).to_string()).collect(),
+    };
+    let mut census = vec![
+        row(
+            "GetAlternateContact",
+            "AlternateContactType",
+            &ALTERNATE_CONTACT_TYPES,
+        ),
+        row(
+            "PutAlternateContact",
+            "AlternateContactType",
+            &ALTERNATE_CONTACT_TYPES,
+        ),
+        row(
+            "DeleteAlternateContact",
+            "AlternateContactType",
+            &ALTERNATE_CONTACT_TYPES,
+        ),
+        row("ListRegions", "RegionOptStatusContains", &REGION_OPT_STATUSES),
+        row(
+            "PutMpaConfiguration",
+            "ProtectedActionsVersion",
+            &PROTECTED_ACTIONS_VERSIONS,
+        ),
+    ];
+    census.sort();
+    census
+}
+
+/// A request for `operation` whose only inadmissible part is its enum-valued
+/// member, so a refusal of it is a refusal of that member alone: the URI the model
+/// binds the operation to, and the body.
+///
+/// An operation with no row here is an enum-valued member this file does not span —
+/// the panic is what keeps the census and the tables above in step.
+fn request_carrying(operation: &str, value: &str) -> (&'static str, Value) {
+    match operation {
+        "GetAlternateContact" => (
+            "/getAlternateContact",
+            json!({"AlternateContactType": value}),
+        ),
+        "DeleteAlternateContact" => (
+            "/deleteAlternateContact",
+            json!({"AlternateContactType": value}),
+        ),
+        "PutAlternateContact" => ("/putAlternateContact", contact_request(value)),
+        "ListRegions" => ("/listRegions", json!({"RegionOptStatusContains": [value]})),
+        "PutMpaConfiguration" => (
+            "/putMpaConfiguration",
+            configuration_request(APPROVAL_TEAMS[0], value),
+        ),
+        other => panic!(
+            "case {other:?}: this file spans no request for that operation's enum-valued member"
+        ),
+    }
+}
+
+/// The members the tables above are written for are ALL the enum-valued input
+/// members this service models: the set derived from the shipped model, operation
+/// by operation and member by member, is exactly the census stated at the top of
+/// this file — same operations, same members, same value sets in the same order.
+#[test]
+fn the_model_names_exactly_the_enum_valued_members_this_file_spans() {
+    let derived = modelled_enum_members();
+    let stated = stated_census();
+    assert_eq!(
+        derived, stated,
+        "case \"the enum-valued member census\": expected {stated:#?}, got {derived:#?}"
+    );
+
+    // And how many DISTINCT members that is, which is what a note elsewhere in the
+    // crate cites when it says which members the centralized walk refuses.
+    let distinct: BTreeSet<&str> = derived.iter().map(|row| row.member.as_str()).collect();
+    assert_eq!(
+        distinct.len(),
+        3,
+        "case \"distinct enum-valued members\": expected 3, got {distinct:?}"
+    );
+}
+
+/// WHICH refusal each of those members earns is decided by what the member NAMES,
+/// not by its being enum-valued: a member that merely carries data is refused at the
+/// request boundary with the modelled `ValidationException` (HTTP 400), and the one
+/// that names what the call acts on is refused ahead of the request walk with the
+/// modelled `AccessDeniedException` (HTTP 403). Driven over the model-derived census
+/// rather than a hand-written list, so every member the model declares is answered
+/// under one of the two classes and none is left unasserted.
+#[tokio::test]
+async fn every_modelled_enum_member_is_refused_under_the_class_its_role_decides() {
+    let router = emulator();
+    let census = modelled_enum_members();
+
+    for row in &census {
+        let admitted: Vec<&str> = row.admitted.iter().map(String::as_str).collect();
+        // A value of ANOTHER enum of this same service, picked from the census
+        // itself: one of the forms a client gets wrong.
+        let foreign = census
+            .iter()
+            .filter_map(|other| other.admitted.first())
+            .find(|value| !row.admitted.contains(value))
+            .expect("the service models more than one enum");
+        let names_its_target = NAMES_ITS_TARGET.contains(&row.member.as_str());
+
+        for (label, value) in inadmissible_values(&admitted, foreign) {
+            let (uri, request) = request_carrying(&row.operation, &value);
+            let case = format!("{}${} for {label}", row.operation, row.member);
+            let answer = call(&router, uri, request).await;
+            match names_its_target {
+                true => assert_denied(&case, &answer, &row.operation),
+                false => assert_refused(&case, &answer, &value, &admitted),
+            }
+        }
+
+        // The class is the member's role and not a blanket refusal of the
+        // operation: every value the enum admits is answered something other than
+        // the refusal above by the very same request.
+        for value in &row.admitted {
+            let (uri, request) = request_carrying(&row.operation, value);
+            let case = format!("{}${} for {value:?}", row.operation, row.member);
+            let answer = call(&router, uri, request).await;
+            assert!(
+                answer.status != VALIDATION_STATUS && answer.status != ACCESS_DENIED_STATUS,
+                "case {case:?}: an admitted value must reach the handler, got {} with {:?}",
+                answer.status,
+                answer.body
+            );
+        }
     }
 }
