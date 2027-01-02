@@ -439,6 +439,16 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         | IVS_STAGE
         | IVS_INGEST_CONFIGURATION
         | IVS_STORAGE_CONFIGURATION => "Arn",
+        // Each Amazon IVS low-latency resource is identified by the ARN that service minted
+        // for it ("Ref returns the Arn") — the `arn` every later call of that service on the
+        // resource takes. A resource's own `Name`, where its declaration states one, is only
+        // what the resource is called ("the value does not need to be unique"), and no call
+        // of that service addresses one by it.
+        IVS_CHANNEL
+        | IVS_STREAM_KEY
+        | IVS_PLAYBACK_KEY_PAIR
+        | IVS_RECORDING_CONFIGURATION
+        | IVS_PLAYBACK_RESTRICTION_POLICY => "Arn",
         // Either Amazon IVS Chat resource is identified by the ARN that service minted for it
         // ("Ref returns the Arn") — the `identifier` every later call of that service on the
         // resource takes. A resource's own `Name`, where its declaration states one, is only

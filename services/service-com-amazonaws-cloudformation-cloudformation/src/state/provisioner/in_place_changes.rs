@@ -1124,6 +1124,24 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `UpdateChannel` takes a channel's `arn` with every member its create took bar the
+            // tags, and `UpdatePlaybackRestrictionPolicy` takes a policy's `arn` with its two
+            // allow-lists, its strict-origin flag and a new name — so a changed declaration of
+            // either reaches the resource rather than replacing it. The other three low-latency
+            // kinds answer `Ok(None)`: that service publishes no update of a stream key, a
+            // playback key pair or a recording configuration at all, so a changed declaration of
+            // one is reported as NOT applied rather than as a success that dropped it. Boxed, as
+            // the arms that reach a service through another of this emulator's own are.
+            Self::IvsResource(resource_kind) => {
+                Box::pin(update_ivs_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    declared,
+                ))
+                .await
+            }
             // `UpdateRoom` takes a room's `identifier` — the ARN that service minted — with a
             // new name, message limits, review handler and logging configurations, and
             // `UpdateLoggingConfiguration` takes a configuration's `identifier` with a new name

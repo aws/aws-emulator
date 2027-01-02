@@ -1506,6 +1506,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each delete addresses the low-latency resource by the ARN that service minted for
+            // it, which is this resource's physical id. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::IvsResource(resource_kind) => {
+                Box::pin(delete_ivs_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Each delete addresses the chat resource by the ARN that service minted for it,
             // which is this resource's physical id. Boxed, as the arms that reach a service
             // through another of this emulator's own are.

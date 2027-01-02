@@ -2893,6 +2893,17 @@ pub(crate) fn return_values(
         | IVS_STORAGE_CONFIGURATION => {
             ivs_realtime::ivs_realtime_return_values(resource_type, region, name, attributes)
         }
+        // The Amazon IVS LOW-LATENCY streaming control plane: the channel, its stream key,
+        // the playback key pair, the recording configuration and the playback restriction
+        // policy the five low-latency `AWS::IVS::*` types declare, whose rows live beside
+        // each other ([`ivs_resources`]) rather than inline here.
+        IVS_CHANNEL
+        | IVS_STREAM_KEY
+        | IVS_PLAYBACK_KEY_PAIR
+        | IVS_RECORDING_CONFIGURATION
+        | IVS_PLAYBACK_RESTRICTION_POLICY => {
+            ivs_resources::ivs_return_values(resource_type, region, name, attributes)
+        }
         // The Amazon IVS CHAT control plane: the chat room and the logging configuration the
         // two `AWS::IVSChat::*` types declare, whose rows live beside each other
         // ([`ivschat_resources`]) rather than inline here.

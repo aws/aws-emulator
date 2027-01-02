@@ -3072,7 +3072,7 @@ impl Owner {
         token: &str,
     ) -> String {
         match self {
-            Self::Builtin(provisioner) => provisioner.handler_message(class, message, token),
+            Self::Builtin(provisioner) => provisioner.handler_message(class, code, message, token),
             // AWS IAM's resource provider reports the service's own message as it came.
             Self::IamPolicy(_) => message.to_string(),
             // The mapping's provider is written against the CloudFormation

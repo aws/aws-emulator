@@ -40,6 +40,10 @@ mod cleanrooms_tables;
 /// The five Amazon IVS real-time (stages) rows, carried in a file of their own for the same
 /// reason.
 mod ivs_realtime;
+/// The five Amazon IVS LOW-LATENCY streaming rows — the channel, its stream key, the playback
+/// key pair, the recording configuration and the playback restriction policy — carried in a
+/// file of their own for the same reason.
+mod ivs_resources;
 /// The three NAMED AWS Elemental MediaPackage v2 rows, carried in a file of their own for the
 /// same reason.
 mod mediapackagev2_rows;

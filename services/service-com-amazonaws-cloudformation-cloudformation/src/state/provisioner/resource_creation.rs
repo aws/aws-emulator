@@ -1811,6 +1811,21 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Every `AWS::IVS::*` LOW-LATENCY type publishes `Tags` the same way, and every
+            // create of that service takes a tag MAP of its own — so each resource a stack
+            // creates carries the tags CloudFormation gives it, in that shape, beside the ones
+            // its declaration asks for. Boxed, as the arms that reach a service through another
+            // of this emulator's own are.
+            Self::IvsResource(resource_kind) => {
+                Box::pin(create_ivs_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // Either `AWS::IVSChat::*` type publishes `Tags` as the `[{Key, Value}]` list
             // CloudFormation spells a tag set with, while both creates of that service take a
             // tag MAP of their own — so each resource a stack creates carries the tags

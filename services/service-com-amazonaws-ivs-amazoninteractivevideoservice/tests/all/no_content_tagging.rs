@@ -248,6 +248,15 @@ async fn taggable_resources(ivs: &Ivs) -> Vec<Taggable> {
         .await;
     let failover_slate_arn = text(&failover_slate["failoverSlateConfiguration"], "arn");
 
+    let policy = ivs
+        .ok(
+            "CreatePlaybackRestrictionPolicy",
+            json!({ "name": "tagged-policy", "allowedCountries": ["US"],
+                    "tags": { "probe": "playback-restriction-policy" } }),
+        )
+        .await;
+    let policy_arn = text(&policy["playbackRestrictionPolicy"], "arn");
+
     vec![
         Taggable {
             case: "a channel, tagged at creation",
@@ -278,6 +287,11 @@ async fn taggable_resources(ivs: &Ivs) -> Vec<Taggable> {
             case: "a failover slate configuration, tagged at creation",
             arn: failover_slate_arn,
             at_creation: tags(&[("probe", "failover-slate-configuration")]),
+        },
+        Taggable {
+            case: "a playback restriction policy, tagged at creation",
+            arn: policy_arn,
+            at_creation: tags(&[("probe", "playback-restriction-policy")]),
         },
     ]
 }

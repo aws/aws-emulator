@@ -230,6 +230,8 @@ use super::template::{
     IOTSITEWISE_ASSET_MODEL,
     IVS_ENCODER_CONFIGURATION, IVS_INGEST_CONFIGURATION, IVS_PUBLIC_KEY, IVS_STAGE,
     IVS_STORAGE_CONFIGURATION,
+    IVS_CHANNEL, IVS_PLAYBACK_KEY_PAIR, IVS_PLAYBACK_RESTRICTION_POLICY,
+    IVS_RECORDING_CONFIGURATION, IVS_STREAM_KEY,
     IVSCHAT_LOGGING_CONFIGURATION, IVSCHAT_ROOM,
     KINESIS_CHANNEL, KINESIS_RESOURCE_POLICY, KINESIS_STREAM_CONSUMER,
     KINESISVIDEO_SIGNALING_CHANNEL, KINESISVIDEO_STREAM,
@@ -1311,10 +1313,18 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::KMS::Key",
     "AWS::KMS::ReplicaKey",
     // Amazon Interactive Video Service
-    "AWS::IVS::Channel",
-    "AWS::IVS::PlaybackKeyPair",
-    "AWS::IVS::RecordingConfiguration",
-    "AWS::IVS::StreamKey",
+    // Amazon Interactive Video Service low-latency streaming. The channel, the stream key a
+    // publisher presents for it, the playback key pair a private channel's tokens are checked
+    // against, the recording configuration its recordings are written through and the playback
+    // restriction policy its playback is constrained by are each created in the owning service
+    // (`super::provisioner`), which publishes these resource types under the `IVS` namespace
+    // its model's own `awsService.cloudFormationName` fixes — the same namespace the real-time
+    // types below are published under.
+    IVS_CHANNEL,
+    IVS_PLAYBACK_KEY_PAIR,
+    IVS_RECORDING_CONFIGURATION,
+    IVS_STREAM_KEY,
+    IVS_PLAYBACK_RESTRICTION_POLICY,
     // Amazon IVS real-time streaming (stages). The encoder configuration, the public key, the
     // stage, the ingest configuration and the storage configuration are each created in the
     // owning service (`super::provisioner`), which is the real-time control plane that

@@ -1467,6 +1467,18 @@ impl Provisioner {
                 ))
                 .await
             }
+            // That service's own read of the low-latency resource this physical id names — its
+            // `Get…` of the one kind the declaration is. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::IvsResource(resource_kind) => {
+                Box::pin(describe_ivs_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // That service's own read of the chat resource this physical id names — its
             // `GetRoom` or `GetLoggingConfiguration`. Boxed, as the arms that reach a service
             // through another of this emulator's own are.

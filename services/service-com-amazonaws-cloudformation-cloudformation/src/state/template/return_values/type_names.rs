@@ -3948,7 +3948,8 @@ pub const IVS_STORAGE_CONFIGURATION: &str = "AWS::IVS::StorageConfiguration";
 
 /// That service's ARN namespace, which its model carries as `awsService.arnNamespace`
 /// (`ivs`) and all five resources' ARNs are named under — the namespace it SHARES with the
-/// low-latency streaming surface, whose own types are catalogued but not provisioned here.
+/// low-latency streaming surface, whose own five types are catalogued and provisioned beside
+/// them ([`IVS_CHANNEL`] and the four below it).
 pub(super) const IVS_ARN_NAMESPACE: &str = "ivs";
 
 /// The resource path each of those ARNs carries before the identifier that service minted.
@@ -3990,6 +3991,73 @@ pub(super) const IVS_STAGE_ATTRIBUTES: &[&str] = &["ActiveSessionId", "Arn"];
 pub(super) const IVS_INGEST_CONFIGURATION_ATTRIBUTES: &[&str] =
     &["Arn", "ParticipantId", "State", "StreamKey"];
 pub(super) const IVS_STORAGE_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn"];
+
+/// The five resource types the Amazon Interactive Video Service LOW-LATENCY streaming control
+/// plane publishes, which a template declares under the same `IVS` namespace as the real-time
+/// types above — both surfaces carry that `cloudFormationName`:
+///
+/// * a CHANNEL — the thing an encoder contributes a live stream to, which `CreateChannel`
+///   makes. "Ref returns the channel ARN", and `Fn::GetAtt` reads `Arn`, `IngestEndpoint` and
+///   `PlaybackUrl`;
+/// * a STREAM KEY — the credential a publisher presents for one channel, which
+///   `CreateStreamKey` makes. "Ref returns the stream key ARN", and `Fn::GetAtt` reads `Arn`
+///   and `Value`;
+/// * a PLAYBACK KEY PAIR — the public half `ImportPlaybackKeyPair` records for checking a
+///   private channel's playback tokens. "Ref returns the playback key pair ARN", and
+///   `Fn::GetAtt` reads `Arn` and `Fingerprint`;
+/// * a RECORDING CONFIGURATION — the Amazon S3 destination `CreateRecordingConfiguration`
+///   writes a channel's recordings to. "Ref returns the recording configuration ARN", and
+///   `Fn::GetAtt` reads `Arn` and the `State` that service reports the configuration in;
+/// * a PLAYBACK RESTRICTION POLICY — the countries and origins
+///   `CreatePlaybackRestrictionPolicy` constrains a channel's playback to. "Ref returns the
+///   playback restriction policy ARN", and `Fn::GetAtt` reads `Arn`.
+///
+/// Every one of the five identities is MINTED by the owning service — none of those creates
+/// takes an ARN or an id, and each answers the ARN it drew — so
+/// [`identity_is_service_assigned`] names all five and the values these naming rules compute
+/// for one are only stand-ins until its create has answered.
+pub const IVS_CHANNEL: &str = "AWS::IVS::Channel";
+pub const IVS_STREAM_KEY: &str = "AWS::IVS::StreamKey";
+pub const IVS_PLAYBACK_KEY_PAIR: &str = "AWS::IVS::PlaybackKeyPair";
+pub const IVS_RECORDING_CONFIGURATION: &str = "AWS::IVS::RecordingConfiguration";
+pub const IVS_PLAYBACK_RESTRICTION_POLICY: &str = "AWS::IVS::PlaybackRestrictionPolicy";
+
+/// The resource path each of those ARNs carries before the identifier that service minted.
+///
+/// Source: each resource's own ARN pattern in that model — `ChannelArn`
+/// (`^arn:aws:ivs:[a-z0-9-]+:[0-9]+:channel/[a-zA-Z0-9-]+$`), `StreamKeyArn`,
+/// `PlaybackKeyPairArn` (whose segment is `playback-key`, not the type's noun),
+/// `RecordingConfigurationArn` and `PlaybackRestrictionPolicyArn` — which fix the segment
+/// before the id. They are named under the same [`IVS_ARN_NAMESPACE`] the real-time types are.
+pub(super) const IVS_CHANNEL_PATH: &str = "channel";
+pub(super) const IVS_STREAM_KEY_PATH: &str = "stream-key";
+pub(super) const IVS_PLAYBACK_KEY_PAIR_PATH: &str = "playback-key";
+pub(super) const IVS_RECORDING_CONFIGURATION_PATH: &str = "recording-configuration";
+pub(super) const IVS_PLAYBACK_RESTRICTION_POLICY_PATH: &str = "playback-restriction-policy";
+
+/// The salt that keeps the five labels of one resource distinct. The identifier inside one of
+/// those ARNs is [`IVS_ID_CHARACTERS`] characters wide, as the real-time ones are: those
+/// patterns admit `[a-zA-Z0-9-]+` after the path, and that service mints twelve id characters
+/// for every one of these resources (its own state mints six BYTES of hex, rendered two
+/// characters per byte), so a STAND-IN computed before the create has the same form the
+/// create's own answer will.
+pub(super) const IVS_CHANNEL_ID_SALT: &str = "ivs/channel";
+pub(super) const IVS_STREAM_KEY_ID_SALT: &str = "ivs/stream-key";
+pub(super) const IVS_PLAYBACK_KEY_PAIR_ID_SALT: &str = "ivs/playback-key";
+pub(super) const IVS_RECORDING_CONFIGURATION_ID_SALT: &str = "ivs/recording-configuration";
+pub(super) const IVS_PLAYBACK_RESTRICTION_POLICY_ID_SALT: &str =
+    "ivs/playback-restriction-policy";
+
+/// Every `Fn::GetAtt` attribute each of the five types publishes, in the sorted order a
+/// resource's own attribute map holds them in: the ARN that service minted, plus the read-only
+/// values the owning service decides — a channel's `IngestEndpoint` and `PlaybackUrl`, a stream
+/// key's `Value`, a playback key pair's `Fingerprint` and a recording configuration's `State` —
+/// which are not computed here and reach the resource off that service's own report of it.
+pub(super) const IVS_CHANNEL_ATTRIBUTES: &[&str] = &["Arn", "IngestEndpoint", "PlaybackUrl"];
+pub(super) const IVS_STREAM_KEY_ATTRIBUTES: &[&str] = &["Arn", "Value"];
+pub(super) const IVS_PLAYBACK_KEY_PAIR_ATTRIBUTES: &[&str] = &["Arn", "Fingerprint"];
+pub(super) const IVS_RECORDING_CONFIGURATION_ATTRIBUTES: &[&str] = &["Arn", "State"];
+pub(super) const IVS_PLAYBACK_RESTRICTION_POLICY_ATTRIBUTES: &[&str] = &["Arn"];
 
 /// The two resource types the Amazon Interactive Video Service CHAT control plane publishes,
 /// which a template declares under the `IVSChat` namespace that model's own

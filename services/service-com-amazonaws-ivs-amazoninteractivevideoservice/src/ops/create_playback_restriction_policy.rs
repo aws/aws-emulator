@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreatePlaybackRestrictionPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreatePlaybackRestrictionPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreatePlaybackRestrictionPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a playback restriction policy and persists it, so `GetPlaybackRestrictionPolicy`
+//! answers from what was created and a channel may constrain its playback by naming it.
 //!
 //! ## Shape of an operation
 //!
@@ -101,10 +94,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ivs-amazoninteractivevi
 // here — hence the `CreatePlaybackRestrictionPolicyError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.ivs#CreatePlaybackRestrictionPolicy")]
+#[smithy_macros::operation_error(
+    "com.amazonaws.ivs#CreatePlaybackRestrictionPolicy",
+    extra_errors = ["InternalServerException"]
+)]
 #[derive(Debug)]
 pub enum CreatePlaybackRestrictionPolicyErrorModeled {
     AccessDeniedException(AccessDeniedException),
+    InternalServerException(InternalServerException),
     PendingVerification(PendingVerification),
     ServiceQuotaExceededException(ServiceQuotaExceededException),
     ThrottlingException(ThrottlingException),
@@ -162,18 +159,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreatePlaybackRestrictionPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreatePlaybackRestrictionPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreatePlaybackRestrictionPolicy"))
+        // Every member the request carries has its modelled constraint enforced before
+        // `handle` runs: the name's pattern and length, each country code's two characters,
+        // each origin's length and the size of the tag map.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::store_unavailable(
+                CreatePlaybackRestrictionPolicyErrorModeled::InternalServerException,
+            )
+        })?;
+        let region = crate::state::request_region(ctx.parts());
+
+        let mut store = state.lock();
+        // One more entry per call, for the life of the process: past the cap the service
+        // answers the quota error it models rather than growing without bound. See
+        // `crate::state::MAX_PLAYBACK_RESTRICTION_POLICIES`.
+        if store.playback_restriction_policies.len()
+            >= crate::state::MAX_PLAYBACK_RESTRICTION_POLICIES
+        {
+            return Err(crate::state::quota_exceeded(
+                CreatePlaybackRestrictionPolicyErrorModeled::ServiceQuotaExceededException,
+                crate::state::PLAYBACK_RESTRICTION_POLICY_QUOTA_RESOURCE,
+                crate::state::MAX_PLAYBACK_RESTRICTION_POLICIES,
+            ));
+        }
+        let id = store.mint_hex(
+            crate::state::PLAYBACK_RESTRICTION_POLICY_ID_LABEL,
+            crate::state::PLAYBACK_RESTRICTION_POLICY_ID_BYTES,
+        );
+        let arn = crate::state::playback_restriction_policy_arn(&region, &id);
+        let policy = crate::state::playback_restriction_policy(
+            arn.clone(),
+            input.allowed_countries,
+            input.allowed_origins,
+            input.enable_strict_origin_enforcement,
+            input.name,
+            input.tags,
+        );
+        store
+            .playback_restriction_policies
+            .insert(arn, policy.clone());
+
+        Ok(CreatePlaybackRestrictionPolicyOutput {
+            playback_restriction_policy: Some(policy),
+        })
     }
 }

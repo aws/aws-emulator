@@ -35,7 +35,16 @@ impl Provisioner {
     /// of an `AWS::MSK::*` type states at the head of its message
     /// ([`MSK_HANDLER_REQUEST_TOKEN_LABEL`]) — the same token the event's own
     /// `(RequestToken: …)` reports, since one resource request earned both.
-    pub(in crate::state) fn handler_message(self, class: &str, message: &str, token: &str) -> String {
+    ///
+    /// `code` is the error CODE the refusal carries, for a provider that words a refusal through
+    /// the SDK EXCEPTION the call raised rather than through its message alone.
+    pub(in crate::state) fn handler_message(
+        self,
+        class: &str,
+        code: &str,
+        message: &str,
+        token: &str,
+    ) -> String {
         let plugin_worded = matches!(
             self,
             Self::OpenSearchServiceDomain
@@ -203,6 +212,23 @@ impl Provisioner {
         ) && class == super::provisioning::HANDLER_ERROR_INVALID_REQUEST
         {
             return format!("{COULD_NOT_CREATE_THE_VIEW}{message}");
+        }
+        // Every `AWS::IVS::*` LOW-LATENCY provider words a refusal through the SDK EXCEPTION the
+        // call raised: what reaches the reason is that exception rendered whole — its own name,
+        // which is the modelled error code, then the service's message — whatever class the
+        // refusal falls in, since that is how this provider reports a refusal rather than
+        // something it says about one kind of refusal.
+        //
+        // Recorded behaviour, read from the `ResourceStatusReason` of the failed resource of a
+        // stack whose playback key pair declares material that is no public key (in the
+        // behavioral corpus `simparity-behavioral-aws-v1`, check `cloudformation__ivs.deploy-ivs-\
+        // playback-key-pair-invalid-public-key-material-rejected-and-rolled-back`, whose reason
+        // reads `Resource handler returned message: "<the modelled error code>: <the service's
+        // sentence> (Service: Ivs, Status Code: 400, Request ID: …)" (RequestToken: …,
+        // HandlerErrorCode: InvalidRequest)`), where that service's own API answers the sentence
+        // alone.
+        if matches!(self, Self::IvsResource(_)) && !code.is_empty() {
+            return format!("{code}: {message}");
         }
         message.to_string()
     }

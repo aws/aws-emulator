@@ -572,6 +572,14 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     IVS_STAGE,
     IVS_INGEST_CONFIGURATION,
     IVS_STORAGE_CONFIGURATION,
+    // The five Amazon IVS low-latency streaming types: each publishes the ARN that service
+    // minted for the resource, and a channel, a stream key, a playback key pair and a
+    // recording configuration the read-only values that service decides beside it.
+    IVS_CHANNEL,
+    IVS_STREAM_KEY,
+    IVS_PLAYBACK_KEY_PAIR,
+    IVS_RECORDING_CONFIGURATION,
+    IVS_PLAYBACK_RESTRICTION_POLICY,
     // The two Amazon IVS Chat types: each publishes the ARN that service minted for the
     // resource and the identifier inside it, and a logging configuration the `State` that
     // service reports it in beside them.

@@ -3100,6 +3100,16 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // an ingest configuration or a storage configuration, so a declaration stating
             // another name asks for a different resource.)
             | IVS_STAGE
+            // An Amazon IVS low-latency CHANNEL and PLAYBACK RESTRICTION POLICY are two
+            // more: `UpdateChannel` takes the `arn` that service minted together with a new
+            // `name`, and `UpdatePlaybackRestrictionPolicy` takes a policy's `arn` with a new
+            // `name` of its own, each resource being identified by that ARN rather than by
+            // what it is called ("the value does not need to be unique") — so renaming one is
+            // a modification of it, not a recreation. (The other three low-latency types are
+            // NOT here: that service publishes no update of a stream key, a playback key pair
+            // or a recording configuration, and a stream key declares no name at all.)
+            | IVS_CHANNEL
+            | IVS_PLAYBACK_RESTRICTION_POLICY
             // Either Amazon IVS CHAT resource is in that same position: `UpdateRoom` takes a
             // room's `identifier` — the ARN that service minted — together with a new `name`,
             // and `UpdateLoggingConfiguration` takes a configuration's `identifier` with a new

@@ -2239,6 +2239,16 @@ pub(super) enum Provisioner {
     /// the resource takes. Each value names which of the five the declaration is, so the one
     /// set of arms serves them all ([`ivs_realtime`]).
     IvsRealTimeResource(ivs_realtime::Resource),
+    /// The five `AWS::IVS::*` LOW-LATENCY resources the Amazon IVS streaming control plane
+    /// makes: the channel `CreateChannel` makes, the stream key `CreateStreamKey` makes for
+    /// one channel, the playback key pair `ImportPlaybackKeyPair` records, the recording
+    /// destination `CreateRecordingConfiguration` makes and the playback restriction policy
+    /// `CreatePlaybackRestrictionPolicy` makes, each read by that service's own `Get…` and
+    /// removed by its own `Delete…`. Every one of the five carries the ARN that service
+    /// MINTED, read off the create's own answer, which is the identity a `Ref` resolves to and
+    /// the handle every later call on the resource takes. Each value names which of the five
+    /// the declaration is, so the one set of arms serves them all ([`ivs_resources`]).
+    IvsResource(ivs_resources::Resource),
     /// The two `AWS::IVSChat::*` resources the Amazon IVS Chat control plane makes: the chat
     /// room `CreateRoom` makes and the logging configuration `CreateLoggingConfiguration`
     /// records chat activity to, each changed by that service's own `Update…` and removed by
@@ -3563,6 +3573,11 @@ pub(in crate::state) mod ses_v2_resources;
 /// control plane. Visible to the rest of this service's state because this family's own
 /// resource-type names and the identity of the service they call live beside those arms.
 pub(in crate::state) mod ivs_realtime;
+/// The Amazon IVS LOW-LATENCY arms: the five `AWS::IVS::*` resources of the low-latency
+/// streaming control plane, which shares its `IVS` namespace with the real-time one. Visible to
+/// the rest of this service's state because this family's own resource-type names live beside
+/// those arms.
+pub(in crate::state) mod ivs_resources;
 /// The Amazon IVS CHAT arms: the two `AWS::IVSChat::*` resources of that control plane.
 /// Visible to the rest of this service's state because this family's own resource-type names
 /// and the identity of the service they call live beside those arms.
@@ -3993,6 +4008,7 @@ use ses_email_identities::*;
 use ses_mail_manager::*;
 use ses_v2_resources::*;
 use ivs_realtime::*;
+use ivs_resources::*;
 use ivschat_resources::*;
 use mediapackagev2_resources::*;
 use xray_groups::*;

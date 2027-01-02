@@ -63,14 +63,18 @@ async fn table(ivs: &Ivs) -> Vec<Case> {
         .await["recordingConfiguration"],
         "arn",
     );
-    // A playback-restriction-policy ARN of the form the modelled
-    // `ChannelPlaybackRestrictionPolicyArn` pattern
-    // `^^$|^arn:aws:ivs:[a-z0-9-]+:[0-9]+:playback-restriction-policy/[a-zA-Z0-9-]+$$`
-    // pins, written out rather than minted because `CreatePlaybackRestrictionPolicy` is
-    // still scaffolded in this emulator: what the rows vary is which ARN a channel
-    // carries, and a channel create stores the ARN the request names.
-    let policy =
-        "arn:aws:ivs:us-east-1:000000000000:playback-restriction-policy/testpolicy".to_string();
+    // The playback restriction policy a row attaches is MINTED by
+    // `CreatePlaybackRestrictionPolicy`, like every other resource here: what the rows vary
+    // is which ARN a channel carries, and each one is the ARN the create that made the
+    // resource answered rather than a literal.
+    let policy = text(
+        &ivs.ok(
+            "CreatePlaybackRestrictionPolicy",
+            json!({ "name": "policy", "allowedCountries": ["US"] }),
+        )
+        .await["playbackRestrictionPolicy"],
+        "arn",
+    );
     let ad = text(
         &ivs.ok(
             "CreateAdConfiguration",

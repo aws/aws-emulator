@@ -1312,6 +1312,20 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         || resource_type == IVS_STAGE
         || resource_type == IVS_INGEST_CONFIGURATION
         || resource_type == IVS_STORAGE_CONFIGURATION
+        // The five AMAZON IVS LOW-LATENCY types are five more, for the same reason: none of
+        // their creates takes an ARN or an id for the resource — a template declares a
+        // channel's latency and type, a stream key's channel, a playback key pair's material,
+        // a recording configuration's destination and a playback restriction policy's allowed
+        // countries and origins — and each create answers the ARN that service minted (a
+        // `ChannelArn`, a `StreamKeyArn`, a `PlaybackKeyPairArn`, a
+        // `RecordingConfigurationArn`, a `PlaybackRestrictionPolicyArn`). That ARN is what the
+        // type's `Ref` returns and the handle every later call of that service on the resource
+        // takes.
+        || resource_type == IVS_CHANNEL
+        || resource_type == IVS_STREAM_KEY
+        || resource_type == IVS_PLAYBACK_KEY_PAIR
+        || resource_type == IVS_RECORDING_CONFIGURATION
+        || resource_type == IVS_PLAYBACK_RESTRICTION_POLICY
         // The two AMAZON IVS CHAT types are two more: neither create takes an ARN or an id for
         // the resource — a template declares a room's message limits and review handler and a
         // logging configuration's destination — and each create answers the ARN that service

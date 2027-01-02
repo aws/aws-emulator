@@ -59,12 +59,18 @@ mod failover_slate_configurations;
 /// concern, one file, re-exported here.
 mod playback_authorization;
 
+/// The PLAYBACK RESTRICTION POLICIES this service holds — where playback of a channel is
+/// allowed from — and the documented default of every member a request may omit. One
+/// concern, one file, re-exported here.
+mod playback_restriction_policies;
+
 pub use ad_breaks::*;
 pub use channel_endpoints::*;
 pub use failover_slate_configurations::*;
 pub use ingest_plane::*;
 pub use playback_authorization::*;
 pub use playback_plane::*;
+pub use playback_restriction_policies::*;
 pub use referenced_resources::*;
 pub use stream_sessions::*;
 
@@ -72,9 +78,9 @@ use crate::ops::types::{
     AdConfiguration, AudioConfiguration, Channel, ChannelNotBroadcasting, ConflictException,
     FailoverSlateConfiguration, FailoverSlateConfigurationSummary, IngestConfiguration,
     IngestConfigurations, InternalServerException, MultitrackInputConfiguration, PlaybackKeyPair,
-    RecordingConfiguration, RenditionConfiguration, ResourceNotFoundException,
-    ServiceQuotaExceededException, ServiceUnavailable, Stream, StreamKey, StreamSession,
-    ThumbnailConfiguration, ValidationException, VideoConfiguration,
+    PlaybackRestrictionPolicy, RecordingConfiguration, RenditionConfiguration,
+    ResourceNotFoundException, ServiceQuotaExceededException, ServiceUnavailable, Stream,
+    StreamKey, StreamSession, ThumbnailConfiguration, ValidationException, VideoConfiguration,
 };
 use crate::scaffolded::Scaffolded;
 
@@ -128,6 +134,11 @@ pub struct ComAmazonawsIvsAmazoninteractivevideoserviceState {
     /// same reason as [`Self::channels`]: one stable order for
     /// `ListRecordingConfigurations` to page over.
     pub recording_configurations: BTreeMap<String, RecordingConfigurationRecord>,
+    /// Every persisted playback restriction policy, keyed by its ARN. A `BTreeMap` for the
+    /// same reason as [`Self::channels`]: one stable order for
+    /// `ListPlaybackRestrictionPolicies` to page over. See
+    /// [`playback_restriction_policies`].
+    pub playback_restriction_policies: BTreeMap<String, PlaybackRestrictionPolicy>,
     /// Every persisted failover slate configuration, keyed by its ARN, each with the
     /// instant its `CREATING`/`UPDATING` → `CREATED` transition falls due. A `BTreeMap`
     /// for the same reason as [`Self::channels`]: one stable order for
@@ -1956,11 +1967,10 @@ pub fn arn_resource_type(arn: &str) -> Option<&str> {
 /// when the resource was created has to be readable afterwards: a channel
 /// (`CreateChannel`), a stream key (`CreateChannel` / `CreateStreamKey`), a playback key
 /// pair (`ImportPlaybackKeyPair`), an ad configuration (`CreateAdConfiguration`), a
-/// recording configuration (`CreateRecordingConfiguration`) and a failover slate
-/// configuration (`CreateFailoverSlateConfiguration`) — the six stores this state
-/// holds tagged resources in. A resource type whose create is still a scaffold stub (a
-/// playback restriction policy) is held by no store, so a well-formed ARN naming one is
-/// answered exactly as an ARN naming a deleted resource is — not found.
+/// recording configuration (`CreateRecordingConfiguration`), a failover slate
+/// configuration (`CreateFailoverSlateConfiguration`) and a playback restriction policy
+/// (`CreatePlaybackRestrictionPolicy`) — the seven stores this state holds tagged
+/// resources in.
 pub fn resource_tags(
     state: &ComAmazonawsIvsAmazoninteractivevideoserviceState,
     arn: &str,
@@ -1990,6 +2000,10 @@ pub fn resource_tags(
             .failover_slate_configurations
             .get(arn)
             .map(|record| record.configuration.tags.clone().unwrap_or_default()),
+        PLAYBACK_RESTRICTION_POLICY_RESOURCE_TYPE => state
+            .playback_restriction_policies
+            .get(arn)
+            .map(|policy| policy.tags.clone().unwrap_or_default()),
         _ => None,
     }
 }
@@ -2024,6 +2038,10 @@ pub fn resource_tags_entry<'a>(
             .failover_slate_configurations
             .get_mut(arn)
             .map(|record| &mut record.configuration.tags),
+        PLAYBACK_RESTRICTION_POLICY_RESOURCE_TYPE => state
+            .playback_restriction_policies
+            .get_mut(arn)
+            .map(|policy| &mut policy.tags),
         _ => None,
     }
 }

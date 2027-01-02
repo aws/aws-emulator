@@ -772,6 +772,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
                 ivs_realtime_provisioner_for(resource_type)
                     .map(Provisioner::IvsRealTimeResource)
             })
+            .or_else(|| ivs_provisioner_for(resource_type).map(Provisioner::IvsResource))
             .or_else(|| {
                 ivschat_provisioner_for(resource_type).map(Provisioner::IvsChatResource)
             })

@@ -858,6 +858,31 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // it identifies asks for a DIFFERENT configuration. (Its `Name` is in that same
         // position through [`name_is_create_only`], that call taking no name either.)
         IVS_INGEST_CONFIGURATION => &["IngestProtocol", "InsecureIngest", "UserId"],
+        // An Amazon IVS low-latency STREAM KEY keeps the channel it was made for: that
+        // service publishes no update of a stream key at all — `CreateStreamKey` takes the
+        // `channelArn` it belongs to, and the only calls on a key afterwards are its reads,
+        // its delete and the tagging calls — so a declaration naming another channel asks for
+        // a DIFFERENT key, which CloudFormation replaces.
+        IVS_STREAM_KEY => &["ChannelArn"],
+        // A PLAYBACK KEY PAIR keeps the material it was imported with, for the same reason:
+        // that service publishes no update of one, so a declaration restating the material
+        // asks for a different key pair. (Its `Name` is in that same position through
+        // [`name_is_create_only`].)
+        IVS_PLAYBACK_KEY_PAIR => &["PublicKeyMaterial"],
+        // A RECORDING CONFIGURATION keeps everything its create fixed, for the same reason:
+        // that service publishes no update of one, and the destination IS where a channel's
+        // recordings are written.
+        IVS_RECORDING_CONFIGURATION => &[
+            "DestinationConfiguration",
+            "RecordingReconnectWindowSeconds",
+            "RenditionConfiguration",
+            "ThumbnailConfiguration",
+        ],
+        // A CHANNEL and a PLAYBACK RESTRICTION POLICY have no create-only property at all:
+        // `UpdateChannel` takes a channel's `arn` with every member its create took bar the
+        // tags, and `UpdatePlaybackRestrictionPolicy` takes a policy's `arn` with its
+        // allow-lists, its strict-origin flag and a new name — so a declaration restating any
+        // of those is applied to the resource the stack has.
         // A MediaPackage v2 CHANNEL keeps what its create fixed: its `InputType` is "an
         // immutable field" and its `OutputLockingMode` "is immutable after channel creation",
         // and neither is a member of `UpdateChannel` — which takes a channel's description, its

@@ -772,6 +772,17 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         IVS_STAGE => IVS_STAGE_ATTRIBUTES,
         IVS_INGEST_CONFIGURATION => IVS_INGEST_CONFIGURATION_ATTRIBUTES,
         IVS_STORAGE_CONFIGURATION => IVS_STORAGE_CONFIGURATION_ATTRIBUTES,
+        // Each Amazon IVS LOW-LATENCY resource publishes the ARN that service minted, which
+        // is the one return value these naming rules compute a stand-in for before the
+        // resource exists; a channel's `IngestEndpoint` and `PlaybackUrl`, a stream key's
+        // `Value`, a playback key pair's `Fingerprint` and a recording configuration's
+        // `State` stand beside it, each being that service's own and reaching the resource
+        // off its report of the resource rather than from here.
+        IVS_CHANNEL => IVS_CHANNEL_ATTRIBUTES,
+        IVS_STREAM_KEY => IVS_STREAM_KEY_ATTRIBUTES,
+        IVS_PLAYBACK_KEY_PAIR => IVS_PLAYBACK_KEY_PAIR_ATTRIBUTES,
+        IVS_RECORDING_CONFIGURATION => IVS_RECORDING_CONFIGURATION_ATTRIBUTES,
+        IVS_PLAYBACK_RESTRICTION_POLICY => IVS_PLAYBACK_RESTRICTION_POLICY_ATTRIBUTES,
         // Either Amazon IVS Chat resource publishes the ARN that service minted and the
         // identifier inside it, which are the return values these naming rules compute a
         // stand-in for before the resource exists; a logging configuration's `State` stands
