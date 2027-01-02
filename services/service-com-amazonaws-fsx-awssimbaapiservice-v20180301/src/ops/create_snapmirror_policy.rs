@@ -124,7 +124,7 @@ use crate::state::{
     CreatedByToken, PendingTransition, RequestedPolicyScope, SnapmirrorPolicyRecord,
     TransitionTarget, DEFAULT_NETWORK_COMPRESSION_ENABLED, FILE_SYSTEM_TYPE_ONTAP,
     MAX_POLICIES_PER_FILE_SYSTEM, ONTAP_LIFECYCLE_CREATING, POLICY_SCOPE_FILE_SYSTEM,
-    POLICY_SCOPE_MESSAGE,
+    POLICY_SCOPE_MESSAGE, POLICY_SCOPE_STORAGE_VIRTUAL_MACHINE,
 };
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -281,7 +281,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let file_system_id = match &scope {
+        let (file_system_id, policy_scope) = match &scope {
             RequestedPolicyScope::FileSystem(file_system_id) => {
                 // A policy is created ON a file system the account HAS.
                 let Some(file_system) = store.file_systems.get(file_system_id) else {
@@ -309,25 +309,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     })
                     .into());
                 }
-                file_system_id.clone()
+                (
+                    file_system_id.clone(),
+                    POLICY_SCOPE_FILE_SYSTEM.to_string(),
+                )
             }
-            // A policy created on an SVM belongs to that SVM, and this store holds no SVM
-            // records at all: the operation that mints one (`CreateStorageVirtualMachine`)
-            // is still at 501 under its own stub issue, so the account has no SVM for a
-            // policy to be created on and the id resolves to nothing — the modelled
-            // `StorageVirtualMachineNotFound`. The stored record already carries the member,
-            // so this path needs nothing but those records.
+            // A policy created on an SVM belongs to that SVM, and through it to the file
+            // system that SVM lives on: "`SVM` – The SnapMirror policy was created on an
+            // SVM." So the id is resolved against the SVMs this account HAS, and one the
+            // store holds nothing for is the modelled `StorageVirtualMachineNotFound`.
             RequestedPolicyScope::StorageVirtualMachine(storage_virtual_machine_id) => {
-                return Err(
-                    CreateSnapmirrorPolicyErrorModeled::StorageVirtualMachineNotFound(
-                        StorageVirtualMachineNotFound {
-                            message: Some(storage_virtual_machine_not_found_message(
-                                storage_virtual_machine_id,
-                            )),
-                        },
-                    )
-                    .into(),
-                );
+                let Some(storage_virtual_machine) = store
+                    .storage_virtual_machines
+                    .get(storage_virtual_machine_id)
+                else {
+                    return Err(
+                        CreateSnapmirrorPolicyErrorModeled::StorageVirtualMachineNotFound(
+                            StorageVirtualMachineNotFound {
+                                message: Some(storage_virtual_machine_not_found_message(
+                                    storage_virtual_machine_id,
+                                )),
+                            },
+                        )
+                        .into(),
+                    );
+                };
+                // An SVM only exists ON an ONTAP file system, so the file-system type the
+                // other arm checks is already answered by the SVM's own presence here.
+                (
+                    storage_virtual_machine.file_system_id.clone(),
+                    POLICY_SCOPE_STORAGE_VIRTUAL_MACHINE.to_string(),
+                )
             }
         };
 
@@ -361,7 +373,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .network_compression_enabled
                 .unwrap_or(DEFAULT_NETWORK_COMPRESSION_ENABLED),
             throttle_in_kbps: input.throttle_in_kbps,
-            scope: POLICY_SCOPE_FILE_SYSTEM.to_string(),
+            scope: policy_scope,
             // "The CreateSnapmirrorPolicy operation returns while the SnapMirror policy's
             // lifecycle state is still CREATING", so the clock owes it its way to `CREATED`.
             lifecycle: ONTAP_LIFECYCLE_CREATING.to_string(),

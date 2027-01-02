@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeStorageVirtualMachines
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeStorageVirtualMachines`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeStorageVirtualMachines::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the storage virtual machines this store holds: the ones `StorageVirtualMachineIds`
+//! names, or every SVM the `Filters` admit when the request names none. The ids and the
+//! filters select TOGETHER, and an id this store holds nothing for — or that a filter excludes
+//! — is `StorageVirtualMachineNotFound`, naming it. Pages at `MaxResults` with an opaque
+//! `NextToken` scoped to the selection it was minted for. The ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +82,13 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use crate::state::{
+    decode_page_token, described_keys, normalised_filters, page_size,
+    storage_virtual_machine_not_found_message, storage_virtual_machines_page_scope,
+    unsupported_storage_virtual_machine_filter_name_message, StorageVirtualMachineRecord,
+    MAX_STORAGE_VIRTUAL_MACHINES_PER_PAGE, STORAGE_VIRTUAL_MACHINE_FILTER_NAMES,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -156,17 +160,115 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeStorageVirtualMachines` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeStorageVirtualMachinesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeStorageVirtualMachines"))
+        // request metadata.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeStorageVirtualMachinesErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some(
+                        "the FSx storage-virtual-machine store is unavailable".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+        // A reporting operation, so this only materialises transitions the clock had already
+        // made due at this instant.
+        store.settle_due_transitions();
+
+        let requested = input.storage_virtual_machine_ids.clone().unwrap_or_default();
+        let mut selected = requested.clone();
+        selected.sort();
+        selected.dedup();
+
+        // "Enter a filter name:value pair to view a select set of SVMs": a filter narrows the
+        // listing, so it takes part in the selection beside the ids the request named — and
+        // in the page scope — the same way every other ONTAP listing of this service reads
+        // its two halves.
+        let filters = normalised_filters(
+            input
+                .filters
+                .iter()
+                .flatten()
+                .map(|filter| (filter.name.clone(), filter.values.clone())),
+        );
+
+        // Only the SHAPE of the request is refused: a `Filter` whose name this listing does
+        // not select by cannot be read as a selection at all, so it is the modelled
+        // `BadRequest`. A filter VALUE is a selector, not an assertion that what it names
+        // exists.
+        if let Some((unsupported, _)) = filters
+            .iter()
+            .find(|(name, _)| !STORAGE_VIRTUAL_MACHINE_FILTER_NAMES.contains(&name.as_str()))
+        {
+            return Err(DescribeStorageVirtualMachinesErrorModeled::BadRequest(
+                BadRequest {
+                    message: Some(unsupported_storage_virtual_machine_filter_name_message(
+                        unsupported,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // An id that names no SVM of the account is `StorageVirtualMachineNotFound` ("no FSx
+        // for ONTAP SVMs were found based upon the supplied parameters") rather than a
+        // silently shorter list.
+        let keys = match described_keys(&store.storage_virtual_machines, &selected, &filters) {
+            Ok(keys) => keys,
+            Err(missing) => {
+                return Err(
+                    DescribeStorageVirtualMachinesErrorModeled::StorageVirtualMachineNotFound(
+                        StorageVirtualMachineNotFound {
+                            // Built from the id the caller asked about, so the response says
+                            // WHICH of the requested ids could not be reported.
+                            message: Some(storage_virtual_machine_not_found_message(&missing)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        };
+
+        // The page token is scoped to the SELECTION it was minted for, so a token from an
+        // unfiltered listing is not accepted for a filtered one: a cursor only means
+        // anything over the same ordered set of keys.
+        let page_scope = storage_virtual_machines_page_scope(&selected, &filters);
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match decode_page_token(&page_scope, token) {
+                Some(cursor) => Some(cursor),
+                // A token this service did not mint means nothing to it.
+                None => {
+                    return Err(DescribeStorageVirtualMachinesErrorModeled::BadRequest(
+                        BadRequest {
+                            message: Some(
+                                "NextToken is not a token this service issued".to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            },
+            None => None,
+        };
+
+        let (page, next_token) = crate::state::paginate(
+            &page_scope,
+            &keys,
+            resume_after.as_deref(),
+            page_size(input.max_results, MAX_STORAGE_VIRTUAL_MACHINES_PER_PAGE),
+        );
+
+        Ok(DescribeStorageVirtualMachinesOutput {
+            storage_virtual_machines: Some(
+                page.iter()
+                    .filter_map(|id| store.storage_virtual_machines.get(id))
+                    .map(StorageVirtualMachineRecord::to_storage_virtual_machine)
+                    .collect(),
+            ),
+            next_token,
+        })
     }
 }

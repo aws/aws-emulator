@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateStorageVirtualMachine
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateStorageVirtualMachine`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateStorageVirtualMachine::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Creates a storage virtual machine (SVM) on an FSx for NetApp ONTAP file system this
+//! account has: the SVM is persisted in `CREATING` against that file system, the answer is
+//! that stored record, and the clock then owes it `CREATED`. A file system the account does
+//! not have is `FileSystemNotFound`, one of any other type is `UnsupportedOperation`, and a
+//! file system already holding the most SVMs this store allows is `ServiceLimitExceeded`.
+//! The ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -104,6 +101,18 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use crate::state::{
+    file_system_not_found_message, ontap_uuid, stored_svm_active_directory_configuration,
+    storage_virtual_machine_arn, storage_virtual_machine_limit_message, CreatedByToken,
+    PendingTransition, StorageVirtualMachineRecord, TransitionTarget, FILE_SYSTEM_TYPE_ONTAP,
+    MAX_STORAGE_VIRTUAL_MACHINES_PER_FILE_SYSTEM,
+    SERVICE_LIMIT_STORAGE_VIRTUAL_MACHINES_PER_FILE_SYSTEM, SVM_LIFECYCLE_CREATING,
+    SVM_SUBTYPE_DEFAULT,
+};
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -178,18 +187,185 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateStorageVirtualMachine` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateStorageVirtualMachineErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateStorageVirtualMachine"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateStorageVirtualMachineErrorModeled::InternalServerError(
+                InternalServerError {
+                    message: Some(
+                        "the FSx storage-virtual-machine store is unavailable".to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        // Every ARN this service mints is built for the region the caller signed for.
+        let region = crate::state::request_region(&ctx.parts().headers);
+        let requested_tags: BTreeMap<String, String> = input
+            .tags
+            .iter()
+            .flatten()
+            .map(|tag| (tag.key.clone(), tag.value.clone()))
+            .collect();
+        let fingerprint = svm_parameter_fingerprint(&input, &requested_tags);
+
+        let mut store = state.lock();
+        store.settle_due_transitions();
+
+        // `@idempotencyToken`, as AWS documents it: "(Optional) An idempotency token for
+        // resource creation". A token whose first call's parameters match replays that
+        // call's answer; one whose parameters differ is the modelled
+        // `IncompatibleParameterError`. A request carrying no token replays nothing.
+        if let Some(token) = input.client_request_token.as_deref() {
+            if let Some(previous) = store.storage_virtual_machine_tokens.get(token).cloned() {
+                match store.storage_virtual_machines.get(&previous.resource_id) {
+                    Some(_) if previous.fingerprint != fingerprint => {
+                        return Err(
+                            CreateStorageVirtualMachineErrorModeled::IncompatibleParameterError(
+                                IncompatibleParameterError {
+                                    parameter: "ClientRequestToken".to_string(),
+                                    message: Some(format!(
+                                        "the client request token {token} was already used to \
+                                         create {} with different parameters",
+                                        previous.resource_id
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                    Some(record) => {
+                        return Ok(CreateStorageVirtualMachineOutput {
+                            storage_virtual_machine: Some(record.to_storage_virtual_machine()),
+                        });
+                    }
+                    // The SVM that token created is gone, so the token replays nothing: drop
+                    // it and create a new SVM below.
+                    None => store.storage_virtual_machine_tokens.forget(token),
+                }
+            }
+        }
+
+        // An SVM is created ON a file system the account HAS.
+        let Some(file_system) = store.file_systems.get(&input.file_system_id) else {
+            return Err(CreateStorageVirtualMachineErrorModeled::FileSystemNotFound(
+                FileSystemNotFound {
+                    // Built from the id the caller asked about, so the response says WHICH
+                    // file system was missing.
+                    message: Some(file_system_not_found_message(&input.file_system_id)),
+                },
+            )
+            .into());
+        };
+
+        // "Creates a storage virtual machine (SVM) for an Amazon FSx for ONTAP file system":
+        // an SVM is an ONTAP construct, so a file system of any other type can hold none —
+        // which the model words as `UnsupportedOperation` ("the requested operation is not
+        // supported for this resource or API").
+        if file_system.file_system_type != FILE_SYSTEM_TYPE_ONTAP {
+            return Err(CreateStorageVirtualMachineErrorModeled::UnsupportedOperation(
+                UnsupportedOperation {
+                    message: Some(format!(
+                        "Storage virtual machines are not supported for file systems of type \
+                         {}.",
+                        file_system.file_system_type
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // The record store is bounded per file system. Checked here, before an id is minted,
+        // and enforced again by `insert_storage_virtual_machine` below, which is the one
+        // write path.
+        if store.storage_virtual_machine_count_of_file_system(&input.file_system_id)
+            >= MAX_STORAGE_VIRTUAL_MACHINES_PER_FILE_SYSTEM
+        {
+            return Err(storage_virtual_machine_limit_reached());
+        }
+
+        let storage_virtual_machine_id = store.mint_storage_virtual_machine_id();
+        let record = StorageVirtualMachineRecord {
+            uuid: ontap_uuid(&storage_virtual_machine_id),
+            resource_arn: storage_virtual_machine_arn(&region, &storage_virtual_machine_id),
+            storage_virtual_machine_id: storage_virtual_machine_id.clone(),
+            file_system_id: input.file_system_id.clone(),
+            name: input.name.clone(),
+            // "CREATING - Amazon FSx is creating the new SVM": the create returns while the
+            // SVM is still being created, so the clock owes it its way to `CREATED`.
+            lifecycle: SVM_LIFECYCLE_CREATING.to_string(),
+            subtype: SVM_SUBTYPE_DEFAULT.to_string(),
+            creation_time: SystemTime::now(),
+            // The password the caller may have supplied (`SvmAdminPassword`) is a secret this
+            // service never stores or echoes, and the attributes shape carries no member for
+            // it.
+            active_directory_configuration: input
+                .active_directory_configuration
+                .as_ref()
+                .map(stored_svm_active_directory_configuration),
+            // The model documents no default for this member, so an SVM created without one
+            // has no security style to report rather than an invented one.
+            root_volume_security_style: input.root_volume_security_style.clone(),
+            tags: requested_tags,
+            pending: Some(PendingTransition::due_now_plus_span(
+                TransitionTarget::Available,
+            )),
+        };
+        if store.insert_storage_virtual_machine(record.clone()).is_err() {
+            return Err(storage_virtual_machine_limit_reached());
+        }
+        if let Some(token) = input.client_request_token.clone() {
+            store.storage_virtual_machine_tokens.remember(
+                token,
+                CreatedByToken {
+                    resource_id: storage_virtual_machine_id,
+                    fingerprint,
+                },
+            );
+        }
+
+        // The response is the STORED record, so a following `DescribeStorageVirtualMachines`
+        // reports the very same values.
+        Ok(CreateStorageVirtualMachineOutput {
+            storage_virtual_machine: Some(record.to_storage_virtual_machine()),
+        })
     }
+}
+
+/// The modelled refusal for a create that would hold more SVMs than this file system's bound
+/// allows, worded once beside the bound itself ([`storage_virtual_machine_limit_message`]).
+///
+/// `ServiceLimitExceeded` carries the limit that was reached, and the modelled `ServiceLimit`
+/// enum names this one.
+fn storage_virtual_machine_limit_reached() -> CreateStorageVirtualMachineError {
+    CreateStorageVirtualMachineErrorModeled::ServiceLimitExceeded(ServiceLimitExceeded {
+        limit: SERVICE_LIMIT_STORAGE_VIRTUAL_MACHINES_PER_FILE_SYSTEM.to_string(),
+        message: Some(storage_virtual_machine_limit_message()),
+    })
+    .into()
+}
+
+/// A FIXED-SIZE digest of the parameters one create call states, for the
+/// `@idempotencyToken` comparison: a replay carrying the same token but different parameters
+/// is `IncompatibleParameterError`, and a digest is what makes remembering one token cost a
+/// bounded amount of memory however large the request was.
+///
+/// Every member that decides what the SVM IS takes part — the admin password included, so a
+/// replay that changes only the secret is still a different request — while the token itself
+/// does not, because it is the key the digest is remembered under. The digest is one-way, so
+/// the secret is not recoverable from what is stored.
+fn svm_parameter_fingerprint(
+    input: &CreateStorageVirtualMachineInput,
+    tags: &BTreeMap<String, String>,
+) -> String {
+    let rendered = format!(
+        "{}|{}|{:?}|{:?}|{:?}",
+        input.file_system_id,
+        input.name,
+        input.root_volume_security_style,
+        input.svm_admin_password,
+        tags,
+    );
+    ::hex::encode(<::sha2::Sha256 as ::sha2::Digest>::digest(
+        rendered.as_bytes(),
+    ))
 }

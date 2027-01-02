@@ -461,6 +461,19 @@ pub struct ComAmazonawsFsxAwssimbaapiserviceV20180301State {
     /// See [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::cluster_peer_tokens`], for
     /// `CreateFileCache`.
     pub file_cache_tokens: IdempotentCreates<CreatedByToken>,
+    /// Stored storage virtual machines, keyed by `StorageVirtualMachineId`. A `BTreeMap` for
+    /// the same reason as `file_systems`: `DescribeStorageVirtualMachines` pages over it, and
+    /// minted ids sort in creation order. See [`storage_virtual_machines`] for the record.
+    /// BOUNDED per file system by [`MAX_STORAGE_VIRTUAL_MACHINES_PER_FILE_SYSTEM`]; write it
+    /// through
+    /// [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::insert_storage_virtual_machine`],
+    /// which enforces that.
+    pub storage_virtual_machines: BTreeMap<String, StorageVirtualMachineRecord>,
+    /// Source of minted `StorageVirtualMachineId`s.
+    pub next_storage_virtual_machine_id_counter: u64,
+    /// See [`ComAmazonawsFsxAwssimbaapiserviceV20180301State::cluster_peer_tokens`], for
+    /// `CreateStorageVirtualMachine`.
+    pub storage_virtual_machine_tokens: IdempotentCreates<CreatedByToken>,
 }
 
 /// What an FSx `ResourceARN` names, once resolved against the store.
@@ -482,6 +495,8 @@ pub enum ResourceLookup {
     SnapshotPolicy(String),
     /// A snapshot this service stores, by `SnapshotId`.
     Snapshot(String),
+    /// A storage virtual machine this service stores, by `StorageVirtualMachineId`.
+    StorageVirtualMachine(String),
     /// An Amazon File Cache resource this service stores, by `FileCacheId`.
     FileCache(String),
     /// A data repository task this service stores, by `TaskId`.
@@ -524,6 +539,7 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         self.settle_due_ontap_policy_transitions(now);
         self.settle_due_snapshot_transitions(now);
         self.settle_due_file_cache_transitions(now);
+        self.settle_due_storage_virtual_machine_transitions(now);
         let mut removed: Vec<String> = Vec::new();
         for (id, record) in &mut self.file_systems {
             // The asynchronous work the file system owes the clock, which is settled whatever
@@ -556,10 +572,11 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             // reason, and so does a data repository task: it is work ON the file system.
             self.remove_data_repository_associations_of_file_system(&id);
             self.remove_data_repository_tasks_of_file_system(&id);
-            // A cluster peer and a policy belong to the file system they were created on,
-            // for the same reason.
+            // A cluster peer, a policy and a storage virtual machine belong to the file
+            // system they were created on, for the same reason.
             self.remove_cluster_peers_of_file_system(&id);
             self.remove_ontap_policies_of_file_system(&id);
+            self.remove_storage_virtual_machines_of_file_system(&id);
             // A token whose file system is gone replays nothing, so it is released with
             // the record rather than held for the life of the process.
             self.forget_tokens_for(&id);
@@ -667,6 +684,11 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
         {
             return ResourceLookup::FileCache(arn.resource_id);
         }
+        if arn.resource_type == STORAGE_VIRTUAL_MACHINE_RESOURCE_TYPE
+            && self.storage_virtual_machines.contains_key(&arn.resource_id)
+        {
+            return ResourceLookup::StorageVirtualMachine(arn.resource_id);
+        }
         if arn.resource_type == SNAPSHOT_RESOURCE_TYPE {
             // A snapshot is named within the volume it is of
             // (`snapshot/<volume id>/<snapshot id>`, [`snapshot_arn`]), so the id is the
@@ -680,9 +702,9 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 return ResourceLookup::Snapshot(snapshot_id.to_string());
             }
         }
-        // An FSx resource type this slice does not store yet (an SVM, say) holds no record
-        // either, because the operations that would create one are still 501 — so there is
-        // genuinely no such resource. The id the ARN named travels with the
+        // An FSx resource type this store does not hold records for yet (an SVM peer, say)
+        // holds no record either, because the operations that would create one are still
+        // 501 — so there is genuinely no such resource. The id the ARN named travels with the
         // answer, so the error can name it.
         ResourceLookup::NotFound(arn.resource_id)
     }
@@ -712,6 +734,10 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
                 self.snapshot_policies.get(id).map(|record| &record.tags)
             }
             ResourceLookup::Snapshot(id) => self.snapshots.get(id).map(|record| &record.tags),
+            ResourceLookup::StorageVirtualMachine(id) => self
+                .storage_virtual_machines
+                .get(id)
+                .map(|record| &record.tags),
             ResourceLookup::FileCache(id) => self.file_caches.get(id).map(|record| &record.tags),
             ResourceLookup::DataRepositoryTask(id) => self
                 .data_repository_tasks
@@ -752,6 +778,10 @@ impl ComAmazonawsFsxAwssimbaapiserviceV20180301State {
             ResourceLookup::Snapshot(id) => {
                 self.snapshots.get_mut(id).map(|record| &mut record.tags)
             }
+            ResourceLookup::StorageVirtualMachine(id) => self
+                .storage_virtual_machines
+                .get_mut(id)
+                .map(|record| &mut record.tags),
             ResourceLookup::FileCache(id) => self
                 .file_caches
                 .get_mut(id)
@@ -949,6 +979,11 @@ pub use snapshots::*;
 mod file_caches;
 pub use file_caches::*;
 
+/// The storage-virtual-machine slice: the SVMs `CreateStorageVirtualMachine` writes on an
+/// ONTAP file system and `DescribeStorageVirtualMachines` reads. Re-exported, as above.
+mod storage_virtual_machines;
+pub use storage_virtual_machines::*;
+
 /// What a file system HOLDS — the files a client that has mounted it reads and writes, which
 /// is the file system's own state and not an API response. Re-exported, as above.
 mod file_system_data;
@@ -1016,7 +1051,7 @@ pub const FSX_RESOURCE_TYPES: &[&str] = &[
     "backup",
     "volume",
     "snapshot",
-    "storage-virtual-machine",
+    STORAGE_VIRTUAL_MACHINE_RESOURCE_TYPE,
     "task",
     "association",
     FILE_CACHE_RESOURCE_TYPE,

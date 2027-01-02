@@ -33,6 +33,8 @@ mod file_caches;
 mod ontap_cluster_peers;
 #[path = "file_system_lifecycle/ontap_policies.rs"]
 mod ontap_policies;
+#[path = "file_system_lifecycle/ontap_storage_virtual_machines.rs"]
+mod ontap_storage_virtual_machines;
 #[path = "file_system_lifecycle/snapshot_lifecycle.rs"]
 mod snapshot_lifecycle;
 #[path = "file_system_lifecycle/vpc_tenancy.rs"]

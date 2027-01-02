@@ -138,9 +138,9 @@ impl VolumeRecord {
             file_system_id: Some(self.file_system_id.clone()),
             lifecycle: Some(self.lifecycle.clone()),
             name: Some(self.name.clone()),
-            // An ONTAP volume belongs to a storage virtual machine, which
-            // `CreateStorageVirtualMachine` (still 501) would mint: this slice holds no
-            // ONTAP volumes, so there is no configuration of one to report.
+            // An ONTAP volume belongs to a storage virtual machine and is minted by
+            // `CreateVolume` (still 501): this slice holds no ONTAP volumes, so there is no
+            // configuration of one to report.
             ontap_configuration: None,
             resource_arn: Some(self.resource_arn.clone()),
             tags: tag_list(&self.tags),
@@ -162,9 +162,9 @@ impl VolumeRecord {
     pub fn filtered_value(&self, filter_name: &str) -> Option<&str> {
         match filter_name {
             VOLUME_FILTER_FILE_SYSTEM_ID => Some(self.file_system_id.as_str()),
-            // A storage virtual machine is an ONTAP resource this slice does not store
-            // (`CreateStorageVirtualMachine` is still 501), and an OpenZFS volume belongs
-            // to none, so no value of this filter selects one.
+            // A storage virtual machine is an ONTAP resource, and an OpenZFS volume — the
+            // only kind this slice holds — belongs to none, so no value of this filter
+            // selects one.
             VOLUME_FILTER_STORAGE_VIRTUAL_MACHINE_ID => None,
             _ => None,
         }

@@ -169,6 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             | ResourceLookup::SnapshotPolicy(id)
             | ResourceLookup::Snapshot(id)
             | ResourceLookup::DataRepositoryTask(id)
+            | ResourceLookup::StorageVirtualMachine(id)
             | ResourceLookup::FileCache(id) => id.clone(),
             ResourceLookup::NotFound(resource_id) => {
                 return Err(TagResourceErrorModeled::ResourceNotFound(ResourceNotFound {

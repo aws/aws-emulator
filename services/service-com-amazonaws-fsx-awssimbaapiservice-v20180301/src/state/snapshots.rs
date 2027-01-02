@@ -123,8 +123,9 @@ impl SnapshotRecord {
             // no action is running on it.
             administrative_actions: None,
             // The ONTAP configuration of a snapshot belongs to a snapshot of an ONTAP
-            // volume; this store holds only OpenZFS volumes
-            // (`CreateStorageVirtualMachine` is still 501), so there is none to report.
+            // volume; this store holds only OpenZFS volumes (`CreateVolume`, which is what
+            // mints an ONTAP volume on a storage virtual machine, is still 501), so there is
+            // none to report.
             ontap_configuration: None,
         }
     }

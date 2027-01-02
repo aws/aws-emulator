@@ -220,9 +220,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — names no single resource, which is a client error and not a missing one.
         let file_system_id = match (input.file_system_id.clone(), input.volume_id.as_deref()) {
             (Some(file_system_id), None) => file_system_id,
-            // A volume is not a resource this slice stores: `CreateVolume` and
-            // `CreateStorageVirtualMachine` are still 501, so the account has no ONTAP
-            // volumes and no identifier can name one.
+            // An ONTAP volume is not a resource this slice stores: `CreateVolume`, which is
+            // what mints one on a storage virtual machine, is still 501, so no identifier
+            // can name one.
             (None, Some(volume_id)) => {
                 return Err(CreateBackupErrorModeled::VolumeNotFound(VolumeNotFound {
                     message: Some(volume_not_found_message(volume_id)),
