@@ -18,8 +18,9 @@
 //! while a value the modelled `RsiArn` constraint itself rejects keeps the
 //! `ValidationException` the boundary answers ([`crate::state::resource_arn_refusal`]); and
 //! a merge that would leave the resource
-//! holding more than [`crate::state::MAX_RESOURCE_TAGS`] tags with `ValidationException`,
-//! writing nothing.
+//! holding more than [`crate::state::MAX_RESOURCE_TAGS`] user tags with
+//! `ValidationException` and the tag quota's own sentence
+//! ([`crate::state::resultant_tag_set_message`]), writing nothing.
 //!
 //! ## Shape of an operation
 //!
@@ -212,12 +213,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .count()
             + input.tags.len();
         if merged > crate::state::MAX_RESOURCE_TAGS {
+            // The RESULTANT set is what the quota is about, so the sentence is the quota's
+            // own — the same one a request whose tag set is already over it is refused with
+            // at the boundary ([`crate::state::tag_quota_refusal`]), because a client cannot
+            // act on which side of the merge the overflow came from.
             return Err(TagResourceErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(format!(
-                        "a resource holds at most {} tags; this request would leave {} holding {merged}",
-                        crate::state::MAX_RESOURCE_TAGS, input.resource_arn
-                    )),
+                    message: Some(crate::state::resultant_tag_set_message()),
                 },
             )
             .into());

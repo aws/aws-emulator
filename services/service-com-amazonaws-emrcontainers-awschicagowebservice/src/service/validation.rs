@@ -27,21 +27,71 @@
 //!   that failed; so a request breaking two of an element's constraints, or carrying two
 //!   offending elements, is ONE validation error about one member. A constraint broken by the
 //!   collection ITSELF (its `@length`) keeps its own clause and its own path.
+//! * a `@pattern` requirement quotes the expression the service PUBLISHES for the member's
+//!   shape, which for most of this service's shapes is the expression WITHOUT the whole-value
+//!   anchors the model writes around it ([`published_expression`]): the `^` and `$` are how
+//!   Smithy turns a find into a whole-string match rather than part of the character grammar,
+//!   so what a client lifting the expression out of the message re-validates with is the
+//!   expression inside them. The exception is a shape whose own expression ALREADY pinned the
+//!   whole value before any wrapping — this service's ARN-valued shapes, each declared with an
+//!   `arn:` literal under the pair ([`PUBLISHED_AS_DECLARED`]) — which is published as the
+//!   model writes it. Which of the two a shape takes cannot be read off the text, because both
+//!   are spelled `^…$`, so it is reference data about the SHAPE and holds for every member
+//!   targeting it. The CHECK always ran the model's pattern as written; only the RENDERING
+//!   chooses, and it chooses the same way wherever a pattern is quoted: at a reported member as
+//!   much as inside a collection's nested element set.
 //!
 //! Everything else stays exactly as the framework wrote it — the envelope, the member paths,
-//! the requirement sentences, the value half of a scalar's clause and the `@pattern`
-//! expression as the model writes it — and so does the status (400) and the error code
-//! (`ValidationException`), which a client branches on.
+//! the requirement sentences and the value half of a scalar's clause — and so does the status
+//! (400) and the error code (`ValidationException`), which a client branches on.
 
 use std::collections::HashMap;
 
 use aws_smithy_schema::Schema;
-use service_common::validation::list_of_element;
+use service_common::validation::{list_of_element, unanchored_unless_published_as_declared};
 use service_common::validation_message::{
     aws_validation_refusal_over_elements_stating, element_constraint_set, element_set_requirement,
     hashed_enum_order, in_hashed_enum_order, requirement,
 };
 use smithy_server_runtime::{Refusal, Refused, Violation, ViolationKind};
+
+/// The expressions this service publishes exactly as the model declares them, anchors
+/// included — every other `@pattern` is published without the whole-value pair
+/// ([`published_expression`]).
+///
+/// Keyed by the EXPRESSION, because what a service publishes belongs to the SHAPE and so
+/// holds for every member targeting it: in any operation, in whatever binding carried the
+/// value, and inside the constraint set stated at a collection of them.
+///
+/// Every entry is an ARN-valued shape of this service, each declaring an expression that
+/// pins the whole value on its own — the `arn:` literal, the partition, the service, the
+/// account and the resource path, in order — so the pair around it is the shape's own
+/// spelling rather than the model's wrapping of a character-class run. The shapes, read off
+/// the model (`smithy_query(query="shape",shape="IAMRoleArn,KmsKeyArn,RsiArn,ACMCertArn,\
+/// SecretsManagerArn,IdentityCenterInstanceARN,EmrIdentityCenterApplicationARN")`), in the
+/// order they appear below: the execution and query-engine role ARN, the encryption key
+/// ARN, the tagging `resourceArn`, the managed endpoint's certificate ARN, the TLS
+/// certificate secret ARN, and the two IAM Identity Center ARNs.
+const PUBLISHED_AS_DECLARED: &[&str] = &[
+    r"^arn:(aws[a-zA-Z0-9-]*):iam::(\d{12})?:(role((\u002F)|(\u002F[\u0021-\u007F]+\u002F))[\w+=,.@-]+)$",
+    r"^(arn:(aws[a-zA-Z0-9-]*):kms:.+:(\d{12})?:key\/[(0-9a-zA-Z)-?]+|\$\{[a-zA-Z]\w*\})$",
+    r"^arn:(aws[a-zA-Z0-9-]*):emr-containers:.+:(\d{12}):/virtualclusters/.+$",
+    r"^arn:(aws[a-zA-Z0-9-]*):acm:.+:(\d{12}):certificate/.+$",
+    r"^arn:(aws[a-zA-Z0-9-]*):secretsmanager:.+:(\d{12}):secret:[0-9a-zA-Z/_+=.@-]+$",
+    r"^arn:(aws[a-zA-Z0-9-]*):sso:::instance/ssoins-[0-9a-zA-Z/\\-_]+$",
+    r"^arn:(aws[a-zA-Z0-9-]*):sso:::application/ssoins-[0-9a-zA-Z/\\-_]+/apl-[0-9a-zA-Z/\\-_]+$",
+];
+
+/// The expression this service publishes for the shape that declared `regex`: the rendering
+/// a `@pattern` requirement quotes, wherever one is quoted.
+///
+/// The rule and its one exception are [`PUBLISHED_AS_DECLARED`]'s; the rendering itself is
+/// the shared one (`service_common::validation::unanchored_unless_published_as_declared`),
+/// so an expression whose own branches carry the anchors is kept as declared here on the
+/// same reading every service using it keeps it on.
+fn published_expression(regex: &str) -> String {
+    unanchored_unless_published_as_declared(regex, PUBLISHED_AS_DECLARED)
+}
 
 /// Every INPUT shape of this service, as the generated schema statics.
 ///
@@ -86,9 +136,10 @@ fn input_schemas() -> Vec<&'static Schema> {
 ///
 /// The SENTENCE is the framework's own, reached through the shared derivation of it
 /// (`service_common::validation_message::requirement`), so a requirement nested inside a
-/// collection's set reads exactly like one a reported member gets. The one thing chosen here
-/// is the ORDER an enumerated type's values are listed in; a `@pattern` is stated as the
-/// model writes it, which is what the framework already quotes.
+/// collection's set reads exactly like one a reported member gets. Two things are chosen
+/// here: the ORDER an enumerated type's values are listed in, and — for the same reason a
+/// reported member's is ([`refusal`]) — that a `@pattern` is quoted as the shape that
+/// declared it is PUBLISHED ([`published_expression`]).
 fn stated_requirement(kind: ViolationKind) -> String {
     match kind {
         ViolationKind::EnumValue(values) => requirement(ViolationKind::EnumValue(
@@ -97,6 +148,9 @@ fn stated_requirement(kind: ViolationKind) -> String {
                 .map(str::to_string)
                 .collect(),
         )),
+        ViolationKind::Pattern(expression) => {
+            requirement(ViolationKind::Pattern(published_expression(&expression)))
+        }
         other => requirement(other),
     }
 }
@@ -169,9 +223,8 @@ pub(super) fn refusal(
     let stated: Vec<Violation> = violations.iter().map(in_hashed_enum_order).collect();
     aws_validation_refusal_over_elements_stating(
         &Refusal::Invalid(stated),
-        // The `@pattern` expression as the model writes it: the framework's own rendering,
-        // which no recording of this service contradicts.
-        str::to_string,
+        // The expression the shape that declared it is PUBLISHED with (see the module docs).
+        published_expression,
         |collection| lists.get(collection).cloned(),
         |collection| sets.get(collection).cloned(),
     )
@@ -254,6 +307,70 @@ mod tests {
             message.starts_with("1 validation error detected: "),
             "expected one clause for one member, got {message:?}"
         );
+    }
+
+    /// RULE: a `@pattern` clause quotes the expression the shape that declared it is
+    /// PUBLISHED with — the model's text without the whole-value pair, and the text as
+    /// declared for the ARN-valued shapes [`PUBLISHED_AS_DECLARED`] names.
+    ///
+    /// The rows span the forms a `@pattern` of this service's members takes (smithy_query:
+    /// shapes `ResourceNameString`, `ResourceIdString`, `ReleaseLabel`,
+    /// `ParametricReleaseLabel`, `ClientToken`, `IAMRoleArn`, `KmsKeyArn`,
+    /// `ParametricIAMRoleArn`): a pair wrapping a character class, a pair wrapping a grouped
+    /// alternation, an expression the model anchors at neither end, an ARN-valued shape on
+    /// the list, one of those reached at a member nested inside a structure, and an
+    /// expression whose own BRANCH carries the anchors.
+    #[test]
+    fn a_pattern_clause_quotes_the_published_expression() {
+        for (member, declared, quoted) in [
+            (
+                "name",
+                r"^[\.\-_/#A-Za-z0-9]+$",
+                r"[\.\-_/#A-Za-z0-9]+",
+            ),
+            ("virtualClusterId", "^[0-9a-z]+$", "[0-9a-z]+"),
+            (
+                "releaseLabel",
+                r"^[\.\-_/A-Za-z0-9]+$",
+                r"[\.\-_/A-Za-z0-9]+",
+            ),
+            (
+                "jobTemplateData.releaseLabel",
+                r"^([\.\-_/A-Za-z0-9]+|\$\{[a-zA-Z]\w*\})$",
+                r"([\.\-_/A-Za-z0-9]+|\$\{[a-zA-Z]\w*\})",
+            ),
+            ("clientToken", r"\S", r"\S"),
+            (
+                "executionRoleArn",
+                r"^arn:(aws[a-zA-Z0-9-]*):iam::(\d{12})?:(role((\u002F)|(\u002F[\u0021-\u007F]+\u002F))[\w+=,.@-]+)$",
+                r"^arn:(aws[a-zA-Z0-9-]*):iam::(\d{12})?:(role((\u002F)|(\u002F[\u0021-\u007F]+\u002F))[\w+=,.@-]+)$",
+            ),
+            (
+                "jobTemplateData.configurationOverrides.monitoringConfiguration.s3MonitoringConfiguration.encryptionKeyArn",
+                r"^(arn:(aws[a-zA-Z0-9-]*):kms:.+:(\d{12})?:key\/[(0-9a-zA-Z)-?]+|\$\{[a-zA-Z]\w*\})$",
+                r"^(arn:(aws[a-zA-Z0-9-]*):kms:.+:(\d{12})?:key\/[(0-9a-zA-Z)-?]+|\$\{[a-zA-Z]\w*\})$",
+            ),
+            (
+                "jobTemplateData.executionRoleArn",
+                r"^(^arn:(aws[a-zA-Z0-9-]*):iam::(\d{12})?:(role((\u002F)|(\u002F[\u0021-\u007F]+\u002F))[\w+=,.@-]+)$)|([\.\-_\#A-Za-z0-9\$\{\}]+)$",
+                r"^(^arn:(aws[a-zA-Z0-9-]*):iam::(\d{12})?:(role((\u002F)|(\u002F[\u0021-\u007F]+\u002F))[\w+=,.@-]+)$)|([\.\-_\#A-Za-z0-9\$\{\}]+)$",
+            ),
+        ] {
+            let message = stated(vec![violation(
+                member,
+                ViolationKind::Pattern(declared.to_string()),
+                Some("a value the member excludes"),
+            )]);
+            assert_eq!(
+                message,
+                format!(
+                    "1 validation error detected: Value 'a value the member excludes' at \
+                     '{member}' failed to satisfy constraint: Member must satisfy regular \
+                     expression pattern: {quoted}"
+                ),
+                "case {member:?}: expected the pattern quoted as {quoted:?}, got {message:?}"
+            );
+        }
     }
 
     #[test]

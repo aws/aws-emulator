@@ -46,7 +46,8 @@
 //!
 //! [`validation`] holds the WORDS of a request refused before any handler ran, and
 //! [`chosen_refusal`] is the one place this service picks them: the tagging layer's sentence
-//! for an unusable `resourceArn` first, then that module's for every constrained member.
+//! for an unusable `resourceArn` first, then the per-resource user-tag quota's for a tag set
+//! over it, then that module's for every constrained member.
 //!
 //! One half of a clause this service states needs the REQUEST — the collection quoted at a
 //! member whose ELEMENTS broke a constraint, which no violation carries — and
@@ -55,6 +56,14 @@
 //! framework's own walk finds together with the lists the request carried and words them
 //! through that same one place; `override_refusal` answers the refusals that reach the
 //! framework's own walk anyway, with no collection to quote.
+//!
+//! ## Where the error shape of a refusal is NAMED
+//!
+//! A `restJson1` client resolves the error shape from the `x-amzn-errortype` header, and the
+//! framework's renderer writes the shape's bare name into it — which is the one shape the
+//! model declares for a refusal of the values a request carried
+//! (`smithy_query(query="digest")`: `ValidationException`, `@httpError` 400), so that is what
+//! every such refusal of this service names, whichever of its classes worded the sentence.
 
 mod validation;
 
@@ -156,10 +165,20 @@ impl EmulatedService<::engine::InMemoryEngine> {
 /// resource reference it cannot act on with its OWN code and one fixed sentence — the same
 /// code and sentence the handlers give a reference the constraint admits that resolves to
 /// nothing ([`crate::state::resource_arn_refusal`]), so the two halves of one refusal class
-/// cannot drift apart. Every other constrained member is worded by [`validation`].
+/// cannot drift apart.
+///
+/// Then the per-resource USER-TAG QUOTA: a request whose tag set is over it is refused with
+/// the quota's own sentence rather than with the generic clause its tag map's `@length`
+/// ceiling would earn, so one overflow reads the same way whether the request carried it
+/// outright or a `TagResource` merge would have produced it
+/// ([`crate::state::tag_quota_refusal`]). Every other constrained member is worded by
+/// [`validation`].
 fn chosen_refusal(refusal: &Refusal, lists: &HashMap<String, String>) -> Option<Refused> {
     if let Some(tagging) = crate::state::resource_arn_refusal(refusal) {
         return Some(tagging);
+    }
+    if let Some(quota) = crate::state::tag_quota_refusal(refusal) {
+        return Some(quota);
     }
     let Refusal::Invalid(violations) = refusal else {
         return None;

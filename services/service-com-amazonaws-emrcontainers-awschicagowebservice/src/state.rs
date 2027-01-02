@@ -92,6 +92,11 @@ pub use spent_client_token::*;
 mod tagging_front_door;
 pub use tagging_front_door::*;
 
+/// The per-resource user-tag quota, and the one sentence a request whose resultant tag set
+/// would exceed it is refused with.
+mod resource_tag_quota;
+pub use resource_tag_quota::*;
+
 /// The ARN namespace this service's ARNs carry (`OPERATIONS.md`: ARN namespace
 /// `emr-containers`), e.g.
 /// `arn:aws:emr-containers:{region}:{account}:/virtualclusters/{id}`.
@@ -430,7 +435,8 @@ pub const MAX_SECURITY_CONFIGURATIONS: usize = 200;
 /// `ListTagsForResource$tags`), so a resource that held more than this could not be
 /// reported inside its own modelled shape. The boundary already refuses a single request
 /// carrying more; what has to hold it is a MERGE, which is why `TagResource` checks the
-/// size the merged set would reach before writing any of it.
+/// size the merged set would reach before writing any of it. Both refusals are one class and
+/// one sentence ([`resultant_tag_set_message`]).
 pub const MAX_RESOURCE_TAGS: usize = 50;
 
 /// The most managed endpoints this emulator keeps at once.
