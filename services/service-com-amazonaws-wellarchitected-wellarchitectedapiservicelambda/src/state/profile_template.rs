@@ -35,24 +35,24 @@
 //! emulator carries the published wording of: every question's own TITLE; the
 //! cloud-adoption question's whole guidance paragraph and the phases of the AWS Cloud
 //! Adoption Framework it offers, under that framework's own wording; the titles of the kinds
-//! of business value and of the workload-lifecycle phases; and, of the improvement
-//! priorities, how many the question offers together with the ids and titles of the ones
-//! this emulator carries the published wording of, each at its published POSITION in the
-//! question (the positions are what an index-based client reads them at). A question's
-//! remaining text (the choice titles and the
-//! descriptions whose published prose this emulator does not carry) is this emulator's own,
+//! of business value and of the workload-lifecycle phases; and every improvement priority's
+//! own id and title, each at its published POSITION in the question (the positions are what
+//! an index-based client reads them at). A question's
+//! remaining text (the choice descriptions whose published prose this emulator does not
+//! carry) is this emulator's own,
 //! exactly as the lens question sets in [`super::official_lenses`] are — written as the
 //! guidance a reviewer reads beside the choice, never as a restatement that keeps a published
 //! paragraph's first and last sentence and drops what is between them.
 //!
 //! Published prose is carried with its own PUNCTUATION as well as its own wording: the
-//! service writes a possessive and a contraction with the typographic apostrophe (U+2019),
-//! which is the character the text is served with, so the prose here carries it and never the
-//! ASCII apostrophe an ASCII-folded copy of it would have — the same reading
-//! [`super::FRAMEWORK_LENS_QUESTIONS`] takes of the lens content it carries verbatim. A
-//! client that hashes the questionnaire, diffs it against the documentation or renders it
-//! beside the published text sees the same bytes either way, which a folded copy breaks while
-//! reading identically to a human.
+//! questionnaire writes a possessive and a contraction with the ASCII apostrophe (U+0027),
+//! which is the character this text is served with, so the prose here carries it and never
+//! the typographic apostrophe (U+2019) a typeset copy of it would have. The lens content
+//! [`super::FRAMEWORK_LENS_QUESTIONS`] carries is a different body of published text, served
+//! as its own publisher writes it, so the two are carried — and pinned — separately. A client
+//! that hashes the questionnaire, diffs it against the published text or renders it beside
+//! the documentation sees the same bytes either way, which a substituted character breaks
+//! while reading identically to a human.
 //!
 //! Every value sits
 //! inside the bounds the modelled
@@ -216,13 +216,13 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         // The published guidance paragraph, whole: everything the service states about what
         // to weigh when picking a phase, from its opening sentence through to the framework
         // it closes by pointing at.
-        description: "Consider your organization’s experience and education about cloud best \
+        description: "Consider your organization's experience and education about cloud best \
                       practices. Also consider if cloud technologies are new to your team, \
                       being explored, or already part of your production workloads. Evaluate \
                       if you are still mostly focusing on building core cloud capabilities, \
                       scaling cloud adoption, or on the continuous modernization of your \
-                      workloads. Each organization’s cloud journey is unique. To succeed in \
-                      your transformation, you’ll need to envision your desired target state, \
+                      workloads. Each organization's cloud journey is unique. To succeed in \
+                      your transformation, you'll need to envision your desired target state, \
                       understand your cloud readiness, and adopt an agile approach to closing \
                       the gaps. Transforming incrementally will allow you to demonstrate value \
                       quickly while minimizing the need to make far-reaching predictions. \
@@ -328,7 +328,7 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 choice_id: "value-internal-strategic",
                 title: "Strategic Internal-facing Workloads",
                 description: "These workloads carry a strategic initiative for the \
-                              organization’s own teams. The initiative advances as fast as \
+                              organization's own teams. The initiative advances as fast as \
                               the teams can operate them, so how they are run is what a review \
                               of them weighs first.",
             },
@@ -336,7 +336,7 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                 choice_id: "value-internal-business",
                 title: "Internal Business Workloads",
                 description: "These workloads run the business day to day for the \
-                              organization’s own teams. They are expected to be there every \
+                              organization's own teams. They are expected to be there every \
                               working day and to cost no more than the work they carry is \
                               worth.",
             },
@@ -443,26 +443,27 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         // under the `ChoiceId` a selection names it by: the organization's own strategy
         // first, then the readiness of the way the workloads are run, then the improvements
         // that belong to one pillar of the framework each — the operational ones, then the
-        // workload's reliability, then the security ones — then the remaining pillars and the
-        // programmes a review is often commissioned for, and last a priority none of them
-        // states.
+        // workload's reliability, then the security ones, then performance, then cost, then
+        // sustainability, with each workload-level priority followed by the
+        // ORGANIZATION-level awareness of the same concern — and last the knowledge of the
+        // framework's own fundamentals.
         //
-        // A selection is a `ChoiceId`, so the ids and the titles of the priorities whose
-        // published wording this emulator carries are published data stated at their published
-        // POSITION, and the entries after them are this emulator's own (see this module's
-        // docs) — a priority published under a wording this emulator does not carry is not
-        // text to compose here.
+        // A selection is a `ChoiceId`, so every id and title below is published data stated
+        // at its published POSITION, which is the position an index-based client reads it
+        // at. What a choice's DESCRIPTION says is this emulator's own prose (see this
+        // module's docs): a priority published under a description this emulator does not
+        // carry is not text to compose here.
         choices: &[
             ProfileTemplateChoiceEntry {
                 choice_id: "priority-cloud-strategy",
                 title: "Evaluate organizational cloud strategy and priorities",
-                description: "The next review is asked to look at how the organization\u{2019}s \
+                description: "The next review is asked to look at how the organization's \
                               cloud strategy and its stated priorities are reflected in these \
                               workloads, and where the two have drifted apart.",
             },
             ProfileTemplateChoiceEntry {
                 choice_id: "priority-ops-readiness",
-                title: "Evaluate operational readiness",
+                title: "Improve operational readiness",
                 description: "The next review is asked to look at whether these workloads can \
                               be operated as they are run today: how their health is \
                               understood, how changes reach them, and how the teams behind them \
@@ -511,45 +512,50 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
                               investigated, and at what is rehearsed before one happens.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "priority-performance-efficiency",
-                title: "Evaluate performance efficiency",
+                choice_id: "priority-perf-efficiency",
+                title: "Improve workload performance efficiency",
                 description: "The next review is asked to look at whether these workloads use \
                               resources that fit the demand they serve, and whether they keep \
                               doing so as that demand changes.",
             },
             ProfileTemplateChoiceEntry {
                 choice_id: "priority-cost-optimization",
-                title: "Evaluate cost optimization",
+                title: "Improve workload cost optimization",
                 description: "The next review is asked to look at what these workloads cost \
                               for the value they deliver, and which of that cost the business \
                               is paying without getting anything for it.",
             },
             ProfileTemplateChoiceEntry {
+                choice_id: "priority-org-cost-aware",
+                title: "Increase organizational cost awareness",
+                description: "The next review is asked to look at how the teams behind these \
+                              workloads see what they cost, and at what it would take for the \
+                              cost of a change to be weighed while it is being decided rather \
+                              than after the bill for it arrives.",
+            },
+            ProfileTemplateChoiceEntry {
                 choice_id: "priority-sustainability",
-                title: "Evaluate sustainability impact",
+                title: "Improve workload sustainability",
                 description: "The next review is asked to look at the resources these \
                               workloads consume for the work they do, and what would reduce \
                               that consumption without reducing the work.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "priority-migration-readiness",
-                title: "Evaluate migration readiness",
-                description: "The next review is asked to look at whether the workloads the \
-                              organization still intends to move are ready to be moved, and \
-                              what has to be in place before they are.",
+                choice_id: "priority-org-sus-aware",
+                title: "Improve organizational sustainability awareness",
+                description: "The next review is asked to look at how the teams behind these \
+                              workloads understand the impact of what they run, and at how a \
+                              sustainability goal the organization has set reaches the \
+                              decisions they take day to day.",
             },
             ProfileTemplateChoiceEntry {
-                choice_id: "priority-modernization",
-                title: "Evaluate modernization opportunities",
-                description: "The next review is asked to look at which of these workloads are \
-                              held back by the architecture they were built with, and what \
-                              modernizing them would be worth.",
-            },
-            ProfileTemplateChoiceEntry {
-                choice_id: "priority-other",
-                title: "Another improvement priority",
-                description: "An improvement priority none of the choices above states, which \
-                              the next review is asked to look at instead.",
+                choice_id: "priority-fundamental-bp",
+                title: "Improve knowledge of AWS fundamental architectural and operational \
+                        best practices",
+                description: "The next review is asked to look at how well the practices the \
+                              framework states are known to the teams behind these workloads, \
+                              and to leave them knowing more of the fundamental ones than they \
+                              did before it.",
             },
         ],
         // A review is commissioned for the few improvements it is really asked to move, so an
@@ -568,7 +574,7 @@ pub const PROFILE_TEMPLATE_QUESTIONS: &[ProfileTemplateQuestionEntry] = &[
         description: "Consider the kind of organization the workloads in this profile are \
                       built and operated by, because a Well-Architected Framework Review is \
                       read against the practices usual for that kind of organization. An \
-                      organization’s industry type is what its review is compared against, so \
+                      organization's industry type is what its review is compared against, so \
                       exactly one of these describes it. (Select the best option.)",
         choices: &[
             ProfileTemplateChoiceEntry {

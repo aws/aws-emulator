@@ -17,6 +17,10 @@
 //!    and selection bounds — is the published row of the question that entry answers, not
 //!    of the question that happened to sit at that position in the request.
 //!
+//! The operation that REVISES a profile answers with the answers it recorded instead, in the
+//! request's own order (`super::profile_revision_answer_projection`), and the read of the
+//! profile it leaves behind is in the published order like every other read.
+//!
 //! Requests go through the real `MultiServiceRouter`, so routing, restJson1
 //! (de)serialization, boundary constraint validation and the handler all run as they do in
 //! production. The HTTP client is the shared `super::workload_harness`.
@@ -284,10 +288,12 @@ async fn every_reported_answer_sits_against_its_own_question() {
     }
 }
 
-/// Rule 1, on the other operation that reports a `Profile`: a revision answers in the
-/// published order as well, whatever order its updates arrived in.
+/// Rule 1, on the other operation that reports a `Profile`: a revision ANSWERS with what it
+/// recorded — the questions it answered, in the order the request answered them, each
+/// carrying the question and its selection and none of the published text — while a READ of
+/// the revised profile reports those same selections in the published template's order.
 #[tokio::test]
-async fn a_revised_profile_reports_the_published_order() {
+async fn a_revision_answers_with_its_answers_and_reads_back_in_the_published_order() {
     let client = Client::new();
     let published = published_questions(&client).await;
     let expected = question_ids(&published);
@@ -323,10 +329,10 @@ async fn a_revised_profile_reports_the_published_order() {
     );
     let reported = array_member(&profile_of(&answer), "ProfileQuestions");
     assert_eq!(
-        question_ids(&reported),
-        expected,
-        "case {case:?}: a revision must report the answers in the published template's \
-         order, got {reported:?}"
+        reported, updates,
+        "case {case:?}: a revision must answer with the answers it recorded, in the order the \
+         request answered them and carrying nothing but each question and its selection, got \
+         {reported:?}"
     );
 
     let read = client.get_profile(&arn, None).await;
@@ -334,10 +340,26 @@ async fn a_revised_profile_reports_the_published_order() {
         read.status, 200,
         "case {case:?}: expected GetProfile 200, got {read:?}"
     );
+    let read_back = array_member(&profile_of(&read), "ProfileQuestions");
     assert_eq!(
-        array_member(&profile_of(&read), "ProfileQuestions"),
-        reported,
-        "case {case:?}: a read of the revised profile must report exactly what the revision \
-         answered"
+        question_ids(&read_back),
+        expected,
+        "case {case:?}: a read of the revised profile must report the answers in the \
+         published template's order, got {read_back:?}"
     );
+    for answered in &read_back {
+        let question_id = str_member(answered, "QuestionId");
+        let recorded = updates
+            .iter()
+            .find(|update| str_member(update, "QuestionId") == question_id)
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: the read must report only what the revision answered")
+            });
+        assert_eq!(
+            answered.get("SelectedChoiceIds"),
+            recorded.get("SelectedChoiceIds"),
+            "case {case:?}/{question_id}: the read must report the selection the revision \
+             recorded, got {answered:?}"
+        );
+    }
 }

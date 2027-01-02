@@ -18,6 +18,38 @@ Issue-Commit: bab69719bb4662becb694befccdd735a690e4638
 
 # Profile reads serve a divergent profile-question catalog and UpdateProfile projects the whole questionnaire
 
+## Resolution
+
+Three faults, one in the write path's projection and two in the catalog data.
+
+* `UpdateProfile` answered with `ProfileRecord::to_profile()`, the READ projection, so a revision
+  reported the published questionnaire. The revising operation answers with the answers it
+  recorded: `state/profiles.rs::revised_profile_questions` emits one row per question the request
+  answered, in the order the request answered them, carrying that question and the choices now in
+  force for it and none of the text that describes the question, then the profile's other answers
+  as a read projects them. The selection is read from the stored answers, so a choice named twice
+  is reported once. That closes cause 1.
+* The improvement-priority question now publishes all fourteen priorities under their published
+  ids and titles at their published positions (`priority-perf-efficiency`,
+  `priority-org-cost-aware`, `priority-sustainability`, `priority-org-sus-aware`,
+  `priority-fundamental-bp` replace the ids this emulator had invented), which is the write
+  vocabulary too. That closes causes 2 and 3.
+* The questionnaire's prose now carries the ASCII apostrophe (U+0027) the service serves it with,
+  in every string of the table, where the module had deliberately carried U+2019. That closes the
+  punctuation half of cause 4.
+
+RESIDUE, for whoever picks the remaining keys up: `ProfileQuestions[*].QuestionDescription` and
+`[*].QuestionChoices[*].ChoiceDescription` are long-form published PROSE. A wire replay withholds
+the recorded value and neither the model nor this checkout carries that text, so the table keeps
+this emulator's own authored guidance for the descriptions (the module documents which prose is
+published and which is this emulator's). The three replay keys still failing
+(`GetProfile|$.Profile.ProfileQuestions[*]` at the `profile-industry` element,
+`…ChoiceDescription`, `…QuestionDescription`) are all that prose; everything about the catalog that
+is structure, vocabulary, order, bounds and punctuation is pinned by
+`tests/all/published_profile_question_text.rs`, `tests/all/published_profile_questions.rs` and
+`tests/all/profile_revision_answer_projection.rs`, so closing the residue is a data edit in one
+table.
+
 > _Note: this issue was identified against the code base at commit `bab69719bb4662becb694befccdd735a690e4638`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

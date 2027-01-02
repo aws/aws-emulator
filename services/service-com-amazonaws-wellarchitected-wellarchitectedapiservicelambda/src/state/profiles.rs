@@ -438,6 +438,21 @@ impl ProfileRecord {
         profile_questions_of(&self.questions)
     }
 
+    /// The `Profile` the operation that REVISES this profile answers with: the profile as it
+    /// now stands, reporting the questions that revision answered in answer form ahead of the
+    /// questionnaire a read projects ([`revised_profile_questions`]).
+    ///
+    /// `recorded` is what the revision answered, each question with the choices the request
+    /// named for it. Every other member is the one [`Self::to_profile`] reports, so the write
+    /// path and a later read cannot disagree about anything but which questions are reported
+    /// and how much of the published catalog is reported beside them.
+    pub fn to_revised_profile(&self, recorded: &[(String, Vec<String>)]) -> Profile {
+        Profile {
+            profile_questions: Some(revised_profile_questions(&self.questions, recorded)),
+            ..self.to_profile()
+        }
+    }
+
     /// The questions as [`parameter_fingerprint`] input: the NORMALIZED question map, so
     /// two `CreateProfile` requests fingerprint alike exactly when they would record the
     /// same selections — the order the questions arrive in, and a choice named twice, do
@@ -487,4 +502,54 @@ pub fn profile_questions_of(answered: &BTreeMap<String, BTreeSet<String>>) -> Ve
             max_selected_choices: published.map(|question| question.max_selected_choices),
         })
         .collect()
+}
+
+/// The `Profile$ProfileQuestions` the WRITE path reports
+/// (`UpdateProfileOutput$Profile$ProfileQuestions`): the questions the revision ANSWERED
+/// first, in the order the request answered them and in ANSWER form, then the profile's
+/// other answered questions as a read projects them ([`profile_questions_of`]).
+///
+/// An answer form row carries the question it answers and the choices now in force for it and
+/// nothing else: the members that describe the question itself — its title, its guidance, the
+/// choices it offers and its selection bounds — are published catalog content a client reads
+/// through the template or through a read of the profile, so the row the revision answers
+/// with carries none of them. They stay absent rather than empty, which the modelled shape
+/// allows by declaring every one of them optional (`smithy_query(query="shape",
+/// shape="ProfileQuestion")`).
+///
+/// `recorded` is what the request answered, each question with the choices it named for it in
+/// the request's own order; the selection reported is those choices that are IN FORCE for the
+/// question afterwards, read from the profile's stored answers, so the reply reports what a
+/// later read reports and not an echo of the request. A question the profile holds no answer
+/// to has nothing to report and has no row.
+pub fn revised_profile_questions(
+    answered: &BTreeMap<String, BTreeSet<String>>,
+    recorded: &[(String, Vec<String>)],
+) -> Vec<ProfileQuestion> {
+    let answers = recorded.iter().filter_map(|(question_id, selected)| {
+        let in_force = answered.get(question_id)?;
+        let mut reported: Vec<String> = Vec::with_capacity(in_force.len());
+        for choice_id in selected {
+            if in_force.contains(choice_id) && !reported.contains(choice_id) {
+                reported.push(choice_id.clone());
+            }
+        }
+        Some(ProfileQuestion {
+            question_id: Some(question_id.clone()),
+            selected_choice_ids: Some(reported),
+            question_title: None,
+            question_description: None,
+            question_choices: None,
+            min_selected_choices: None,
+            max_selected_choices: None,
+        })
+    });
+    let untouched = profile_questions_of(answered).into_iter().filter(|question| {
+        question.question_id.as_ref().is_none_or(|question_id| {
+            !recorded
+                .iter()
+                .any(|(answered_id, _)| answered_id == question_id)
+        })
+    });
+    answers.chain(untouched).collect()
 }

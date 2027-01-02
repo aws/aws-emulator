@@ -10,7 +10,10 @@
 //!    request carries and the answer of each question it names, and leaves every member it
 //!    does not name — the other questions, the name, the tags, the owner and `CreatedAt` —
 //!    as stored. The answer is the profile as STORED, so a later `GetProfile` reports the
-//!    same thing.
+//!    same thing; the questions differ only in the projection each reports them through —
+//!    the revision answers with the answers it recorded ([`revised_questions`]), a read
+//!    projects the published questionnaire beside them ([`reported_questions`]), which
+//!    `super::profile_revision_answer_projection` pins on its own.
 //! 2. A REVISION MOVES THE VERSION AND THE INSTANT. A profile's version is the service's
 //!    own revision number for it — a dotted `<major>.<minor>.<patch>` — so a revision that
 //!    changes what the profile records advances it to the next major and moves `UpdatedAt`;
@@ -133,6 +136,48 @@ fn reported_questions(questions: &Questions) -> Value {
             })
             .collect(),
     )
+}
+
+/// The `ProfileQuestions` the REVISING operation answers with, computed here from the
+/// request: the questions the request ANSWERED first, each carrying the question it answers
+/// and the choices the request named for it — in the request's own order, with none of the
+/// published text that describes the question — then the profile's other answers as a read
+/// reports them ([`reported_questions`]).
+fn revised_questions(questions: &Questions, updates: Option<&Value>) -> Value {
+    let updates: Vec<Value> = updates.and_then(Value::as_array).cloned().unwrap_or_default();
+    let named: Vec<Value> = updates
+        .iter()
+        .map(|update| update.get("QuestionId").cloned().unwrap_or(Value::Null))
+        .collect();
+    let answered = updates.iter().map(|update| {
+        // The selection reported is the set of choices IN FORCE for that question, in the
+        // order the request named them: a choice named twice is selected once.
+        let mut selected: Vec<String> = Vec::new();
+        for choice in update
+            .get("SelectedChoiceIds")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let choice_id = choice.as_str().unwrap_or_default().to_string();
+            if !selected.contains(&choice_id) {
+                selected.push(choice_id);
+            }
+        }
+        json!({
+            "QuestionId": update.get("QuestionId").cloned().unwrap_or(Value::Null),
+            "SelectedChoiceIds": selected,
+        })
+    });
+    let untouched = reported_questions(questions)
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|question| {
+            !named.contains(&question.get("QuestionId").cloned().unwrap_or(Value::Null))
+        });
+    Value::Array(answered.chain(untouched).collect())
 }
 
 /// The answers a profile holding `start` records after a request carrying `updates`:
@@ -399,7 +444,7 @@ async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
             Some(expected_description.as_str()),
             "case {case:?}: expected ProfileDescription {expected_description:?}, got {revised:?}"
         );
-        let expected_reported = reported_questions(&expected_questions);
+        let expected_reported = revised_questions(&expected_questions, body.get("ProfileQuestions"));
         assert_eq!(
             revised.get("ProfileQuestions"),
             Some(&expected_reported),
@@ -432,12 +477,16 @@ async fn a_revision_writes_what_it_names_and_leaves_the_rest() {
             );
         }
 
-        // The answer is the profile as STORED, so the read agrees with it, and a second
-        // read agrees with the first.
+        // The answer is the profile as STORED, so the read agrees with it on every member
+        // — the questions differing only in the projection each reports them through: the
+        // revision answers with what it recorded, a read reports the published
+        // questionnaire those answers belong to. A second read agrees with the first.
+        let mut revised_as_read = revised.clone();
+        revised_as_read["ProfileQuestions"] = reported_questions(&expected_questions);
         let read_back = read_profile(&client, &arn, case).await;
         assert_eq!(
-            read_back, revised,
-            "case {case:?}: GetProfile must report exactly what UpdateProfile answered"
+            read_back, revised_as_read,
+            "case {case:?}: GetProfile must report exactly what UpdateProfile recorded"
         );
         assert_eq!(
             read_profile(&client, &arn, case).await,
@@ -499,6 +548,7 @@ async fn successive_revisions_advance_the_count_and_accumulate() {
     let mut expected_version = first_version.clone();
 
     for (case, body) in revisions {
+        let updates = body.get("ProfileQuestions").cloned();
         let expected_questions = match body.get("ProfileQuestions") {
             Some(updates) => merged(&questions, updates),
             None => questions.clone(),
@@ -524,7 +574,7 @@ async fn successive_revisions_advance_the_count_and_accumulate() {
             Some(expected_version.as_str()),
             "case {case:?}: expected the version to stand at {expected_version:?}, got {revised:?}"
         );
-        let expected_reported = reported_questions(&questions);
+        let expected_reported = revised_questions(&questions, updates.as_ref());
         assert_eq!(
             revised.get("ProfileQuestions"),
             Some(&expected_reported),
@@ -894,6 +944,7 @@ async fn the_published_template_bounds_a_profiles_question_map() {
         "case {published:?} questions: a revision that adds no question must be served, got {accepted:?}"
     );
     let at_bound = profile_of(&accepted);
+    let read_at_bound = read_profile(&client, &arn, "bounded").await;
     let revised_version = next_version(&version, "bounded");
     assert_eq!(
         at_bound.get("ProfileVersion").and_then(Value::as_str),
@@ -928,7 +979,7 @@ async fn the_published_template_bounds_a_profiles_question_map() {
     );
     assert_eq!(
         read_profile(&client, &arn, "bounded").await,
-        at_bound,
+        read_at_bound,
         "case {published:?} questions: a refused revision must leave the stored profile as it was"
     );
 }

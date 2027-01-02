@@ -6,7 +6,10 @@
 //! — the description it carries and the answer of each question it names — and, when the
 //! revision changes what the profile records, moves the profile to the next version of the
 //! service's counter and records the instant, so `GetProfile` reads back exactly what was
-//! written.
+//! written. The reply reports the ANSWERS this revision recorded (one row per question it
+//! answered, carrying that question and the choices now in force for it) ahead of the
+//! profile's other answers, which it projects as a read does
+//! ([`crate::state::revised_profile_questions`]).
 //!
 //! ## Shape of an operation
 //!
@@ -168,6 +171,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             None => std::collections::BTreeMap::new(),
         };
 
+        // The questions this revision ANSWERS, each with the choices the request named for
+        // it, in the order the request named them: what the reply reports ahead of the rest
+        // of the profile's answers (`crate::state::revised_profile_questions`). Read off the
+        // request's own list rather than off the map above, which is keyed by `QuestionId`
+        // and so carries the store's order and not the request's. Every entry names a
+        // question by now: an update that names none is refused above.
+        let recorded: Vec<(String, Vec<String>)> = input
+            .profile_questions
+            .iter()
+            .flatten()
+            .filter_map(|update| {
+                let question_id = update.question_id.clone()?;
+                Some((
+                    question_id,
+                    update.selected_choice_ids.clone().unwrap_or_default(),
+                ))
+            })
+            .collect();
+
         let mut store = state.lock();
         let profile = store.profiles.get_mut(&input.profile_arn).ok_or_else(|| {
             UpdateProfileErrorModeled::ResourceNotFoundException(crate::state::profile_not_found(
@@ -211,9 +233,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         Ok(UpdateProfileOutput {
-            // The profile as STORED, through the one projection every read of a profile is
-            // built by, so this answer cannot disagree with a later `GetProfile`.
-            profile: Some(profile.to_profile()),
+            // The profile as STORED, so this answer cannot disagree with a later
+            // `GetProfile` about what the revision recorded. The questions this revision
+            // ANSWERED are reported first and in answer form — the revising operation
+            // answers with the answers it recorded — and the profile's other answers follow
+            // as a read projects them
+            // (`crate::state::revised_profile_questions`).
+            profile: Some(profile.to_revised_profile(&recorded)),
         })
     }
 }
