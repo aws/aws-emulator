@@ -122,14 +122,6 @@ impl From<ListBillingGroupsErrorModeled> for ListBillingGroupsError {
     }
 }
 
-/// Refuse the request with this operation's modelled 400 `ValidationException`.
-fn validation(reason: &str, field: &str, message: String) -> ListBillingGroupsError {
-    ListBillingGroupsErrorModeled::ValidationException(crate::state::validation_exception(
-        reason, field, message,
-    ))
-    .into()
-}
-
 /// Does `group`, as the generation `version` left it, pass every filter the request set?
 ///
 /// Each member of `ListBillingGroupsFilter` is an independent predicate and an
@@ -137,23 +129,34 @@ fn validation(reason: &str, field: &str, message: String) -> ListBillingGroupsEr
 /// of the listed ones. A filter selects on the values the period being read reports, so
 /// the members a write can change are taken from that period's generation and the ones
 /// no write can change from the record.
+///
+/// SELECTION ONLY: this answers which stored groups the caller asked for, never whether
+/// the request may be served at all. Whether a filter names a value the model admits —
+/// one of the options `SearchOption` enumerates, one of the statuses `BillingGroupStatus`
+/// does — is a property of the REQUEST, so it is settled for every operation of this
+/// service by the boundary walk ahead of the handler (`crate::service`), which reads the
+/// request against the input shape and reports a value outside a modelled enumeration as
+/// the constraint violation it is. A refusal raised from in here instead would be reached
+/// only once per group the period holds, behind predicates that can exclude every one of
+/// them, and so would answer the same request differently depending on what the store
+/// happens to hold.
 fn matches(
     group: &crate::state::BillingGroupRecord,
     version: &crate::state::BillingGroupVersion,
     filters: &ListBillingGroupsFilter,
-) -> Result<bool, ListBillingGroupsError> {
+) -> bool {
     if let Some(arns) = &filters.arns {
         let wanted: Vec<String> = arns
             .iter()
             .map(|arn| crate::state::normalize_billing_group_arn(arn))
             .collect();
         if !wanted.contains(&group.arn) {
-            return Ok(false);
+            return false;
         }
     }
     if let Some(pricing_plan) = &filters.pricing_plan {
         if crate::state::normalize_pricing_plan_arn(pricing_plan) != version.pricing_plan_arn {
-            return Ok(false);
+            return false;
         }
     }
     if let Some(statuses) = &filters.statuses {
@@ -161,47 +164,37 @@ fn matches(
             .iter()
             .any(|status| status == group.status_of(version))
         {
-            return Ok(false);
+            return false;
         }
     }
     if let Some(auto_associate) = filters.auto_associate {
         if version.auto_associate.unwrap_or(false) != auto_associate {
-            return Ok(false);
+            return false;
         }
     }
     if let Some(primary_account_ids) = &filters.primary_account_ids {
         match &group.primary_account_id {
             Some(primary) if primary_account_ids.contains(primary) => {}
-            _ => return Ok(false),
+            _ => return false,
         }
     }
     if let Some(types) = &filters.billing_group_types {
         if !types.iter().any(|kind| kind == group.billing_group_type()) {
-            return Ok(false);
+            return false;
         }
     }
     if let Some(transfer_arns) = &filters.responsibility_transfer_arns {
         match &group.responsibility_transfer_arn {
             Some(arn) if transfer_arns.contains(arn) => {}
-            _ => return Ok(false),
+            _ => return false,
         }
     }
     for search in filters.names.iter().flatten() {
-        // `SearchOption` models exactly one option today; any other value is a
-        // filter this service cannot apply, which is a refusal rather than a
-        // silently-ignored member.
-        if search.search_option != "STARTS_WITH" {
-            return Err(validation(
-                "INVALID_FILTER",
-                "Filters.Names.SearchOption",
-                format!("unsupported search option {}", search.search_option),
-            ));
-        }
         if !version.name.starts_with(&search.search_value) {
-            return Ok(false);
+            return false;
         }
     }
-    Ok(true)
+    true
 }
 
 /// The modelled view of a stored group AS IT STOOD in the billing period being read:
@@ -274,6 +267,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+
+        // The filter this read selects by. Every value it carries is already one the
+        // model admits: the constraints the model puts on this request — the enumerations
+        // its filter members target among them — are settled from the REQUEST, ahead of
+        // this handler, for every operation of this service (`crate::service`). So
+        // nothing below refuses: it selects (see [`matches`]).
+        let filters = input.filters.unwrap_or_default();
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListBillingGroupsErrorModeled::InternalServerException(
                 InternalServerException {
@@ -296,7 +297,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let billing_period = input
             .billing_period
             .unwrap_or_else(crate::state::current_billing_period);
-        let filters = input.filters.unwrap_or_default();
         let mut selected: Vec<(
             String,
             (
@@ -311,7 +311,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // monotonic id this service mints, so the sequence is creation order and a
         // `NextToken` names the same cut point on the next call.
         for (arn, (group, version)) in state.billing_groups_in(&billing_period) {
-            if matches(group, &version, &filters)? {
+            if matches(group, &version, &filters) {
                 selected.push((arn, (group, version)));
             }
         }
