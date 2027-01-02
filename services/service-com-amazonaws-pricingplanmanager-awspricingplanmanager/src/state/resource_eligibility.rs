@@ -43,7 +43,11 @@
 //! statement about those resources — the caller must fix each one, so the sentence names
 //! them ([`prerequisite_unmet_message`]). Both travel in the same modelled business-rule
 //! error, so the message is the only thing that tells a client which rule it broke, and
-//! [`IneligibleResources::refusal`] is the one place either is worded.
+//! [`IneligibleResources::refusal`] is the one place either is worded — the tier half
+//! through [`resources_incompatible_with_plan_tier`], the one constructor that pairs that
+//! sentence with the envelope it travels in, which every question that refuses a resource
+//! set against its PLAN reaches: this module's tier question and the composition one
+//! [`super::subscription_resources`] asks of the set a change would leave behind.
 //!
 //! CloudFront is asked the way the framework documents a handler reaching another
 //! emulated service ([`smithy_server_runtime::OperationContext::callback`]): an AWS SDK
@@ -99,6 +103,28 @@ pub fn resources_incompatible_with_plan_tier_message(plan_tier: &str) -> String 
         "Resources are incompatible with plan tier '{plan_tier}': modify resources or \
          select a different tier."
     )
+}
+
+/// The modelled business-rule refusal of a resource set the PLAN does not admit, stating
+/// the tier `plan_tier` names.
+///
+/// The ONE place that refusal class is constructed: the sentence
+/// ([`resources_incompatible_with_plan_tier_message`]) and the identifier it travels with
+/// are paired here, so every question that weighs a resource set against its plan — the
+/// tier a set is not covered by ([`IneligibleResources::refusal`],
+/// [`plan_tier_coverage_refusal`]) and the composition a plan family requires of the set a
+/// change would leave behind ([`super::subscription_resources`]) — hands back the same
+/// exception, and a change to either half is made once rather than in each of them.
+pub fn resources_incompatible_with_plan_tier(
+    plan_tier: &str,
+) -> crate::ops::types::ValidationException {
+    crate::ops::types::ValidationException {
+        message: resources_incompatible_with_plan_tier_message(plan_tier),
+        // "The identifier of the resource that failed validation" — and what failed here is
+        // the set against the plan rather than one resource, which is why AWS's sentence
+        // names none either.
+        resource_id: None,
+    }
 }
 
 /// How this service states resources whose documented prerequisite — the association the
@@ -186,13 +212,9 @@ impl IneligibleResources {
     /// it.
     pub fn refusal(&self, plan_tier: &str) -> Option<crate::ops::types::ValidationException> {
         if !self.outside_plan_tier.is_empty() {
-            return Some(crate::ops::types::ValidationException {
-                message: resources_incompatible_with_plan_tier_message(plan_tier),
-                // "The identifier of the resource that failed validation" — and what failed
-                // here is the set against the tier rather than one resource, which is why
-                // AWS's sentence names none either.
-                resource_id: None,
-            });
+            // Worded and enveloped by the one constructor of this refusal class, which is
+            // also what the composition question hands back, so the two cannot drift.
+            return Some(resources_incompatible_with_plan_tier(plan_tier));
         }
         if self.prerequisite_unmet.is_empty() {
             return None;

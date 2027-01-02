@@ -46,8 +46,9 @@
 //! [`plan_resource_removal`] hands back a set equal to the stored one and the caller writes
 //! only when the two differ. And a removal the resulting set does not admit is a statement
 //! about the PLAN the subscription is on rather than about any one resource, so it is
-//! refused in the same words as a resource set the plan tier does not cover
-//! ([`super::resource_eligibility::resources_incompatible_with_plan_tier_message`]).
+//! refused exactly as a resource set the plan tier does not cover is, through the one
+//! constructor that owns that refusal class
+//! ([`super::resource_eligibility::resources_incompatible_with_plan_tier`]).
 //!
 //! Which ARN names a CloudFront distribution and which names a WAF web ACL is read
 //! through [`super::resource_eligibility`]'s own classification, so this crate places a
@@ -66,8 +67,13 @@
 
 use super::plan_catalog::is_cloudfront_plan_family;
 use super::resource_eligibility::{
-    distribution_id, names_a_web_acl, resources_incompatible_with_plan_tier_message,
+    distribution_id, names_a_web_acl, resources_incompatible_with_plan_tier,
 };
+// The sentence the refusal above carries is not worded here, so nothing in this module's
+// own code reads it; the checks at the foot of the file assert against the crate's one
+// wording of it.
+#[cfg(test)]
+use super::resource_eligibility::resources_incompatible_with_plan_tier_message;
 use super::resource_identity::names_the_same_resource;
 use super::subscription_change_admission::{
     admits as status_admits_change, refusal as status_admission_refusal, SubscriptionChange,
@@ -179,10 +185,10 @@ fn satisfies_required_composition(plan_family: &str, resource_arns: &[String]) -
 /// not admit could never be changed again.
 ///
 /// It is refused in the same words either way: what failed is the resulting set against the
-/// plan rather than any one resource, so the sentence is the one a resource set the plan does
-/// not admit is stated with
-/// ([`super::resource_eligibility::resources_incompatible_with_plan_tier_message`]) — it
-/// names the tier and no ARN, and `resourceId`, "the identifier of the resource that failed
+/// plan rather than any one resource, so the refusal is the one a resource set the plan does
+/// not admit earns, built by the single constructor that owns that class
+/// ([`super::resource_eligibility::resources_incompatible_with_plan_tier`]) — it names the
+/// tier and no ARN, and `resourceId`, "the identifier of the resource that failed
 /// validation", is unset for that same reason.
 pub fn composition_refusal(
     plan_family: &str,
@@ -192,10 +198,7 @@ pub fn composition_refusal(
     if satisfies_required_composition(plan_family, resource_arns) {
         return None;
     }
-    Some(ValidationException {
-        message: resources_incompatible_with_plan_tier_message(plan_tier),
-        resource_id: None,
-    })
+    Some(resources_incompatible_with_plan_tier(plan_tier))
 }
 
 /// Why a subscription's resource set could not be changed as a request asked.
@@ -300,17 +303,15 @@ impl ResourceChangeRefusal {
                     resource_id: Some(resource),
                 })
             }
-            // The same sentence a resource set the plan tier does not cover is refused
-            // with ([`super::resource_eligibility`]): what failed is the resulting SET
-            // against the plan rather than any one resource, so the message names the tier
-            // and no ARN, and `resourceId` — "the identifier of the resource that failed
-            // validation" — is unset for that same reason.
-            Self::IncompatibleWithPlanTier(plan_tier) => {
-                ResourceChangeError::Validation(ValidationException {
-                    message: resources_incompatible_with_plan_tier_message(&plan_tier),
-                    resource_id: None,
-                })
-            }
+            // The same refusal a resource set the plan tier does not cover earns, built by
+            // the single constructor that owns that class
+            // ([`super::resource_eligibility::resources_incompatible_with_plan_tier`]): what
+            // failed is the resulting SET against the plan rather than any one resource, so
+            // the message names the tier and no ARN, and `resourceId` — "the identifier of
+            // the resource that failed validation" — is unset for that same reason.
+            Self::IncompatibleWithPlanTier(plan_tier) => ResourceChangeError::Validation(
+                resources_incompatible_with_plan_tier(&plan_tier),
+            ),
             Self::LeavesNoResources => ResourceChangeError::Validation(ValidationException {
                 message: format!(
                     "Cannot remove every resource from subscription {arn}: a subscription \
