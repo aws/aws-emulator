@@ -772,6 +772,181 @@ async fn a_deleted_attribution_is_gone_from_every_read() {
     }
 }
 
+/// The Region a copy of a held attribution's ARN is re-scoped to, so that copy addresses the
+/// same name in a Region this emulator minted no attribution in.
+const OTHER_REGION: &str = "eu-west-2";
+
+/// The partition such a copy is re-scoped to: the `Arn` shape's own pattern admits any partition
+/// (`smithy_query(query="operation", operation="DeleteMetricAttribution")` —
+/// `^arn:([a-z\d-]+):personalize:.*:.*:.+$`), so a copy carrying another one is still a
+/// well-formed ARN this store holds nothing under.
+const OTHER_PARTITION: &str = "aws-cn";
+
+/// The ARN Amazon Personalize mints for the metric attribution `name` in `region` of `partition`.
+/// Written out here rather than taken from `crate::state`: a test reading the handler's own
+/// helper would agree with whatever that helper said.
+fn attribution_arn(partition: &str, region: &str, name: &str) -> String {
+    format!(
+        "arn:{partition}:personalize:{region}:{}:metric-attribution/{name}",
+        super::ACCOUNT
+    )
+}
+
+/// RULE: a delete removes the metric attribution this store holds UNDER THE ARN the request
+/// names, so an ARN it holds no attribution under removes nothing and is refused as a missing
+/// metric attribution — whatever else that ARN addresses — while every attribution it does hold
+/// is left exactly as it stands.
+///
+/// The rows span the ways a well-formed ARN resolves to no attribution of this store: a name no
+/// create ever minted, the very ARN of an attribution already deleted, the ARN of a resource of
+/// another KIND that does exist, an ARN naming a kind this store holds no resource of at all, and
+/// the held attribution's own name re-scoped to another Region and to another partition. The
+/// held ARN itself is the row that is SERVED, so the table shows the discriminator is which ARN
+/// this store holds an attribution under and not the shape of the ARN; after every refusal the
+/// held attribution is read back and listed unchanged.
+#[tokio::test]
+async fn a_delete_removes_only_the_attribution_its_own_arn_resolves_to() {
+    let emulator = Emulator::new();
+    let case = "one held attribution";
+    emulator.given_bucket().await;
+    let role = emulator.given_role("SelectiveDeleteRole").await;
+    let group = emulator.given_dataset_group("selective-delete-group").await;
+    let held_name = "selective-delete";
+    let held = given_attribution(&emulator, held_name, &group, &role, case).await;
+
+    // A second group's attribution, created and deleted again: its ARN was minted by a create,
+    // and resolves to nothing now.
+    let spare_group = emulator.given_dataset_group("selective-delete-spare").await;
+    let deleted = given_attribution(
+        &emulator,
+        "selective-delete-gone",
+        &spare_group,
+        &role,
+        case,
+    )
+    .await;
+    let (removed, answered) = emulator
+        .call(
+            "DeleteMetricAttribution",
+            json!({ "metricAttributionArn": deleted }),
+        )
+        .await;
+    assert_eq!(
+        removed, 200,
+        "case {case:?}: expected the delete of the spare attribution to be served, got {removed} \
+         {answered:?}"
+    );
+
+    let unheld = [
+        (
+            "a name no create ever minted",
+            attribution_arn("aws", REGION, "never-created"),
+        ),
+        ("an attribution already deleted", deleted.clone()),
+        (
+            "the dataset group the held attribution reports on",
+            group.clone(),
+        ),
+        (
+            "a kind this store holds no resource of",
+            format!(
+                "arn:aws:personalize:{REGION}:{}:event-tracker/none",
+                super::ACCOUNT
+            ),
+        ),
+        (
+            "the held name in another Region",
+            attribution_arn("aws", OTHER_REGION, held_name),
+        ),
+        (
+            "the held name in another partition",
+            attribution_arn(OTHER_PARTITION, REGION, held_name),
+        ),
+    ];
+
+    for (row, arn) in &unheld {
+        let (status, body) = emulator
+            .call(
+                "DeleteMetricAttribution",
+                json!({ "metricAttributionArn": arn }),
+            )
+            .await;
+        assert_eq!(
+            status, CLIENT_ERROR_STATUS,
+            "case {row:?}: expected the delete of {arn} to be refused, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {row:?}: expected ResourceNotFoundException for {arn}, got {body:?}"
+        );
+        assert_eq!(
+            error_message(&body),
+            not_found_message(arn),
+            "case {row:?}: expected the metric-attribution not-found sentence for {arn}, got \
+             {body:?}"
+        );
+
+        // The refused delete removed nothing: the attribution this store does hold reads back and
+        // is still the one its group's listing reports.
+        let (read, reported) = emulator
+            .call(
+                "DescribeMetricAttribution",
+                json!({ "metricAttributionArn": held }),
+            )
+            .await;
+        assert_eq!(
+            read, 200,
+            "case {row:?}: expected the held attribution to still be read back, got {read} \
+             {reported:?}"
+        );
+        assert_eq!(
+            reported["metricAttribution"]["status"].as_str(),
+            Some(STATUS_ACTIVE),
+            "case {row:?}: expected the held attribution to still be active, got {reported:?}"
+        );
+        assert_eq!(
+            walk_listing(&emulator, None, None, row).await,
+            vec![held.clone()],
+            "case {row:?}: expected the refused delete to leave the held attribution listed"
+        );
+    }
+
+    // The one ARN this store DOES hold an attribution under is served, and then resolves to
+    // nothing exactly as every row above does.
+    let (status, body) = emulator
+        .call(
+            "DeleteMetricAttribution",
+            json!({ "metricAttributionArn": held }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the delete of the held attribution to be served, got {status} \
+         {body:?}"
+    );
+    let (read, refusal) = emulator
+        .call(
+            "DescribeMetricAttribution",
+            json!({ "metricAttributionArn": held }),
+        )
+        .await;
+    assert_eq!(
+        read, CLIENT_ERROR_STATUS,
+        "case {case:?}: expected the deleted attribution to resolve to nothing, got {read} \
+         {refusal:?}"
+    );
+    assert_eq!(
+        error_message(&refusal),
+        not_found_message(&held),
+        "case {case:?}: expected the metric-attribution not-found sentence, got {refusal:?}"
+    );
+    assert!(
+        walk_listing(&emulator, None, None, case).await.is_empty(),
+        "case {case:?}: expected no attribution to be listed once every one is deleted"
+    );
+}
+
 /// RULE: every metric's expression is judged before anything the request names is resolved, so
 /// an expression no report could be computed from is refused with `InvalidInputException` and
 /// persists nothing.
