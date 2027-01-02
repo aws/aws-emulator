@@ -138,6 +138,10 @@ impl ParticipantEvent {
 /// writes it down — so what a reader is told about when something happened does not depend
 /// on when something else looked.
 ///
+/// An occurrence a stage ANNOUNCES on the account's event bus parks that announcement here
+/// too ([`stage_update_event`]), so the one place an occurrence is recorded is the one place
+/// it is announced and no seam has to remember to announce itself.
+///
 /// `false` — nothing recorded — when this store holds no such session, or when the
 /// session is at [`MAX_EVENTS_PER_SESSION`] events.
 pub fn record_participant_event(
@@ -154,6 +158,20 @@ pub fn record_participant_event(
         return false;
     }
     let sequence = state.next_sequence();
+    // The occurrence a stage ANNOUNCES on the account's event bus, where this is one of the
+    // occurrences it announces ([`stage_update_event`]): built before the record consumes
+    // the occurrence, and parked on the store so it is published once the guard is released.
+    let user_id = session_participant(state, stage_arn, session_id, &event.participant_id)
+        .and_then(|participant| participant.user_id.clone())
+        .unwrap_or_else(|| UNNAMED_PARTICIPANT_USER_ID.to_string());
+    let announced = stage_update_event(
+        stage_arn,
+        session_id,
+        &event.participant_id,
+        &user_id,
+        &event.name,
+        at,
+    );
     let Some(session) = session_mut(state, stage_arn, session_id) else {
         return false;
     };
@@ -168,6 +186,7 @@ pub fn record_participant_event(
         replica: event.replica,
         sequence,
     });
+    state.park_bus_events(announced.into_iter().collect());
     true
 }
 

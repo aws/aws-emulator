@@ -223,51 +223,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // zero can never make pagination loop forever.
             .max(1);
 
-        let mut store = state.lock();
-        // What the clock owes a replication FIRST: a replication whose publisher stayed
-        // away for its whole reconnect window ends with its replica leaving the
-        // destination stage, which is one of the ways the stage a composition composites
-        // comes to hold nobody and so earns that composition its own deadline. One
-        // instant for both clocks, so neither runs ahead of the other within this call.
-        let now = ::std::time::SystemTime::now();
-        crate::state::materialize_due_replications(&mut store, now);
-        store.materialize_due_compositions(now);
+        let (compositions, next_token) = {
+            let mut store = state.lock();
+            // What the clock owes a replication FIRST: a replication whose publisher stayed
+            // away for its whole reconnect window ends with its replica leaving the
+            // destination stage, which is one of the ways the stage a composition composites
+            // comes to hold nobody and so earns that composition its own deadline. One
+            // instant for both clocks, so neither runs ahead of the other within this call.
+            let now = ::std::time::SystemTime::now();
+            crate::state::materialize_due_replications(&mut store, now);
+            store.materialize_due_compositions(now);
 
-        // Start order, so a composition starting or being reclaimed mid-pagination
-        // cannot shift a later page onto an already-returned one, and each filter the
-        // request carries narrows the list by the member's own doc: `filterByStageArn`
-        // keeps the compositions of that stage, `filterByEncoderConfigurationArn` the
-        // ones with that encoder configuration "attached to at least one of its output".
-        // A request carrying both asks for the compositions that satisfy both; one
-        // carrying neither asks for every composition. A filter naming a resource this
-        // store holds no composition for selects nothing — this operation models no
-        // `ResourceNotFoundException`, and an empty page is what "nothing matches" is.
-        let matching: Vec<&crate::state::CompositionRecord> = store
-            .compositions_in_order(&region)
-            .into_iter()
-            .filter(|record| {
-                by_stage_arn.is_none_or(|stage_arn| record.stage_arn == stage_arn)
-            })
-            .filter(|record| {
-                by_encoder_configuration_arn
-                    .is_none_or(|arn| record.uses_encoder_configuration(arn))
-            })
-            .filter(|record| resume_after.is_none_or(|after| record.sequence > after))
-            .collect();
-        let compositions: Vec<CompositionSummary> = matching
-            .iter()
-            .take(page_size)
-            .map(|record| record.to_summary())
-            .collect();
-        // A token only when a composition is left over, and it names the position this
-        // page ended at: the last page carries none.
-        let next_token = (matching.len() > page_size).then(|| {
-            crate::state::encode_composition_page_token(
-                &region,
-                &filters,
-                matching[page_size - 1].sequence,
-            )
-        });
+            // Start order, so a composition starting or being reclaimed mid-pagination
+            // cannot shift a later page onto an already-returned one, and each filter the
+            // request carries narrows the list by the member's own doc: `filterByStageArn`
+            // keeps the compositions of that stage, `filterByEncoderConfigurationArn` the
+            // ones with that encoder configuration "attached to at least one of its output".
+            // A request carrying both asks for the compositions that satisfy both; one
+            // carrying neither asks for every composition. A filter naming a resource this
+            // store holds no composition for selects nothing — this operation models no
+            // `ResourceNotFoundException`, and an empty page is what "nothing matches" is.
+            let matching: Vec<&crate::state::CompositionRecord> = store
+                .compositions_in_order(&region)
+                .into_iter()
+                .filter(|record| {
+                    by_stage_arn.is_none_or(|stage_arn| record.stage_arn == stage_arn)
+                })
+                .filter(|record| {
+                    by_encoder_configuration_arn
+                        .is_none_or(|arn| record.uses_encoder_configuration(arn))
+                })
+                .filter(|record| resume_after.is_none_or(|after| record.sequence > after))
+                .collect();
+            let compositions: Vec<CompositionSummary> = matching
+                .iter()
+                .take(page_size)
+                .map(|record| record.to_summary())
+                .collect();
+            // A token only when a composition is left over, and it names the position this
+            // page ended at: the last page carries none.
+            let next_token = (matching.len() > page_size).then(|| {
+                crate::state::encode_composition_page_token(
+                    &region,
+                    &filters,
+                    matching[page_size - 1].sequence,
+                )
+            });
+            (compositions, next_token)
+        };
+
+        // The store is released before the transitions the clock just made due are announced
+        // on the account's event bus (`crate::state::announce_bus_events`), which calls
+        // EventBridge in process. This listing writes nothing of its own: it announces
+        // exactly the moves that were already owed at the instant it read.
+        crate::state::announce_bus_events(&self.engine, ctx).await;
 
         Ok(ListCompositionsOutput {
             compositions,

@@ -268,6 +268,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // The store is RELEASED first: what follows reaches it again, and this service's
+        // guard is not reentrant.
+        drop(store);
+        // This call records how this service hands over what its clock owes the account's
+        // event bus (`crate::state::record_owed_bus_events`). The departure it just wrote
+        // parked its own announcement on the store, which the next door that reports the
+        // stage publishes, and which the service serving the consumer's read of the queue a
+        // rule delivers to hands over — the path a client watching that rule uses, since it
+        // makes no further IVS call. A write holds this store for its whole call, and a
+        // publication may not be made with that guard held.
+        crate::state::record_owed_bus_events(&self.engine, ctx);
+
         // `DisconnectParticipantResponse` models no member at all, so the operation's
         // whole answer is its modelled 200 plus the state written above.
         Ok(DisconnectParticipantOutput {})

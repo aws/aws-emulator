@@ -1,18 +1,41 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: events__ivs-realtime.composition-destination-start-event-names-destination-id events__ivs-realtime.composition-session-end-event-follows-stop-with-destinations-ended events__ivs-realtime.idle-composition-shutdown-emits-destination-end events__ivs-realtime.participant-recording-events-name-own-bucket-and-prefix events__ivs-realtime.stage-update-rule-for-another-stage-receives-no-events events__ivs-realtime.start-composition-missing-storage-configuration-rejected
-Issue-Key: events__ivs-realtime.composition-destination-start-event-names-destination-id|_until#44|AssertionError|raise AssertionError(f"timed out waiting for {label}; last read {value!r}")
-Issue-Key: events__ivs-realtime.composition-session-end-event-follows-stop-with-destinations-ended|_poll#44|AssertionError|raise AssertionError(f"gave up waiting for {label}; last read {value!r}")
+Issue-Trace-Ids: events__ivs-realtime.idle-composition-shutdown-emits-destination-end events__ivs-realtime.start-composition-missing-storage-configuration-rejected
 Issue-Key: events__ivs-realtime.idle-composition-shutdown-emits-destination-end|run#32|AssertionError|assert arrived, f"no Destination End arrived for the idle composition; got {names!r}"
-Issue-Key: events__ivs-realtime.participant-recording-events-name-own-bucket-and-prefix|_wait_for#44|AssertionError|raise AssertionError(f"{what} did not happen in time; last read {seen!r}")
-Issue-Key: events__ivs-realtime.stage-update-rule-for-another-stage-receives-no-events|run#29|AssertionError|raise AssertionError(f"the live stage's rule saw none of {sorted(stage_updates)}; got {control!r}")
 Issue-Key: events__ivs-realtime.start-composition-missing-storage-configuration-rejected|run#40|AssertionError|assert arrived, "the control composition's Destination End never arrived"
 Issue-Finder-Service: com.amazonaws.ivsrealtime#AmazonInteractiveVideoServiceRealTime
 Issue-Trace-Services: com.amazonaws.eventbridge#AWSEvents com.amazonaws.ivsrealtime#AmazonInteractiveVideoServiceRealTime
 Issue-Commit: 3119b0e502c1f3fa91087f7ede50cd70e136862f
 
 # events__ivs-realtime: 2 net-new causes — ivs-realtime emits no EventBridge events at all (IVS Composition State Change / IVS Stage Update never reach a matching default-bus rule), and an out-of-process RTMP/RTMPS publish never turns an IngestConfiguration ACTIVE for the cross-service checks
+
+## Resolution
+
+CAUSE 1 (no aws.ivs event ever reaches a matching default-bus rule) is FIXED, and this
+record's two keys above — the two checks that need no publisher — pass again: every
+transition the composition and stage state machines model is now announced on the account's
+default event bus (`services/service-com-amazonaws-ivsrealtime-amazoninteractivevideoservicerealtime/src/state/bus_events.rs`),
+with the detail-type of the resource that moved, that resource's ARN alone in `resources`,
+and a detail carrying the transition's `event_name` beside the stage and the `Destination$id`
+the composition's own read reports. The announcements leave by the door that reports the
+resource, by this store's own clock pump, and by the hand-over the service serving a
+consumer's queue read performs, so a client that makes no further IVS call is still told.
+
+CAUSE 2 (an out-of-process RTMP/RTMPS publish never turns an IngestConfiguration ACTIVE) is
+NOT fixed here and is NOT closed: its four cross-service checks —
+composition-destination-start-event-names-destination-id,
+composition-session-end-event-follows-stop-with-destinations-ended,
+participant-recording-events-name-own-bucket-and-prefix and
+stage-update-rule-for-another-stage-receives-no-events — were TRANSFERRED, with their keys,
+onto the open issue that owns that component,
+`issues/things-that-do-not-work/20261201T131340Z-ivs-realtime-reopens-ivs-realtime-stage-rtmp-rtmps-contribution-plane.md`,
+which is exactly what this report's own Fix section asks for ("these three cross-service
+checks must be added to the replay set that gates it"). None of them is closed unrun: they
+now gate that issue's fix. The blocker is the reachability of the address the core binds for
+a per-resource data plane (`vendor/server/src/listeners.rs`, `bind_ip_from_env` /
+`bind_tokio`): only the emulator's own data port is reachable from the replay's publisher
+process, which no path under `services/` can change.
 
 > _Note: this issue was identified against the code base at commit `3119b0e502c1f3fa91087f7ede50cd70e136862f`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

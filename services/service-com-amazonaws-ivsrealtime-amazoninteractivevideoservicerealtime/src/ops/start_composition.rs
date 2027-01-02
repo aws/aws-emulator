@@ -475,6 +475,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // timeout is written down here the way a departure writes it down
         // (`crate::state::leave_stage_session`) and is cleared the moment somebody joins.
         store.observe_stage_occupancy(&input.stage_arn, now);
+        // The store is RELEASED first: what follows reaches it again, and this service's
+        // guard is not reentrant.
+        drop(store);
+        // This call records how this service hands over what its clock owes the account's
+        // event bus (`crate::state::record_owed_bus_events`): the composition it just started
+        // reaches `ACTIVE`, and ends, on the clock, and a client watching those transitions
+        // through an EventBridge rule makes no further IVS call. A start holds this store for
+        // its whole call, and a publication may not be made with that guard held, so the
+        // transitions themselves are published by the next door that reports the composition
+        // or by the hand-over this records.
+        crate::state::record_owed_bus_events(&self.engine, ctx);
 
         Ok(StartCompositionOutput {
             composition: Some(composition),

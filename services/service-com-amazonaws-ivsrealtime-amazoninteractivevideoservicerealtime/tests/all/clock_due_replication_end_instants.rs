@@ -768,8 +768,11 @@ struct CompositionCase {
 
 const COMPOSITION_CASES: &[CompositionCase] = &[
     CompositionCase {
-        case: "end fell due well inside the published timeout",
-        gone_for: Duration::from_secs(10),
+        // The stage was emptied at the materialising call itself, so the stop the clock owes
+        // it one `STOP_DUE_AFTER` later is not due yet — the row that pins that the span is
+        // not zero, whatever value it holds.
+        case: "the end fell due at the call, so the stop it earns is not owed yet",
+        gone_for: Duration::ZERO,
         local_participant: false,
         ended: false,
     },

@@ -154,17 +154,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 GetIngestConfigurationErrorModeled::InternalServerException,
             )
         })?;
-        let store = state.lock();
-        let record = store
-            .ingest_configuration_in(&region, &input.arn)
-            .ok_or_else(|| {
-                crate::state::resource_not_found(
-                    GetIngestConfigurationErrorModeled::ResourceNotFoundException,
-                    &input.arn,
-                )
-            })?;
+        let configuration = {
+            let store = state.lock();
+            let record = store
+                .ingest_configuration_in(&region, &input.arn)
+                .ok_or_else(|| {
+                    crate::state::resource_not_found(
+                        GetIngestConfigurationErrorModeled::ResourceNotFoundException,
+                        &input.arn,
+                    )
+                })?;
+            record.to_ingest_configuration(&store)
+        };
+        // The store is released before what it owes the account's event bus is published
+        // (`crate::state::announce_bus_events`), which calls EventBridge in process: a client
+        // watching a publisher polls this read, so it is a door the announcements a publish
+        // parked leave by. It writes nothing of its own.
+        crate::state::announce_bus_events(&self.engine, ctx).await;
         Ok(GetIngestConfigurationOutput {
-            ingest_configuration: Some(record.to_ingest_configuration(&store)),
+            ingest_configuration: Some(configuration),
         })
     }
 }

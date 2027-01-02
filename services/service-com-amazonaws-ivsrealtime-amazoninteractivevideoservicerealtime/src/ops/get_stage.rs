@@ -149,26 +149,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::store_unavailable(GetStageErrorModeled::InternalServerException)
         })?;
-        let mut store = state.lock();
-        // A stage reports the session it has running, which a replica leaving can end: a
-        // replication runs only while the publisher it replicates is connected, so the end
-        // the clock already owes one whose publisher's reconnect window has run out is
-        // written down first and this reports the stage a caller reading at this instant
-        // sees.
-        crate::state::materialize_due_replications(&mut store, ::std::time::SystemTime::now());
-        let record = store.stage_in(&region, &input.arn).ok_or_else(|| {
-            crate::state::resource_not_found(
-                GetStageErrorModeled::ResourceNotFoundException,
-                &input.arn,
-            )
-        })?;
-        // The contribution endpoints name the socket this deployment's contribution plane
-        // already answers on (`crate::state::contribute_authority`), read off the store
-        // this read already holds: a read opens no socket, so what a caller is told here is
-        // what the call that created the stage announced.
-        let contribute = crate::state::contribute_authority(&store, ctx.parts());
-        Ok(GetStageOutput {
-            stage: Some(record.to_stage(ctx, contribute.as_deref())),
-        })
+        let stage = {
+            let mut store = state.lock();
+            // A stage reports the session it has running, which a replica leaving can end: a
+            // replication runs only while the publisher it replicates is connected, so the
+            // end the clock already owes one whose publisher's reconnect window has run out
+            // is written down first and this reports the stage a caller reading at this
+            // instant sees.
+            crate::state::materialize_due_replications(
+                &mut store,
+                ::std::time::SystemTime::now(),
+            );
+            let record = store.stage_in(&region, &input.arn).ok_or_else(|| {
+                crate::state::resource_not_found(
+                    GetStageErrorModeled::ResourceNotFoundException,
+                    &input.arn,
+                )
+            })?;
+            // The contribution endpoints name the socket this deployment's contribution
+            // plane already answers on (`crate::state::contribute_authority`), read off the
+            // store this read already holds: a read opens no socket, so what a caller is
+            // told here is what the call that created the stage announced.
+            let contribute = crate::state::contribute_authority(&store, ctx.parts());
+            record.to_stage(ctx, contribute.as_deref())
+        };
+        // The store is released before what it owes the account's event bus is published
+        // (`crate::state::announce_bus_events`), which calls EventBridge in process. This
+        // read writes nothing of its own: it publishes the announcements the moves already
+        // made parked, the stage's own contribution among them.
+        crate::state::announce_bus_events(&self.engine, ctx).await;
+        Ok(GetStageOutput { stage: Some(stage) })
     }
 }

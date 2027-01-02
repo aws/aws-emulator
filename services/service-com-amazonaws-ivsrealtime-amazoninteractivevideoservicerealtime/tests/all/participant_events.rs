@@ -26,6 +26,11 @@
 //! place a participant record and the occurrences around it are written. So these cases
 //! bring participants into a session through it, reaching the store through this suite's
 //! own engine handle, exactly as the `ListParticipants` suite beside it does.
+//!
+//! The same occurrences are what a STAGE announces on the account's default EventBridge bus
+//! (`detail-type` `IVS Stage Update`), so the last case here pins that announcement over the
+//! same seam, with the bus and the queue a rule delivers to mounted on the same engine and
+//! read through the sibling composition suite's wiring (`crate::compositions`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -50,6 +55,18 @@ const ABSENT_SESSION_ID: &str = "st-0000000000000";
 /// `ParticipantId` matches `^[a-zA-Z0-9-_]*$`, length 0..64).
 const ABSENT_PARTICIPANT_ID: &str = "absent-participant";
 
+/// The Region every call of this suite is signed for.
+const REGION: &str = "us-east-1";
+
+/// The `detail-type` a stage's transitions are published under, spelled out here rather
+/// than imported from the crate, so a wrong constant in the implementation cannot make this
+/// suite pass.
+const STAGE_UPDATE: &str = "IVS Stage Update";
+
+/// The `detail.event_name` a participant's publish occurrences are announced as.
+const PARTICIPANT_PUBLISHED: &str = "Participant Published";
+const PARTICIPANT_UNPUBLISHED: &str = "Participant Unpublished";
+
 /// One emulator holding only this service, driven through the router that serves
 /// production traffic, plus the engine handle the data-plane seeding writes through.
 struct Emulator {
@@ -61,6 +78,26 @@ impl Emulator {
     fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
+        router.register_service(
+            service_com_amazonaws_ivsrealtime_amazoninteractivevideoservicerealtime::EmulatedService::new(
+                Arc::clone(&engine),
+            ),
+        );
+        Self { router, engine }
+    }
+
+    /// The same emulator with EventBridge and Amazon SQS mounted on the SAME engine, the way
+    /// the assembled emulator mounts them: the bus a stage's occurrences are announced onto,
+    /// and the queue a rule delivers them to, are those services' own resources.
+    fn watching_the_bus() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.register_service(
+            service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
         router.register_service(
             service_com_amazonaws_ivsrealtime_amazoninteractivevideoservicerealtime::EmulatedService::new(
                 Arc::clone(&engine),
@@ -820,5 +857,159 @@ async fn list_participant_events_is_a_read() {
     assert_eq!(
         before, after,
         "case {case:?}: reading the events must leave the participants as they were"
+    );
+}
+
+/// RULE: the occurrences that change what a stage is CARRYING are announced on the account's
+/// default event bus as `source` `aws.ivs` / `detail-type` `IVS Stage Update`, naming exactly
+/// that stage's ARN in the envelope's `resources` and carrying in `detail` the occurrence's
+/// own name beside the session and the participant it happened to — so a rule naming that
+/// stage receives them, and a rule naming another stage receives none of them.
+///
+/// The cases span what the rule generalises over: WHICH occurrence was recorded (a publisher
+/// starting, a publisher's media ending, and the join and departure of a participant that
+/// never published, which change nothing the stage carries and are announced as nothing) and
+/// WHICH stage it happened on (the live one, and a second stage wired identically whose own
+/// publisher proves its rule is live).
+#[tokio::test]
+async fn a_stages_publish_occurrences_reach_a_rule_naming_that_stage() {
+    let emulator = Emulator::watching_the_bus();
+    let live = emulator.create_stage("live").await;
+    let elsewhere = emulator.create_stage("elsewhere").await;
+    let mut queues: HashMap<&str, String> = HashMap::new();
+    for (name, stage_arn) in [("live", &live), ("elsewhere", &elsewhere)] {
+        let (url, queue_arn) =
+            crate::compositions::event_queue(&emulator.router, REGION, name).await;
+        crate::compositions::event_rule(
+            &emulator.router,
+            REGION,
+            name,
+            json!({
+                "source": [crate::compositions::IVS_EVENT_SOURCE],
+                "detail-type": [STAGE_UPDATE],
+                "resources": [stage_arn],
+            }),
+            &queue_arn,
+        )
+        .await;
+        queues.insert(name, url);
+    }
+    let live_queue = queues["live"].clone();
+    let elsewhere_queue = queues["elsewhere"].clone();
+
+    // A participant that joins the live stage and never publishes: its JOINED and LEFT
+    // occurrences change nothing the stage carries, so the stage announces none of them.
+    let quiet = emulator.create_token(&live).await;
+    emulator.join(&live, &quiet, false);
+    // And one that publishes and then goes, which is the pair that IS announced.
+    let publisher = emulator.create_token(&live).await;
+    emulator.join(&live, &publisher, true);
+    let session = emulator.active_session_id(&live).await;
+    emulator.leave(&live, &session, &publisher);
+
+    let envelopes = crate::compositions::drain_until(
+        &emulator.router,
+        REGION,
+        "the live stage",
+        &live_queue,
+        2,
+    )
+    .await;
+    let announced: Vec<(String, String)> = envelopes
+        .iter()
+        .map(|envelope| {
+            (
+                envelope["detail"]["event_name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                envelope["detail"]["participant_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        announced,
+        vec![
+            (PARTICIPANT_PUBLISHED.to_string(), publisher.clone()),
+            (PARTICIPANT_UNPUBLISHED.to_string(), publisher.clone()),
+        ],
+        "case \"the live stage\": expected the publisher's two occurrences and nothing for \
+         the participant that never published, got {envelopes:?}"
+    );
+    for envelope in &envelopes {
+        assert_eq!(
+            envelope["source"].as_str().unwrap_or_default(),
+            crate::compositions::IVS_EVENT_SOURCE,
+            "case \"the live stage\": expected the IVS source, got {envelope}"
+        );
+        assert_eq!(
+            envelope["detail-type"].as_str().unwrap_or_default(),
+            STAGE_UPDATE,
+            "case \"the live stage\": expected a stage update, got {envelope}"
+        );
+        assert_eq!(
+            envelope["resources"],
+            json!([&live]),
+            "case \"the live stage\": expected exactly that stage's ARN in resources, \
+             got {envelope}"
+        );
+        assert_eq!(
+            envelope["detail"]["session_id"].as_str().unwrap_or_default(),
+            session,
+            "case \"the live stage\": expected the session the occurrence happened in, \
+             got {envelope}"
+        );
+    }
+
+    // The identical wiring on a rule naming the OTHER stage received none of them …
+    let control = crate::compositions::drain(&emulator.router, REGION, &elsewhere_queue).await;
+    assert!(
+        control.is_empty(),
+        "case \"another stage\": a rule naming another stage must receive none of the live \
+         stage's events, got {control:?}"
+    );
+    // … and that rule is live: its own stage's publisher reaches it and nothing else does.
+    let other = emulator.create_token(&elsewhere).await;
+    emulator.join(&elsewhere, &other, true);
+    let elsewhere_session = emulator.active_session_id(&elsewhere).await;
+    let delivered = crate::compositions::drain_until(
+        &emulator.router,
+        REGION,
+        "the other stage's own publisher",
+        &elsewhere_queue,
+        1,
+    )
+    .await;
+    assert_eq!(
+        delivered.len(),
+        1,
+        "case \"the other stage's own publisher\": expected exactly its own occurrence, \
+         got {delivered:?}"
+    );
+    let envelope = &delivered[0];
+    assert_eq!(
+        (
+            envelope["detail"]["event_name"].as_str().unwrap_or_default(),
+            envelope["detail"]["participant_id"]
+                .as_str()
+                .unwrap_or_default(),
+            envelope["detail"]["session_id"].as_str().unwrap_or_default(),
+        ),
+        (
+            PARTICIPANT_PUBLISHED,
+            other.as_str(),
+            elsewhere_session.as_str()
+        ),
+        "case \"the other stage's own publisher\": expected its own publish occurrence, \
+         got {envelope}"
+    );
+    assert_eq!(
+        envelope["resources"],
+        json!([&elsewhere]),
+        "case \"the other stage's own publisher\": expected exactly that stage's ARN in \
+         resources, got {envelope}"
     );
 }

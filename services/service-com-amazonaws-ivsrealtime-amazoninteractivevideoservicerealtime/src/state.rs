@@ -17,9 +17,10 @@
 //! replications inside them in [`sessions`], the addresses every stage this service
 //! reports announces in [`stage_endpoints`], the socket an encoder publishes a stage's
 //! contribution to and what an accepted publish writes in [`ingest_plane`], the pagination
-//! tokens every listing pages with in [`page_tokens`], and how this service words and
-//! classifies the failures it answers in [`refusals`]. Each part is re-exported here, so a
-//! handler reaches all of it as `crate::state::…`.
+//! tokens every listing pages with in [`page_tokens`], how this service words and
+//! classifies the failures it answers in [`refusals`], and the events it publishes onto the
+//! account's event bus as a composition or a stage moves in [`bus_events`]. Each part is
+//! re-exported here, so a handler reaches all of it as `crate::state::…`.
 
 use std::collections::HashMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1939,25 +1940,40 @@ impl CompositionRecord {
     /// to write but a record to drop, which is [`Self::is_reclaimed`]'s question and
     /// `ComAmazonawsIvsrealtimeAmazoninteractivevideoservicerealtimeState::materialize_due_compositions`'s
     /// to act on.
-    pub fn materialize_due(&mut self, now: SystemTime) {
+    /// Every transition it writes down is ANNOUNCED on the account's event bus, appended to
+    /// `announced` ([`bus_events`]): this is the one place a composition's state and its
+    /// destinations' states move, so a transition the clock materialised on a read is
+    /// announced exactly like one a caller's stop wrote.
+    pub fn materialize_due(&mut self, now: SystemTime, announced: &mut Vec<BusEvent>) {
         // The stop the clock owes a composition whose stage has been empty for a whole
         // [`COMPOSITION_EMPTY_STAGE_STOP_SPAN`] begins AT the instant it fell due, not at
         // this call: everything the stop owes afterwards is owed from there, so a caller
         // that reads late sees exactly what one reading on time saw.
         if self.is_running() {
             if let Some(due) = self.empty_stage_stop_at.filter(|due| now >= *due) {
-                self.begin_stop(due);
+                self.begin_stop(due, announced);
             }
         }
         let due = self.state_at(now);
         if due == self.state {
             return;
         }
+        // The instant the transition FELL DUE, which is what the events that report it are
+        // stamped with — never this call.
+        let at = match due {
+            COMPOSITION_STATE_ACTIVE => self.active_at,
+            COMPOSITION_STATE_STOPPED => self.stopped_at(now).unwrap_or(now),
+            _ => now,
+        };
         let due = due.to_string();
+        // Which destinations moved WITH the composition: each is announced by its own id,
+        // the `Destination$id` a read of this composition reports.
+        let mut moved: Vec<String> = Vec::new();
         if due == COMPOSITION_STATE_ACTIVE {
             for destination in &mut self.destinations {
                 if destination.state == DESTINATION_STATE_STARTING {
                     destination.state = DESTINATION_STATE_ACTIVE.to_string();
+                    moved.push(destination.id.clone());
                 }
             }
         } else if due == COMPOSITION_STATE_STOPPED {
@@ -1968,6 +1984,18 @@ impl CompositionRecord {
             }
         }
         self.state = due;
+        // The session's own transitions bracket its destinations': a composition's session
+        // begins before the destinations it feeds start, and is over once they have ended —
+        // each destination's own end announced where this composition records it
+        // ([`Self::begin_stop`]).
+        if self.state == COMPOSITION_STATE_ACTIVE {
+            announced.push(self.bus_event(EVENT_NAME_SESSION_START, None, at));
+            for id in &moved {
+                announced.push(self.bus_event(EVENT_NAME_DESTINATION_START, Some(id), at));
+            }
+        } else if self.state == COMPOSITION_STATE_STOPPED {
+            announced.push(self.bus_event(EVENT_NAME_SESSION_END, None, at));
+        }
     }
 
     /// The `CompositionState` this composition is in at `now`, whether or not anybody has
@@ -2115,17 +2143,26 @@ pub const COMPOSITION_STOP_SPAN: Duration = Duration::from_millis(500);
 /// How long a composition that has reached [`COMPOSITION_STATE_STOPPED`] goes on being
 /// reported before the clock deletes the ephemeral resource.
 ///
-/// The model says the "Composition stops and the resource is deleted" but publishes no
-/// span between the two, and the stop is what a caller WAITS for: the documented way to
-/// learn that a broadcast is over — and when it ended, which `Composition$endTime` is the
-/// only report of — is to read the composition back until it answers with its terminal
-/// state. A record that outlived its stop by less than the interval such a caller reads
-/// at would never be seen in that state at all: the read before it would answer `STOPPING`
-/// and the one after it the modelled `ResourceNotFoundException`, which is also the answer
-/// for a composition that never existed. So the terminal state is kept for a span measured
-/// in SECONDS, long enough that several reads of an ordinary poll loop land inside it,
-/// after which the ephemeral resource is deleted rather than kept for ever.
-pub const COMPOSITION_RETENTION_SPAN: Duration = Duration::from_secs(12);
+/// The model says the "Composition stops and the resource is deleted" but publishes no span
+/// between the two — what it does publish is the ONE minute both of them happen within
+/// ([`COMPOSITION_EMPTY_STAGE_TIMEOUT`]). The stop is what a client watching the broadcast
+/// keys off, and it is announced on the account's event bus within seconds of the condition
+/// that earns it ([`COMPOSITION_EMPTY_STAGE_STOP_SPAN`]); the REST of that minute is how long
+/// the stopped composition goes on being readable, which is what this span is. So the
+/// composition stops early in the minute and its ephemeral resource is deleted when the
+/// minute runs out, both — as the doc has them — "after a 1-minute timeout".
+///
+/// The stop is also what a caller WAITS for: the documented way to learn that a broadcast is
+/// over — and when it ended, which `Composition$endTime` is the only report of — is to read
+/// the composition back until it answers with its terminal state. A record that outlived its
+/// stop by less than the interval such a caller reads at would never be seen in that state at
+/// all: the read before it would answer `STOPPING` and the one after it the modelled
+/// `ResourceNotFoundException`, which is also the answer for a composition that never
+/// existed. The span below is far above any ordinary poll interval, so several reads of such
+/// a loop land inside it.
+pub const COMPOSITION_RETENTION_SPAN: Duration = COMPOSITION_EMPTY_STAGE_TIMEOUT
+    .saturating_sub(COMPOSITION_EMPTY_STAGE_STOP_SPAN)
+    .saturating_sub(COMPOSITION_STOP_SPAN);
 
 /// How long after the stage it composites is left without participants a composition still
 /// EXISTS — the span after which it has stopped and its ephemeral resource is gone.
@@ -2139,35 +2176,35 @@ pub const COMPOSITION_RETENTION_SPAN: Duration = Duration::from_secs(12);
 /// stage was left empty or, for a composition started against an empty stage, from the
 /// start.
 ///
-/// What the minute bounds is the whole end the doc states, the stop AND the deletion, so
-/// the end BEGINS one [`COMPOSITION_EMPTY_STAGE_STOP_SPAN`] in rather than when the minute
-/// runs out: a caller watching a composition nobody publishes to sees it reach `STOPPED`
-/// with its end time while the minute is still running, and finds the resource gone once
-/// it has run out.
+/// What the minute bounds is the whole end the doc states, the stop AND the deletion: the
+/// stop begins one [`COMPOSITION_EMPTY_STAGE_STOP_SPAN`] in, and the ephemeral resource is
+/// reported until the minute has run out ([`COMPOSITION_RETENTION_SPAN`]).
 pub const COMPOSITION_EMPTY_STAGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long a composition goes on composing while the stage it composites holds no
 /// participant, before the clock owes it the stop that ends it.
 ///
-/// The published [`COMPOSITION_EMPTY_STAGE_TIMEOUT`] is what a composition of an empty
-/// stage has left, and an end takes time the doc gives no span for: `STOPPING` for one
-/// [`COMPOSITION_STOP_SPAN`], then `STOPPED` for one [`COMPOSITION_RETENTION_SPAN`], and
-/// only then the deletion the same sentence states. Begin that end when the minute runs
-/// out and the minute would bound only its first step, leaving the terminal state readable
-/// for a span no caller can observe; so it begins one whole end before the minute is up,
-/// which is what this span is. The composition therefore stops inside the published
-/// timeout and is deleted when it expires, both — as the doc has them — "after a 1-minute
-/// timeout".
-pub const COMPOSITION_EMPTY_STAGE_STOP_SPAN: Duration = COMPOSITION_EMPTY_STAGE_TIMEOUT
-    .saturating_sub(COMPOSITION_RETENTION_SPAN)
-    .saturating_sub(COMPOSITION_STOP_SPAN);
+/// AWS publishes no span for the STOP itself: the minute above bounds the whole end, the
+/// deletion of the ephemeral resource included, and the recorded behaviour of a composition
+/// started against a stage nobody publishes to is that its destination's end is announced on
+/// the account's event bus within SECONDS of the composition becoming `ACTIVE` — there is
+/// nothing to compose, so the output ends and the composition is finalized, while the
+/// resource itself lives out the minute. So the stop is owed at the span this tree fixes for
+/// a transition the clock owes, the same one [`COMPOSITION_ACTIVATION_SPAN`] and
+/// [`COMPOSITION_STOP_SPAN`] are set from, and what the published minute goes on bounding is
+/// the LIFETIME of the ephemeral resource.
+///
+/// It is deliberately NOT zero: a caller that reads a composition back straight after
+/// starting it against an empty stage must still observe it composing, the way it would
+/// against AWS.
+pub const COMPOSITION_EMPTY_STAGE_STOP_SPAN: Duration = Duration::from_secs(3);
 
-// The end has to FIT inside the published timeout for that derivation to mean anything: a
-// subtraction that saturated would stop a composition the instant its stage fell empty,
-// which is neither what the doc states nor a span a caller could observe the composing
-// state in. Changing one of the three spans so it no longer fits is therefore a compile
-// error rather than a silent change of behaviour.
-const _: () = assert!(!COMPOSITION_EMPTY_STAGE_STOP_SPAN.is_zero());
+// The stop and the end it begins have to FIT inside the published timeout for that derivation
+// to mean anything: a subtraction that saturated would delete the ephemeral resource the
+// instant its stop finished, leaving the terminal state readable for a span no caller can
+// observe. Changing one of the three spans so it no longer fits is therefore a compile error
+// rather than a silent change of behaviour.
+const _: () = assert!(!COMPOSITION_RETENTION_SPAN.is_zero());
 
 impl CompositionRecord {
     /// Whether this composition is still composing, so a stop is the next thing that can
@@ -2215,12 +2252,26 @@ impl CompositionRecord {
     /// Everything after that is the clock's ([`Self::materialize_due`]): `STOPPED` one
     /// [`COMPOSITION_STOP_SPAN`] later, and the deletion of the ephemeral resource one
     /// [`COMPOSITION_RETENTION_SPAN`] after THAT.
-    pub fn begin_stop(&mut self, now: SystemTime) {
+    /// Every destination it stops is ANNOUNCED on the account's event bus, appended to
+    /// `announced` ([`bus_events`]): a destination whose output has ended is what
+    /// `Destination End` reports, and this is the instant this composition records that end
+    /// on ([`DestinationRecord::ended_at`]) — so the announcement and the read of the same
+    /// destination report one timeline. The composition's own `Session End` follows when the
+    /// end the clock owes has finished ([`Self::materialize_due`]).
+    pub fn begin_stop(&mut self, now: SystemTime, announced: &mut Vec<BusEvent>) {
         self.state = COMPOSITION_STATE_STOPPING.to_string();
         self.ended_at = Some(now);
         for destination in &mut self.destinations {
             destination.state = DESTINATION_STATE_STOPPING.to_string();
             destination.ended_at = Some(now);
+        }
+        let ended: Vec<String> = self
+            .destinations
+            .iter()
+            .map(|destination| destination.id.clone())
+            .collect();
+        for id in &ended {
+            announced.push(self.bus_event(EVENT_NAME_DESTINATION_END, Some(id), now));
         }
     }
 
@@ -2919,6 +2970,17 @@ pub struct ComAmazonawsIvsrealtimeAmazoninteractivevideoservicerealtimeState {
     /// one participant over more than one connection, so the participant leaves when the
     /// last of them is gone; an entry lives exactly as long as a connection does.
     pub ingest_publish_connections: HashMap<IngestPublishConnection, u32>,
+    /// The transitions of this store's compositions and stages that have been observed and
+    /// not yet published onto the account's event bus, oldest first — see [`bus_events`].
+    /// Bounded by [`MAX_PENDING_BUS_EVENTS`]; an event leaves it exactly once.
+    pending_bus_events: Vec<BusEvent>,
+    /// Whether a clock pump is already waiting on this store's due instants
+    /// ([`bus_events`]), the generation of the claim it holds, and its task — so one pump
+    /// runs per store, a pump releases its OWN claim, and the pump it replaces is aborted
+    /// rather than left running beside it.
+    bus_clock_pump_running: bool,
+    bus_clock_pump_generation: u64,
+    bus_clock_pump: Option<::tokio::task::JoinHandle<()>>,
     /// Monotonic counter behind every id this service mints, so two stages created
     /// in the same instant still get distinct ids and a distinct page position.
     next_id: u64,
@@ -3203,11 +3265,16 @@ impl ComAmazonawsIvsrealtimeAmazoninteractivevideoservicerealtimeState {
     /// [`COMPOSITION_RETENTION_SPAN`] after it reached that terminal state, so the stop a
     /// caller is waiting for is readable long enough to be read.
     pub fn materialize_due_compositions(&mut self, now: SystemTime) {
+        let mut announced: Vec<BusEvent> = Vec::new();
         for composition in self.compositions.values_mut() {
-            composition.materialize_due(now);
+            composition.materialize_due(now, &mut announced);
         }
         self.compositions
             .retain(|_, composition| !composition.is_reclaimed(now));
+        // Parked on the STORE rather than on the composition, because a composition is
+        // ephemeral: the events of the stop that ended it outlive the record the clock
+        // reclaims one [`COMPOSITION_RETENTION_SPAN`] later.
+        self.park_bus_events(announced);
     }
 
     /// Whether the stage `stage_arn` holds any participant right now: a session of it
@@ -4453,6 +4520,7 @@ mod tests;
 
 // The parts this module is split into, each one concern of the store, re-exported so
 // every path a handler already uses (`crate::state::…`) keeps resolving.
+mod bus_events;
 mod connection_tokens;
 mod ingest_plane;
 mod page_tokens;
@@ -4460,6 +4528,7 @@ mod recording_bucket;
 mod refusals;
 mod sessions;
 mod stage_endpoints;
+pub use bus_events::*;
 pub use connection_tokens::*;
 pub use ingest_plane::*;
 pub use page_tokens::*;

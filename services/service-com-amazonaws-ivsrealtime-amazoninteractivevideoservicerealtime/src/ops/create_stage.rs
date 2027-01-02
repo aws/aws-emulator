@@ -317,6 +317,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !records.is_empty() {
             store.participant_tokens.insert(arn, records);
         }
+        // The store is RELEASED first: what follows reaches it again, to record how this
+        // service hands over what its clock owes and to keep the pump that publishes those
+        // transitions running, and this service's guard is not reentrant.
+        drop(store);
+        // This call records how this service hands over what its clock owes the account's
+        // event bus (`crate::state::record_owed_bus_events`): a client that watches a stage
+        // through an EventBridge rule makes no further IVS call, so the hand-over has to be
+        // recorded by the call that creates the stage it watches. A create has no transition
+        // of its own to announce — a stage AWS has just created is carrying nothing — so
+        // nothing is published here.
+        crate::state::record_owed_bus_events(&self.engine, ctx);
 
         Ok(CreateStageOutput {
             stage: Some(stage),

@@ -156,45 +156,56 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = ::std::time::SystemTime::now();
-        let mut store = state.lock();
-        // What the clock owes a replication is written down FIRST, exactly as the readers
-        // of these records and `StartComposition` write it: a replication whose publisher
-        // stayed away for its whole reconnect window ends with its replica leaving the
-        // destination stage, which is one of the ways the stage a composition composites
-        // comes to hold nobody and so earns that composition its own deadline.
-        crate::state::materialize_due_replications(&mut store, now);
-        // A composition's state moves on the clock, so the stop acts on the state the
-        // clock has already reached: one whose end the clock already began is not stopped a
-        // second time, and one whose ephemeral resource it has reclaimed is not found here.
-        store.materialize_due_compositions(now);
+        {
+            let mut store = state.lock();
+            // What the clock owes a replication is written down FIRST, exactly as the
+            // readers of these records and `StartComposition` write it: a replication whose
+            // publisher stayed away for its whole reconnect window ends with its replica
+            // leaving the destination stage, which is one of the ways the stage a
+            // composition composites comes to hold nobody and so earns that composition its
+            // own deadline.
+            crate::state::materialize_due_replications(&mut store, now);
+            // A composition's state moves on the clock, so the stop acts on the state the
+            // clock has already reached: one whose end the clock already began is not
+            // stopped a second time, and one whose ephemeral resource it has reclaimed is
+            // not found here.
+            store.materialize_due_compositions(now);
 
-        let Some(composition) = store.composition_in_mut(&region, &input.arn) else {
-            return Err(crate::state::resource_not_found(
-                StopCompositionErrorModeled::ResourceNotFoundException,
-                &input.arn,
-            ));
-        };
+            let Some(composition) = store.composition_in_mut(&region, &input.arn) else {
+                return Err(crate::state::resource_not_found(
+                    StopCompositionErrorModeled::ResourceNotFoundException,
+                    &input.arn,
+                ));
+            };
 
-        // Only a composition that is still composing can be stopped. One already past
-        // that is the inconsistent state this operation's `ConflictException` (HTTP 409)
-        // names: stopping it again would move a terminal state backwards and give the
-        // composition a second end time. The sentence names the ARN the request sent and
-        // nothing of the record, so it is one fixed refusal whatever state the stop found
-        // ([`crate::state::composition_not_running_message`]).
-        if !composition.is_running() {
-            return Err(crate::state::conflict(
-                StopCompositionErrorModeled::ConflictException,
-                crate::state::composition_not_running_message(&input.arn),
-            ));
+            // Only a composition that is still composing can be stopped. One already past
+            // that is the inconsistent state this operation's `ConflictException` (HTTP 409)
+            // names: stopping it again would move a terminal state backwards and give the
+            // composition a second end time. The sentence names the ARN the request sent and
+            // nothing of the record, so it is one fixed refusal whatever state the stop
+            // found ([`crate::state::composition_not_running_message`]).
+            if !composition.is_running() {
+                return Err(crate::state::conflict(
+                    StopCompositionErrorModeled::ConflictException,
+                    crate::state::composition_not_running_message(&input.arn),
+                ));
+            }
+
+            // The stop begins now: the composition and every destination it broadcasts to
+            // enter their stopping state and record when the broadcast ended, and each
+            // destination's end is announced where that end is recorded. The clock owes
+            // the rest — `STOPPED` one `crate::state::COMPOSITION_STOP_SPAN` later, and the
+            // deletion of the ephemeral resource one
+            // `crate::state::COMPOSITION_RETENTION_SPAN` after that, both materialised by
+            // `crate::state::CompositionRecord::materialize_due` and neither slept on.
+            let mut announced = Vec::new();
+            composition.begin_stop(now, &mut announced);
+            store.park_bus_events(announced);
         }
-
-        // The stop begins now: the composition and every destination it broadcasts to
-        // enter their stopping state and record when the broadcast ended. The clock owes
-        // the rest — `STOPPED` one `crate::state::COMPOSITION_STOP_SPAN` later, and the
-        // deletion of the ephemeral resource one
-        // `crate::state::COMPOSITION_RETENTION_SPAN` after that, both materialised by
-        // `crate::state::CompositionRecord::materialize_due` and neither slept on.
-        composition.begin_stop(now);
+        // The store is released before the transitions this call observed are announced on
+        // the account's event bus (`crate::state::announce_bus_events`), which calls
+        // EventBridge in process.
+        crate::state::announce_bus_events(&self.engine, ctx).await;
 
         // `StopCompositionResponse` has no members: the whole answer is the modelled 200
         // and the state above.

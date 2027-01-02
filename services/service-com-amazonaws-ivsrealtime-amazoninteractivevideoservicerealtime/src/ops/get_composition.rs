@@ -158,23 +158,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             crate::state::store_unavailable(GetCompositionErrorModeled::InternalServerException)
         })?;
-        let mut store = state.lock();
-        // What the clock owes a replication FIRST: a replication whose publisher stayed
-        // away for its whole reconnect window ends with its replica leaving the
-        // destination stage, which is one of the ways the stage a composition composites
-        // comes to hold nobody and so earns that composition its own deadline. One
-        // instant for both clocks, so neither runs ahead of the other within this call.
-        let now = ::std::time::SystemTime::now();
-        crate::state::materialize_due_replications(&mut store, now);
-        store.materialize_due_compositions(now);
-        let record = store.composition_in(&region, &input.arn).ok_or_else(|| {
-            crate::state::resource_not_found(
-                GetCompositionErrorModeled::ResourceNotFoundException,
-                &input.arn,
-            )
-        })?;
+        let composition = {
+            let mut store = state.lock();
+            // What the clock owes a replication FIRST: a replication whose publisher stayed
+            // away for its whole reconnect window ends with its replica leaving the
+            // destination stage, which is one of the ways the stage a composition composites
+            // comes to hold nobody and so earns that composition its own deadline. One
+            // instant for both clocks, so neither runs ahead of the other within this call.
+            let now = ::std::time::SystemTime::now();
+            crate::state::materialize_due_replications(&mut store, now);
+            store.materialize_due_compositions(now);
+            let record = store.composition_in(&region, &input.arn).ok_or_else(|| {
+                crate::state::resource_not_found(
+                    GetCompositionErrorModeled::ResourceNotFoundException,
+                    &input.arn,
+                )
+            })?;
+            record.to_composition()
+        };
+        // The store is released before the transitions the clock just made due are announced
+        // on the account's event bus (`crate::state::announce_bus_events`), which calls
+        // EventBridge in process. This read writes nothing of its own: it announces exactly
+        // the moves that were already owed at the instant it read.
+        crate::state::announce_bus_events(&self.engine, ctx).await;
         Ok(GetCompositionOutput {
-            composition: Some(record.to_composition()),
+            composition: Some(composition),
         })
     }
 }

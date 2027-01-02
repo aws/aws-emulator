@@ -32,10 +32,20 @@
 //!    created, which is the modelled conflict rather than a second composition.
 //! 7. A composition is TAGGABLE through the shared `/tags/{resourceArn}` surface, and goes
 //!    away with the stage it composites.
+//! 8. EVERY TRANSITION IS ANNOUNCED. IVS real-time is an event SOURCE as well as a control
+//!    plane: every state a composition and its destinations move into is published onto the
+//!    account's default EventBridge bus as `source` `aws.ivs` / `detail-type` `IVS
+//!    Composition State Change`, naming exactly the composition's ARN in the envelope's
+//!    `resources` and carrying in `detail` the name of the transition, the stage being
+//!    composited and — for a transition of one destination — the `Destination$id` the
+//!    composition's own read reports for it. A rule whose `EventPattern` matches delivers
+//!    the envelope to its SQS target; a rule naming another stage receives none of them.
+//!    The wiring for that rule lives here and is shared with the sibling suite that pins
+//!    the announcements a STAGE makes ([`event_queue`], [`event_rule`], [`drain_until`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -107,7 +117,7 @@ fn past_the_activation_span() -> Duration {
 const WITHIN_THE_ACTIVATION_SPAN: Duration = Duration::from_millis(1);
 
 /// One IVS RealTime emulator over one shared engine, reached the way the router reaches
-/// it.
+/// it — by itself, or with the services its event path spans mounted beside it.
 struct RealTime {
     router: MultiServiceRouter,
 }
@@ -116,6 +126,23 @@ impl RealTime {
     fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
+        router.register_service(EmulatedService::new(engine));
+        Self { router }
+    }
+
+    /// The same emulator with EventBridge and Amazon SQS mounted on the SAME engine, the
+    /// way the assembled emulator mounts them: the bus a composition's transitions are
+    /// published onto, and the queue a rule delivers them to, are those services' own
+    /// resources, created through their own APIs.
+    fn watching_the_bus() -> Self {
+        let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.register_service(
+            service_com_amazonaws_eventbridge_awsevents::EmulatedService::new(Arc::clone(&engine)),
+        );
+        router.register_service(service_com_amazonaws_sqs_amazonsqs::EmulatedService::new(
+            Arc::clone(&engine),
+        ));
         router.register_service(EmulatedService::new(engine));
         Self { router }
     }
@@ -1280,4 +1307,531 @@ async fn a_composition_is_taggable_and_does_not_outlive_its_stage() {
         "ResourceNotFoundException",
         "expected the modelled not-found code, got {response}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// RULE 8: what a composition ANNOUNCES on the account's event bus
+//
+// The wiring below — a queue, a default-bus rule delivering to it, and a drain that looks
+// again until the envelopes it waits for are there — is this crate's one reading of "watch
+// what IVS publishes", shared with the sibling suite that pins the announcements a STAGE
+// makes (`participant_events.rs`), so both read the bus the same way.
+// ---------------------------------------------------------------------------
+
+/// The `source` every event IVS publishes carries, spelled out here rather than imported
+/// from the crate, so a wrong constant in the implementation cannot make a suite pass.
+pub(crate) const IVS_EVENT_SOURCE: &str = "aws.ivs";
+
+/// The `detail-type` a server-side composition's transitions are published under; see
+/// [`IVS_EVENT_SOURCE`].
+const COMPOSITION_STATE_CHANGE: &str = "IVS Composition State Change";
+
+/// The `detail.event_name` values a composition's own lifecycle publishes.
+const SESSION_START: &str = "Session Start";
+const SESSION_END: &str = "Session End";
+const DESTINATION_START: &str = "Destination Start";
+const DESTINATION_END: &str = "Destination End";
+
+/// How long a poll keeps asking before it gives up.
+///
+/// Generous: what a case asserts is which envelopes arrive, never how fast the host gets
+/// there, so the deadline is only here to fail a wait that will never end.
+pub(crate) const BUS_BUDGET: Duration = Duration::from_secs(60);
+
+/// How long a poll waits between asks.
+pub(crate) const BUS_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// How many `ReceiveMessage` rounds ONE drain makes: a receive answers at most ten
+/// messages, and this is well above the rounds any case here needs.
+const MAX_RECEIVE_ROUNDS: usize = 16;
+
+/// One `awsJson` RPC call against the service whose signing name is `signing_name`,
+/// asserting the modelled success — how the bus and the queue of a case are reached, since
+/// both are another service's own resources created through its own API.
+pub(crate) async fn json_rpc(
+    router: &MultiServiceRouter,
+    region: &str,
+    signing_name: &str,
+    target_prefix: &str,
+    json_version: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{signing_name}.{region}.amazonaws.com"))
+        .header(
+            "content-type",
+            format!("application/x-amz-json-{json_version}"),
+        )
+        .header("x-amz-target", format!("{target_prefix}.{operation}"))
+        .header(
+            "authorization",
+            format!(
+                "AWS4-HMAC-SHA256 Credential=AKIDTESTIVS/20260101/{region}/{signing_name}/\
+                 aws4_request, SignedHeaders=host, Signature=00"
+            ),
+        )
+        .body(bytes::Bytes::from(body.to_string()))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let payload: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        status, 200,
+        "{signing_name} {operation} must answer HTTP 200, got {status} {payload}"
+    );
+    payload
+}
+
+/// A queue called `name`, created through Amazon SQS itself and carrying the grant a rule's
+/// target needs — EventBridge makes the target's `sqs:SendMessage` as its own service
+/// principal and relies on the queue's resource-based policy — answering its url and the ARN
+/// a rule names it by.
+pub(crate) async fn event_queue(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+) -> (String, String) {
+    let created = json_rpc(
+        router,
+        region,
+        "sqs",
+        "AmazonSQS",
+        "1.0",
+        "CreateQueue",
+        json!({ "QueueName": name }),
+    )
+    .await;
+    let url = created["QueueUrl"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateQueue must answer a QueueUrl, got {created}"))
+        .to_string();
+    let attributes = json_rpc(
+        router,
+        region,
+        "sqs",
+        "AmazonSQS",
+        "1.0",
+        "GetQueueAttributes",
+        json!({ "QueueUrl": &url, "AttributeNames": ["QueueArn"] }),
+    )
+    .await;
+    let arn = attributes["Attributes"]["QueueArn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("GetQueueAttributes must answer a QueueArn, got {attributes}"))
+        .to_string();
+    let policy = json!({
+        "Version": "2012-10-17",
+        "Statement": [{
+            "Effect": "Allow",
+            "Principal": { "Service": "events.amazonaws.com" },
+            "Action": "sqs:SendMessage",
+            "Resource": &arn,
+        }],
+    })
+    .to_string();
+    json_rpc(
+        router,
+        region,
+        "sqs",
+        "AmazonSQS",
+        "1.0",
+        "SetQueueAttributes",
+        json!({ "QueueUrl": &url, "Attributes": { "Policy": policy } }),
+    )
+    .await;
+    (url, arn)
+}
+
+/// A default-bus rule called `name` matching `pattern` and delivering to the queue
+/// `queue_arn`, asserting EventBridge took the target.
+pub(crate) async fn event_rule(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+    pattern: Value,
+    queue_arn: &str,
+) {
+    json_rpc(
+        router,
+        region,
+        "events",
+        "AWSEvents",
+        "1.1",
+        "PutRule",
+        json!({ "Name": name, "State": "ENABLED", "EventPattern": pattern.to_string() }),
+    )
+    .await;
+    let targets = json_rpc(
+        router,
+        region,
+        "events",
+        "AWSEvents",
+        "1.1",
+        "PutTargets",
+        json!({ "Rule": name, "Targets": [{ "Id": "t1", "Arn": queue_arn }] }),
+    )
+    .await;
+    assert_eq!(
+        targets["FailedEntryCount"].as_i64(),
+        Some(0),
+        "rule {name:?} must take its queue target, got {targets}"
+    );
+}
+
+/// Every envelope waiting on the queue at `url` right now, as parsed bodies.
+///
+/// Each message is DELETED as it is read, so no message is reported twice, and the receives
+/// stop at the first one that answers none.
+pub(crate) async fn drain(router: &MultiServiceRouter, region: &str, url: &str) -> Vec<Value> {
+    let mut collected: Vec<Value> = Vec::new();
+    for _ in 0..MAX_RECEIVE_ROUNDS {
+        let received = json_rpc(
+            router,
+            region,
+            "sqs",
+            "AmazonSQS",
+            "1.0",
+            "ReceiveMessage",
+            json!({ "QueueUrl": url, "MaxNumberOfMessages": 10 }),
+        )
+        .await;
+        let messages = received["Messages"].as_array().cloned().unwrap_or_default();
+        if messages.is_empty() {
+            break;
+        }
+        for message in messages {
+            if let Some(handle) = message["ReceiptHandle"].as_str() {
+                json_rpc(
+                    router,
+                    region,
+                    "sqs",
+                    "AmazonSQS",
+                    "1.0",
+                    "DeleteMessage",
+                    json!({ "QueueUrl": url, "ReceiptHandle": handle }),
+                )
+                .await;
+            }
+            collected.push(
+                message["Body"]
+                    .as_str()
+                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                    .unwrap_or(Value::Null),
+            );
+        }
+    }
+    collected
+}
+
+/// Drain the queue at `url` until it has answered `wanted` envelopes, looking again until it
+/// has or the deadline passes.
+///
+/// The CONDITION is what is waited on: an envelope arrives as the transition it reports
+/// falls due, so a drain that finds fewer looks again rather than sleeping out a span.
+pub(crate) async fn drain_until(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    url: &str,
+    wanted: usize,
+) -> Vec<Value> {
+    let deadline = Instant::now() + BUS_BUDGET;
+    let mut collected: Vec<Value> = Vec::new();
+    loop {
+        collected.extend(drain(router, region, url).await);
+        if collected.len() >= wanted {
+            return collected;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: expected {wanted} envelopes on {url}, got {}: {collected:?}",
+            collected.len()
+        );
+        tokio::time::sleep(BUS_POLL_INTERVAL).await;
+    }
+}
+
+/// The `(detail-type, detail.event_name, detail.id)` an envelope announces, with the id read
+/// as the empty string where the transition belongs to no single destination.
+fn announced(envelope: &Value) -> (String, String, String) {
+    (
+        member(envelope, "detail-type"),
+        member(&envelope["detail"], "event_name"),
+        member(&envelope["detail"], "id"),
+    )
+}
+
+/// How a composition's end came about, which is what the rows of the event-bus case span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndedBy {
+    /// The caller's own `StopComposition`.
+    Caller,
+    /// The published timeout on a stage that holds nobody, which no call of the caller's
+    /// ends — so the announcements it owes have to arrive with NO further IVS call at all.
+    Clock,
+}
+
+impl RealTime {
+    /// Create a storage configuration over `bucket` and answer its ARN.
+    ///
+    /// `Composition$destinations` is `uniqueItems`, so a composition that feeds two
+    /// destinations feeds two DIFFERENT ones: each gets its own storage configuration.
+    async fn storage_configuration_over(&self, case: &str, bucket: &str) -> String {
+        let (status, response) = self
+            .call(
+                "CreateStorageConfiguration",
+                &json!({ "s3": { "bucketName": bucket } }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: CreateStorageConfiguration over {bucket} must answer HTTP 200, \
+             got {status} {response}"
+        );
+        member(&response["storageConfiguration"], "arn")
+    }
+
+    /// Read the composition `arn` names until it reports `state`, answering the composition
+    /// it reported then.
+    ///
+    /// The CONDITION is what is waited on: a composition's state moves on the clock, so this
+    /// looks again rather than sleeping a span out.
+    async fn read_until_state(&self, case: &str, arn: &str, state: &str) -> Value {
+        let deadline = Instant::now() + BUS_BUDGET;
+        loop {
+            let composition = self.get(case, arn).await;
+            if member(&composition, "state") == state {
+                return composition;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "case {case:?}: expected {arn} to reach {state:?}, got {composition}"
+            );
+            tokio::time::sleep(BUS_POLL_INTERVAL).await;
+        }
+    }
+}
+
+/// RULE 8: every state a composition and its destinations move into is announced on the
+/// account's default event bus, to a rule that matches it and to no rule naming another
+/// stage.
+///
+/// The rows span what the rule generalises over: HOW MANY destinations the composition feeds
+/// (the modelled `@length(min: 1, max: 2)` of `Composition$destinations`, each announced by
+/// its own `Destination$id`) and WHICH of the two ways the model documents a composition ends
+/// — a caller's `StopComposition`, and the published timeout on a stage that holds nobody,
+/// whose announcements have to arrive with no further IVS call at all. The recorded case, one
+/// destination finalized by that timeout, is one row among them.
+#[tokio::test]
+async fn every_composition_transition_reaches_a_rule_matching_its_stage() {
+    for (case, destinations, ended_by) in [
+        ("one destination, stopped by the caller", 1usize, EndedBy::Caller),
+        (
+            "an S3 recording beside a channel destination, stopped by the caller",
+            2,
+            EndedBy::Caller,
+        ),
+        (
+            "one destination, finalized by the empty-stage timeout",
+            1,
+            EndedBy::Clock,
+        ),
+    ] {
+        let service = RealTime::watching_the_bus();
+        let composited = service.stage(case).await;
+        // A second stage of the same account, wired to a rule of its own: it composites
+        // nothing, so the identical wiring that delivers for the composited stage must
+        // deliver nothing for this one.
+        let (status, response) = service
+            .call("CreateStage", &json!({ "name": "not-composited" }))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the control stage must be created, got {status} {response}"
+        );
+        let elsewhere = member(&response["stage"], "arn");
+        let encoder = service.encoder_configuration(case).await;
+
+        let (watching_url, watching_arn) = event_queue(&service.router, REGION, "composited").await;
+        let (control_url, control_arn) = event_queue(&service.router, REGION, "not-composited").await;
+        for (name, stage_arn, queue_arn) in [
+            ("composited", &composited, &watching_arn),
+            ("not-composited", &elsewhere, &control_arn),
+        ] {
+            event_rule(
+                &service.router,
+                REGION,
+                name,
+                json!({
+                    "source": [IVS_EVENT_SOURCE],
+                    "detail-type": [COMPOSITION_STATE_CHANGE],
+                    "detail": { "stage_arn": [stage_arn] },
+                }),
+                queue_arn,
+            )
+            .await;
+        }
+
+        let mut asked: Vec<Value> = Vec::new();
+        for index in 0..destinations {
+            // The two KINDS a destination can be, since the service admits at most one of
+            // each: the S3 recording first, then the low-latency channel.
+            if index == 0 {
+                let storage = service
+                    .storage_configuration_over(case, &format!("recordings-{index}"))
+                    .await;
+                asked.push(json!({
+                    "s3": {
+                        "storageConfigurationArn": storage,
+                        "encoderConfigurationArns": [&encoder],
+                    },
+                }));
+            } else {
+                asked.push(json!({
+                    "channel": {
+                        "channelArn": arn("channel", "live-channel"),
+                        "encoderConfigurationArn": &encoder,
+                    },
+                }));
+            }
+        }
+        let started = service
+            .start(
+                case,
+                &json!({ "stageArn": &composited, "destinations": asked }),
+            )
+            .await;
+        let composition_arn = member(&started, "arn");
+
+        // The ids the composition's OWN read reports for its destinations: what the events
+        // that announce them have to name, so nothing here is a literal this suite carries.
+        let active = service
+            .read_until_state(case, &composition_arn, STATE_ACTIVE)
+            .await;
+        let ids: Vec<String> = active["destinations"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|destination| member(destination, "id"))
+            .collect();
+        assert_eq!(
+            ids.len(),
+            destinations,
+            "case {case:?}: the composition must report one id per destination, got {active}"
+        );
+
+        match ended_by {
+            EndedBy::Caller => {
+                let (status, response) = service
+                    .call("StopComposition", &json!({ "arn": &composition_arn }))
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: StopComposition must answer HTTP 200, got {status} {response}"
+                );
+                service
+                    .read_until_state(case, &composition_arn, "STOPPED")
+                    .await;
+            }
+            // Nothing of the caller's ends this one: the deadline the start recorded for a
+            // stage holding nobody does, and the drain below waits for the CONDITION — the
+            // envelopes being on the queue — with no further IVS call at all, which is
+            // exactly the position a client watching a rule is in.
+            EndedBy::Clock => {}
+        }
+
+        // What the rule must have delivered: the session's own beginning and end, and one
+        // beginning and one end per destination the composition feeds.
+        let mut expected: Vec<(String, String, String)> = Vec::new();
+        expected.push((
+            COMPOSITION_STATE_CHANGE.to_string(),
+            SESSION_START.to_string(),
+            String::new(),
+        ));
+        for id in &ids {
+            expected.push((
+                COMPOSITION_STATE_CHANGE.to_string(),
+                DESTINATION_START.to_string(),
+                id.clone(),
+            ));
+        }
+        for id in &ids {
+            expected.push((
+                COMPOSITION_STATE_CHANGE.to_string(),
+                DESTINATION_END.to_string(),
+                id.clone(),
+            ));
+        }
+        expected.push((
+            COMPOSITION_STATE_CHANGE.to_string(),
+            SESSION_END.to_string(),
+            String::new(),
+        ));
+
+        let envelopes = drain_until(
+            &service.router,
+            REGION,
+            case,
+            &watching_url,
+            expected.len(),
+        )
+        .await;
+        let mut observed: Vec<(String, String, String)> =
+            envelopes.iter().map(announced).collect();
+        observed.sort();
+        let mut wanted = expected.clone();
+        wanted.sort();
+        assert_eq!(
+            observed, wanted,
+            "case {case:?}: expected the composition's every transition to be announced, \
+             got {envelopes:?}"
+        );
+
+        // Every envelope is about THIS composition, in this account and Region, and names
+        // the stage being composited.
+        for envelope in &envelopes {
+            assert_eq!(
+                member(envelope, "source"),
+                IVS_EVENT_SOURCE,
+                "case {case:?}: expected the IVS source, got {envelope}"
+            );
+            assert_eq!(
+                envelope["resources"],
+                json!([&composition_arn]),
+                "case {case:?}: expected exactly the composition's ARN in resources, \
+                 got {envelope}"
+            );
+            assert_eq!(
+                member(envelope, "account"),
+                ACCOUNT,
+                "case {case:?}: expected the caller's account, got {envelope}"
+            );
+            assert_eq!(
+                member(envelope, "region"),
+                REGION,
+                "case {case:?}: expected the caller's Region, got {envelope}"
+            );
+            assert_eq!(
+                member(&envelope["detail"], "stage_arn"),
+                composited,
+                "case {case:?}: expected the composited stage's ARN in the detail, \
+                 got {envelope}"
+            );
+        }
+
+        // The identical wiring on a rule naming ANOTHER stage receives none of them.
+        let control = drain(&service.router, REGION, &control_url).await;
+        assert!(
+            control.is_empty(),
+            "case {case:?}: a rule naming another stage must receive none of the \
+             composition's events, got {control:?}"
+        );
+    }
 }
