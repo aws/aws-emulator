@@ -11,8 +11,9 @@
 //! app instance, which holds the moderation and the deletion the channel's own roles do not,
 //! reaches no further into another sub-channel than a plain member does.
 //!
-//! The complementary half — that a request which NAMES a `SubChannelId` is the one this
-//! emulator leaves unserved, answered HTTP 501 — is pinned in `channel_resource_refusals.rs`;
+//! The complementary half — that a MESSAGE request which NAMES a `SubChannelId` is the one
+//! this emulator leaves unserved, answered HTTP 501 — is pinned in
+//! `channel_resource_refusals.rs`;
 //! every case here therefore names none and is served from the caller's own placement.
 //! `elastic_channel_messages.rs` pins WHERE a send puts its message and what the readers of a
 //! channel's messages report; this suite spans the single-message readers and the WRITES —

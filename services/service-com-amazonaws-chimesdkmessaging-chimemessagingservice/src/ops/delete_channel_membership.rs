@@ -6,7 +6,9 @@
 //! `ListChannelMemberships`, `SearchChannels` and the send and privacy rules stop
 //! counting them as a member. A member can leave a channel themselves — one of the
 //! capabilities the model lists on `CreateChannelMembership` — and a moderator can remove
-//! any member, the capability the model lists on `CreateChannelModerator`.
+//! any member, the capability the model lists on `CreateChannelModerator`. `SubChannelId`
+//! narrows the removal to the membership placed in that sub-channel of an elastic channel,
+//! the member the model reserves to moderators ("Only for use by moderators").
 //!
 //! ## Shape of an operation
 //!
@@ -222,10 +224,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .resolve_channel_mut(&input.channel_arn)
             .map_err(forbidden)?;
         // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // elastic one has: the membership removed is the one PLACED in the sub-channel the
+        // request names ([`crate::state::ChannelRecord::membership_scope`]).
+        let sub_channel_id = channel
+            .membership_scope(input.sub_channel_id.as_deref())
+            .map_err(|refusal| sub_channel_refused(refusal, Self::NAME))?;
 
         // A member leaves on their own account; anyone else removing a member has to
         // moderate the channel — which a caller the channel bans does not — or administer the
@@ -249,11 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(forbidden(refusal));
             }
         }
-        if !channel.remove_membership(&input.member_arn) {
+        if !channel.remove_membership_in(sub_channel_id, &input.member_arn) {
             // Nor is a membership this channel does not hold a resource this operation can
             // report absent: it models no `NotFoundException` either. The gate above has
             // already decided the caller's OWN membership, so this answers for the membership
-            // of ANOTHER identity the channel does not hold.
+            // of ANOTHER identity the channel does not hold — or holds in another sub-channel
+            // than the one the request addressed, which is not this request's to remove.
             return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
         }
 
@@ -262,8 +266,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+/// sentence a NON-elastic channel owes, which is the one refusal a membership scope yields
+/// ([`crate::state::ChannelRecord::membership_scope`]); the 501 is the answer an operation
+/// that routes a request to no named sub-channel owes.
 fn sub_channel_refused(
     refusal: crate::state::SubChannelRefusal,
     operation: &str,

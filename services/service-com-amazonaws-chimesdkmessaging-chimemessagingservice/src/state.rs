@@ -1729,15 +1729,46 @@ impl ChannelRecord {
     /// addresses when it names no sub-channel is a further question, because an elastic
     /// channel's messages belong to its sub-channels
     /// ([`Self::message_sub_channel`] answers it on top of this admission).
+    ///
+    /// This is the admission of the operations that route a request to NO sub-channel the
+    /// request chose: an elastic channel's named sub-channel is one they do not reach, which
+    /// is the 501 [`SubChannelRefusal::SubChannelsUnserved`] carries. An operation over a
+    /// channel's MEMBERSHIPS does reach it ([`Self::membership_scope`]), because every
+    /// membership records the sub-channel it was placed in.
     pub fn sub_channel_admission(
         &self,
         sub_channel_id: Option<&str>,
     ) -> Result<(), SubChannelRefusal> {
-        match (sub_channel_id, self.is_elastic()) {
+        match self.membership_scope(sub_channel_id)? {
             // The request names no sub-channel, so it addresses the channel the ARN names.
-            (None, _) => Ok(()),
+            None => Ok(()),
+            Some(_) => Err(SubChannelRefusal::SubChannelsUnserved),
+        }
+    }
+
+    /// The SUB-CHANNEL an operation over this channel's MEMBERSHIPS addresses when it names
+    /// `sub_channel_id`, and why it addresses none when the channel can take none.
+    ///
+    /// An ELASTIC channel's memberships belong to its SUB-CHANNELS: each one records the
+    /// single sub-channel it was placed in ([`ChannelMembershipRecord::sub_channel_id`]), so
+    /// a request that NAMES one addresses exactly the memberships placed THERE — the very set
+    /// the sub-channel's own membership count is computed from
+    /// ([`Self::memberships_in`], [`Self::membership_count_in`]) — and a request that names
+    /// none addresses this channel's memberships whichever sub-channel holds them. A channel
+    /// created without an `ElasticChannelConfiguration` has no sub-channel to name at all,
+    /// which is the refusal every operation accepting the member shares.
+    ///
+    /// One function, so the listing, the single-membership read and the removal all decide
+    /// from the same place which memberships their request is about, and the scope it answers
+    /// is the one the narrowed accessors below take.
+    pub fn membership_scope<'a>(
+        &self,
+        sub_channel_id: Option<&'a str>,
+    ) -> Result<Option<&'a str>, SubChannelRefusal> {
+        match (sub_channel_id, self.is_elastic()) {
+            (None, _) => Ok(None),
             (Some(_), false) => Err(SubChannelRefusal::NonElasticChannel),
-            (Some(_), true) => Err(SubChannelRefusal::SubChannelsUnserved),
+            (Some(named), true) => Ok(Some(named)),
         }
     }
 
@@ -1789,16 +1820,35 @@ impl ChannelRecord {
             .ok_or(MessageScopeRefusal::SubChannelRequired)
     }
 
+    /// This channel's memberships the SUB-CHANNEL `sub_channel_id` addresses holds, in the
+    /// order the channel stores them.
+    ///
+    /// The ONE view every reader of a channel's memberships is built from: a named
+    /// sub-channel narrows it to the memberships placed in that sub-channel, and a request
+    /// that names none ([`Self::membership_scope`] resolves which) is shown this channel's
+    /// memberships whichever sub-channel holds them — including the memberships of a channel
+    /// that has no sub-channels, and those of an elastic channel's moderators, which the
+    /// service places in none ([`Self::assign_sub_channel`]).
+    ///
+    /// So the listing of one sub-channel's memberships and the COUNT a sub-channel summary
+    /// reports are the same set counted and paged, and no two readers of the stored placement
+    /// can disagree about which members belong to a sub-channel.
+    pub fn memberships_in<'a>(
+        &'a self,
+        sub_channel_id: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a ChannelMembershipRecord> {
+        self.memberships.iter().filter(move |membership| {
+            sub_channel_id.is_none_or(|named| membership.sub_channel_id.as_deref() == Some(named))
+        })
+    }
+
     /// How many of this channel's memberships were placed in `sub_channel_id`.
     ///
     /// COUNTED from the memberships themselves, so a member removed from the channel —
     /// or banned out of it — leaves its sub-channel by the same act, and the count a
     /// reader reports can never drift from the set of memberships the store holds.
     pub fn membership_count_in(&self, sub_channel_id: &str) -> usize {
-        self.memberships
-            .iter()
-            .filter(|m| m.sub_channel_id.as_deref() == Some(sub_channel_id))
-            .count()
+        self.memberships_in(Some(sub_channel_id)).count()
     }
 
     /// The modelled `SubChannelSummary` of one of this channel's sub-channels, as
@@ -2091,6 +2141,22 @@ impl ChannelRecord {
             .find(|m| m.member_arn == member_arn)
     }
 
+    /// The membership of `member_arn`, if the SUB-CHANNEL `sub_channel_id` addresses holds it
+    /// ([`Self::membership_scope`] resolves what a request addresses).
+    ///
+    /// A membership of ANOTHER sub-channel is `None` exactly as a membership the channel does
+    /// not hold is, so an operation addressed to one sub-channel can neither report nor
+    /// remove a membership of another — the same narrowing the listing of a sub-channel's
+    /// memberships is built from ([`Self::memberships_in`]).
+    pub fn membership_in<'a>(
+        &'a self,
+        sub_channel_id: Option<&'a str>,
+        member_arn: &str,
+    ) -> Option<&'a ChannelMembershipRecord> {
+        self.memberships_in(sub_channel_id)
+            .find(|m| m.member_arn == member_arn)
+    }
+
     /// Whether `member_arn` is a member of this channel.
     pub fn is_member(&self, member_arn: &str) -> bool {
         self.membership(member_arn).is_some()
@@ -2351,6 +2417,22 @@ impl ChannelRecord {
         let before = self.memberships.len();
         self.memberships.retain(|m| m.member_arn != member_arn);
         self.memberships.len() != before
+    }
+
+    /// Drop `member_arn`'s membership if the SUB-CHANNEL `sub_channel_id` addresses holds it,
+    /// answering whether one was removed ([`Self::membership_scope`] resolves what a request
+    /// addresses).
+    ///
+    /// A membership of ANY OTHER sub-channel is not this request's to remove, so the channel
+    /// is left exactly as it was and the answer is the one a membership the channel does not
+    /// hold earns ([`Self::membership_in`]).
+    pub fn remove_membership_in(
+        &mut self,
+        sub_channel_id: Option<&str>,
+        member_arn: &str,
+    ) -> bool {
+        self.membership_in(sub_channel_id, member_arn).is_some()
+            && self.remove_membership(member_arn)
     }
 
     /// Append `message`, recording `client_request_token` as the token that produced it.

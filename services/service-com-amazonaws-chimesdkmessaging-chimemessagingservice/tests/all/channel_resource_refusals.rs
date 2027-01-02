@@ -1702,6 +1702,16 @@ fn sub_channel_requests(
     ]
 }
 
+/// The operations of [`sub_channel_requests`] whose request is ROUTED to the sub-channel it
+/// names: an elastic channel's memberships each record the one sub-channel they were placed
+/// in, so an operation over its MEMBERSHIPS addresses the members of that sub-channel, and
+/// what it reports is pinned in `sub_channel_memberships.rs`.
+const MEMBERSHIP_SUB_CHANNEL_OPERATIONS: [&str; 3] = [
+    "ListChannelMemberships",
+    "DescribeChannelMembership",
+    "DeleteChannelMembership",
+];
+
 /// Seed one PERSISTENT message sent by `bearer` and answer its `MessageId`.
 async fn seed_message(emulator: &Emulator, bearer: &str, channel: &str, token: &str) -> String {
     let reply = emulator
@@ -1884,8 +1894,12 @@ async fn a_sub_channel_id_on_a_non_elastic_channel_is_refused_with_the_fixed_sen
 
 /// RULE's other side: the refusal is a property of the CHANNEL, so a channel that IS
 /// elastic — created with an `ElasticChannelConfiguration`, which `DescribeChannel` reports
-/// back — is never answered the non-elastic sentence. Nothing here routes a request to the
-/// sub-channel it NAMES, so naming one is answered HTTP 501 `NotImplemented` ("not written
+/// back — is never answered the non-elastic sentence. An operation over such a channel's
+/// MEMBERSHIPS routes the request to the sub-channel it NAMES, because every membership
+/// records the one it was placed in, and what that listing, read and removal report is
+/// pinned in `sub_channel_memberships.rs`; naming a sub-channel of the channel's MESSAGES,
+/// or asking for a membership to be CREATED in one, is answered HTTP 501 `NotImplemented`
+/// ("not written
 /// yet"), which a caller can tell apart from the modelled 400 a standard channel owes. The
 /// per-sub-channel state such a channel DOES hold — the sub-channel each membership was
 /// placed in and the one each message was sent to, which every operation that names no
@@ -1978,6 +1992,32 @@ async fn a_sub_channel_id_on_an_elastic_channel_is_not_the_non_elastic_refusal()
             reply.status,
             reply.body
         );
+        if MEMBERSHIP_SUB_CHANNEL_OPERATIONS.contains(&operation) {
+            // An operation over this channel's MEMBERSHIPS is ROUTED to the sub-channel it
+            // names, out of the placement every membership records — and this row names one
+            // the channel does not have, so the listing is an empty page and the
+            // single-membership read and removal answer for a membership that sub-channel
+            // does not hold, which is this service's access refusal. What a sub-channel the
+            // channel DOES have holds is pinned in `sub_channel_memberships.rs`.
+            let expected_status: u16 = if operation == "ListChannelMemberships" {
+                200
+            } else {
+                403
+            };
+            let rows = reply.body["ChannelMemberships"]
+                .as_array()
+                .map(Vec::len)
+                .unwrap_or_default();
+            assert_eq!(
+                (reply.status, rows),
+                (expected_status, 0),
+                "case {operation}: a membership request routed to a sub-channel the channel \
+                 does not have must answer {expected_status} with no membership, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+            continue;
+        }
         assert_eq!(
             (reply.status, error_shape(&reply)),
             (501, "NotImplemented"),

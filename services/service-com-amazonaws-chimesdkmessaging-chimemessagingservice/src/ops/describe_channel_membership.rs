@@ -4,7 +4,10 @@
 //!
 //! Reports the membership `CreateChannelMembership` (or `CreateChannel`'s `MemberArns`)
 //! stored on the channel: the member, who invited them, the membership type and the
-//! instants it was created and last updated. A PRIVATE channel is readable only by its
+//! instants it was created and last updated. `SubChannelId` narrows the read to the
+//! membership placed in that sub-channel of an elastic channel, as the model states ("Only
+//! required to get a user's SubChannel membership details"). A PRIVATE channel is readable
+//! only by its
 //! members and moderators, the rule the model states on `CreateChannelMembership`.
 //!
 //! ## Shape of an operation
@@ -226,10 +229,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(forbidden)?;
         // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // elastic one has: the membership read is the one PLACED in the sub-channel the
+        // request names ([`crate::state::ChannelRecord::membership_scope`]).
+        let sub_channel_id = channel
+            .membership_scope(input.sub_channel_id.as_deref())
+            .map_err(|refusal| sub_channel_refused(refusal, Self::NAME))?;
         // Access is already decided by the channel gate above, and a MEMBERSHIP the resolved
         // channel does not hold is not disclosed as an absent sub-resource: this service
         // refuses the lookup as ACCESS ([`crate::state::ABSENT_MEMBERSHIP_REFUSAL`]), the
@@ -238,8 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // identity it was not shown. The ban and the moderator reads are the two
         // sub-resources whose ABSENCE this service does report
         // ([`crate::state::NOT_BANNED_MESSAGE`], [`crate::state::NOT_A_MODERATOR_MESSAGE`]).
+        // A membership of ANOTHER sub-channel of the channel is withheld the same way, so a
+        // request narrowed to one sub-channel reports no member of another.
         let membership = channel
-            .membership(&input.member_arn)
+            .membership_in(sub_channel_id, &input.member_arn)
             .ok_or_else(|| forbidden(crate::state::ABSENT_MEMBERSHIP_REFUSAL))?;
 
         Ok(DescribeChannelMembershipOutput {
@@ -249,8 +255,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+/// sentence a NON-elastic channel owes, which is the one refusal a membership scope yields
+/// ([`crate::state::ChannelRecord::membership_scope`]); the 501 is the answer an operation
+/// that routes a request to no named sub-channel owes.
 fn sub_channel_refused(
     refusal: crate::state::SubChannelRefusal,
     operation: &str,

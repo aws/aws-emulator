@@ -3,7 +3,10 @@
 //! @op ListChannelMemberships
 //!
 //! Pages the memberships stored on the channel named by `ChannelArn`, ordered by member
-//! ARN so successive pages agree. `type` selects which memberships are listed: DEFAULT
+//! ARN so successive pages agree. `SubChannelId` narrows the listing to the memberships
+//! PLACED in that sub-channel of an elastic channel, as the model states ("Only required
+//! when listing a user's memberships in a particular sub-channel of an elastic channel").
+//! `type` selects which memberships are listed: DEFAULT
 //! members are always listed and HIDDEN ones only when the filter asks for them, as the
 //! model states on `CreateChannelMembership`'s `Type`. A PRIVATE channel is readable only
 //! by its members and moderators.
@@ -233,19 +236,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .map_err(forbidden)?;
         // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
-        // elastic one has.
-        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
-            return Err(sub_channel_refused(refusal, Self::NAME));
-        }
+        // elastic one has: the memberships this listing reports are the ones PLACED in the
+        // sub-channel the request names, and all of this channel's when it names none
+        // ([`crate::state::ChannelRecord::membership_scope`]).
+        let sub_channel_id = channel
+            .membership_scope(input.sub_channel_id.as_deref())
+            .map_err(|refusal| sub_channel_refused(refusal, Self::NAME))?;
 
         // HIDDEN memberships are listed ONLY when the filter names them; every other
         // request lists the DEFAULT ones.
         let wanted = input.r#type.as_deref().unwrap_or("DEFAULT");
         // One stable ordered view: the member ARN is unique per membership, so successive
-        // pages agree.
+        // pages agree. It is built from the one narrowed membership view every reader of a
+        // sub-channel's members is computed from, so this listing and the `MembershipCount`
+        // a sub-channel summary reports are the same set paged and counted.
         let mut view: Vec<&crate::state::ChannelMembershipRecord> = channel
-            .memberships
-            .iter()
+            .memberships_in(sub_channel_id)
             .filter(|m| m.r#type == wanted)
             .collect();
         crate::state::ordered_by_cursor(&mut view, |membership| membership.member_arn.as_str());
@@ -257,7 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // another position, is refused instead ([`crate::state::page_of`]).
         let identity = crate::state::view_identity(&[
             Some(channel.arn.as_str()),
-            input.sub_channel_id.as_deref(),
+            sub_channel_id,
             Some(wanted),
         ]);
         let page = crate::state::page_of(
@@ -281,8 +287,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
-/// sentence a NON-elastic channel owes, or the 501 an elastic channel's unserved
-/// sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+/// sentence a NON-elastic channel owes, which is the one refusal a membership scope yields
+/// ([`crate::state::ChannelRecord::membership_scope`]); the 501 is the answer an operation
+/// that routes a request to no named sub-channel owes.
 fn sub_channel_refused(
     refusal: crate::state::SubChannelRefusal,
     operation: &str,
