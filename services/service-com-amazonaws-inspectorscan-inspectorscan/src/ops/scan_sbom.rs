@@ -142,7 +142,7 @@ use crate::state::{OutputFormat, ScanOptions, ScanRecord, VulnRecord};
 use aws_smithy_types::{Document, Number};
 use serde_json::{json, Map, Value};
 use sha2::Digest;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -2210,6 +2210,55 @@ impl Finding {
             },
         }
     }
+
+    /// What identifies this MATCH, so that a scan reports it once.
+    ///
+    /// A match is one component against one advisory the store holds for that
+    /// component's package: the lookup resolved every record matched here by
+    /// the component's own coordinate, so at one component a record is
+    /// identified by the vulnerability it states. Two records stating one
+    /// vulnerability for one component are the same advisory held twice and are
+    /// ONE match; records stating DIFFERENT vulnerabilities are different
+    /// matches, even where one vendor advisory publishes both of them under a
+    /// single id.
+    ///
+    /// Read off the stored record alone, never off [`Self::reported`]: which
+    /// publication a report NAMES a vulnerability by is the request's choice,
+    /// and it cannot decide whether two matches are one.
+    fn match_identity(&self) -> (usize, &str) {
+        (self.component.position, &self.advisory.cve_id)
+    }
+}
+
+/// Reduce `findings` to the scan's distinct matches and put them in the order
+/// the report lists them.
+///
+/// The collapse is taken over the WHOLE set, by [`Finding::match_identity`], and
+/// before any order is imposed — not over the neighbours of an ordered set — so
+/// how many findings a report carries is decided by the submitted document and
+/// the advisory data alone and cannot depend on the sequence they are listed in.
+/// The first match the walk found survives, which is the advisory the store
+/// holds first for the component, so a repeat of this `@idempotent` scan keeps
+/// the same one.
+///
+/// The order is the report's own, and deterministic for the same reason: by the
+/// affected component's POSITION in the document walk — the sequence every other
+/// per-component list of the same report is in — then by the id the
+/// vulnerability is REPORTED under, so the sequence is the one a reader of the
+/// answered report sees, and last by the vulnerability-database id, which
+/// separates two vulnerabilities reported under one vendor advisory id. The
+/// position is compared as the number it is, not as the decimal spelled in the
+/// component's ref, so the tenth component's finding follows the second's.
+fn settle_report_findings(findings: &mut Vec<Finding>) {
+    let mut matched: HashSet<(usize, String)> = HashSet::new();
+    findings.retain(|finding| {
+        let (position, cve_id) = finding.match_identity();
+        matched.insert((position, cve_id.to_string()))
+    });
+    findings.sort_by(|a, b| {
+        (a.component.position, a.reported().id, &a.advisory.cve_id)
+            .cmp(&(b.component.position, b.reported().id, &b.advisory.cve_id))
+    });
 }
 
 /// Write `value` into `out` in a canonical form: every object's members in
@@ -3662,25 +3711,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
             }
-            // The report's own order, which is also deterministic, so a repeat
-            // of this `@idempotent` scan reports the identical set in the
-            // identical sequence: by the affected component's POSITION in the
-            // document walk — the sequence every other per-component list of
-            // the same report is in — then by the id the vulnerability is
-            // REPORTED under, so the sequence is the one a reader of the
-            // answered report sees. The position is compared as the number it
-            // is, not as the decimal spelled in the component's ref, so the
-            // tenth component's finding follows the second's. A MATCH is still
-            // identified by the advisory record behind it, so two records
-            // reported under one id stay two findings.
-            findings.sort_by(|a, b| {
-                (a.component.position, a.reported().id, &a.advisory.cve_id)
-                    .cmp(&(b.component.position, b.reported().id, &b.advisory.cve_id))
-            });
-            findings.dedup_by(|a, b| {
-                a.component.position == b.component.position
-                    && a.advisory.cve_id == b.advisory.cve_id
-            });
+            // The distinct matches, in the report's own order: one finding per
+            // (component, advisory) match, then the sequence a reader of the
+            // answered report sees. Both are settled in one place
+            // ([`settle_report_findings`]), against the stored records, so a
+            // request member that chooses which publication names a
+            // vulnerability cannot change how many findings the report carries.
+            settle_report_findings(&mut findings);
 
             // A repeat of an identical scan keeps the IDENTITY the first one
             // minted — same scan id, same instant. The findings themselves are
