@@ -766,4 +766,45 @@ mod tests {
             );
         }
     }
+
+    /// Every id a publisher is minted with is drawn at the width the last segment of a
+    /// `PublisherIdentifierArn` carries — 16 lowercase hexadecimal characters — whatever bits
+    /// the draw produced, and no two draws coincide, so the ARN the create hands out is a
+    /// fixed-width resource identity an ARN-shaped parser can match.
+    #[test]
+    fn every_minted_publisher_id_is_drawn_at_the_identitys_width() {
+        /// The width of the id segment, and the class each of its characters is drawn from.
+        const PUBLISHER_ID_LENGTH: usize = 16;
+        /// How many draws the width is pinned over: enough that a draw rendered without its
+        /// padding, or drawn from a narrower space, shows up, and nothing is left behind.
+        const DRAWS: usize = 512;
+
+        let mut drawn = ::std::collections::BTreeSet::new();
+        for draw in 0..DRAWS {
+            let id = crate::state::mint_publisher_identifier();
+            assert_eq!(
+                id.len(),
+                PUBLISHER_ID_LENGTH,
+                "draw {draw}: expected {PUBLISHER_ID_LENGTH} characters, got {id:?} ({} \
+                 characters)",
+                id.len()
+            );
+            assert!(
+                id.bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)),
+                "draw {draw}: expected lowercase hexadecimal characters only, got {id:?}"
+            );
+            // The id terminates the publisher's own resource path, so the ARN a create hands
+            // out carries it at that same width.
+            let arn = publisher_arn("acme.example", &id);
+            assert!(
+                arn.ends_with(&format!("/{id}")),
+                "draw {draw}: expected the ARN to end in the drawn id {id:?}, got {arn:?}"
+            );
+            assert!(
+                drawn.insert(id.clone()),
+                "draw {draw}: expected a draw no earlier draw produced, got {id:?} again"
+            );
+        }
+    }
 }

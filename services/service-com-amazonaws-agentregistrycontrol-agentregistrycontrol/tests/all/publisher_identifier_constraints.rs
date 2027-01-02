@@ -13,7 +13,8 @@
 //!   such refusal in, and nothing is created for it; and
 //! * a value the model admits mints a publisher whose ARN ends in the id that publisher was
 //!   minted with — 16 lowercase hexadecimal characters — and that ARN is the one every read of
-//!   the publisher reports.
+//!   the publisher reports, the item read and the replay of the create included, each of which
+//!   echoes the stored identity rather than drawing a new one.
 //!
 //! The framework's own validating walk applies NEITHER constraint: the member sits inside a
 //! union, whose generated member schema carries no constraint traits, so these rules are only
@@ -50,6 +51,15 @@ const QUOTED_DOMAIN_PATTERN: &str =
 /// How many characters a minted publisher id carries, and the class each is drawn from: the
 /// last segment of a `PublisherIdentifierArn` is 16 lowercase hexadecimal characters.
 const PUBLISHER_ID_LENGTH: usize = 16;
+
+/// Whether `id` is a minted publisher id: [`PUBLISHER_ID_LENGTH`] characters, each of them a
+/// lowercase hexadecimal digit.
+fn is_publisher_id(id: &str) -> bool {
+    id.len() == PUBLISHER_ID_LENGTH
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
 
 /// One HTTP answer, reduced to what these tests assert on.
 struct Reply {
@@ -141,6 +151,27 @@ async fn create_publisher(router: &MultiServiceRouter, domain: &str) -> Reply {
         Some(json!({ "value": { "domain": domain } })),
     )
     .await
+}
+
+/// Create a publisher for `domain` under `token`, so the same call can be replayed.
+async fn create_publisher_with_token(
+    router: &MultiServiceRouter,
+    domain: &str,
+    token: &str,
+) -> Reply {
+    call(
+        router,
+        "POST",
+        "/publishers",
+        Some(json!({ "value": { "domain": domain }, "clientToken": token })),
+    )
+    .await
+}
+
+/// A client token of `ClientToken`'s shape (`@length(33, 256)`,
+/// `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,256}$`), distinct per `row` so two cases never share one.
+fn client_token(row: usize) -> String {
+    format!("sim2real-publisher-identity-token-{row}")
 }
 
 /// The id segment of a publisher's ARN: its last `/`-separated segment.
@@ -363,6 +394,135 @@ async fn a_domain_the_model_admits_mints_a_publisher_the_reads_report_by_its_arn
             got.status,
             got.code,
             got.body
+        );
+    }
+}
+
+#[tokio::test]
+async fn every_read_of_a_publisher_echoes_the_id_its_create_minted() {
+    // The rows differ along the domain the publisher is minted for — how many labels it has,
+    // the digits and hyphens inside a label, the size of the top-level label and the case the
+    // value was given in — so the id's width and the reads' fidelity follow from the minting
+    // rule rather than from one domain's shape. None of these domains is the one the defect was
+    // observed on.
+    let rows: Vec<(&str, String)> = vec![
+        ("an apex domain", "widgets.example".to_string()),
+        ("a subdomain", "agents.widgets.example".to_string()),
+        (
+            "a deeper domain",
+            "eu.central.agents.widgets.example".to_string(),
+        ),
+        (
+            "digits and hyphens inside a label",
+            "probe-42-agents.example.net".to_string(),
+        ),
+        (
+            "a three-character top-level label",
+            "agents.widgets.com".to_string(),
+        ),
+        (
+            "a domain given in mixed case",
+            "Cased.Widgets.Example".to_string(),
+        ),
+    ];
+
+    let router = router();
+    // What each case minted: the case's name and the ARN its create answered with.
+    let mut minted: Vec<(&str, String)> = Vec::new();
+    for (row, (case, domain)) in rows.iter().enumerate() {
+        let token = client_token(row);
+        let created = create_publisher_with_token(&router, domain, &token).await;
+        assert_eq!(
+            created.status, 201,
+            "case {case:?}: CreatePublisher answers 201 for {domain:?}, got {} {:?} with {:?}",
+            created.status, created.code, created.body
+        );
+        let arn = created.str_field("publisherArn").to_string();
+        let publisher_id = id_of(&arn).to_string();
+        assert!(
+            is_publisher_id(&publisher_id),
+            "case {case:?}: expected the ARN to end in {PUBLISHER_ID_LENGTH} lowercase \
+             hexadecimal characters, got {publisher_id:?} ({} characters) in {arn:?}",
+            publisher_id.len()
+        );
+        assert_eq!(
+            arn,
+            publisher_arn(domain, &publisher_id),
+            "case {case:?}: expected the minted id to terminate the publisher's own resource \
+             path, got {arn:?}"
+        );
+
+        // A replay of the very same create answers with the identity the first call minted,
+        // rather than drawing a second id for the same publisher.
+        let replayed = create_publisher_with_token(&router, domain, &token).await;
+        assert_eq!(
+            (replayed.status, replayed.str_field("publisherArn")),
+            (201, arn.as_str()),
+            "case {case:?}: a replay of the create reports the minted identity, got {} {:?} with \
+             {:?}",
+            replayed.status,
+            replayed.code,
+            replayed.body
+        );
+
+        // Two reads of the publisher report one and the same ARN: a read neither re-mints the
+        // id nor shortens it.
+        for read in 0..2 {
+            let got = call(
+                &router,
+                "GET",
+                &format!("/publishers/{}", encode_label(&arn)),
+                None,
+            )
+            .await;
+            assert_eq!(
+                (got.status, got.str_field("publisherArn")),
+                (200, arn.as_str()),
+                "case {case:?}: read {read} reports the stored ARN, got {} {:?} with {:?}",
+                got.status,
+                got.code,
+                got.body
+            );
+        }
+        minted.push((case, arn));
+    }
+
+    // Every publisher holds an id of its own: the width is wide enough, and the store mints
+    // around a collision.
+    let ids: std::collections::BTreeSet<&str> =
+        minted.iter().map(|(_, arn)| id_of(arn)).collect();
+    assert_eq!(
+        ids.len(),
+        minted.len(),
+        "expected {} publishers to hold {} distinct ids, got {minted:?}",
+        minted.len(),
+        minted.len()
+    );
+
+    // The collection read reports each publisher by the ARN its create handed out.
+    let listed = call(&router, "GET", "/publishers?maxResults=100", None).await;
+    assert_eq!(
+        listed.status, 200,
+        "ListPublishers answers 200, got {} {:?} with {:?}",
+        listed.status, listed.code, listed.body
+    );
+    let items = listed.body["items"].as_array().cloned().unwrap_or_default();
+    let listed_arns: Vec<&str> = items
+        .iter()
+        .map(|item| item["publisherArn"].as_str().unwrap_or_default())
+        .collect();
+    for (case, arn) in &minted {
+        assert!(
+            listed_arns.contains(&arn.as_str()),
+            "case {case:?}: expected the collection to report {arn:?}, got {listed_arns:?}"
+        );
+    }
+    for arn in &listed_arns {
+        let publisher_id = id_of(arn);
+        assert!(
+            is_publisher_id(publisher_id),
+            "expected every listed publisher to carry a {PUBLISHER_ID_LENGTH}-character \
+             lowercase hexadecimal id, got {publisher_id:?} in {arn:?}"
         );
     }
 }
