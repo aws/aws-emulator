@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListVodSources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListVodSources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListVodSources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Implemented: reports the VOD sources the source location the route addresses contains,
+//! in pages, ordered by the `VodSourceName` each is stored under, with a continuation
+//! token when a VOD source is left to report. This is the ONLY file to touch for this
+//! operation.
 //!
 //! ## Shape of an operation
 //!
@@ -79,6 +74,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{SourceKind, VodSourceView, SOURCE_LOCATION_NOT_FOUND_MESSAGE};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -86,15 +82,29 @@ use super::types::*;
 // `ListVodSourcesError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediatailor-mediatailor.json");
 
-// The operation's MODELED errors. `#[operation_error]` accepts only variants the
-// model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `ListVodSourcesError` alias below. An operation that models no errors
-// generates an UNINHABITED enum here, which is correct and expected: there is nothing
-// to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.mediatailor#ListVodSources")]
+/// This operation's modelled failures.
+///
+/// The model lists no error on `ListVodSources` itself, so `BadRequestException`
+/// — the one client error this SERVICE declares ("A request contains unexpected
+/// data", HTTP 400) — is widened in with `extra_errors` to refuse a `NextToken`
+/// this service never issued, the way every other paginated read of this service
+/// refuses one.
+#[smithy_macros::operation_error(
+    "com.amazonaws.mediatailor#ListVodSources",
+    extra_errors = ["BadRequestException"]
+)]
 #[derive(Debug)]
 pub enum ListVodSourcesErrorModeled {
+    BadRequestException(BadRequestException),
 }
+
+// A page boundary travels as an opaque token carrying the `VodSourceName` of the
+// last item of the page just served, so the next page resumes at the first
+// stored name after it within the SAME source location — a listing walks one
+// container, which the route names on every request, so the boundary needs
+// nothing else. The token is built and read by the service's ONE page-token
+// codec (`crate::state::encode_page_token` / `decode_page_token`), so every
+// paginated read of this service issues the same form.
 
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::list_vod_sources::ListVodSourcesError`). Wrapping the modeled enum is what
@@ -145,20 +155,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListVodSources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListVodSourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListVodSources"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Unreachable in this emulator: the router builds one
+            // `InMemoryEngine` and hands it to every operation. Without the
+            // store there is nothing to report, so answer the scaffold's 501
+            // rather than a response nothing backs.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListVodSources",
+            ));
+        };
+
+        let resume_after = match input.next_token.as_deref() {
+            Some(token) => match crate::state::decode_page_token(token) {
+                Some(name) => Some(name),
+                None => {
+                    return Err(ListVodSourcesErrorModeled::BadRequestException(
+                        BadRequestException {
+                            message: Some(
+                                crate::state::INVALID_PAGE_TOKEN_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into())
+                }
+            },
+            None => None,
+        };
+
+        // The page size is clamped HERE, not left to the boundary validator
+        // alone: `MaxResults`' modelled range is 1..100 and its documented
+        // default is 100, and the handler bounds the work and the response size
+        // it will produce itself.
+        let page_size = input.max_results.map_or(crate::state::MAX_PAGE_SIZE, |max| {
+            max.clamp(1, crate::state::MAX_PAGE_SIZE as i32) as usize
+        });
+
+        let store = state.lock();
+        // A VOD source is CONTAINED by its source location, so a name the
+        // account holds no source location under has no sources to report rather
+        // than none of them — the same answer every other route addressed
+        // through a container the account does not hold gives.
+        if !store.source_locations.contains_key(&input.source_location_name) {
+            return Err(crate::scaffolded::Scaffolded::not_found(
+                SOURCE_LOCATION_NOT_FOUND_MESSAGE,
+            ));
+        }
+
+        let (records, next_token) = store.source_page(
+            SourceKind::Vod,
+            &input.source_location_name,
+            resume_after.as_deref(),
+            page_size,
+        );
+        let items = records
+            .into_iter()
+            .map(|record| VodSource::from_record(record, store.tags_of(&record.arn)))
+            .collect();
+
+        Ok(ListVodSourcesOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

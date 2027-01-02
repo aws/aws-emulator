@@ -198,6 +198,27 @@ impl_vod_source_view!(
     DescribeVodSourceOutput => { ad_break_opportunities: Some(Vec::new()) },
 );
 
+/// The VOD source LIST item, whose `Arn`, `SourceLocationName`,
+/// `HttpPackageConfigurations` and `VodSourceName` the model declares REQUIRED
+/// (`smithy_query(query="shape",shape="VodSource",model_path="services/service-com-amazonaws-mediatailor-mediatailor/smithy-model/com-amazonaws-mediatailor-mediatailor.json")`)
+/// — every stored source carries all four, so they are rendered from the same
+/// record, unwrapped. Going through the same trait as the create and the read is
+/// what keeps the listed item and the described item from drifting apart.
+impl VodSourceView for VodSource {
+    fn from_record(record: &SourceRecord, tags: HashMap<String, String>) -> Self {
+        Self {
+            vod_source_name: record.name.clone(),
+            source_location_name: record.source_location_name.clone(),
+            arn: record.arn.clone(),
+            creation_time: Some(record.creation_time),
+            last_modified_time: Some(record.last_modified_time),
+            http_package_configurations: record.http_package_configurations.clone(),
+            // Always present: the tag map, empty for an untagged source.
+            tags: Some(tags),
+        }
+    }
+}
+
 /// Renders a stored live source into one of the wire shapes the model declares
 /// for it, for the same reason [`VodSourceView`] does it for a VOD source.
 pub trait LiveSourceView: Sized {
@@ -282,6 +303,54 @@ impl ComAmazonawsMediatailorMediatailorState {
             .get(source_location_name)
             .map(|sources| sources.keys().cloned().collect())
             .unwrap_or_default()
+    }
+
+    /// One page of the sources of `kind` the source location
+    /// `source_location_name` contains: the records the page reports, in the one
+    /// order they are stored in, and the continuation token the page AFTER it
+    /// resumes at — `None` once the page has reported the last of them, so a
+    /// caller knows it holds them all.
+    ///
+    /// Both source listings page this way, because both walk one container's
+    /// sources: the container's store is a `BTreeMap` keyed by the name each
+    /// source is held under, so the boundary the token carries resumes the walk
+    /// directly, at the first stored name AFTER it, rather than re-scanning the
+    /// container per page. A name the account holds no container under has no
+    /// page of sources at all — the caller of this method decides what that is
+    /// answered with.
+    pub fn source_page(
+        &self,
+        kind: SourceKind,
+        source_location_name: &str,
+        resume_after: Option<&str>,
+        page_size: usize,
+    ) -> (Vec<&SourceRecord>, Option<String>) {
+        let Some(sources) = self.sources(kind).get(source_location_name) else {
+            return (Vec::new(), None);
+        };
+        let start = match resume_after {
+            Some(boundary) => ::std::ops::Bound::Excluded(boundary),
+            None => ::std::ops::Bound::Unbounded,
+        };
+        let mut remaining = sources
+            .range::<str, _>((start, ::std::ops::Bound::Unbounded))
+            .map(|(_, record)| record)
+            .peekable();
+
+        let mut page: Vec<&SourceRecord> = Vec::new();
+        while page.len() < page_size {
+            let Some(record) = remaining.next() else { break };
+            page.push(record);
+        }
+
+        // A token is issued only when a source is left to report.
+        let next_token = if remaining.peek().is_some() {
+            page.last().map(|last| encode_page_token(&last.name))
+        } else {
+            None
+        };
+
+        (page, next_token)
     }
 
     /// Whether one more source of `kind` can be stored in `source_location_name`:

@@ -76,6 +76,12 @@ mod channel_listing_over_the_wire;
 #[path = "state/source_create_over_the_wire.rs"]
 mod source_create_over_the_wire;
 
+/// What a read of the VOD sources one source location contains reports, and what
+/// it refuses, driven through the router with this service mounted on it.
+#[cfg(test)]
+#[path = "state/vod_source_listing_over_the_wire.rs"]
+mod vod_source_listing_over_the_wire;
+
 /// How a request that addresses a playback configuration the account does not
 /// hold is refused, driven through the router with this service mounted on it.
 #[cfg(test)]
