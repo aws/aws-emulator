@@ -120,6 +120,16 @@ impl Emulator {
         .expect("the AppIntegrations store is reachable from the engine the router runs on")
     }
 
+    /// The shared engine this emulator serves from.
+    ///
+    /// Only a suite driving the SEAM a client service reaches this one through needs it
+    /// (`state::client_application_associations`): that seam takes the engine, exactly as
+    /// the client crate hands it over, so a suite covering it passes this. Every response
+    /// is still read off the wire.
+    pub(crate) fn engine(&self) -> &engine::InMemoryEngine {
+        &self.engine
+    }
+
     /// Store one application association per entry of `client_ids` for the application
     /// `(application_id, application_arn)`, answering the records as the store keeps
     /// them.

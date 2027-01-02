@@ -1409,10 +1409,21 @@ pub struct ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// find the ones a given application has. A `BTreeMap` so list order, and therefore
     /// pagination, is deterministic.
     ///
-    /// No operation of this API writes it — see [`ApplicationAssociationRecord`] — so no
-    /// request path grows it and it needs no stored-resource ceiling of its own: an
-    /// application this service created has no associations until the client side
-    /// associates it, and `ListApplicationAssociations` reports whatever is stored here.
+    /// Nothing in this API CREATES one — see [`ApplicationAssociationRecord`] — so no
+    /// request path grows it: an application this service created has no associations
+    /// until the client side associates it, and `ListApplicationAssociations` reports
+    /// whatever is stored here. What a client's associate writes it through is
+    /// [`client_application_associations::associate_application`], which bounds it at
+    /// [`client_application_associations::MAX_STORED_APPLICATION_ASSOCIATIONS`] entries so
+    /// that path cannot grow it without end, and a client's disassociate takes exactly its
+    /// own record back out again.
+    ///
+    /// The one request path that writes it is a `DeleteApplication` that applies: it drops
+    /// the associations of the application it removes
+    /// ([`Self::remove_application_associations_of`]), since an association exists only as
+    /// part of the application it belongs to. That write only ever SHRINKS the map, so
+    /// this field needs no stored-resource ceiling of its own beyond the one the
+    /// associating seam declares.
     pub application_associations: BTreeMap<String, ApplicationAssociationRecord>,
     /// Every stored event integration association, keyed by its id. One map for every
     /// event integration's associations rather than one per integration, so an
@@ -1426,7 +1437,10 @@ pub struct ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
     /// here. What a client's associate writes it through is
     /// [`client_event_associations::associate_event_integration`], which bounds it at
     /// [`client_event_associations::MAX_STORED_EVENT_INTEGRATION_ASSOCIATIONS`] entries
-    /// so that path cannot grow it without end either.
+    /// so that path cannot grow it without end either. No request path writes it at all:
+    /// unlike `DeleteApplication`, `DeleteEventIntegration` REFUSES a delete while the
+    /// integration is still associated rather than dropping its association records, so
+    /// nothing is removed from here along a request either.
     pub event_integration_associations: BTreeMap<String, EventIntegrationAssociationRecord>,
     /// The secret the six listings of this service authenticate their page cursors under,
     /// drawn from the system's randomness when the store is created ([`PageTokenKey`]):
@@ -1632,9 +1646,15 @@ impl ComAmazonawsAppintegrationsAmazonappintegrationserviceState {
         self.application_associations_of(application_id).next().is_some()
     }
 
-    /// Drop every association of the application `application_id` and answer how many
-    /// were dropped: what a `DeleteApplication` carrying `Force` does with them, since
-    /// an association exists only as part of the application it belongs to.
+    /// Drop every association of the application `application_id` and answer how many were
+    /// dropped: what a `DeleteApplication` that REMOVES the application does with them,
+    /// since an association exists only as part of the application it belongs to.
+    ///
+    /// Reached on every applied delete, not only on one carrying `Force`: a delete the
+    /// request does not force is refused while the application still holds an association
+    /// ([`Self::has_application_associations`]), so an unforced delete that gets this far
+    /// has none and this drops nothing. The one write any request makes to
+    /// [`Self::application_associations`], and one that only shrinks it.
     pub fn remove_application_associations_of(&mut self, application_id: &str) -> usize {
         let before = self.application_associations.len();
         self.application_associations

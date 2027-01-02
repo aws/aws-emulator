@@ -204,9 +204,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // An association exists only as part of the application it belongs to, so a
-        // forced delete takes its associations with it rather than leaving records
-        // pointing at an application no read resolves.
+        // An association exists only as part of the application it belongs to, so a delete
+        // that removes the application takes its associations with it rather than leaving
+        // records pointing at an application no read resolves. Reached on every applied
+        // delete, not only on a forced one: the guard above refused an unforced delete
+        // while any association stood, so an unforced delete gets here with none to drop.
         let dropped_associations = state.remove_application_associations_of(&id);
         let removed = state.applications.remove(&id);
         // The idempotency record of the create that minted it goes with it, so a retry of
