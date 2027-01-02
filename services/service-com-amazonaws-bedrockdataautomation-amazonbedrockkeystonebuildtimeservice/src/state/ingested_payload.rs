@@ -176,7 +176,7 @@ const DELETE_MEMBER: &str = "deleteEntitiesInfo";
 
 /// The single member of the modelled `UpsertEntityInfo` union
 /// (`smithy_query(query="shape",shape="UpsertEntityInfo")`).
-const VOCABULARY_MEMBER: &str = "vocabulary";
+pub(super) const VOCABULARY_MEMBER: &str = "vocabulary";
 
 /// How many entries one upsert payload carries: `UpsertEntitiesInfo` is `@length(min: 1, max:
 /// 10)` (`smithy_query(query="shape",shape="InlinePayload")`).

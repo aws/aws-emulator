@@ -125,6 +125,23 @@ pub const MISSING_INGESTION_INPUT_MESSAGE: &str =
 /// never formatted.
 pub const INVALID_INGESTION_INPUT_MESSAGE: &str = "Invalid input parameter provided.";
 
+/// What `InvokeDataAutomationLibraryIngestionJob` answers for a submission against a library
+/// that is not in the ready status.
+///
+/// RULE. Ingestion is admitted only INTO a library that reads back [`super::LIBRARY_ACTIVE`]:
+/// a library whose delete has been accepted reports
+/// [`super::library_deletion::LIBRARY_DELETING`] until the removal the clock owes it settles
+/// ([`super::library_deletion`]), and a library being torn down can take no new work, so the
+/// submission is refused with the modelled `ConflictException` (HTTP 409) before anything is
+/// minted rather than minting a job that would vanish with the library. Once the removal has
+/// settled the same submission resolves no library at all, which is this service's
+/// [`super::LIBRARY_ARN_NOT_FOUND_MESSAGE`] instead.
+///
+/// RECORDED behaviour for this error class, and entirely FIXED text: the sentence names the
+/// status a library has to be in, and takes neither the library's ARN nor its current status
+/// from the request or from state — so it is spelled here once and never formatted.
+pub const LIBRARY_NOT_ACTIVE_MESSAGE: &str = "Library is not in ACTIVE status.";
+
 /// What `InvokeDataAutomationLibraryIngestionJob` answers once the store holds
 /// [`INGESTION_JOB_QUOTA`] jobs: this service's quota voice (the sentence form its other
 /// quota refusals take), with the quota itself read off the constant rather than spelled

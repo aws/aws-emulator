@@ -10,7 +10,11 @@
 //!
 //! The library it ingests into, and the S3 locations it reads from and writes to, are
 //! resolved before the job is minted (`crate::state::ingestion_locations`): a submission
-//! naming one that is not there is refused instead. What the job INGESTS is resolved there
+//! naming one that is not there is refused instead, and so is one naming a library that is
+//! not in the status which admits ingestion
+//! (`crate::state::library_ingestion::LIBRARY_NOT_ACTIVE_MESSAGE`). A submission reusing a
+//! `clientToken` already spent on a DIFFERENT request is refused too
+//! (`crate::state::ingestion_idempotency`). What the job INGESTS is resolved there
 //! too (`crate::state::ingested_payload`) — the inline payload, or the payload the object the
 //! submission named carries — and stored on the job, so the entities the library holds after
 //! it completes are what its source described.
@@ -202,20 +206,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // library, single-homed in `crate::state`, BEFORE anything is minted: a refused
         // submission leaves no record behind.
         //
+        // The library also has to be in the status that ADMITS ingestion: one whose delete
+        // has been accepted is being torn down and takes no new work, so it is refused as a
+        // conflict here rather than handed a job that would vanish with it — the rule and
+        // the sentence single-homed on
+        // `crate::state::library_ingestion::LIBRARY_NOT_ACTIVE_MESSAGE`. The test is
+        // "anything but the ready status", not "the one other status the model states
+        // today", so a library in any future non-terminal status is refused the same way.
+        //
         // Scoped, so the store lock is released before the object store is asked about the
         // submission's Amazon S3 locations below: no lock of this service's state is held
         // across that in-process call.
         {
             let mut store = state.lock();
-            // A library whose delete has settled resolves to nothing, which is the refusal
-            // below (`crate::state::library_deletion`).
-            store.settle_library_deletions(::std::time::SystemTime::now());
-            if !store.libraries.contains_key(&input.library_arn) {
+            // A library whose delete has SETTLED resolves to nothing, which is the first
+            // refusal below; one whose delete is still settling resolves and reports the
+            // status that earns the second (`crate::state::library_deletion`).
+            let status = store
+                .live_library(&input.library_arn, ::std::time::SystemTime::now())
+                .map(crate::state::DataAutomationLibraryRecord::status);
+            let Some(status) = status else {
                 return Err(
                     InvokeDataAutomationLibraryIngestionJobErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
                             message: Some(
                                 crate::state::LIBRARY_ARN_NOT_FOUND_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            if status != crate::state::LIBRARY_ACTIVE {
+                return Err(
+                    InvokeDataAutomationLibraryIngestionJobErrorModeled::ConflictException(
+                        ConflictException {
+                            message: Some(
+                                crate::state::library_ingestion::LIBRARY_NOT_ACTIVE_MESSAGE
+                                    .to_string(),
                             ),
                         },
                     )
@@ -340,25 +368,48 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
 
-        // An `@idempotencyToken` replay answers about the job the first call accepted
-        // rather than accepting a second one, and answers with the ARN that is STORED.
+        // An `@idempotencyToken` is scoped to the REQUEST it was first spent on
+        // (`crate::state::ingestion_idempotency` states the whole rule): repeated with the
+        // same parameters it answers about the job the first call accepted — with the ARN
+        // that is STORED — and repeated with DIFFERENT parameters it is refused on the input,
+        // minting and storing nothing, rather than reporting the first job's ARN as though
+        // the second submission had been accepted.
         //
         // Consulted AFTER the request's own references are resolved, so a replay naming a
         // library this store does not hold, or carrying an input configuration that names
         // no source or an Amazon S3 location of no bucket, is refused exactly as a first
         // call carrying it would be — a token
-        // cannot buy a success for a request the service would otherwise refuse. Scoped to
-        // the library addressed for the same reason a read is: a job is a resource of one
-        // library, so a token resolving to a job of another library is no replay of this
-        // submission.
-        if let Some(token) = input.client_token.as_deref() {
-            if let Some(job_arn) = store.ingestion_job_idempotency.get(token).cloned() {
-                if let Some(record) = store.library_ingestion_job(&input.library_arn, &job_arn) {
-                    return Ok(InvokeDataAutomationLibraryIngestionJobOutput {
-                        job_arn: Some(record.job_arn.clone()),
-                    });
-                }
+        // cannot buy a success for a request the service would otherwise refuse. The library
+        // addressed is part of the request's identity for the same reason every other member
+        // is: a submission into another library is other work, not a retry of this one.
+        let fingerprint =
+            crate::state::ingestion_idempotency::SubmissionIdentity::of_request(&input)
+                .fingerprint();
+        match store.ingestion_token_replay(input.client_token.as_deref(), &fingerprint) {
+            crate::state::ingestion_idempotency::TokenReplay::Replay(job_arn) => {
+                return Ok(InvokeDataAutomationLibraryIngestionJobOutput {
+                    job_arn: Some(job_arn),
+                });
             }
+            crate::state::ingestion_idempotency::TokenReplay::Mismatch => {
+                return Err(
+                    InvokeDataAutomationLibraryIngestionJobErrorModeled::ValidationException(
+                        ValidationException {
+                            message: Some(
+                                crate::state::ingestion_idempotency::
+                                    CLIENT_TOKEN_MISMATCH_MESSAGE
+                                    .to_string(),
+                            ),
+                            // The sentence names no input member — it says only that the
+                            // token was already sent with other parameters, not WHICH of
+                            // them differed — so it carries no field entry either.
+                            field_list: None,
+                        },
+                    )
+                    .into(),
+                );
+            }
+            crate::state::ingestion_idempotency::TokenReplay::New => {}
         }
 
         // The store is bounded: past the quota a submission is refused rather than allowed

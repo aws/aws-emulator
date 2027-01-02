@@ -672,8 +672,7 @@ async fn an_idempotent_replay_accepts_no_second_job() {
     );
 
     // A token buys no success for a request this service would otherwise refuse: the
-    // references the request names are resolved first, and a job of another library is no
-    // replay of this submission.
+    // references the request names are resolved first.
     let other = create_library(&router, "ingestion-idempotency-other").await;
     let (status, refused) = invoke_job(&router, UNKNOWN_LIBRARY_ARN, &body).await;
     assert_eq!(
@@ -689,16 +688,20 @@ async fn an_idempotent_replay_accepts_no_second_job() {
         "case \"a replay whose inputConfiguration names no source\": expected 400, got \
          {status} with {refused:?}"
     );
-    let under_other = submit_job(&router, &other, "the same token, another library", &body).await;
-    assert_ne!(
-        under_other, first,
-        "case \"the same token, another library\": a job of another library is no replay"
+    // The library addressed is one of the request's parameters, so the same token against
+    // ANOTHER library states a different request rather than a retry of this one: it is
+    // refused on the input and mints nothing there
+    // (`tests/all/ingestion_submission_admission.rs` states the whole rule).
+    let (status, refused) = invoke_job(&router, &other, &body).await;
+    assert_eq!(
+        status, 400,
+        "case \"the same token, another library\": expected 400, got {status} with {refused:?}"
     );
     let (_, page) = list_jobs(&router, &other, &json!({})).await;
-    assert_eq!(
-        arns_of(&page, "the same token, another library"),
-        vec![under_other],
-        "case \"the same token, another library\": expected its own single job, got {page:?}"
+    assert!(
+        arns_of(&page, "the same token, another library").is_empty(),
+        "case \"the same token, another library\": the refused submission must mint no job, \
+         got {page:?}"
     );
     let (_, page) = list_jobs(&router, &library, &json!({})).await;
     assert_eq!(
