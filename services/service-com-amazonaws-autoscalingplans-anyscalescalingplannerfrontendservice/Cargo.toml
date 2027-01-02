@@ -28,6 +28,11 @@ hex = { workspace = true }
 # the metric it was minted from, and both are unbounded caller text, so each enters the
 # bounded PolicyName as a fixed-width digest of itself.
 sha2 = { workspace = true }
+# Form-encoding one field of the AWS Query API request body a call to Amazon EC2 Auto
+# Scaling — the service that owns an Auto Scaling group's scaling policies — is made with.
+percent-encoding = "2"
+# Reading the policy names out of that service's XML answer.
+roxmltree = "0.20"
 # The in-process SigV4 signature a call this service makes to Application Auto Scaling —
 # the service that owns the target tracking scaling policies a plan installs — carries,
 # the family's UUID layout the id inside a derived policy name is rendered in, and

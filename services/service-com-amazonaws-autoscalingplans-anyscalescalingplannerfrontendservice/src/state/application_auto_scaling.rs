@@ -62,7 +62,12 @@
 //! scaling instruction can name, and does NOT list `autoscaling`
 //! (`smithy_query(query="shape",shape="ServiceNamespace",model_path="services/service-com-amazonaws-applicationautoscaling-anyscalefrontendservice/smithy-model/com-amazonaws-applicationautoscaling-anyscalefrontendservice.json")`)
 //! — an Auto Scaling group's target tracking policy is an Amazon EC2 Auto Scaling
-//! resource, so an instruction naming that namespace installs nothing here.
+//! resource, so an instruction naming that namespace has its policies installed in THAT
+//! service ([`super::ec2_auto_scaling`]) instead. [`install`] is the one entry either way: it
+//! routes each instruction to the service that owns the scaling policies of the resource the
+//! instruction applies to, and diffs what the plan installed against what it now asks for
+//! across both of them, so a resource that stops being covered loses its policies wherever
+//! they live.
 //!
 //! The work one write path costs is bounded by what a plan may hold: one call per
 //! resource the plan covers, plus one per target tracking configuration of that resource,
@@ -93,9 +98,6 @@ use crate::state::{
 const SIGNING_NAME: &str = "application-autoscaling";
 /// See [`SIGNING_NAME`].
 const TARGET_PREFIX: &str = "AnyScaleFrontendService";
-/// The media type an `awsJson1_1` request and its answer carry.
-const AWS_JSON_1_1: &str = "application/x-amz-json-1.1";
-
 /// The region an in-process call is made in when the request carries no credential scope,
 /// which is the region that service stamps its own resources with.
 const DEFAULT_REGION: &str = "us-east-1";
@@ -128,7 +130,9 @@ type InstalledPolicy = (ResourceTriple, String);
 /// itself installs on that resource, which the write paths bound at the documented
 /// [`MAX_TARGET_TRACKING_CONFIGURATIONS`] per resource — so the read is capped by what the
 /// decision needs rather than by however many policies that resource happens to carry.
-const MAX_POLICIES_READ: usize =
+/// `pub` because both owning-service paths read a resource's policies for the same decision
+/// and under the same cap ([`super::ec2_auto_scaling`]).
+pub const MAX_POLICIES_READ: usize =
     MAX_REPLACED_EXTERNAL_POLICIES + MAX_TARGET_TRACKING_CONFIGURATIONS + 1;
 
 /// The `(ServiceNamespace, ResourceId, ScalableDimension)` of one scalable resource, owned
@@ -179,7 +183,7 @@ pub async fn install(
     let wanted: BTreeSet<InstalledPolicy> = installed_policies(plan_name, current);
     for policy in installed_policies(plan_name, previous) {
         if !wanted.contains(&policy) {
-            delete_scaling_policy(callback, region, &policy).await;
+            withdraw_policy(callback, region, &policy).await;
         }
     }
     // The registrations are diffed the same way, and withdrawn AFTER the policies of the
@@ -192,7 +196,17 @@ pub async fn install(
             deregister_scalable_target(callback, region, &target).await;
         }
     }
-    for instruction in current.iter().filter(|instruction| owned(instruction)) {
+    for instruction in current {
+        // The policies of an Auto Scaling group are the other owning service's, so an
+        // instruction naming one is installed there — no scalable target is registered for it,
+        // since the group carries its own capacity bounds.
+        if super::ec2_auto_scaling::owns(instruction) {
+            super::ec2_auto_scaling::install(callback, region, plan_name, instruction).await;
+            continue;
+        }
+        if !owned(instruction) {
+            continue;
+        }
         register_scalable_target(callback, region, instruction).await;
         if !configures_dynamic_scaling(instruction) {
             continue;
@@ -289,7 +303,10 @@ async fn replace_external_policies(
 ///
 /// `None` where there are more of them than the documented condition allows to be
 /// replaced.
-fn policies_to_replace(carried: &[String], own: &BTreeSet<String>) -> Option<Vec<String>> {
+///
+/// `pub` because the rule is the documented behavior of the instruction's own member, so it is
+/// the same wherever the resource's policies live ([`super::ec2_auto_scaling`]).
+pub fn policies_to_replace(carried: &[String], own: &BTreeSet<String>) -> Option<Vec<String>> {
     let replaced: Vec<String> = carried
         .iter()
         .filter(|policy_name| !own.contains(*policy_name))
@@ -354,6 +371,28 @@ fn owned(instruction: &ScalingInstruction) -> bool {
     OWNED_NAMESPACES.contains(&instruction.service_namespace.as_str())
 }
 
+/// Whether a plan installs policies for the resource `instruction` applies to at all: those of
+/// a namespace one of the two owning services holds.
+fn installs_policies(instruction: &ScalingInstruction) -> bool {
+    owned(instruction) || super::ec2_auto_scaling::owns(instruction)
+}
+
+/// Take one policy the plan installed off the resource it is on, in the service that owns it.
+async fn withdraw_policy(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    policy: &InstalledPolicy,
+) {
+    let ((namespace, resource_id, _), policy_name) = policy;
+    if super::ec2_auto_scaling::owns_namespace(namespace) {
+        if let Some(group) = super::ec2_auto_scaling::group_of(resource_id) {
+            super::ec2_auto_scaling::delete_policy(callback, region, group, policy_name).await;
+        }
+        return;
+    }
+    delete_scaling_policy(callback, region, policy).await;
+}
+
 /// Every policy a plan installs for `instructions`, as the resource it is on and the name
 /// it carries.
 ///
@@ -365,7 +404,7 @@ fn installed_policies(
 ) -> BTreeSet<InstalledPolicy> {
     instructions
         .iter()
-        .filter(|instruction| owned(instruction) && configures_dynamic_scaling(instruction))
+        .filter(|instruction| installs_policies(instruction) && configures_dynamic_scaling(instruction))
         .flat_map(|instruction| {
             let (namespace, resource_id, dimension) = resource_identity(instruction);
             let triple: ResourceTriple = (
@@ -544,102 +583,24 @@ async fn delete_scaling_policy(
     call(callback, region, "DeleteScalingPolicy", &request).await;
 }
 
-/// What one in-process call answered.
-///
-/// Only what deciding whether the called service HOLDS what this plan asked it to hold
-/// takes: the status it answered with, and the document it carried, read up to
-/// [`MAX_ANSWER_BYTES`].
-#[derive(Debug)]
-struct Answered {
-    /// The status the answer carried.
-    status: u16,
-    /// The body it carried, up to [`MAX_ANSWER_BYTES`].
-    payload: Vec<u8>,
-}
-
-impl Answered {
-    /// Whether the called service answered a success.
-    fn is_success(&self) -> bool {
-        (200..300).contains(&self.status)
-    }
-
-    /// The document the answer carries, when the body is one.
-    fn document(&self) -> Option<Value> {
-        ::serde_json::from_slice(&self.payload).ok()
-    }
-
-    /// Whether this is the emulator's own FRONT DOOR refusing a call no mounted service
-    /// served, rather than an answer from Application Auto Scaling itself
-    /// (`::service_common::in_process_refusal`) — which is what an engine that does not
-    /// hold that service answers, and resolves nothing rather than refusing anything.
-    fn unserved(&self) -> bool {
-        ::service_common::in_process_refusal::is_transport_refusal(&self.payload)
-    }
-}
-
-/// How much of an answer this service copies and reads.
-///
-/// The EMULATOR's own bound: each of these answers is a page of policy names or a single
-/// policy's ARN, so the bytes a read costs are fixed here rather than by whatever the
-/// called service answers.
-const MAX_ANSWER_BYTES: usize = 64 * 1024;
-
-/// Call one Application Auto Scaling operation in process.
-///
-/// The request is the one that API takes — its operation in the `X-Amz-Target` header and
-/// the input document as the body — signed as the identity the framework hands this
-/// service and dispatched back into this same emulator. `None` where the call could not be
-/// MADE at all (it could not be signed, or nothing in this process could dispatch it),
-/// which is a fact about this process rather than about the request.
+/// Call one Application Auto Scaling operation in process, over the `awsJson1_1` wire its
+/// model declares ([`super::in_process_calls::json_rpc`], which signs the call and reads what
+/// was answered for both owning-service paths alike).
 async fn call(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     operation: &str,
     request: &Value,
-) -> Option<Answered> {
-    let body = ::serde_json::to_vec(request).ok()?;
-    let mut built = ::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{SIGNING_NAME}.{region}.amazonaws.com"))
-        .header("content-type", AWS_JSON_1_1)
-        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .body(body)
-        .ok()?;
-    ::service_common::in_process_sigv4::sign_callback_request(
-        &mut built,
-        SIGNING_NAME,
-        region,
+) -> Option<super::in_process_calls::Answered> {
+    super::in_process_calls::json_rpc(
         callback,
+        SIGNING_NAME,
+        TARGET_PREFIX,
+        region,
+        operation,
+        request,
     )
     .await
-    .ok()?;
-    let (parts, body) = built.into_parts();
-    let request = ::http::Request::from_parts(
-        parts,
-        ::aws_smithy_types::body::SdkBody::from(::bytes::Bytes::from(body)),
-    );
-    let request = ::aws_smithy_runtime_api::http::Request::try_from(request).ok()?;
-    let answer = {
-        use ::aws_smithy_runtime_api::client::http::HttpConnector;
-        let connector = callback.http_connector();
-        HttpConnector::call(&connector, request).await.ok()?
-    };
-    // Only the prefix one of these answers can occupy is copied and parsed: everything past
-    // the cap is dropped, which leaves a long body an answer this reader cannot read rather
-    // than an allocation the answer chose the size of.
-    let payload: Vec<u8> = answer
-        .body()
-        .bytes()
-        .unwrap_or_default()
-        .iter()
-        .take(MAX_ANSWER_BYTES)
-        .copied()
-        .collect();
-    Some(Answered {
-        status: answer.status().as_u16(),
-        payload,
-    })
 }
 
 #[cfg(test)]

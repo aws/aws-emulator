@@ -15,6 +15,12 @@ pub mod wire_refusals;
 /// The target tracking scaling policies a plan installs in the service that owns them.
 pub mod application_auto_scaling;
 
+/// The target tracking scaling policies a plan installs on an Amazon EC2 Auto Scaling group.
+pub mod ec2_auto_scaling;
+
+/// The in-process calls this service makes to the services that own a plan's policies.
+pub mod in_process_calls;
+
 /// The order an enum's value set is listed in when a refusal states it.
 pub mod enum_value_order;
 
