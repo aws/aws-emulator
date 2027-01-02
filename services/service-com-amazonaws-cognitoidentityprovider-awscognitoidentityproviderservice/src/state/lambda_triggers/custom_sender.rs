@@ -52,6 +52,9 @@ const NO_RANDOMNESS_ERROR: &str = "The code could not be prepared for the custom
 /// The error a key service answer carrying no wrapped key carries.
 const NO_WRAPPED_KEY_ERROR: &str = "The configured KMS key wrapped no key for the code";
 
+/// The error an event with no request half for the code to travel in carries.
+const NO_REQUEST_HALF_ERROR: &str = "The code could not be placed in the custom sender's event";
+
 /// Which custom sender a message is routed to: the one of the MEDIUM it travels over.
 ///
 /// A pool configures the two independently — `CustomEmailSender` "routes all email
@@ -312,9 +315,14 @@ pub async fn invoke(
     };
     let region = dispatch.region.clone();
     let encrypted = encrypted_code(ctx, sender, &region, &kms_key_id, &code).await?;
-    if let Some(request) = dispatch.event.get_mut("request").and_then(Value::as_object_mut) {
-        request.insert("code".to_string(), Value::String(encrypted));
-    }
+    // The member the code travels in is the one [`pending`] put there, so an event without it
+    // is one this service did not build: handing the function the document with its `code`
+    // still unset would announce a delivery that carried no code at all, so it is the
+    // trigger's own failure instead.
+    let Some(request) = dispatch.event.get_mut("request").and_then(Value::as_object_mut) else {
+        return Err(trigger_failed(sender, NO_REQUEST_HALF_ERROR));
+    };
+    request.insert("code".to_string(), Value::String(encrypted));
     // What the function ANSWERS decides nothing: a sender is handed the message to deliver,
     // not the outcome to amend — the event it receives carries no response half to fill in
     // ([`pending`]) — so its reply is not read at all, and a function that returned WITHOUT
@@ -352,29 +360,35 @@ async fn encrypted_code(
     ::ring::rand::SecureRandom::fill(&random, &mut data_key)
         .and_then(|()| ::ring::rand::SecureRandom::fill(&random, &mut message_id))
         .map_err(|_| trigger_failed(sender, NO_RANDOMNESS_ERROR))?;
+    // The suite this message is written under signs it, so the pair is minted BEFORE the data
+    // key is wrapped: its verifying key is what the message's encryption context carries, and
+    // that context is what the wrap is bound to ([`esdk::Signer`]).
+    let signer = esdk::Signer::new().map_err(|fault| trigger_failed(sender, fault.message()))?;
 
     let region = ::service_common::arn::region_of(kms_key_id, KMS_ARN_NAMESPACE)
         .unwrap_or(pool_region)
         .to_string();
-    let wrapped = kms_client(ctx, &region)
+    let mut wrapping = kms_client(ctx, &region)
         .encrypt()
         .key_id(kms_key_id)
-        .plaintext(::aws_sdk_kms::primitives::Blob::new(data_key.to_vec()))
-        .send()
-        .await
-        .map_err(|error| {
-            trigger_failed(
-                sender,
-                ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(&error)
-                    .unwrap_or(NO_WRAPPED_KEY_ERROR),
-            )
-        })?;
+        .plaintext(::aws_sdk_kms::primitives::Blob::new(data_key.to_vec()));
+    for (name, value) in signer.encryption_context() {
+        wrapping = wrapping.encryption_context(name, value);
+    }
+    let wrapped = wrapping.send().await.map_err(|error| {
+        trigger_failed(
+            sender,
+            ::aws_smithy_types::error::metadata::ProvideErrorMetadata::message(&error)
+                .unwrap_or(NO_WRAPPED_KEY_ERROR),
+        )
+    })?;
     let Some(blob) = wrapped.ciphertext_blob() else {
         return Err(trigger_failed(sender, NO_WRAPPED_KEY_ERROR));
     };
     // The key service reports the key it used, which is the key a reader has to ask to
     // unwrap the data key; the configured value is what names it when it reports none.
     let message = esdk::seal(
+        &signer,
         &data_key,
         blob.as_ref(),
         wrapped.key_id().unwrap_or(kms_key_id),

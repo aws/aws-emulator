@@ -111,7 +111,12 @@ fn authorization(service: &str) -> String {
 
 /// One `awsJson` call to the service whose signing name is `service`, addressed by
 /// `X-Amz-Target`.
-async fn json_call(
+///
+/// `pub(crate)`: the one spelling of a call to this harness's services, so a suite that needs
+/// a call's STATUS rather than its body — one the helpers above would panic on — asks through
+/// this rather than building a second request of its own
+/// (`crate::custom_sender_message_algorithm_suite`).
+pub(crate) async fn json_call(
     router: &MultiServiceRouter,
     service: &str,
     content_type: &str,
@@ -377,7 +382,18 @@ async function decryptCode(encoded) {{
     take(1);                            // the message format version
     const suite = u16();                // the algorithm suite the message is under
     const messageId = take(ID_BYTES);
-    take(u16());                        // the encryption context, if the message carries one
+    // The encryption context the message was written under: a signed message carries its
+    // verifying key in it, and the wrap of the data key is bound to it, so a reader walks the
+    // entries and unwraps under the same ones.
+    const context = {{}};
+    const contextBytes = u16();
+    if (contextBytes > 0) {{
+        const entries = u16();
+        for (let entry = 0; entry < entries; entry += 1) {{
+            const name = take(u16()).toString("utf8");
+            context[name] = take(u16()).toString("utf8");
+        }}
+    }}
     u16();                              // how many encrypted data keys follow
     take(u16());                        // the key provider
     const providerInfo = take(u16()).toString("utf8");
@@ -391,11 +407,14 @@ async function decryptCode(encoded) {{
     const sequence = u32();
     const iv = take(NONCE_BYTES);       // the IV this frame's content is encrypted under
     const contentLength = u32();
-    const frame = Buffer.from(message.subarray(at));
+    // The frame carries its declared content and that content's tag; what follows is the
+    // footer the signing suite asks for, which is no part of the frame.
+    const frame = Buffer.from(message.subarray(at, at + contentLength + TAG_BYTES));
 
     const unwrapped = await kms.send(new DecryptCommand({{
         CiphertextBlob: encryptedDataKey,
         KeyId: providerInfo,
+        EncryptionContext: context,
     }}));
     const dataKey = Buffer.from(unwrapped.Plaintext);
     const suiteBytes = Buffer.alloc(2);
@@ -591,6 +610,9 @@ pub(crate) async fn opened_code(
         &json!({
             "CiphertextBlob": base64::engine::general_purpose::STANDARD
                 .encode(&parsed.encrypted_data_key),
+            // The wrap of the data key is bound to the context the message carries, so the
+            // unwrap asks under the same entries.
+            "EncryptionContext": parsed.encryption_context,
         }),
     )
     .await;

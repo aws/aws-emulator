@@ -437,8 +437,40 @@ async fn opened_by_a_reader_of_the_format(
     let mut at = 3;
     let message_id = bytes[at..at + MESSAGE_ID_LENGTH].to_vec();
     at += MESSAGE_ID_LENGTH;
-    let context = be_u16(case, &bytes, at);
-    at += 2 + context;
+    let context_length = be_u16(case, &bytes, at);
+    at += 2;
+    // The encryption context the message was written under, which is also the context the wrap
+    // of its data key is bound to: a reader walks its entries and asks the key service to
+    // unwrap under the same ones.
+    let mut context = ::serde_json::Map::new();
+    let context_end = at + context_length;
+    if context_length > 0 {
+        let entries = be_u16(case, &bytes, at);
+        at += 2;
+        for _ in 0..entries {
+            let mut text = || {
+                let length = be_u16(case, &bytes, at);
+                at += 2;
+                let value = String::from_utf8(bytes[at..at + length].to_vec())
+                    .unwrap_or_else(|error| panic!("case {case:?}: a context entry is text ({error})"));
+                at += length;
+                value
+            };
+            let name = text();
+            let value = text();
+            context.insert(name, Value::String(value));
+        }
+    }
+    assert_eq!(
+        at, context_end,
+        "case {case:?}: expected the context's entries to fill the {context_length} bytes it \
+         declares"
+    );
+    assert!(
+        context.contains_key("aws-crypto-public-key"),
+        "case {case:?}: expected the signed message's context to carry its verifying key, got \
+         {context:?}"
+    );
     let keys = be_u16(case, &bytes, at);
     assert_eq!(
         keys, 1,
@@ -488,13 +520,18 @@ async fn opened_by_a_reader_of_the_format(
     at += NONCE_LEN;
     let content_length = be_u32(case, &bytes, at) as usize;
     at += 4;
-    let frame = bytes[at..].to_vec();
+    // The frame carries its declared content and that content's tag; behind them stands the
+    // footer this message's algorithm suite asks for — the signature, length prefixed — so a
+    // reader bounds the frame by the lengths the frame itself declared.
+    let frame = bytes[at..at + content_length + TAG_LENGTH].to_vec();
+    at += content_length + TAG_LENGTH;
+    let signature_length = be_u16(case, &bytes, at);
     assert_eq!(
-        frame.len(),
-        content_length + TAG_LENGTH,
-        "case {case:?}: expected the frame to carry its declared {content_length} bytes and a \
-         tag, got {} bytes",
-        frame.len()
+        bytes.len(),
+        at + 2 + signature_length,
+        "case {case:?}: expected the message to end after the signature its suite asks for, got \
+         {} bytes with a {signature_length}-byte signature declared",
+        bytes.len()
     );
 
     // The key service is the only holder of the wrapping key, so it is asked to unwrap the one
@@ -505,6 +542,7 @@ async fn opened_by_a_reader_of_the_format(
         &json!({
             "CiphertextBlob": base64::engine::general_purpose::STANDARD.encode(&wrapped),
             "KeyId": key_arn,
+            "EncryptionContext": Value::Object(context),
         }),
     )
     .await;

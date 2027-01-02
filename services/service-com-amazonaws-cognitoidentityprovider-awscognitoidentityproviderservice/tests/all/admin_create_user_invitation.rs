@@ -503,6 +503,9 @@ async fn decrypted(
         &json!({
             "CiphertextBlob": base64::engine::general_purpose::STANDARD
                 .encode(&parsed.encrypted_data_key),
+            // The wrap of the data key is bound to the context the message carries, so the
+            // unwrap asks under the same entries.
+            "EncryptionContext": parsed.encryption_context,
         }),
     )
     .await;
