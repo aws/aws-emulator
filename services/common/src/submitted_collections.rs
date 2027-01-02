@@ -508,6 +508,9 @@ pub struct StatedClause {
     /// Whether a clause of this service quotes the WHOLE value the request carried where the
     /// framework elided it ([`StatedClause::restoring_elided_values`]).
     pub restores_elided_values: bool,
+    /// The largest single value one clause of this service may quote, or `None` for the
+    /// shared ceiling ([`StatedClause::quoting_up_to`]).
+    pub quotes_up_to: Option<usize>,
     /// What the KEYS of this service's map members have to satisfy
     /// ([`StatedClause::checking_map_keys`]), empty for a service that states no such clause.
     pub map_keys: &'static [StatedMapKeys],
@@ -541,6 +544,7 @@ impl StatedClause {
             structures: PrintedStructures::MembersSubmitted,
             list_element_patterns: None,
             restores_elided_values: false,
+            quotes_up_to: None,
             map_keys: &[],
             map_keys_quoted: true,
             map_key_patterns: str::to_string,
@@ -618,6 +622,23 @@ impl StatedClause {
     pub fn restoring_elided_values(self) -> Self {
         Self {
             restores_elided_values: true,
+            ..self
+        }
+    }
+
+    /// The same clause, with the largest single value one clause may quote stated by the
+    /// SERVICE rather than taken from [`crate::validation::MAX_RESTORED_ECHO`].
+    ///
+    /// For a service whose MODEL declares a `@length` maximum above that shared ceiling, which
+    /// is sized for the members most models declare: a refusal of such a member's value could
+    /// never quote it in full otherwise, which is the one thing an AWS constraint clause always
+    /// does. `max_echo` is read off that member's declared maximum, so it is a MODEL constant
+    /// and no response is sized by the request; past it the framework's own elision stands,
+    /// which is the fail-safe direction.
+    #[must_use]
+    pub fn quoting_up_to(self, max_echo: usize) -> Self {
+        Self {
+            quotes_up_to: Some(max_echo),
             ..self
         }
     }
@@ -935,7 +956,17 @@ fn quoting_refusal_read(
         input_schema,
         protocol,
         req,
-        Echoes::MappedRenderingsPrinting(stated.structures, stated.instants),
+        match stated.quotes_up_to {
+            // The ceiling one value is quoted up to is the SERVICE's where it states one
+            // ([`StatedClause::quoting_up_to`]), and the shared one otherwise; nothing else
+            // about the walk differs between the two.
+            Some(max_echo) => Echoes::MappedRenderingsPrintingQuotingUpTo(
+                stated.structures,
+                stated.instants,
+                max_echo,
+            ),
+            None => Echoes::MappedRenderingsPrinting(stated.structures, stated.instants),
+        },
     );
     // The shapes a member path of this request can name a member of: the operation's own
     // input, and the nested structures the service declares beside it.

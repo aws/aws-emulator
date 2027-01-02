@@ -1696,6 +1696,18 @@ pub(crate) enum Echoes {
     /// As [`Self::MappedRenderings`], with the renderings the service states for a STRUCTURE
     /// and for an INSTANT ([`refusing_violations_with_mapped_echoes_printing`]).
     MappedRenderingsPrinting(PrintedStructures, InstantRendering),
+    /// As [`Self::MappedRenderingsPrinting`], quoting one LEAF value up to the ceiling the
+    /// SERVICE states instead of [`MAX_RESTORED_ECHO`].
+    ///
+    /// The knob [`Self::MappedRenderingsQuotingUpTo`] carries, on the mode that also states the
+    /// renderings a service gives a STRUCTURE and an INSTANT, and stated for the same reason:
+    /// the shared ceiling is sized for the members most models declare, and a model that
+    /// declares a `@length` maximum ABOVE it — a workflow token, a policy document — has
+    /// refusals whose value could never be quoted in full, which is the one thing an AWS
+    /// constraint clause always does. The ceiling is read off that member's declared maximum,
+    /// so it is a MODEL constant and no response is sized by the request; past it the
+    /// framework's own elision stands, which is the fail-safe direction.
+    MappedRenderingsPrintingQuotingUpTo(PrintedStructures, InstantRendering, usize),
     /// As [`Self::RenderingsOver`], with a structure rendered over every member its shape
     /// declares ([`refusing_violations_with_declared_echoes_over`]).
     DeclaredRenderingsOver(usize),

@@ -6,19 +6,27 @@
 //! ## The rule
 //!
 //! A clause about a value outside its member's `@pattern` quotes the expression the SERVICE
-//! publishes for that member's shape. That is the model's own text for almost every shape of
-//! this model and, for the identifier grammar below, the same text less the `$` that CLOSES
-//! it: the published grammar is anchored at its start alone. Which form a shape is published
-//! with cannot be read off the text — every one of them is spelled `^…$` in the model — so it
-//! is reference data about the SHAPE, kept here and keyed by the expression itself
-//! ([`PUBLISHED_UNANCHORED_AT_THE_CLOSE`]). Keyed that way it holds for every member that
-//! targets the shape: in any operation, in whichever of this service's two wire formats
-//! carried the value, and inside the constraint set a clause nests at a collection of them.
+//! publishes for that member's shape. This service publishes three forms of one model text:
 //!
-//! The DROP itself is the tree-wide reading of that anchor
-//! ([`::service_common::validation::unanchored_at_the_close`]), so nothing about how an anchor
-//! is recognised is decided here, and the CHECK is always the model's expression as written:
-//! this module changes what a refusal QUOTES and never which values are refused.
+//! * the model's own text, anchors and all, for almost every shape of this model;
+//! * that text less the `$` that CLOSES it, for the identifier grammar
+//!   ([`PUBLISHED_UNANCHORED_AT_THE_CLOSE`]): the published grammar is anchored at its start
+//!   alone;
+//! * that text less BOTH anchors, for the idempotency-token grammar
+//!   ([`PUBLISHED_WITH_NEITHER_ANCHOR`]): the published grammar is anchored at neither end.
+//!
+//! Which form a shape is published with cannot be read off the text — every one of them is
+//! spelled `^…$` in the model — so it is reference data about the SHAPE, kept here and keyed by
+//! the expression itself. Keyed that way it holds for every member that targets the shape: in
+//! any operation, in whichever of this service's two wire formats carried the value, and inside
+//! the constraint set a clause nests at a collection of them.
+//!
+//! The DROPS themselves are the tree-wide readings of those anchors
+//! ([`::service_common::validation::unanchored_at_the_close`] for the one that closes an
+//! expression, [`::service_common::validation::unanchored_where_published`] for the pair), so
+//! nothing about how an anchor is recognised is decided here, and the CHECK is always the
+//! model's expression as written: this module changes what a refusal QUOTES and never which
+//! values are refused.
 //!
 //! ## Where it is applied
 //!
@@ -38,19 +46,29 @@
 /// record id, in every operation that takes or reports one. The recorded refusal of a
 /// malformed `CreateProvisionedProductPlan$PathId` quotes it anchored at the start alone.
 ///
-/// Every expression named here is published as the model declares it, anchors and all: the
-/// tag key and tag value grammar, the provisioned-product and plan name grammars, the
-/// idempotency-token grammar and the notification-ARN grammar.
+/// Every expression not named in either table is published as the model declares it, anchors
+/// and all: the tag key and tag value grammar, the provisioned-product and plan name grammars,
+/// the page-token grammar and the notification-ARN grammar.
 const PUBLISHED_UNANCHORED_AT_THE_CLOSE: &[&str] = &[r"^[a-zA-Z0-9_\-]*$"];
 
+/// The expressions this service publishes with NEITHER of the anchors the model writes around
+/// them, as the model declares them.
+///
+/// One row, the idempotency-token grammar every token-valued member of this model targets
+/// (`smithy_query(query="shape",shape="IdempotencyToken")`: `@length` 1..128, `@pattern`
+/// `^[a-zA-Z0-9][a-zA-Z0-9_-]*$`) — the token a provision, an update, a create or a
+/// notification carries, in every operation that takes one. The recorded refusal of a
+/// malformed `ProvisionProduct$ProvisionToken` quotes it with neither anchor.
+const PUBLISHED_WITH_NEITHER_ANCHOR: &[&str] = &[r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$"];
+
 /// The expression a clause QUOTES for the modelled `declared`: the model's own text, or that
-/// text less the anchor this service does not publish for the shape.
+/// text less the anchor — or the pair of anchors — this service does not publish for the shape.
 #[must_use]
 pub(crate) fn published_pattern(declared: &str) -> String {
     if PUBLISHED_UNANCHORED_AT_THE_CLOSE.contains(&declared) {
         return ::service_common::validation::unanchored_at_the_close(declared);
     }
-    declared.to_string()
+    ::service_common::validation::unanchored_where_published(declared, PUBLISHED_WITH_NEITHER_ANCHOR)
 }
 
 /// ONE violation's clause, worded the way this service words it: the framework's own sentence
@@ -71,14 +89,15 @@ mod tests {
     use super::*;
 
     /// RULE: a clause quotes the expression this service publishes for the shape — the model's
-    /// text less the closing anchor for the grammar published that way, and the model's text
-    /// as written for every other — and the drop touches no anchor the expression writes
-    /// inside itself.
+    /// text less the closing anchor for the grammar published that way, less BOTH anchors for
+    /// the grammar published that way, and the model's text as written for every other — and a
+    /// drop touches no anchor the expression writes inside itself.
     ///
     /// The rows span what the rule generalises over: the published-at-the-close grammar, the
-    /// grammars published as declared (a character-class one, a two-part one, a unicode-class
-    /// one and the ARN one), and the forms a drop must decline — an expression closing with no
-    /// anchor, and one closing with an escaped dollar, which is a literal and no anchor.
+    /// grammar published with neither anchor, the grammars published as declared (a two-part
+    /// one, a unicode-class one and the ARN one), and the forms a drop must decline — an
+    /// expression closing with no anchor, and one closing with an escaped dollar, which is a
+    /// literal and no anchor.
     #[test]
     fn a_clause_quotes_the_published_expression() {
         // (case, the model's expression, what a clause quotes)
@@ -94,9 +113,9 @@ mod tests {
                 r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$",
             ),
             (
-                "the idempotency-token grammar, published as declared",
+                "the idempotency-token grammar, published without either anchor",
                 r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$",
-                r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$",
+                r"[a-zA-Z0-9][a-zA-Z0-9_-]*",
             ),
             (
                 "the tag grammar, published as declared",
@@ -139,6 +158,16 @@ mod tests {
             Some(PUBLISHED_UNANCHORED_AT_THE_CLOSE[0]),
             "expected the published row to be the expression the model declares for an \
              id-valued member, got {declared:?} against {PUBLISHED_UNANCHORED_AT_THE_CLOSE:?}"
+        );
+        let token = ::service_common::validation_message::declared_pattern(
+            crate::ops::types::PROVISION_PRODUCT_INPUT_SCHEMA,
+            "provisionToken",
+        );
+        assert_eq!(
+            token,
+            Some(PUBLISHED_WITH_NEITHER_ANCHOR[0]),
+            "expected the published row to be the expression the model declares for a \
+             token-valued member, got {token:?} against {PUBLISHED_WITH_NEITHER_ANCHOR:?}"
         );
     }
 }

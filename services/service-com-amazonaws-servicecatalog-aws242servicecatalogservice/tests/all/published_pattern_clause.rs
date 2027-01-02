@@ -5,15 +5,18 @@
 //!
 //! The rule under test: a value outside its member's `@pattern` is refused with HTTP 400
 //! `ValidationException` whose clause quotes the expression this service PUBLISHES for that
-//! member's shape — the model's own text for almost every shape of this model, and that text
-//! less the `$` that closes it for the identifier grammar every id-valued member targets — so a
+//! member's shape — the model's own text for almost every shape of this model, that text less
+//! the `$` that closes it for the identifier grammar every id-valued member targets, and that
+//! text less BOTH anchors for the idempotency-token grammar every token-valued member targets —
+//! so a
 //! client that lifts the expression out of the message and re-validates locally gets the one
 //! the API publishes. The CHECK is the model's expression as written: this is the rendering
 //! alone, and a value the model admits is still admitted.
 //!
 //! The rows differ along what the rule generalises over: WHICH shape's grammar the member
-//! targets (the identifier grammar against the name, token, tag and ARN grammars published as
-//! declared), which OPERATION and which member carries it (an id named `Id`, one named for the
+//! targets (the identifier grammar and the token grammar against the name, tag and ARN grammars
+//! published as declared), which OPERATION and which member carries it (an id named `Id`, one
+//! named for the
 //! resource, one nested in a list element, and one on a read as well as on a write), and the
 //! LAYER that words the refusal — the framework's own channel for a request refused by that
 //! pattern alone, and this service's collection pass for one refused by it BESIDE a value long
@@ -37,10 +40,10 @@ const ID_PATTERN_PUBLISHED: &str = r"^[a-zA-Z0-9_\-]*";
 /// `^[a-zA-Z0-9][a-zA-Z0-9._-]*$`).
 const PROVISIONED_PRODUCT_NAME_PUBLISHED: &str = r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$";
 
-/// `IdempotencyToken`'s grammar, published as the model declares it
-/// (`smithy_query query="shape" shape="IdempotencyToken"`: `@length` 1..128, `@pattern`
+/// `IdempotencyToken`'s grammar, published with NEITHER of the anchors the model writes around
+/// it (`smithy_query query="shape" shape="IdempotencyToken"`: `@length` 1..128, `@pattern`
 /// `^[a-zA-Z0-9][a-zA-Z0-9_-]*$`).
-const IDEMPOTENCY_TOKEN_PUBLISHED: &str = r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$";
+const IDEMPOTENCY_TOKEN_PUBLISHED: &str = r"[a-zA-Z0-9][a-zA-Z0-9_-]*";
 
 /// `TagKey`'s and `TagValue`'s grammar, published as the model declares it
 /// (`smithy_query query="shape" shape="TagValue"`: `@length` 1..256, `@pattern`
@@ -150,7 +153,7 @@ async fn a_pattern_clause_quotes_the_published_expression() {
             published: PROVISIONED_PRODUCT_NAME_PUBLISHED,
         },
         PatternRow {
-            case: "an idempotency token, a grammar published as declared",
+            case: "an idempotency token, a grammar published with neither anchor",
             operation: "CreatePortfolio",
             request: json!({
                 "DisplayName": "pattern-portfolio",

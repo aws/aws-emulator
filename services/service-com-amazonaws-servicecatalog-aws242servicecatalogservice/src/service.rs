@@ -52,12 +52,16 @@
 //! key would otherwise be stored by.
 //!
 //! `override_refusal` words every constraint refusal the framework's own channel answers — the
-//! ones that pass restates nothing in — and the ONE thing it states there is the expression a
-//! clause quotes for a `@pattern` ([`published_patterns`]), which the pass states too, so both
-//! layers quote one expression.
+//! ones that pass restates nothing in — and what it states there are the DESCRIPTORS a clause
+//! prints: the expression a `@pattern` requirement quotes ([`published_patterns`]) and the
+//! value set an enumerated member's clause lists ([`stated_descriptors`]), both of which the
+//! pass states too, so the two layers print one descriptor. The member path of the one
+//! operation this service states at a name of its own is stated in FRONT of that operation,
+//! since this seam is handed no operation ([`stated_descriptors`]).
 
 pub(crate) mod property_map;
 mod published_patterns;
+mod stated_descriptors;
 mod submitted_collections;
 
 use smithy_server_runtime::{
@@ -193,15 +197,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };
-        let stated = violations
-            .iter()
-            .cloned()
-            .map(::service_common::validation_message::quoting_an_empty_submitted_collection)
-            .collect();
-        ::service_common::validation_message::aws_validation_refusal_with(
-            &Refusal::Invalid(stated),
-            published_patterns::published_pattern,
-        )
+        stated_descriptors::refusal(violations.clone())
     }
 
     fn override_routing_error(

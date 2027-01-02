@@ -39,8 +39,8 @@
 //! own sentence and the envelope over them are the tree's shared ones
 //! (`service_common::submitted_collections`). This file supplies only the facts that are this
 //! service's own — the error code its constraint refusals carry, and the one wording it states
-//! a clause with ([`super::published_patterns`], which its own refusal seam states too, so the
-//! expression a `@pattern` requirement quotes cannot read two ways) — and which of its
+//! a clause with ([`super::stated_descriptors`], which its own refusal seam states too, so no
+//! descriptor a clause prints can read two ways) — and which of its
 //! operations are served through the pass. A refusal with no such clause is left to the
 //! framework's own channel untouched, so a request this layer changes nothing about is
 //! answered exactly as before.
@@ -53,16 +53,36 @@
 //! itself — so an operation left out would silently keep the size summary for a member that
 //! has a collection to state. The cost is the one the shared wrapper documents: such a
 //! request's body is read twice, here and in the operation's own sequence.
+//!
+//! One of them is served behind a DOOR in front of that pass as well
+//! ([`::service_common::front_door::FrontDoor`]): the self-service-action execution read,
+//! whose clauses name their member at a path only the operation decides
+//! ([`super::stated_descriptors`]). The pass stays behind the door, so that operation's
+//! clauses are worded exactly as every other operation's are.
 
 use std::sync::Arc;
 
-use service_common::submitted_collections::{StatedClause, StatedClauseTable};
-use smithy_server_runtime::OperationRoutingTable;
+use service_common::front_door::FrontDoor;
+use service_common::submitted_collections::{
+    QuotingSubmittedCollections, StatedClause, StatedClauseTable,
+};
+use smithy_server_runtime::{ErasedOperation, Operation, OperationRoutingTable};
 
 /// The error code a constraint refusal of this service carries, which is the one its own
 /// refusal channel picks for the class: the restated message travels with the code it would
 /// have travelled with, because a client branches on the code.
 const VALIDATION_EXCEPTION: &str = "ValidationException";
+
+/// The largest single value one clause of this service quotes.
+///
+/// The shared walk's own ceiling is sized for the members most models declare, and this model
+/// declares one far above it: the engine workflow token a notification carries
+/// (`smithy_query(query="shape",shape="EngineWorkflowToken")`: `@length` 1..20000). A clause
+/// about a value past that maximum has to quote the value the caller sent, so the ceiling is
+/// that maximum with room for the value that BREAKS it, rounded up to a whole number of
+/// kibibytes. A MODEL constant, not a request-sized one: past it the framework's own elision
+/// stands, which is the fail-safe direction.
+const MAX_QUOTED_VALUE: usize = 24 * 1024;
 
 /// Serve each `crate::ops::<module>::<Operation>` named through the collection pass, every one
 /// built from the SAME shared engine so a wrapped operation reads and writes the one store.
@@ -82,7 +102,7 @@ macro_rules! quoting_operations {
 pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>(
     engine: &Arc<Eng>,
 ) -> OperationRoutingTable {
-    let mut table = StatedClauseTable::new(
+    let stated =
         // The clause this service states for a COLLECTION member quotes the collection the
         // request carried, where the framework's own walk has only a summary of its size — and
         // every clause quotes the value the member held however long it was, because the
@@ -92,14 +112,17 @@ pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>(
         StatedClause::under(VALIDATION_EXCEPTION)
             .grouping_map_values(super::published_patterns::published_pattern)
             .restoring_elided_values()
+            .quoting_up_to(MAX_QUOTED_VALUE)
             // ...and every clause is worded by the one wording this service's own refusal seam
-            // words a clause with (`super::published_patterns`), so a `@pattern` requirement
-            // quotes the expression this service publishes whichever layer answered: a request
-            // refused for a malformed identifier beside an over-long value may not word that
-            // expression differently from one refused for the identifier alone. The set a
-            // grouped map clause NESTS is quoted through that same wording, for the same reason.
-            .stating_clauses(super::published_patterns::constraint_clause),
-    );
+            // words a clause with (`super::stated_descriptors`), so every descriptor a clause
+            // prints — the expression a `@pattern` requirement quotes, the values an
+            // enumerated member's value set lists — reads one way whichever layer answered: a
+            // request refused for a malformed identifier beside an over-long value may not
+            // print a descriptor differently from one refused for the identifier alone. The
+            // set a grouped map clause NESTS is quoted through that same wording, for the same
+            // reason.
+            .stating_clauses(super::stated_descriptors::constraint_clause);
+    let mut table = StatedClauseTable::new(stated);
     quoting_operations!(
         table,
         engine,
@@ -142,7 +165,6 @@ pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>(
         describe_provisioning_parameters::DescribeProvisioningParameters,
         describe_record::DescribeRecord,
         describe_service_action::DescribeServiceAction,
-        describe_service_action_execution_parameters::DescribeServiceActionExecutionParameters,
         describe_tag_option::DescribeTagOption,
         disable_aws_organizations_access::DisableAWSOrganizationsAccess,
         disassociate_budget_from_resource::DisassociateBudgetFromResource,
@@ -194,5 +216,26 @@ pub(super) fn quoting_submitted_collections<Eng: Send + Sync + 'static>(
         update_service_action::UpdateServiceAction,
         update_tag_option::UpdateTagOption,
     );
-    table.finish()
+    let mut table = table.finish();
+    // ...and the ONE operation whose clauses name a member at a path the framework's own
+    // refusal channel cannot place is served behind a door in front of that pass as well: the
+    // channel is handed the violations alone, so the operation they were read for — which is
+    // what decides that member's path — is known only here
+    // ([`super::stated_descriptors::execution_parameters_refusal`]). The pass itself stays
+    // behind the door, so a clause of this operation that quotes a value the walk elided still
+    // quotes it whole.
+    type ExecutionParameters<Eng> =
+        crate::ops::describe_service_action_execution_parameters::DescribeServiceActionExecutionParameters<Eng>;
+    let behind_the_door: Box<dyn ErasedOperation> = Box::new(QuotingSubmittedCollections::new(
+        ExecutionParameters::new(Arc::clone(engine)),
+        stated,
+    ));
+    table.add_operation(
+        <ExecutionParameters<Eng> as Operation>::NAME,
+        Box::new(FrontDoor::over_reporting::<ExecutionParameters<Eng>>(
+            behind_the_door,
+            super::stated_descriptors::execution_parameters_refusal,
+        )),
+    );
+    table
 }

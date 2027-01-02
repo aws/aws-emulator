@@ -280,6 +280,37 @@ pub(super) fn refusing_of_built_input(
                         echoes,
                     }
                 }
+                Echoes::MappedRenderingsPrintingQuotingUpTo(structures, instants, max_echo) => {
+                    // The same one read as `MappedRenderingsPrinting`, quoting one leaf value
+                    // up to the ceiling the service states: the lists are collected on the same
+                    // condition and from the same built input, and every other form is that
+                    // mode's.
+                    let wanted = violations
+                        .iter()
+                        .any(|violation| list_of_element(&violation.path).is_some());
+                    let lists = if wanted {
+                        submitted_lists(input, schema)
+                    } else {
+                        HashMap::new()
+                    };
+                    let (violations, echoes) = echoed_over(
+                        violations,
+                        input,
+                        schema,
+                        MAX_RECORDED_LEAVES,
+                        structures.form(),
+                        MapForm::Entries,
+                        max_echo,
+                        Some(instants),
+                    )
+                    .into_iter()
+                    .unzip();
+                    Refusing {
+                        violations,
+                        lists,
+                        echoes,
+                    }
+                }
                 Echoes::DeclaredRenderingsOver(max_positions) => {
                     let (violations, echoes) = echoed_over(
                         violations,
