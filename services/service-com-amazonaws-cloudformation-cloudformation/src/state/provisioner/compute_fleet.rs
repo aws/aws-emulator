@@ -780,6 +780,7 @@ pub(super) async fn update_auto_scaling_group(
     if let Some(subnets) = comma_separated_subnets(declared) {
         parameters.push(("VPCZoneIdentifier".to_string(), subnets));
     }
+    parameters.extend(cleared_group_placement(&resource.properties, declared));
     call_query(
         ctx,
         AUTOSCALING_SIGNING_NAME,
@@ -793,6 +794,39 @@ pub(super) async fn update_auto_scaling_group(
     make_group_calls(ctx, region, notifications).await?;
     make_group_calls(ctx, region, metrics).await?;
     Ok(Some(Created::attributes(BTreeMap::new())))
+}
+
+/// The property an `AWS::AutoScaling::AutoScalingGroup` declares the placement group its
+/// instances are launched into, which is the member of the same name both of that service's
+/// group calls take.
+const PLACEMENT_GROUP_PROPERTY: &str = "PlacementGroup";
+
+/// What an update sends for a `PlacementGroup` the revision DROPPED: the empty string, which is
+/// the clearing value that member publishes — "to remove a placement group setting, pass an empty
+/// string for placement-group" (`UpdateAutoScalingGroup$PlacementGroup`).
+///
+/// A member the request omits is left at the value the group already carries, so the upsert alone
+/// cannot take a placement AWAY — and a group still placed in a group its template no longer
+/// declares is configured differently from what the template describes, with every instance it
+/// launches going on landing in that placement group. The same reading of a dropped property the
+/// in-place arms of the other services make ([`ec2_in_place::update_ec2_vpc`] writes the value a
+/// resource created without the property carries), through the protocol this member publishes for
+/// it.
+///
+/// Nothing is sent where neither revision states one, or where the revision states one: the walk
+/// itself carries the declared value then.
+fn cleared_group_placement(in_force: &Value, declared: &Value) -> Vec<(String, String)> {
+    let stated = |properties: &Value| {
+        properties
+            .get(PLACEMENT_GROUP_PROPERTY)
+            .map(attribute_text)
+            .filter(|name| !name.is_empty())
+            .is_some()
+    };
+    match stated(in_force) && !stated(declared) {
+        true => vec![(PLACEMENT_GROUP_PROPERTY.to_string(), String::new())],
+        false => Vec::new(),
+    }
 }
 
 /// The property an `AWS::AutoScaling::AutoScalingGroup` declares its lifecycle hooks in,
@@ -2083,4 +2117,68 @@ pub(super) async fn auto_scaling_group_removal(
         .unwrap_or(SHUTTING_DOWN)
         .to_string();
     Ok(Removal::Pending(reported))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RULE: an update sends the CLEARING value for a `PlacementGroup` the revision dropped, and
+    /// nothing at all where the revision states one or where neither revision does — the walk
+    /// carries the declared value in the first case and the group keeps the placement it has in
+    /// the second.
+    #[test]
+    fn a_dropped_placement_group_is_cleared_and_nothing_else_is_sent() {
+        // Each row: the declaration in force, the one being deployed, and whether the update is
+        // expected to carry the member's clearing value.
+        let rows: &[(&str, Value, Value, bool)] = &[
+            (
+                "a revision that drops the placement",
+                ::serde_json::json!({"PlacementGroup": "a-group", "MinSize": "1"}),
+                ::serde_json::json!({"MinSize": "1"}),
+                true,
+            ),
+            (
+                "a revision that states the placement as nothing",
+                ::serde_json::json!({"PlacementGroup": "a-group"}),
+                ::serde_json::json!({"PlacementGroup": ""}),
+                true,
+            ),
+            (
+                "a revision that moves the placement to another group",
+                ::serde_json::json!({"PlacementGroup": "a-group"}),
+                ::serde_json::json!({"PlacementGroup": "another-group"}),
+                false,
+            ),
+            (
+                "a revision that restates the same placement",
+                ::serde_json::json!({"PlacementGroup": "a-group"}),
+                ::serde_json::json!({"PlacementGroup": "a-group"}),
+                false,
+            ),
+            (
+                "a group that was never placed in one",
+                ::serde_json::json!({"MinSize": "1"}),
+                ::serde_json::json!({"MinSize": "2"}),
+                false,
+            ),
+            (
+                "a revision that ADDS a placement to a group that had none",
+                ::serde_json::json!({"MinSize": "1"}),
+                ::serde_json::json!({"PlacementGroup": "a-group"}),
+                false,
+            ),
+        ];
+        for (case, in_force, declared, cleared) in rows {
+            let sent = cleared_group_placement(in_force, declared);
+            let expected: Vec<(String, String)> = match cleared {
+                true => vec![(PLACEMENT_GROUP_PROPERTY.to_string(), String::new())],
+                false => Vec::new(),
+            };
+            assert_eq!(
+                sent, expected,
+                "case {case:?}: expected the update to carry {expected:?}, got {sent:?}"
+            );
+        }
+    }
 }

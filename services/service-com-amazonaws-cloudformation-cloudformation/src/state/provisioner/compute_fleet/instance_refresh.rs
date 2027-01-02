@@ -217,16 +217,13 @@ pub(in crate::state) fn planned(
     Some(refresh)
 }
 
-/// What the `UpdatePolicy` of `resource` states, for the deployment in flight.
+/// What the `UpdatePolicy` of `resource` states, for the deployment in flight — read through the
+/// one place that lookup is made, so every rule read off a group's policy reads the same record.
 fn declared_policy<'policies>(
     stack: &'policies crate::state::provisioning::StackProvenance,
     resource: &StoredResource,
 ) -> Option<&'policies crate::state::group_update_policy::GroupUpdatePolicy> {
-    stack
-        .group_updates
-        .iter()
-        .find(|group_update| group_update.logical_id == resource.logical_id)
-        .map(|group_update| &group_update.policy)
+    crate::state::group_update_policy::for_resource(stack, &resource.logical_id)
 }
 
 /// Start the refresh `policy` declares on the group `name`, and report the refresh Amazon EC2

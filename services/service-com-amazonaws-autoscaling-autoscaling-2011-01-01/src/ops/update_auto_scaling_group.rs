@@ -779,6 +779,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .as_ref()
                 .or(held_policy.as_ref()),
         );
+        // ...and whether the launch source this update would leave the group on buys SPOT
+        // capacity, which is the other half of the warm-pool rule applied below. The answer lives
+        // in Amazon EC2's own store — the launch template's version is that service's record — so
+        // it is taken HERE, beside the cross-VPC answer and before this service's store is locked,
+        // and held until the point the service states that refusal: this handler holds one store
+        // at a time throughout, and no pair of stores is ever acquired here in two different
+        // orders. Weighed against the source the update would LEAVE the group on, which is its
+        // own where it states one and the group's ([`held_template`], [`held_policy`]) where it
+        // states none.
+        let launch_source_requests_spot = {
+            let (stated_template, stated_policy) = match (
+                input.launch_template.as_ref(),
+                input.mixed_instances_policy.as_ref(),
+            ) {
+                (None, None) => (held_template.as_ref(), held_policy.as_ref()),
+                stated => stated,
+            };
+            crate::state::ec2_instances::launch_source_requests_spot(
+                &*self.engine,
+                stated_template,
+                stated_policy,
+            )
+        };
 
         let mut state = state.lock();
         state.materialize_due(&*self.engine, now);
@@ -869,24 +892,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // own sentence rather than leaving the two standing together. Weighed against the
         // source the update would LEAVE the group on: its own where it states one — a group
         // launches from exactly one source, so a stated one replaces whatever it had — and the
-        // group's current source where it states none.
+        // group's current source where it states none. The Spot half of the question was asked
+        // of Amazon EC2's own store before this one was locked, and is applied here.
         if group.warm_pool().is_some() {
-            let (launch_template, mixed_instances_policy) = match (
+            let mixed_instances_policy = match (
                 input.launch_template.as_ref(),
                 input.mixed_instances_policy.as_ref(),
             ) {
-                (None, None) => (
-                    group.launch_template.as_ref(),
-                    group.mixed_instances_policy.as_ref(),
-                ),
-                stated => stated,
+                (None, None) => group.mixed_instances_policy.as_ref(),
+                (_, stated) => stated,
             };
             if crate::state::warm_pools::excludes_warm_pool(mixed_instances_policy)
-                || crate::state::ec2_instances::launch_source_requests_spot(
-                    &*self.engine,
-                    launch_template,
-                    mixed_instances_policy,
-                )
+                || launch_source_requests_spot
             {
                 return Err(crate::scaffolded::Scaffolded::validation_error(
                     crate::state::warm_pools::WARM_POOL_MIXED_INSTANCES_MESSAGE,
@@ -1000,8 +1017,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(value) = input.health_check_grace_period {
             group.health_check_grace_period = Some(value);
         }
+        // "The name of an existing placement group into which to launch your instances"
+        // (`$PlacementGroup`). The member carries a clearing protocol of its own: "to remove a
+        // placement group setting, pass an empty string for placement-group" — so a request
+        // naming the empty string takes the group's placement AWAY rather than recording a
+        // placement group of no name, which is what a group launching into none carries.
         if let Some(value) = input.placement_group {
-            group.placement_group = Some(value);
+            group.placement_group = Some(value).filter(|name| !name.is_empty());
         }
         if let Some(value) = input.vpc_zone_identifier {
             group.vpc_zone_identifier = Some(value);

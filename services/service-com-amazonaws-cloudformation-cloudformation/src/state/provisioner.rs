@@ -2336,6 +2336,14 @@ pub(super) enum Provisioner {
     /// creation and its deletion are each held open on that service's own report of it
     /// ([`ec2_instance_connect_endpoints`]).
     Ec2InstanceConnectEndpoint,
+    /// `AWS::EC2::PlacementGroup`: the placement group `CreatePlacementGroup` makes "in which to
+    /// launch instances", which `DescribePlacementGroups` reports and `DeletePlacementGroup` takes
+    /// away. "Ref returns the name of the placement group" and the type publishes no name property
+    /// at all, so the group is created under the name CloudFormation decided — this resource's
+    /// physical id — and the id and ARN Amazon EC2 minted beside it are what the create publishes.
+    /// Every property of the type is create-only, so a changed declaration replaces the group
+    /// ([`ec2_placement_groups`]).
+    Ec2PlacementGroup,
     /// One of the three further `AWS::ServiceCatalog::*` types a template declares: the TAG
     /// OPTION that service's own `CreateTagOption` makes, the binding of one to a portfolio or
     /// a product its `AssociateTagOptionWithResource` records, and the access to a portfolio
@@ -4201,6 +4209,14 @@ use ec2_instance_connect_endpoints::{
     create_instance_connect_endpoint, delete_instance_connect_endpoint,
     describe_instance_connect_endpoint, instance_connect_endpoint_readiness,
     instance_connect_endpoint_ready_attributes, instance_connect_endpoint_removal,
+};
+/// The Amazon EC2 PLACEMENT GROUP arm: the group a template declares, created in the service that
+/// owns it so a client's own `DescribePlacementGroups` resolves the name the stack published and
+/// every instance placed in it lands in a group that exists. Visible to the rest of this service's
+/// state because the catalogue of declarable types keys an entry for the type this arm provisions.
+pub(in crate::state) mod ec2_placement_groups;
+use ec2_placement_groups::{
+    create_ec2_placement_group, delete_ec2_placement_group, describe_ec2_placement_group,
 };
 /// The further AWS Service Catalog arms: the tag option, the binding of one to a resource and
 /// the access a portfolio grants a principal, each applied in the service that owns it so a

@@ -229,6 +229,7 @@ fn replace(row: &Row) -> Observed {
         original: original.iter().cloned().collect(),
         batch: Vec::new(),
         batch_started_at: now,
+        preceding_replacements: Default::default(),
         desired: row.instances,
         started: true,
         finished: false,
@@ -257,6 +258,14 @@ fn replace(row: &Row) -> Observed {
                 // The group's launches are held back BEFORE the batch is terminated, so its
                 // instances leave service before their replacements are launched.
                 launch_withheld = true;
+                // The replacements EARLIER batches brought up: what the group is serving beside
+                // the instances being replaced, as the claim records it.
+                plan.preceding_replacements = group
+                    .in_service
+                    .iter()
+                    .filter(|held| !plan.original.contains(*held))
+                    .cloned()
+                    .collect();
                 group.in_service.retain(|held| !batch.contains(held));
                 plan.batch = batch;
                 plan.batch_started_at = now;

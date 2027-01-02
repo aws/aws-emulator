@@ -51,6 +51,26 @@ const UPDATE_POLICY: &str = "UpdatePolicy";
 /// owning service, under the `Strategy` and `Preferences` it states.
 const AUTOSCALING_INSTANCE_REFRESH: &str = "AutoScalingInstanceRefresh";
 
+/// The policy that asks an update to leave the SIZE of the group alone where the template does
+/// not change it, and the member of it that asks for that.
+///
+/// "If true, CloudFormation ignores differences in group size properties between your current
+/// Auto Scaling group and the `AutoScalingGroup` resource of your template during a stack
+/// update. If you modify any of the group size property values in your template,
+/// CloudFormation uses the modified values and updates your Auto Scaling group"
+/// (`IgnoreUnmodifiedGroupSizeProperties`).
+const AUTOSCALING_SCHEDULED_ACTION: &str = "AutoScalingScheduledAction";
+const IGNORE_UNMODIFIED_GROUP_SIZE_PROPERTIES: &str = "IgnoreUnmodifiedGroupSizeProperties";
+
+/// The GROUP SIZE properties that policy is about: the three members of
+/// `UpdateAutoScalingGroup` that state how many instances the group holds, which is what a
+/// scaling schedule moves out of band.
+///
+/// Source: the `AWS::AutoScaling::AutoScalingGroup` properties of those names, which are the
+/// members `CreateAutoScalingGroup` and `UpdateAutoScalingGroup` publish for the group's
+/// minimum, maximum and desired size.
+pub const GROUP_SIZE_PROPERTIES: &[&str] = &["DesiredCapacity", "MaxSize", "MinSize"];
+
 /// The group property the batched replacement's floor is held below: "the maximum size of the
 /// group" (`AutoScalingGroup$MaxSize`).
 const MAX_SIZE: &str = "MaxSize";
@@ -73,6 +93,10 @@ pub struct GroupUpdatePolicy {
     /// the refusal of a value outside a published range or enumeration is the owning service's
     /// own ([`super::provisioning::instance_refresh`]).
     pub instance_refresh: Option<Value>,
+    /// Whether `AutoScalingScheduledAction` asks this update to leave the group's size alone
+    /// where the template does not change it
+    /// ([`Self::omit_unmodified_group_size`] is what that asks of the update).
+    pub ignores_unmodified_group_size: bool,
     /// Why CloudFormation refuses the policy as it stands, for a declaration whose
     /// `AutoScalingRollingUpdate` states a percentage that is no share of a group, or a floor
     /// that is not below the group's own `MaxSize`.
@@ -118,11 +142,61 @@ impl GroupUpdatePolicy {
         let ceiling = evaluated_ceiling.as_ref().or(stated_ceiling);
         let refused = super::rolling_update::percentage_refusal(policies)
             .or_else(|| super::rolling_update::floor_refusal(policies, ceiling));
-        (instance_refresh.is_some() || refused.is_some()).then_some(Self {
-            instance_refresh,
-            refused,
-        })
+        let ignores_unmodified_group_size = policies
+            .get(AUTOSCALING_SCHEDULED_ACTION)
+            .and_then(|policy| policy.get(IGNORE_UNMODIFIED_GROUP_SIZE_PROPERTIES))
+            .is_some_and(template::flag);
+        (instance_refresh.is_some() || refused.is_some() || ignores_unmodified_group_size)
+            .then_some(Self {
+                instance_refresh,
+                ignores_unmodified_group_size,
+                refused,
+            })
     }
+
+    /// Leave out of `deployed` — the document the owning service is asked to change the group
+    /// with — every group-size property this update does not change, where the policy asks for
+    /// it.
+    ///
+    /// The rule the `AutoScalingScheduledAction` policy states: a size property whose template
+    /// value this update restates unchanged is no longer part of what the update writes, so the
+    /// value the group carries NOW — the one a scaling schedule, or any other caller, set out of
+    /// band — survives the update; a size property the template states DIFFERENTLY is applied,
+    /// and so is every other changed property of the declaration.
+    ///
+    /// `in_force` is the declaration the stack has and `declared` the one being deployed, both
+    /// read as the TEMPLATE states them: the comparison is between the two templates, never
+    /// between a template and the group, so the size a caller moved out of band is not itself
+    /// read as a change to apply.
+    pub fn omit_unmodified_group_size(&self, in_force: &Value, declared: &Value, deployed: &mut Value) {
+        if !self.ignores_unmodified_group_size {
+            return;
+        }
+        let Some(members) = deployed.as_object_mut() else {
+            return;
+        };
+        for property in GROUP_SIZE_PROPERTIES {
+            if in_force.get(*property) == declared.get(*property) {
+                members.remove(*property);
+            }
+        }
+    }
+}
+
+/// What the `UpdatePolicy` of the resource `logical_id` states, for the deployment in flight.
+///
+/// The one place that lookup is made, so every rule read off a group's policy — the refresh its
+/// update starts, the refusal CloudFormation answers it with, the group size it leaves alone —
+/// reads the same record.
+pub fn for_resource<'policies>(
+    stack: &'policies super::provisioning::StackProvenance,
+    logical_id: &str,
+) -> Option<&'policies GroupUpdatePolicy> {
+    stack
+        .group_updates
+        .iter()
+        .find(|group_update| group_update.logical_id == logical_id)
+        .map(|group_update| &group_update.policy)
 }
 
 /// One resource of the template being deployed whose `UpdatePolicy` states one of those
@@ -369,5 +443,104 @@ mod tests {
             GroupUpdatePolicy::declared(&group(silent), None, &mut budget).is_none(),
             "a policy stating no percentage is accepted",
         );
+    }
+
+    /// RULE: where `AutoScalingScheduledAction.IgnoreUnmodifiedGroupSizeProperties` is stated,
+    /// the update leaves out every group-size property the template restates UNCHANGED and
+    /// carries every one it states differently; where it is not, the update carries all of them.
+    #[test]
+    fn an_unmodified_group_size_is_left_out_of_the_update_under_the_scheduled_action_policy() {
+        // Each row: whether the policy asks for it, the sizes the stack has, the sizes the
+        // template now states, and the size properties the update is expected to carry. The
+        // other declared properties are there to show they travel either way.
+        let rows: &[(&str, Value, Value, Value, &[&str])] = &[
+            (
+                "the policy asking for it, with no size property changed",
+                ::serde_json::json!({"AutoScalingScheduledAction": {
+                    "IgnoreUnmodifiedGroupSizeProperties": true,
+                }}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0, "Cooldown": "300"}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0, "Cooldown": "301"}),
+                &[],
+            ),
+            (
+                "the policy asking for it, with the ceiling changed",
+                ::serde_json::json!({"AutoScalingScheduledAction": {
+                    "IgnoreUnmodifiedGroupSizeProperties": true,
+                }}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 4, "DesiredCapacity": 0}),
+                &["MaxSize"],
+            ),
+            (
+                "the policy asking for it, with every size changed",
+                ::serde_json::json!({"AutoScalingScheduledAction": {
+                    "IgnoreUnmodifiedGroupSizeProperties": true,
+                }}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                ::serde_json::json!({"MinSize": 1, "MaxSize": 4, "DesiredCapacity": 2}),
+                &["DesiredCapacity", "MaxSize", "MinSize"],
+            ),
+            (
+                "the policy asking for it, with a size the template now drops",
+                ::serde_json::json!({"AutoScalingScheduledAction": {
+                    "IgnoreUnmodifiedGroupSizeProperties": true,
+                }}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1}),
+                &[],
+            ),
+            (
+                "the policy stating the member as false",
+                ::serde_json::json!({"AutoScalingScheduledAction": {
+                    "IgnoreUnmodifiedGroupSizeProperties": false,
+                }}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                &["DesiredCapacity", "MaxSize", "MinSize"],
+            ),
+            (
+                "another of the group's update policies",
+                ::serde_json::json!({"AutoScalingRollingUpdate": {"MaxBatchSize": 1}}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                ::serde_json::json!({"MinSize": 0, "MaxSize": 1, "DesiredCapacity": 0}),
+                &["DesiredCapacity", "MaxSize", "MinSize"],
+            ),
+        ];
+        let mut budget = template::Budget::new();
+        for (case, policies, in_force, declared_now, carried) in rows {
+            let mut declaration = group(policies.clone());
+            declaration.properties = declared_now.clone();
+            let policy = GroupUpdatePolicy::declared(&declaration, None, &mut budget)
+                .unwrap_or(GroupUpdatePolicy {
+                    instance_refresh: None,
+                    ignores_unmodified_group_size: false,
+                    refused: None,
+                });
+            let mut deployed = declared_now.clone();
+            policy.omit_unmodified_group_size(in_force, declared_now, &mut deployed);
+            let present: Vec<&str> = GROUP_SIZE_PROPERTIES
+                .iter()
+                .copied()
+                .filter(|property| deployed.get(*property).is_some())
+                .collect();
+            assert_eq!(
+                present, *carried,
+                "case {case:?}: expected the update to carry {carried:?}, got {present:?}"
+            );
+            // Every property that is NOT a group size travels whatever the policy states.
+            for (property, value) in declared_now.as_object().into_iter().flatten() {
+                if GROUP_SIZE_PROPERTIES.contains(&property.as_str()) {
+                    continue;
+                }
+                assert_eq!(
+                    deployed.get(property),
+                    Some(value),
+                    "case {case:?}: expected the update to carry {property:?} as {value:?}, got \
+                     {:?}",
+                    deployed.get(property)
+                );
+            }
+        }
     }
 }

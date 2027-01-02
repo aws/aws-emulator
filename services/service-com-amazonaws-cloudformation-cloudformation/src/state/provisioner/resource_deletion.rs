@@ -1610,6 +1610,11 @@ impl Provisioner {
                 ))
                 .await
             }
+            // The placement group is deleted by the NAME it was created under — "Ref returns the
+            // name of the placement group" — which is this resource's physical id.
+            Self::Ec2PlacementGroup => {
+                Box::pin(delete_ec2_placement_group(ctx, region, physical_resource_id)).await
+            }
             // The tag option is deleted by the id Service Catalog minted for it — this
             // resource's physical id — and each association by what it binds, which is why the
             // whole record travels to those two arms.

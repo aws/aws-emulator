@@ -13,10 +13,11 @@
 //! batch only once that batch has come through — never taking the group below
 //! `MinInstancesInService` while it does. With `WaitOnResourceSignals` the batch is not
 //! through when the replacements are running: each of them has to SIGNAL
-//! ([`crate::ops::signal_resource`]) within `PauseTime`, and a batch short of the share
-//! `MinSuccessfulInstancesPercent` asks for fails the update — which is then rolled back to
-//! the configuration it started from. Without it, `PauseTime` is what the policy documents it
-//! as there: the span CloudFormation pauses after each batch.
+//! ([`crate::ops::signal_resource`]) within `PauseTime`, and the batch is held until every
+//! replacement it brought up has signalled or that span has run out — whereupon a batch short of
+//! the share `MinSuccessfulInstancesPercent` asks for fails the update, which is then rolled
+//! back to the configuration it started from. Without it, `PauseTime` is what the policy
+//! documents it as there: the span CloudFormation pauses after each batch.
 //!
 //! So an update of such a group is not one call to the owning service: it is that call
 //! followed by one batch per `MaxBatchSize` instances, each of which the stack's operation
@@ -138,7 +139,7 @@ const BATCHES_HELD_IN_FULL: u32 = 6;
 /// makes such an operation take longer, exactly as it is on AWS.
 ///
 /// Its own CEILING is the window the batch itself is bounded by
-/// ([`RollingUpdate::batch_deadline`]): the span the policy gives a batch to come through
+/// ([`RollingUpdate::deadline`]): the span the policy gives a batch to come through
 /// ("`PauseTime` … the amount of time that CloudFormation should wait for the Auto Scaling group
 /// to receive the required number of signals") outlasts it by default — PT5M where the policy
 /// waits on signals, and this emulator's own ceiling on a wait for another service of it where
@@ -239,9 +240,15 @@ impl RollingUpdatePolicy {
     }
 
     /// How many of `replacements` instances must have signalled success for the batch that
-    /// brought them up to count as through: the share `MinSuccessfulInstancesPercent` states,
-    /// rounded UP, since a percentage of instances is a number of whole instances and the
-    /// member is the MINIMUM.
+    /// brought them up to count as through: the share `MinSuccessfulInstancesPercent` states of
+    /// that many instances, rounded UP — a percentage of instances is a number of whole
+    /// instances, and the member is the MINIMUM.
+    ///
+    /// The rounding is the member's own worked example: "specifies the percentage of instances in
+    /// an Auto Scaling rolling update that must signal success for an update to succeed … For
+    /// example, if you update five instances with a minimum successful percentage of 50, three
+    /// instances must signal success" — half of five instances is two and a half, and three is
+    /// what the member asks for.
     fn successes_required(&self, replacements: usize) -> usize {
         let required = (replacements as u64)
             .saturating_mul(self.min_successful_instances_percent)
@@ -422,6 +429,15 @@ pub struct RollingUpdate {
     /// The instant the batch in flight was started, which its own span runs from
     /// ([`RollingUpdatePolicy::pause_time`]).
     pub batch_started_at: SystemTime,
+    /// The replacements EARLIER batches of this replacement brought up: the instances the group
+    /// was already serving, beside the ones being replaced, when the batch in flight was claimed.
+    ///
+    /// Recorded from the group's own report at that instant
+    /// ([`super::StoredStack::record_rolling_update_batch`]), so the signals the batch in flight
+    /// is judged on are its own ([`Self::batch_replacements`]). Empty until a batch has been
+    /// claimed, and empty for the first batch of a replacement — the group is serving no
+    /// replacement of its own yet.
+    pub preceding_replacements: BTreeSet<String>,
     /// The capacity the group was DECLARED with, which is the size the replacement leaves it
     /// at: read off the group when the replacement started.
     pub desired: usize,
@@ -482,6 +498,19 @@ pub struct RecordedSignals {
     pub succeeded: BTreeSet<String>,
 }
 
+/// WHAT a held pass of a replacement is waiting for, which is what bounds the wait
+/// ([`RollingUpdate::held_or_expired`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// The SIGNALS of the replacements the batch in flight brought up, bounded by the
+    /// `PauseTime` the policy gives them.
+    Signals,
+    /// Work the owning service owes the replacement — room for the next batch, the capacity this
+    /// replacement borrowed given back — bounded by this emulator's own ceiling on a wait for
+    /// another service.
+    Work,
+}
+
 /// What one pass of a replacement owes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchStep {
@@ -524,6 +553,7 @@ impl RollingUpdate {
             original: BTreeSet::new(),
             batch: Vec::new(),
             batch_started_at: now,
+            preceding_replacements: BTreeSet::new(),
             desired: 0,
             started: false,
             finished: false,
@@ -588,9 +618,15 @@ impl RollingUpdate {
         // still holds is not a replacement — and once the span a replacement takes to come up
         // has passed ([`Self::batch_replacement`]), which is the dip this policy's floor is a
         // floor under.
+        //
+        // A hold taken HERE is a wait for the owning service to carry something out — the batch's
+        // instances to leave the group, their replacements to be due — rather than a wait for the
+        // signals of replacements that are not up yet, so it is bounded as such ([`Wait::Work`])
+        // and a hold that runs out of time is reported as the replacements not coming up rather
+        // than as signals that never arrived.
         if launch_withheld {
             if batch_in_flight || !self.replacements_due(now) {
-                return self.held_or_expired(now, &replacements, signals);
+                return self.held_or_expired(now, &replacements, signals, Wait::Work);
             }
             return BatchStep::LaunchReplacements(self.working_capacity(reported));
         }
@@ -599,8 +635,7 @@ impl RollingUpdate {
             // replacements in service and they have signalled what the policy asks for.
             let settled = !batch_in_flight && in_service.len() >= reported.desired_capacity;
             let signalled = !self.policy.wait_on_resource_signals
-                || self.signalled_replacements(&replacements, signals)
-                    >= self.policy.successes_required(replacements.len());
+                || self.signalled_share_reached(&replacements, signals, now);
             // "If you enable the `WaitOnResourceSignals` property, `PauseTime` is the amount
             // of time that CloudFormation should wait for the Auto Scaling group to receive
             // the required number of signals"; without it, `PauseTime` is the span
@@ -609,7 +644,7 @@ impl RollingUpdate {
             // through before it has elapsed.
             let paused = self.policy.wait_on_resource_signals || self.pause_elapsed(now);
             if !(settled && signalled && paused) {
-                return self.held_or_expired(now, &replacements, signals);
+                return self.held_or_expired(now, &replacements, signals, Wait::Signals);
             }
         }
         if outstanding.is_empty() {
@@ -621,7 +656,7 @@ impl RollingUpdate {
                 return BatchStep::Shrink(self.desired);
             }
             if in_service.len() > self.desired {
-                return self.held_or_expired(now, &replacements, signals);
+                return self.held_or_expired(now, &replacements, signals, Wait::Work);
             }
             return BatchStep::Finished;
         }
@@ -650,7 +685,7 @@ impl RollingUpdate {
             // The group has nothing spare to take out of service right now: it is still
             // bringing the last batch's replacements up, and the next batch starts once it
             // has.
-            return self.held_or_expired(now, &replacements, signals);
+            return self.held_or_expired(now, &replacements, signals, Wait::Work);
         }
         BatchStep::Replace(outstanding.into_iter().take(size).collect())
     }
@@ -676,24 +711,29 @@ impl RollingUpdate {
             .max(self.desired + borrowed.min(room))
     }
 
-    /// [`BatchStep::Hold`], or the failure a batch that has run out of time earns.
+    /// [`BatchStep::Hold`], or the failure a wait that has run out of time earns.
     ///
-    /// A batch waiting for SIGNALS runs for the span the policy stated
-    /// ([`RollingUpdatePolicy::pause_time`]), which is what "CloudFormation should wait for the
-    /// Auto Scaling group to receive the required number of signals" names; one waiting for the
-    /// owning service to bring its replacements up is bounded by this emulator's own ceiling on
-    /// such a wait ([`super::MAX_HELD_WAIT`]), exactly as every other wait for another service
-    /// of it is ([`super::stabilising`]).
+    /// A batch waiting for the SIGNALS of the replacements it brought up runs for the span the
+    /// policy stated ([`RollingUpdatePolicy::pause_time`]), which is what "CloudFormation should
+    /// wait for the Auto Scaling group to receive the required number of signals" names. Every
+    /// other wait of the replacement — the group bringing the NEXT batch's room up, giving back
+    /// the capacity this replacement borrowed — is a wait for the owning service to carry
+    /// something out, bounded by this emulator's own ceiling on such a wait
+    /// ([`super::MAX_HELD_WAIT`]) on top of that span, exactly as every other wait for another
+    /// service of it is ([`super::stabilising`]). They are distinct because a batch whose signals
+    /// are in does not inherit the window those signals were awaited in: the work the group owes
+    /// afterwards has not run out of time because the signal window has.
     fn held_or_expired(
         &self,
         now: SystemTime,
         replacements: &[&str],
         signals: &RecordedSignals,
+        waiting_for: Wait,
     ) -> BatchStep {
-        if self.batch_deadline() > now {
+        if self.deadline(waiting_for) > now {
             return BatchStep::Hold;
         }
-        if !self.policy.wait_on_resource_signals {
+        if waiting_for == Wait::Work || !self.policy.wait_on_resource_signals {
             return BatchStep::Failed(format!(
                 "{} {} did not bring the replacements for the instances {} up",
                 self.resource_type,
@@ -701,16 +741,17 @@ impl RollingUpdate {
                 self.batch.join(", ")
             ));
         }
-        let required = self.policy.successes_required(replacements.len());
+        let (brought_up, signalled) = self.batch_replacements(replacements, signals);
+        let required = self.policy.successes_required(brought_up);
         BatchStep::Failed(format!(
             "Failed to receive {} resource signal(s) within the specified duration",
-            required.saturating_sub(self.signalled_replacements(replacements, signals))
+            required.saturating_sub(signalled)
         ))
     }
 
-    /// The instant the batch in flight gives up at ([`Self::held_or_expired`]).
-    fn batch_deadline(&self) -> SystemTime {
-        let window = if self.policy.wait_on_resource_signals {
+    /// The instant a wait of this replacement gives up at ([`Self::held_or_expired`]).
+    fn deadline(&self, waiting_for: Wait) -> SystemTime {
+        let window = if waiting_for == Wait::Signals && self.policy.wait_on_resource_signals {
             self.policy.pause_time
         } else {
             self.policy.pause_time.saturating_add(super::MAX_HELD_WAIT)
@@ -770,6 +811,70 @@ impl RollingUpdate {
         self.batch_started_at
             .checked_add(self.policy.pause_time)
             .is_none_or(|elapsed_at| elapsed_at <= now)
+    }
+
+    /// Whether the batch in flight has the signals the policy asks for: the share
+    /// `MinSuccessfulInstancesPercent` states of the replacements THIS batch brought up, judged
+    /// once the WAIT for those signals is over.
+    ///
+    /// The wait is over when every replacement the batch brought up has signalled — there is
+    /// nothing left to wait for — or when the span the policy gave them has run out
+    /// ([`Self::deadline`], which is `PauseTime` where the policy waits on signals). Until
+    /// then the batch is HELD even where the share is already met: "`PauseTime` … the amount of
+    /// time that CloudFormation should wait for the Auto Scaling group to receive the required
+    /// number of signals" is a span the template asked for, and a replacement that has not
+    /// reported yet still may — so an update declared to hold for it does not go terminal while
+    /// one of its instances is still to be heard from, and a client timing the deployment is not
+    /// told the fleet was replaced before the window it asked for had passed.
+    ///
+    /// `replacements` are the instances this replacement brought up that the group is serving
+    /// ([`Self::next_step`] reads them), read per batch by [`Self::batch_replacements`].
+    fn signalled_share_reached(
+        &self,
+        replacements: &[&str],
+        signals: &RecordedSignals,
+        now: SystemTime,
+    ) -> bool {
+        let (brought_up, signalled) = self.batch_replacements(replacements, signals);
+        if signalled < brought_up && self.deadline(Wait::Signals) > now {
+            return false;
+        }
+        signalled >= self.policy.successes_required(brought_up)
+    }
+
+    /// How many replacements the batch in flight brought up, and how many of THOSE signalled
+    /// success.
+    ///
+    /// The group's report names every replacement this update has brought up rather than the
+    /// batch's own, and a batch is judged on its own: "the Auto Scaling group waits on signals
+    /// from NEW instances during an update" (`WaitOnResourceSignals`) asks that of each batch in
+    /// turn, so a batch is never through on a signal an earlier batch received and a replacement
+    /// that never reports holds back the one batch that was waiting for it rather than every
+    /// batch after it.
+    ///
+    /// The batch's own are the replacements the group was NOT serving when the batch was claimed
+    /// ([`Self::preceding_replacements`], recorded from the group's own report at that instant),
+    /// identified by instance ID rather than counted: an earlier batch that came through with
+    /// fewer than all of its replacements signalled — which is what a
+    /// `MinSuccessfulInstancesPercent` below 100 admits — leaves a replacement of its own serving
+    /// and unsignalled, and a count would charge that against the batch in flight.
+    ///
+    /// A batch the group launched the replacements for BEFORE it was claimed brought up none of
+    /// its own by that reading: a floor that leaves the group nothing to spare makes it LAUNCH
+    /// before it may terminate ([`Self::working_capacity`]), so the instance such a batch waits
+    /// for came up ahead of it. Such a batch is judged on the replacements the group is serving,
+    /// which is the only account of them there is.
+    fn batch_replacements(&self, replacements: &[&str], signals: &RecordedSignals) -> (usize, usize) {
+        let own: Vec<&str> = replacements
+            .iter()
+            .copied()
+            .filter(|instance_id| !self.preceding_replacements.contains(*instance_id))
+            .collect();
+        let judged: &[&str] = match own.is_empty() && !self.batch.is_empty() {
+            true => replacements,
+            false => &own,
+        };
+        (judged.len(), self.signalled_replacements(judged, signals))
     }
 
     /// How many of the REPLACEMENTS the group is serving have signalled success.
@@ -924,7 +1029,10 @@ impl super::StoredStack {
     }
 
     /// Record the batch a pass has just CLAIMED, which it is about to take out of service and
-    /// which the group then launches replacements for.
+    /// which the group then launches replacements for, beside the replacements EARLIER batches of
+    /// this replacement brought up — the instances `serving` names that the set being replaced
+    /// does not hold, which is what the batch in flight's own replacements are judged apart from
+    /// ([`RollingUpdate::batch_replacements`]).
     ///
     /// Claimed BEFORE the calls that carry it out, under the same lock the step was decided in:
     /// a pass of this module runs beside every other one (every operation that reports a
@@ -937,8 +1045,14 @@ impl super::StoredStack {
         logical_id: &str,
         batch: Vec<String>,
         now: SystemTime,
+        serving: &[String],
     ) {
         if let Some(plan) = self.open_rolling_update_mut(logical_id) {
+            plan.preceding_replacements = serving
+                .iter()
+                .filter(|instance_id| !plan.original.contains(*instance_id))
+                .cloned()
+                .collect();
             plan.batch = batch;
             plan.batch_started_at = now;
         }

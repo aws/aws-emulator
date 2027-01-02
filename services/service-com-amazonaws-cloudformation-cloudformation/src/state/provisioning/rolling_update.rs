@@ -151,7 +151,15 @@ pub(super) async fn settle_rolling_updates(
                     // batch in flight ([`RollingUpdate::next_step`]) and holds.
                     if let Some(BatchStep::Replace(batch)) = step.as_ref() {
                         stack.withhold_group_launch(&plan.physical_resource_id);
-                        stack.record_rolling_update_batch(&plan.logical_id, batch.clone(), now);
+                        // `found` is the group's own account of the instances it holds at this
+                        // instant, which is what says which replacements an EARLIER batch of this
+                        // replacement brought up ([`RollingUpdate::preceding_replacements`]).
+                        stack.record_rolling_update_batch(
+                            &plan.logical_id,
+                            batch.clone(),
+                            now,
+                            &found,
+                        );
                     }
                     step
                 }
@@ -261,7 +269,37 @@ pub(super) async fn settle_rolling_updates(
                 // every rollback this service owes goes through
                 // ([`crate::state::settle_due_rollbacks`]), which the operation driving this
                 // pass performs for itself.
+                //
+                // The capacity the replacement BORROWED goes back first, however the replacement
+                // ended: a batch that could not be carried through leaves the group holding the
+                // instances it only took on so that one of its own could be replaced
+                // ([`RollingUpdate::working_capacity`]), and a group left above the capacity its
+                // template declares never settles at the size the client asked for. Read off
+                // what the owning service reports, so a capacity this replacement did not set is
+                // put back too — the same reading the step that ends a replacement through makes
+                // ([`BatchStep::Shrink`]).
                 BatchStep::Failed(reason) => {
+                    let mut reason = reason;
+                    if reported.desired_capacity > plan.desired {
+                        if let Err(refusal) = Box::pin(compute_fleet::set_group_capacity(
+                            ctx,
+                            region,
+                            &plan.physical_resource_id,
+                            plan.desired,
+                        ))
+                        .await
+                        {
+                            // A refused give-back leaves the group above the capacity its
+                            // template declares, which is part of what this failure left behind:
+                            // it is reported with the failure rather than dropped, so a client
+                            // reading the stack's events is told why the group is the size it is.
+                            reason.push_str(&format!(
+                                " The capacity this replacement borrowed could not be given \
+                                 back: {} ({}).",
+                                refusal.message, refusal.code
+                            ));
+                        }
+                    }
                     let mut store = state.lock();
                     if let Some(stack) = store.resolve_mut(region, &stack_id) {
                         let _revert =

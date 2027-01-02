@@ -156,6 +156,7 @@ fn plan(row: &HoldRow) -> RollingUpdate {
             .collect(),
         batch: Vec::new(),
         batch_started_at: SystemTime::UNIX_EPOCH,
+        preceding_replacements: Default::default(),
         desired: row.instances,
         started: true,
         finished: false,

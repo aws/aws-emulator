@@ -55,6 +55,7 @@ pub(in crate::state) fn provisioner_for(resource_type: &str) -> Option<Provision
         ec2_instance_connect_endpoints::EC2_INSTANCE_CONNECT_ENDPOINT => {
             Some(Provisioner::Ec2InstanceConnectEndpoint)
         }
+        ec2_placement_groups::EC2_PLACEMENT_GROUP => Some(Provisioner::Ec2PlacementGroup),
         EC2_SUBNET => Some(Provisioner::Ec2Subnet),
         EC2_SECURITY_GROUP => Some(Provisioner::Ec2SecurityGroup),
         EC2_VOLUME => Some(Provisioner::Ec2Volume),

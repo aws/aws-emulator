@@ -1955,6 +1955,14 @@ impl Provisioner {
                 ))
                 .await
             }
+            // `AWS::EC2::PlacementGroup` publishes `Tags` as the `[{Key, Value}]` list
+            // `CreatePlacementGroup` takes on its own `TagSpecifications` member, so a group a
+            // stack creates carries the tags CloudFormation gives it beside the ones its
+            // declaration asks for. Boxed, as the arms that reach a service through another of
+            // this emulator's own are.
+            Self::Ec2PlacementGroup => {
+                Box::pin(create_ec2_placement_group(ctx, region, resource, propagated)).await
+            }
             // None of the three further `AWS::ServiceCatalog::*` types publishes a `Tags`
             // property at all, so nothing is propagated to any of them: each call carries the
             // declaration's own members and nothing else. Boxed, as the arms that reach a

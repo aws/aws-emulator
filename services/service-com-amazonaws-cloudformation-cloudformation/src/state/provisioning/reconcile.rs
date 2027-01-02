@@ -586,6 +586,24 @@ pub async fn reconcile(
                     outcome.resources.push(resource);
                     continue;
                 }
+                // ...and an Auto Scaling group whose `UpdatePolicy` carries an
+                // `AutoScalingScheduledAction` asking for it has the group-size properties this
+                // update does not CHANGE left out of what the owning service is asked for, so
+                // the size a scaling schedule moved out of band survives a deployment that
+                // changes something else of the group
+                // ([`crate::state::group_update_policy::GroupUpdatePolicy::omit_unmodified_group_size`]).
+                // Applied to the document that is SENT rather than to the record the stack
+                // keeps, exactly as the resolved dynamic references above are: the stack goes on
+                // recording the declaration the template states.
+                if let Some(policy) =
+                    crate::state::group_update_policy::for_resource(stack, &resource.logical_id)
+                {
+                    policy.omit_unmodified_group_size(
+                        &existing.properties,
+                        &declared_properties,
+                        &mut deployed_properties,
+                    );
+                }
                 // Which CodeDeploy DEPLOYMENT, if any, is what carries this change out: an
                 // `AWS::Lambda::Alias` whose declaration hands its traffic shift to CodeDeploy
                 // is moved by a deployment in the group its `UpdatePolicy` names rather than by

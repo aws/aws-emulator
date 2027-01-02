@@ -81,6 +81,7 @@ fn replacement(row: &Row, now: SystemTime) -> RollingUpdate {
         batch_started_at: now
             .checked_sub(BATCH_REPLACEMENT + Duration::from_secs(1))
             .expect("an instant one span back"),
+        preceding_replacements: Default::default(),
         desired: row.desired,
         started: true,
         finished: false,

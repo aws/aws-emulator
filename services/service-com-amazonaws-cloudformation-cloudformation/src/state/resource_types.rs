@@ -108,6 +108,7 @@ use super::provisioner::enclave_certificate_associations::EC2_ENCLAVE_CERTIFICAT
 // that provision each resource.
 use super::provisioner::global_accelerator;
 use super::provisioner::ec2_instance_connect_endpoints::EC2_INSTANCE_CONNECT_ENDPOINT;
+use super::provisioner::ec2_placement_groups::EC2_PLACEMENT_GROUP;
 use super::provisioner::neptune_relational::{
     NEPTUNE_DB_CLUSTER, NEPTUNE_DB_CLUSTER_PARAMETER_GROUP, NEPTUNE_DB_PARAMETER_GROUP,
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
@@ -1002,7 +1003,9 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     "AWS::EC2::NetworkAclEntry",
     "AWS::EC2::NetworkInterface",
     "AWS::EC2::NetworkInterfaceAttachment",
-    "AWS::EC2::PlacementGroup",
+    // The PLACEMENT GROUP a stack declares, created in Amazon EC2 itself
+    // (`super::provisioner::ec2_placement_groups`) through its own `CreatePlacementGroup`.
+    EC2_PLACEMENT_GROUP,
     "AWS::EC2::PrefixList",
     "AWS::EC2::Route",
     "AWS::EC2::RouteTable",

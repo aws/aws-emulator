@@ -1576,6 +1576,15 @@ impl Provisioner {
                 ))
                 .await
             }
+            // ...and of the placement group the NAME the stack published addresses.
+            Self::Ec2PlacementGroup => {
+                Box::pin(describe_ec2_placement_group(
+                    ctx,
+                    region,
+                    physical_resource_id,
+                ))
+                .await
+            }
             // Service Catalog's own reads: the tag option by the id it minted, and each
             // association out of what that service reports for what the binding names — it
             // publishes no read of ONE binding.
