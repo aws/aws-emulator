@@ -356,6 +356,12 @@ fn publication_rows() -> Vec<PublicationRow> {
             published: "2022-03-24T16:40:20Z",
             entries: &["aws.tag@TagChangeOnResource"],
         },
+        // An event type one source re-published on its own, between the catalogue's
+        // historic publications and the 2026 windows below.
+        PublicationRow {
+            published: "2025-07-19T02:19:20Z",
+            entries: &["aws.a4b@RoomStateChange"],
+        },
         PublicationRow {
             published: "2026-03-12T21:12:27Z",
             entries: &["aws.acm@ACMCertificateRevokedByCA"],
@@ -379,13 +385,44 @@ fn publication_rows() -> Vec<PublicationRow> {
             published: "2026-07-08T18:11:51Z",
             entries: &["aws.a4b@AWSConsoleActionviaCloudTrail"],
         },
+        // The API-call entry of one source, and the entry of another source the step a
+        // second later wrote: one second and two entries, so the instant is the ENTRY's
+        // and not the API-call event's.
         PublicationRow {
             published: "2026-07-08T18:12:15Z",
-            entries: &["aws.a4b@AWSAPICallviaCloudTrail"],
+            entries: &["aws.abuse@AWSAPICallviaCloudTrail"],
         },
         PublicationRow {
+            published: "2026-07-08T18:12:16Z",
+            entries: &["aws.waf-regional@AWSAPICallviaCloudTrail"],
+        },
+        // One step of the re-publication wrote entries of FOUR sources: two kinds of
+        // CloudTrail-delivered record of one source and the own event types of three
+        // others, all reporting that one instant.
+        PublicationRow {
             published: "2026-07-08T18:16:03Z",
-            entries: &["aws.regions@ChainReactionAutomationUpdate"],
+            entries: &[
+                "aws.a4b@AWSConsoleSignInviaCloudTrail",
+                "aws.a4b@AWSServiceEventviaCloudTrail",
+                "aws.maester@DocumentCreated",
+                "aws.regions@ChainReactionAutomationUpdate",
+                "aws.tag@InvalidEffectiveTagPolicy",
+            ],
+        },
+        // One step of it wrote an entry of three sources whose names share nothing, and
+        // the entries beside them in each source's block keep their own instants.
+        PublicationRow {
+            published: "2026-07-08T18:19:48Z",
+            entries: &[
+                "aws.acm@ACMCertificateApproachingExpiration",
+                "aws.acm-pca@ACMPrivateCAAuditReportGeneration",
+                "aws.ds@DirectoryServiceDomainControllerDiscoveryUpdate",
+            ],
+        },
+        // An event type of a source that publishes no CloudTrail-delivered entry at all.
+        PublicationRow {
+            published: "2026-07-08T18:20:56Z",
+            entries: &["aws.access-analyzer@AccessAnalyzerFinding"],
         },
         PublicationRow {
             published: "2026-09-17T10:42:09Z",
@@ -394,6 +431,36 @@ fn publication_rows() -> Vec<PublicationRow> {
         PublicationRow {
             published: "2026-09-17T11:03:18Z",
             entries: &["aws.social-messaging@WhatsAppCallConnect"],
+        },
+        // The re-publication of ONE kind of CloudTrail record of a source, months after
+        // the window above: the source's other entries keep the instants they were
+        // written at, so a kind of record is not one instant across a source's block.
+        PublicationRow {
+            published: "2026-11-04T16:24:35Z",
+            entries: &["aws.abuse@AWSMcpEventviaCloudTrail"],
+        },
+        // The later re-publications of the API-call entry of four sources, days apart:
+        // each wrote THAT entry, which is why the API-call entries of these sources
+        // report four instants rather than the one the 2026-07-08 window reports.
+        PublicationRow {
+            published: "2026-11-18T12:51:22Z",
+            entries: &["aws.agent-discovery@AWSAPICallviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-12-05T12:20:39Z",
+            entries: &["aws.aidevops@AWSAPICallviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-12-05T12:35:14Z",
+            entries: &["aws.account-resolution-center@AWSConsoleActionviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-12-12T13:47:35Z",
+            entries: &["aws.airflow@AWSAPICallviaCloudTrail"],
+        },
+        PublicationRow {
+            published: "2026-12-12T13:55:33Z",
+            entries: &["aws.a4b@AWSAPICallviaCloudTrail"],
         },
     ]
 }

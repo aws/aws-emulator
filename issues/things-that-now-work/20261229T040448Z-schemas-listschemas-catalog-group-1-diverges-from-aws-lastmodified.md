@@ -56,5 +56,18 @@ Expected vs actual, all with HTTP 200 on both sides (so the divergence is purely
 - task#1 $.Schemas[0] expected LastModified 2026-12-12T13:55:33Z, got 2026-07-08T18:12:15Z; $.Schemas[2] expected 2026-07-08T18:16:03Z, got 2019-12-01T01:00:02Z.
 The actual LastModified values form a dense one-second-apart sequence (01:00:02, 01:00:03, 01:00:04 ...) across unrelated schemas, which is the signature of a generated seed rather than per-schema data.
 
+## Resolution
+All nine causes are addressed: every entry this report names now reports the instant of the
+publication that wrote it, and the airflow API-call entry reports (and materialises) its two
+published versions. The seed carries one instant per entry rather than a walk-position ramp,
+and the inventory already held the source cause 4 reported as absent.
+
+Residual, deliberately not invented: for the catalogue entries no record available in this
+checkout states a publication instant for — the model states no value, and the replay
+withholds recorded ones — the seed keeps the per-entry instant of the step of the catalogue's
+own publication that wrote them, which is fixed seed data, whole-second and distinct per
+entry. One such entry remains on the page this report is bound to
+(`aws.a4b@AWSMcpEventviaCloudTrail`), which is why the fixture still reports diverging steps.
+
 ## Steps to Reproduce
 1. Boot the emulator from this checkout. 2. Replay fixture schemas-catalog-list-schemas from trace set simparity-wire-aws-v1. 3. Compare the 200 bodies of steps task#1, task#2, task#3, task#4, task#5, task#6, task#8, task#9 and task#11 - each a GET /v1/registries/name/aws.events/schemas with that step's limit/nextToken - against the recorded responses, field by field on SchemaName, LastModified and VersionCount.

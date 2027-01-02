@@ -1691,6 +1691,7 @@ const MANAGED_VERSION_COUNTS: &[(&str, u64)] = &[
     ("aws.aidevops@InvestigationInProgress", 2),
     ("aws.aidevops@InvestigationLinked", 2),
     ("aws.aidevops@InvestigationPendingTriage", 2),
+    ("aws.airflow@AWSAPICallviaCloudTrail", 2),
     ("aws.amplify@AWSAPICallviaCloudTrail", 2),
     ("aws.aoss@AWSAPICallviaCloudTrail", 2),
     // The API-call entry the catalogue publishes THREE versions of: the count is the
@@ -2431,6 +2432,10 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("2022-03-24T16:40:20Z", &["aws.tag@TagChangeOnResource"]),
+    // An event type one source re-published on its own, years after the catalogue was
+    // written and years before the re-publications below: the instant belongs to that
+    // ENTRY, so the other entries of the same source keep theirs.
+    ("2025-07-19T02:19:20Z", &["aws.a4b@RoomStateChange"]),
     // The publication of 2026-03-12 wrote one entry of two sources a second apart: the
     // certificate-revocation event of one and the health event of the other. The health
     // entry it wrote is the one the catalogue publishes several versions of
@@ -2441,29 +2446,92 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         &["aws.acm@ACMCertificateRevokedByCA"],
     ),
     ("2026-03-12T21:12:28Z", &["aws.health@AWSHealthEvent"]),
-    // The publication of 2026-07-08 wrote the entries of a source whose schemas the
-    // catalogue re-published then: each of its entries carries its own second of that
-    // publication, including the two kinds of CloudTrail record it re-published minutes
-    // apart, so the entries of ONE source report instants of their own.
+    // The re-publication of 2026-07-08 walked the catalogue over a window of some
+    // twenty-five minutes, writing the entries of MANY sources: each entry it wrote
+    // carries its own second of that window, so two entries of one source are minutes
+    // apart, two sources' entries of one event name are minutes apart, and a step of the
+    // window that wrote entries of several sources at once reports one instant for each of
+    // them. Ordered by instant, which is what makes the window readable; the entries a
+    // step wrote are the entries the catalogue reports that instant for, whatever their
+    // sources have in common.
+    ("2026-07-08T18:03:07Z", &["aws.maester@DocumentUpdated"]),
     (
         "2026-07-08T18:03:08Z",
         &["aws.a4b@AWSNetworkActivityEventviaCloudTrail"],
     ),
     (
-        "2026-07-08T18:06:55Z",
-        &["aws.a4b@RoomDeviceCalendarErrorStatus"],
+        "2026-07-08T18:06:44Z",
+        &["aws.abuse@AWSInsightviaCloudTrail"],
     ),
+    (
+        "2026-07-08T18:06:55Z",
+        &[
+            "aws.a4b@RoomDeviceCalendarErrorStatus",
+            "aws.abuse@AWSConsoleSignInviaCloudTrail",
+        ],
+    ),
+    ("2026-07-08T18:06:56Z", &["aws.acm@ACMCertificateAvailable"]),
+    (
+        "2026-07-08T18:07:18Z",
+        &["aws.abuse@AWSConsoleActionviaCloudTrail"],
+    ),
+    ("2026-07-08T18:11:29Z", &["aws.ssm@AWSAPICallviaCloudTrail"]),
     (
         "2026-07-08T18:11:51Z",
         &["aws.a4b@AWSConsoleActionviaCloudTrail"],
     ),
     (
-        "2026-07-08T18:12:15Z",
-        &["aws.a4b@AWSAPICallviaCloudTrail"],
+        "2026-07-08T18:12:03Z",
+        &["aws.securityagent@AWSAPICallviaCloudTrail"],
     ),
     (
+        "2026-07-08T18:12:15Z",
+        &["aws.abuse@AWSAPICallviaCloudTrail"],
+    ),
+    // The second after it wrote the API-call entry of another source: one second apart and
+    // two entries, so neither instant is the API-call event's rather than the entry's.
+    (
+        "2026-07-08T18:12:16Z",
+        &["aws.waf-regional@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-07-08T18:15:40Z",
+        &["aws.a4b@AWSInsightviaCloudTrail"],
+    ),
+    // One step of the window that wrote entries of four sources: two kinds of
+    // CloudTrail-delivered record of one source and the own event types of three others.
+    (
         "2026-07-08T18:16:03Z",
-        &["aws.regions@ChainReactionAutomationUpdate"],
+        &[
+            "aws.a4b@AWSConsoleSignInviaCloudTrail",
+            "aws.a4b@AWSServiceEventviaCloudTrail",
+            "aws.maester@DocumentCreated",
+            "aws.regions@ChainReactionAutomationUpdate",
+            "aws.tag@InvalidEffectiveTagPolicy",
+        ],
+    ),
+    (
+        "2026-07-08T18:19:48Z",
+        &[
+            "aws.acm@ACMCertificateApproachingExpiration",
+            "aws.acm-pca@ACMPrivateCAAuditReportGeneration",
+            "aws.ds@DirectoryServiceDomainControllerDiscoveryUpdate",
+        ],
+    ),
+    (
+        "2026-07-08T18:20:56Z",
+        &["aws.access-analyzer@AccessAnalyzerFinding"],
+    ),
+    (
+        "2026-07-08T18:24:53Z",
+        &[
+            "aws.aidevops@InvestigationCancelled",
+            "aws.maester@DocumentDeleted",
+        ],
+    ),
+    (
+        "2026-07-08T18:25:05Z",
+        &["aws.account@AWSInsightviaCloudTrail"],
     ),
     // The publication of 2026-09-17 wrote the entries of the source onboarded then, over
     // a window of its own: two of its entries report the instants below, and the source's
@@ -2476,17 +2544,44 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         "2026-09-17T11:03:18Z",
         &["aws.social-messaging@WhatsAppCallConnect"],
     ),
-    // The publications of 2026-12 wrote the API-call entry of three sources onboarded
-    // then, days apart: each is the publication that wrote THAT entry, so none covers the
-    // source's other entries, which report the instants the catalogue's own publication
-    // reached them at.
+    // The re-publication of the model-context-protocol record, months after the window
+    // above: it wrote that ONE kind of record of a source, leaving the source's other
+    // entries on the instants they were written at.
+    (
+        "2026-11-04T16:24:35Z",
+        &["aws.abuse@AWSMcpEventviaCloudTrail"],
+    ),
+    // The publications of 2026-11 and 2026-12 wrote the API-call entry of the sources
+    // onboarded or revised then, days apart: each is the publication that wrote THAT
+    // entry, so none covers the source's other entries, which report the instants the
+    // catalogue's own publication reached them at.
+    (
+        "2026-11-18T12:51:22Z",
+        &["aws.agent-discovery@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-12-05T12:20:39Z",
+        &["aws.aidevops@AWSAPICallviaCloudTrail"],
+    ),
     (
         "2026-12-05T12:32:51Z",
         &["aws.account-resolution-center@AWSAPICallviaCloudTrail"],
     ),
     (
+        "2026-12-05T12:35:14Z",
+        &["aws.account-resolution-center@AWSConsoleActionviaCloudTrail"],
+    ),
+    (
         "2026-12-05T12:54:30Z",
         &["aws.cti-connect@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-12-12T13:47:35Z",
+        &["aws.airflow@AWSAPICallviaCloudTrail"],
+    ),
+    (
+        "2026-12-12T13:55:33Z",
+        &["aws.a4b@AWSAPICallviaCloudTrail"],
     ),
     (
         "2026-12-12T14:06:26Z",

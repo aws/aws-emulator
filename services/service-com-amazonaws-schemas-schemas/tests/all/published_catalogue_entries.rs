@@ -538,6 +538,16 @@ async fn a_published_entry_reports_the_version_count_the_catalogue_publishes() {
             schema: "aws.aidevops@InvestigationPendingTriage",
             published: 2,
         },
+        // The API-call entry of a source the catalogue has revised the CloudTrail record
+        // of: two versions, while the other entries of that source stay at one.
+        VersionRow {
+            schema: "aws.airflow@AWSAPICallviaCloudTrail",
+            published: 2,
+        },
+        VersionRow {
+            schema: "aws.airflow@AWSServiceEventviaCloudTrail",
+            published: 1,
+        },
         VersionRow {
             schema: "aws.tag@TagChangeOnResource",
             published: 4,
