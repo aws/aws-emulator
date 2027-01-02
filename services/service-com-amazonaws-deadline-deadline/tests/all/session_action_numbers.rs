@@ -15,10 +15,13 @@
 //!   the listing's summary carries (`SessionActionSummary.progressPercent` —
 //!   `smithy_query(query="shape", shape="SessionActionSummary")` declares no exit code on
 //!   it);
-//! * the instants of an action are published the way every instant of this service is: an
-//!   RFC 3339 date-time at millisecond resolution, three fractional digits written even when
-//!   they are `.000` (`crate::date_time_wire_form` owns that rule and this suite holds the
-//!   session-action path to it).
+//! * the instants that date an action's RUN — when the worker reported it started and ended,
+//!   and the instant its own report is dated by — are published as an RFC 3339 date-time at a
+//!   FIXED millisecond width: three fractional digits, written even when they are `.000`, and
+//!   a finer instant truncated to its milliseconds
+//!   (`src/service/reported_instant_widths.rs` states that width for the whole service and
+//!   this suite holds the session-action path to it; `crate::date_time_wire_form` owns the
+//!   date-time FORM and the width every other instant of this service is published at).
 //!
 //! The harness (`Fixture`, `template`) is the `get_session_action` suite's, so every call
 //! goes through routing, deserialization, constraint validation, the handler and
@@ -228,18 +231,20 @@ async fn a_value_outside_a_number_s_range_is_refused_and_changes_nothing() {
 
 #[tokio::test]
 async fn the_instants_of_a_reported_action_carry_three_fractional_digits() {
-    // The rows differ along the width the worker reported its instants at: whole seconds,
-    // which this service publishes with no fractional component at all, and an instant finer
-    // than a millisecond, which is published truncated to its milliseconds.
+    // The rows differ along the width the worker reported its instants at, which is what the
+    // rule generalises over: whole seconds, an instant finer than a millisecond (published
+    // truncated to its milliseconds), a millisecond group whose digits end in zeros (which a
+    // trimming renderer would shorten), and a single millisecond. Every one of them is
+    // published with all three digits.
     //
     // (case, startedAt reported, endedAt reported, startedAt published, endedAt published)
-    let rows: [(&str, &str, &str, &str, &str); 2] = [
+    let rows: [(&str, &str, &str, &str, &str); 4] = [
         (
             "whole seconds",
             REPORTED_AT,
             REPORTED_LATER,
-            "2026-12-01T10:00:00Z",
-            "2026-12-01T10:00:05Z",
+            "2026-12-01T10:00:00.000Z",
+            "2026-12-01T10:00:05.000Z",
         ),
         (
             "finer than a millisecond",
@@ -247,6 +252,20 @@ async fn the_instants_of_a_reported_action_carry_three_fractional_digits() {
             "2026-12-01T10:00:05.987654Z",
             "2026-12-01T10:00:00.123Z",
             "2026-12-01T10:00:05.987Z",
+        ),
+        (
+            "a millisecond group ending in zeros",
+            "2026-12-01T10:00:00.500Z",
+            "2026-12-01T10:00:05.120Z",
+            "2026-12-01T10:00:00.500Z",
+            "2026-12-01T10:00:05.120Z",
+        ),
+        (
+            "a single millisecond",
+            "2026-12-01T10:00:00.001Z",
+            "2026-12-01T10:00:05.010Z",
+            "2026-12-01T10:00:00.001Z",
+            "2026-12-01T10:00:05.010Z",
         ),
     ];
 
@@ -278,14 +297,15 @@ async fn the_instants_of_a_reported_action_carry_three_fractional_digits() {
             (Some(published_start), Some(published_end)),
             "case {case:?}: expected the action's instants at millisecond resolution, got {read}"
         );
-        // The instant this service stamped itself when the report arrived is published at the
-        // same resolution, whatever sub-second part the clock gave it: a three-digit
-        // millisecond group, or none at all for a reading that fell on the second.
+        // The instant the worker's own report is dated by is published at the same fixed
+        // width, whatever sub-second part the clock that stamped it gave it: three digits,
+        // `.000` included for a reading that fell on the second.
         let worker_updated_at = string_at(&read, "workerUpdatedAt");
-        assert!(
-            fractional_digits(&worker_updated_at).is_none_or(|digits| digits == 3),
-            "case {case:?}: expected workerUpdatedAt to carry a three-digit fractional second or \
-             none at all, got {worker_updated_at:?}"
+        assert_eq!(
+            fractional_digits(&worker_updated_at),
+            Some(3),
+            "case {case:?}: expected workerUpdatedAt to carry a three-digit fractional second, \
+             got {worker_updated_at:?}"
         );
 
         // The listing publishes the same three instants the same way.

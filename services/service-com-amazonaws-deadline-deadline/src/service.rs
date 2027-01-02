@@ -44,10 +44,11 @@
 //! shape of this model declares `@timestampFormat("date-time")`, so each instant it
 //! reports is an RFC 3339 string rather than the protocol's default epoch-seconds number,
 //! and a date-time string a request carries for one is read back the same way. RFC 3339
-//! leaves the width of the fractional-second component OPTIONAL and its width to the writer,
-//! and this service publishes its instants at MILLISECOND resolution — three fractional
-//! digits for an instant that carries milliseconds, and no fractional component at all for
-//! one that falls on the second — so the protocol is built with that width.
+//! leaves the fractional-second component OPTIONAL and its width to the writer, and this
+//! service publishes its instants at MILLISECOND resolution — at a FIXED three-digit width
+//! for the instants that date the RUN of a unit of work, and with the group left off an
+//! instant that falls on the second everywhere else — so the protocol is built with that
+//! member-by-member reading of the width ([`reported_instant_widths`]).
 //!
 //! `override_operation` is the other: every modelled operation is served behind this
 //! service's FRONT DOOR ([`service_common::front_door::FrontDoorTable`]), because a request a
@@ -84,6 +85,9 @@ mod searched_resources;
 
 /// What this endpoint answers a call it can reach no authorization verdict for.
 mod unauthorized_caller;
+
+/// How wide a fractional-seconds component each instant this service reports carries.
+mod reported_instant_widths;
 
 /// The `mod` lines of this service's HAND-AUTHORED type modules, declared from THIS file
 /// because it is the one file the scaffold emits once and never regenerates: the rendered
@@ -288,8 +292,9 @@ impl EmulatedService<::engine::InMemoryEngine> {
         );
         Self {
             entry: ServedDefinition::new(crate::ServiceDefinition::new(engine)),
-            protocol: service_common::date_time_json::DateTimeRestJson::optional_milliseconds(
-            ),
+            protocol: service_common::date_time_json::DateTimeRestJson::per_record(Arc::new(
+                reported_instant_widths::ReportedInstantWidths,
+            )),
             front_door: front_door.finish(),
         }
     }
@@ -381,8 +386,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // than the protocol's default epoch-seconds number, and a date-time string a
         // request carries for one of them is read back the same way. The schemas built
         // from the model carry no member-level format, so without this seam a declared
-        // date-time member went out as a bare number. `tests/all/date_time_wire_form.rs`
-        // pins both halves. The codec is otherwise the model's own `restJson1`.
+        // date-time member went out as a bare number. How WIDE a fractional-second component
+        // each of them carries is the second half this seam settles, member by member
+        // ([`reported_instant_widths`]). `tests/all/date_time_wire_form.rs` pins all of it.
+        // The codec is otherwise the model's own `restJson1`.
         Some(&self.protocol)
     }
 }

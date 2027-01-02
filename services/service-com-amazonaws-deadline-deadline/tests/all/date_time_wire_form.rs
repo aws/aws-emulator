@@ -19,8 +19,12 @@
 //! storage-profile, limit, budget, worker, queue-fleet-association and job families. The
 //! third asserts the WIDTH every one of those instants is written at — RFC 3339 leaves the
 //! fractional-second component optional and its width to the writer, and this service
-//! publishes its instants at millisecond resolution, with the three-digit group left off an
-//! instant that falls on the second. The fourth asserts the form for a
+//! publishes the instants of a record at millisecond resolution, with the three-digit group
+//! left off an instant that falls on the second. (The instants that date the RUN of a unit of
+//! work are the exception this service makes to that width — a FIXED three-digit group, the
+//! `.000` written out — which `src/service/reported_instant_widths.rs` states and
+//! `crate::session_action_numbers` holds to the wire; the test above grounds the member names
+//! it keys that width on in the model.) The fourth asserts the form for a
 //! NESTED member — a budget's schedule reaches its two instants through a union and a
 //! structure — in both directions, since what a request carries for such a member is read
 //! with the same format it is written with.
@@ -157,6 +161,63 @@ fn every_timestamp_member_of_the_model_declares_the_date_time_format() {
     assert!(
         timestamp_members >= 50,
         "the walk must have reached this model's timestamp members, got {timestamp_members}"
+    );
+}
+
+/// The rule on the model behind the WIDTH this service publishes a run window at: the two
+/// ends of a run window are exactly the members this model binds to its own `StartedAt` and
+/// `EndedAt` timestamp shapes, and every one of them is named `startedAt` or `endedAt`.
+///
+/// That is what lets `src/service/reported_instant_widths.rs` key the fixed millisecond width
+/// on the member's NAME rather than on a transcribed list of member ids: a read path the
+/// model adds later carries the same names, and a member bound to one of those shapes under
+/// any other name would be reported here rather than quietly published at the other width.
+#[test]
+fn a_run_window_is_bound_to_the_started_at_and_ended_at_shapes_under_those_names() {
+    let model = model();
+    let shapes = model
+        .get("shapes")
+        .and_then(Value::as_object)
+        .expect("the model must declare shapes");
+
+    // The two shapes this model declares for the ends of a run window.
+    let window_shapes = [
+        format!("{NAMESPACE}#StartedAt"),
+        format!("{NAMESPACE}#EndedAt"),
+    ];
+    // The member names the width is keyed on, as `reported_instant_widths` spells them.
+    let window_names = ["startedAt", "endedAt"];
+
+    let mut bound = 0_usize;
+    let mut misnamed: Vec<String> = Vec::new();
+    for (shape_id, shape) in shapes {
+        if !shape_id.starts_with(NAMESPACE) {
+            continue;
+        }
+        for (path, node) in member_nodes(shape_id, shape) {
+            let target = node.get("target").and_then(Value::as_str).unwrap_or("");
+            if !window_shapes.iter().any(|shape| shape == target) {
+                continue;
+            }
+            bound += 1;
+            let name = path.rsplit('$').next().unwrap_or_default();
+            if !window_names.contains(&name) {
+                misnamed.push(path);
+            }
+        }
+    }
+
+    assert!(
+        misnamed.is_empty(),
+        "every member bound to a run-window shape must be named startedAt or endedAt, got {} \
+         that are not: {misnamed:?}",
+        misnamed.len()
+    );
+    // A floor, so a walk that found nothing cannot pass as agreement: the session, the
+    // session action, the job, the step and the task each report a window on several paths.
+    assert!(
+        bound >= 10,
+        "the walk must have reached the members bound to a run-window shape, got {bound}"
     );
 }
 
