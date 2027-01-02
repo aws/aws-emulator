@@ -81,6 +81,11 @@ mod pattern_refusal_wording;
 #[cfg(test)]
 mod violation_value_elision;
 
+/// This crate's own test of the PATH a [`preference_violations`] record is built at — the
+/// element-position spelling the shared builder owns. See that module's docs.
+#[cfg(test)]
+mod element_position_path;
+
 /// This crate's own test that every gate of ONE request answers for ONE Region — the one
 /// [`request_region`] reads from its credential scope. See that module's docs.
 #[cfg(test)]
@@ -771,6 +776,11 @@ pub fn refuse_preferences(prefs: &ConnectionRecordingPreferences) -> Option<Stri
 /// The elision is RENDERING only: [`bucket_name_matches_model_pattern`] above runs on
 /// the value the caller sent, since eliding before the check would compare text nobody
 /// submitted.
+///
+/// The element tail of each path is built by the shared
+/// [`::service_common::validation::element_member_path`], the one home for the rule that
+/// a list element names its 1-based position before the collection step, so this service
+/// and the framework's own constraint walk cannot spell one position differently.
 #[must_use]
 pub fn preference_violations(prefs: &ConnectionRecordingPreferences) -> Vec<Violation> {
     prefs
@@ -783,12 +793,17 @@ pub fn preference_violations(prefs: &ConnectionRecordingPreferences) -> Vec<Viol
             // Spelled by the framework's own path builder, position included, so the
             // violation names the member exactly as the boundary walk would have — and
             // `constraint_message` maps that one spelling to the model's dotted path.
+            // The element tail (the list member, its 1-based position, the collection
+            // step and the element's member) comes from the shared builder, so the
+            // position rule is spelled in ONE place for every crate.
             path: path::join(&[
                 path::member("ConnectionRecordingPreferences"),
                 path::member("RecordingDestinations"),
-                path::member("S3Buckets"),
-                path::element(index + 1),
-                path::member("BucketName"),
+                ::service_common::validation::element_member_path(
+                    "S3Buckets",
+                    index,
+                    "BucketName",
+                ),
             ]),
             kind: ViolationKind::Pattern(BUCKET_NAME_PATTERN.to_string()),
             value: Some(
