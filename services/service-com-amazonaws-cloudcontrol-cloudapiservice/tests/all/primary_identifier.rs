@@ -224,6 +224,7 @@ async fn the_same_identifier_under_two_types_is_two_resources() {
         "RetentionInDays": 7,
         "LogGroupClass": "STANDARD",
         "Arn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, "log-group:shared:*"),
+        "LogGroupArn": engine::emulator_arn("logs", super::emulator::SIGNING_REGION, "log-group:shared"),
         "DataProtectionPolicy": {},
         "FieldIndexPolicies": [],
         "DeletionProtectionEnabled": false,

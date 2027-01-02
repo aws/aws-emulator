@@ -37,11 +37,15 @@ const PARAMETER: &str = "AWS::SSM::Parameter";
 /// The type whose resources live in the Amazon Kinesis Data Streams service's own store.
 const STREAM: &str = "AWS::Kinesis::Stream";
 
-/// The schema property carrying a log group's ARN, the one spelling of it the type declares.
+/// The schema property carrying a log group's ARN in the spelling that scopes the group's
+/// events, one of the two spellings of it the type declares.
 const ARN: &str = "Arn";
 
-/// The suffix the ARN the schema declares carries, which the owning service's OTHER spelling of
-/// it does not.
+/// The schema property carrying the OTHER spelling, the one without that suffix.
+const LOG_GROUP_ARN: &str = "LogGroupArn";
+
+/// The suffix the `Arn` the schema declares carries, which the schema's OTHER spelling of it
+/// does not.
 const EVENT_SCOPE_SUFFIX: &str = ":*";
 
 /// EVERY property the `AWS::Logs::LogGroup` schema declares.
@@ -57,6 +61,7 @@ const LOG_GROUP_PROPERTIES: &[&str] = &[
     "DeletionProtectionEnabled",
     "FieldIndexPolicies",
     "KmsKeyId",
+    "LogGroupArn",
     "LogGroupClass",
     "LogGroupName",
     "RetentionInDays",
@@ -317,8 +322,8 @@ async fn the_model_a_patched_log_group_reports_is_a_desired_state_the_schema_adm
     let model = emulator.properties(LOG_GROUP, &identifier).await;
 
     // The owning service's own reader answers a SECOND spelling of the group's ARN beside the
-    // one the schema declares, so the case discriminates: a projection of that reader's record
-    // would carry it.
+    // scoped one, and the type's schema declares a property for each: the post-patch model
+    // carries both, under their own keys and with the reader's own values.
     let entry = described(&emulator, name).await;
     let unscoped = entry["logGroupArn"].as_str().unwrap_or_default().to_string();
     assert!(
@@ -332,23 +337,23 @@ async fn the_model_a_patched_log_group_reports_is_a_desired_state_the_schema_adm
         "expected {ARN} to be the scoped spelling the owning service's reader answers, got \
          {model:?} against {entry:?}"
     );
-    assert!(
-        model
-            .as_object()
-            .is_some_and(|members| members.values().all(|held| held.as_str() != Some(&*unscoped))),
-        "the unscoped spelling is no property of {LOG_GROUP}, so it must appear under no key of \
-         a post-patch model, got {model:?}"
+    assert_eq!(
+        model[LOG_GROUP_ARN].as_str(),
+        Some(unscoped.as_str()),
+        "expected {LOG_GROUP_ARN} to be the unscoped spelling the owning service's reader \
+         answers, got {model:?} against {entry:?}"
     );
 
     // The documented round trip: that model, under a fresh identity and without the read-only
-    // property no desired state may set, is a desired state this API accepts — which it is only
-    // if every key it carries is one the type's schema declares.
+    // properties no desired state may set, is a desired state this API accepts — which it is
+    // only if every key it carries is one the type's schema declares.
     let copy_name = "round-tripped-group-copy";
     let mut desired: Map<String, Value> = model
         .as_object()
         .cloned()
         .unwrap_or_else(|| panic!("a resource model is an object, got {model:?}"));
     desired.remove(ARN);
+    desired.remove(LOG_GROUP_ARN);
     desired.insert("LogGroupName".to_string(), json!(copy_name));
     let (status, body) = emulator
         .create(LOG_GROUP, &Value::Object(desired), None)
@@ -367,11 +372,13 @@ async fn the_model_a_patched_log_group_reports_is_a_desired_state_the_schema_adm
     );
 
     // And the resource it created reads back as the same model, under its own identity and its
-    // own ARN — both the owning service's to compute, neither this suite's to spell.
+    // own ARNs — all three the owning service's to compute, none of them this suite's to spell.
     let copy = emulator.properties(LOG_GROUP, copy_name).await;
     let mut expected = model.clone();
     expected["LogGroupName"] = json!(copy_name);
-    expected[ARN] = described(&emulator, copy_name).await["arn"].clone();
+    let copy_entry = described(&emulator, copy_name).await;
+    expected[ARN] = copy_entry["arn"].clone();
+    expected[LOG_GROUP_ARN] = copy_entry["logGroupArn"].clone();
     assert_eq!(
         copy, expected,
         "expected the round-tripped group to carry the model it was created from, got {copy:?} \

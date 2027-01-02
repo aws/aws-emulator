@@ -281,6 +281,11 @@ async fn a_type_a_provider_stands_behind_is_served() {
                     super::emulator::SIGNING_REGION,
                     "log-group:/provisionable/group:*",
                 ),
+                "LogGroupArn": engine::emulator_arn(
+                    "logs",
+                    super::emulator::SIGNING_REGION,
+                    "log-group:/provisionable/group",
+                ),
                 "DataProtectionPolicy": {},
                 "FieldIndexPolicies": [],
                 "DeletionProtectionEnabled": false,
