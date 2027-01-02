@@ -282,7 +282,9 @@ async fn an_archive_that_is_not_active_is_refused_as_a_validation_failure() {
             );
             assert_eq!(
                 after["Retention"]["RetentionPeriod"].as_str(),
-                Some("PERMANENT"),
+                // The period the service applies to an archive whose create named none; see
+                // `archive_default_retention.rs`, which pins that value on its own.
+                Some("SIX_MONTHS"),
                 "case {case:?}: the refused request must not have moved the retention, got \
                  {after:?}"
             );

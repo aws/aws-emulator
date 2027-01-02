@@ -5,6 +5,10 @@
 //! drops the `ClientToken` recorded for its create; an id this service holds no relay for is
 //! refused with the modelled `ResourceNotFoundException`.
 //!
+//! A relay a stored rule set still relays through is NOT removed: that delete is refused with
+//! the modelled `ConflictException` naming the rule set
+//! (`crate::state::resource_references`), and the relay stays readable.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -144,6 +148,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
+
+        // A relay a stored rule set still relays through is not removed: the request conflicts
+        // with the configuration this account holds, which is the modelled
+        // `ConflictException`, and the scan runs BEFORE anything is written, so the refused
+        // relay is still there to read and the rule set still names a relay that resolves. An
+        // id that resolves to no stored relay references nothing, so such a request falls
+        // through to the not-found refusal below.
+        if let Some(message) =
+            crate::state::resource_references::relay_in_use_refusal(&store, &input.relay_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::modeled_with_status(
+                DeleteRelayErrorModeled::ConflictException(ConflictException {
+                    message: Some(message),
+                }),
+                crate::state::resource_references::RESOURCE_IN_USE_STATUS,
+            ));
+        }
 
         // The relay has to exist for there to be anything to delete: the modelled
         // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is

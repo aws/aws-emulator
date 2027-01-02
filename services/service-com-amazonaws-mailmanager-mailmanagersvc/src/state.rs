@@ -38,6 +38,10 @@ pub mod ingress_smtp;
 /// What one delivered message carries, and the metadata an archived copy of it reports.
 pub mod received_message;
 
+/// Which stored resource still names the resource a delete was asked to remove, and how that
+/// delete words its refusal.
+pub mod resource_references;
+
 /// The role a rule's action assumes: which value is one, and how a value that is not is
 /// refused.
 pub mod rule_action_role;
@@ -107,14 +111,15 @@ pub const TRAFFIC_POLICY_ID_PREFIX: &str = "tp-";
 /// where the form comes from (`IngressPointId` is likewise `@length 1..100` with no `@pattern`).
 pub const INGRESS_POINT_ID_PREFIX: &str = "inp-";
 
-/// The `RetentionPeriod` recorded for an archive created without a `Retention`.
+/// The `RetentionPeriod` an archive created without a `Retention` is retained for.
 ///
 /// The model declares no `@default` for `CreateArchiveRequest$Retention` yet makes
-/// `GetArchiveResponse$Retention` **required**, so a record must carry one. `PERMANENT`
-/// is the one `RetentionPeriod` value (see `crate::ops::types::RETENTION_PERIOD_VALUES`)
-/// under which no mail is ever automatically deleted, so it is the only default that
-/// cannot discard data the caller never asked to have discarded.
-pub const DEFAULT_RETENTION_PERIOD: &str = "PERMANENT";
+/// `GetArchiveResponse$Retention` **required**, so the service applies one: `SIX_MONTHS`,
+/// which is the period a read reports for an archive whose create named none — recorded
+/// behaviour, read from the `GetArchive` answer for such an archive in the wire corpus
+/// `simparity-wire-aws-v1`. An explicit `Retention` is stored as submitted and this value is
+/// never substituted for it.
+pub const DEFAULT_RETENTION_PERIOD: &str = "SIX_MONTHS";
 
 /// The region an ARN carries when the request names none; `::engine::emulator_arn`
 /// documents `us-east-1` as the emulator default.

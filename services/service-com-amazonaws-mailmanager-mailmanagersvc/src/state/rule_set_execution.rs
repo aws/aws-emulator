@@ -225,17 +225,15 @@ fn archive_message(
 
 /// The `ArchiveId` of the archive `target` names and that is ready to take mail, or `None` for
 /// a value naming no such archive.
+///
+/// The handles a `NameOrArn` may carry are read in one place, shared with the reference scan
+/// the deletes ask ([`super::resource_references::archive_named_by`]); what this path adds is
+/// the STATE: an archive that is not [`ARCHIVE_STATE_ACTIVE`] takes no mail.
 fn resolve_target_archive(
     store: &ComAmazonawsMailmanagerMailmanagersvcState,
     target: &str,
 ) -> Option<String> {
-    let by_id = store.archives.get(target);
-    let resolved = by_id.or_else(|| {
-        store
-            .archives
-            .values()
-            .find(|archive| archive.archive_arn == target || archive.archive_name == target)
-    })?;
+    let resolved = super::resource_references::archive_named_by(store, target)?;
     (resolved.archive_state == ARCHIVE_STATE_ACTIVE).then(|| resolved.archive_id.clone())
 }
 

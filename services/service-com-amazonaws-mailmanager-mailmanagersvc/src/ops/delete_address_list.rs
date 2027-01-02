@@ -5,6 +5,10 @@
 //! holds (which lives inside the record), so a following `GetAddressList` no longer
 //! resolves it and the freed `AddressListName` can be created again.
 //!
+//! A list a stored traffic policy or rule set still evaluates an address against is NOT
+//! removed: that delete is refused with the modelled `ConflictException` naming the
+//! referring resources (`crate::state::resource_references`), and the list stays readable.
+//!
 //! An `AddressListId` that resolves to no stored list is refused the way every
 //! address-list operation in this service refuses one (the modelled
 //! `ResourceNotFoundException`, the wording of
@@ -170,6 +174,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut store = state.lock();
+
+        // A list a stored traffic policy or rule set still evaluates an address against is not
+        // removed: the request conflicts with the configuration this account holds, which is
+        // the modelled `ConflictException`, and the scan runs BEFORE anything is written, so
+        // the refused list is still there to read and the policy still names a list that
+        // resolves. An id that resolves to no stored list references nothing, so such a
+        // request falls through to the not-found refusal below.
+        if let Some(message) =
+            crate::state::resource_references::address_list_in_use_refusal(&store, &input.address_list_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::modeled_with_status(
+                DeleteAddressListErrorModeled::ConflictException(ConflictException {
+                    message: Some(message),
+                }),
+                crate::state::resource_references::RESOURCE_IN_USE_STATUS,
+            ));
+        }
 
         // The list has to exist for there to be anything to delete: the modelled
         // `ResourceNotFoundException` ("Occurs when a requested resource is not found") is

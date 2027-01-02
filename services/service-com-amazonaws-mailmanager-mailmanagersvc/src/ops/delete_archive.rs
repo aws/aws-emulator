@@ -10,6 +10,10 @@
 //! `UpdateArchive`), so an unknown `ArchiveId` is refused with the modelled
 //! `ValidationException` (HTTP 400) — never a 501 and never a hollow 200.
 //!
+//! An archive a stored rule set still delivers to is NOT marked: that delete is refused with
+//! the modelled `ConflictException` naming the rule set
+//! (`crate::state::resource_references`), and the archive stays `ACTIVE`.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -155,6 +159,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = crate::state::now_millis();
         let mut store = state.lock();
         store.purge_permanently_deleted(now);
+
+        // An archive a stored rule set still delivers to is not marked for deletion: the
+        // request conflicts with the configuration this account holds, which is the modelled
+        // `ConflictException`. Asked BEFORE the state is written, so the refused archive stays
+        // `ACTIVE` and keeps taking the mail that rule set archives; asked before the
+        // already-pending refusal too, because what it reports is a reference ANOTHER resource
+        // holds, which the caller has to take out whichever state this archive is in. An id
+        // that resolves to no stored archive references nothing, so such a request falls
+        // through to the not-found refusal below.
+        if let Some(message) =
+            crate::state::resource_references::archive_in_use_refusal(&store, &input.archive_id)
+        {
+            return Err(crate::scaffolded::Scaffolded::modeled_with_status(
+                DeleteArchiveErrorModeled::ConflictException(ConflictException {
+                    message: Some(message),
+                }),
+                crate::state::resource_references::RESOURCE_IN_USE_STATUS,
+            ));
+        }
 
         let Some(record) = store.archives.get_mut(&input.archive_id) else {
             return Err(DeleteArchiveErrorModeled::ValidationException(ValidationException {
