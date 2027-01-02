@@ -23,7 +23,14 @@
 //! no resolver on the machine a client of this emulator runs on answers it with a port this
 //! process bound, so a client that does exactly what the member invites would leave this
 //! emulator entirely, and the workspace API keys and service-account tokens the control
-//! plane mints could never be used. That name stays one this emulator ANSWERS beside the
+//! plane mints could never be used. Writing those same labels over the zone RFC 6761 reserves
+//! for the loopback interface is no better: a resolver answers the single label that zone
+//! reserves and not labels somebody prepended to it, so such a name is one only this process
+//! can answer, and the client that was handed it still reaches nothing. What is announced is
+//! therefore an address the PLATFORM's own resolver answers with the interface the core binds
+//! on — the address the reading client is already talking to — which is what the suite
+//! `tests/all/announced_endpoint_is_dialable.rs` holds every projection to. That name stays
+//! one this emulator ANSWERS beside the
 //! announced address — a request that carries it as its `Host`, from a client whose own
 //! resolver points it here, is read back to the workspace it names
 //! ([`crate::state::workspace_id_at_endpoint_host`]) and served by the same plane, and the
