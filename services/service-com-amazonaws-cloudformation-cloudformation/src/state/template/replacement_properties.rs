@@ -2583,10 +2583,36 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         | crate::state::provisioner::apiportal_resources::APIPORTAL_PRODUCT_SHARING_POLICY => {
             crate::state::provisioner::apiportal_resources::APIPORTAL_CHILD_REPLACEMENT_PROPERTIES
         }
+        // An `AWS::WAFv2::RuleGroup` keeps the CAPACITY it was created with: "you can't change
+        // the capacity setting after you create a rule group" (`CreateRuleGroup$Capacity`), and
+        // `UpdateRuleGroup` carries no such member at all
+        // (`smithy_query(query="operation",operation="UpdateRuleGroup")`), so a declaration
+        // stating another capacity asks for a rule group this stack can only make by creating it
+        // again. The three parts of the type's primary identifier are create-only beside it, for
+        // the reason every composite identity's parts are ([`composite_identity_properties`]);
+        // the other three WAFv2 entity types declare no such property, so each keeps the parts of
+        // its identity alone.
+        WAFV2_RULE_GROUP => WAFV2_RULE_GROUP_REPLACEMENT_PROPERTIES,
+        // An `AWS::WAFv2::IPSet` keeps the ADDRESS VERSION it was created for: `UpdateIPSet`
+        // carries the set's addresses and no `IPAddressVersion` at all
+        // (`smithy_query(query="operation",operation="UpdateIPSet")`), that member belonging to
+        // `CreateIPSet` alone, so a declaration stating the other version asks for a set this
+        // stack can only make by creating it again. The three parts of the type's primary
+        // identifier are create-only beside it, as above.
+        WAFV2_IP_SET => WAFV2_IP_SET_REPLACEMENT_PROPERTIES,
         _ => service_catalog_replacement_properties(resource_type)
             .unwrap_or_else(|| composite_identity_properties(resource_type)),
     }
 }
+
+/// The properties of an `AWS::WAFv2::RuleGroup` no rule group that exists can take a new value
+/// for: the capacity its create fixed, and the three parts of the triple that identifies it.
+const WAFV2_RULE_GROUP_REPLACEMENT_PROPERTIES: &[&str] = &["Capacity", "Name", "Id", "Scope"];
+
+/// The properties of an `AWS::WAFv2::IPSet` no IP set that exists can take a new value for: the
+/// address version its create fixed, and the three parts of the triple that identifies it.
+const WAFV2_IP_SET_REPLACEMENT_PROPERTIES: &[&str] =
+    &["IPAddressVersion", "Name", "Id", "Scope"];
 
 /// The properties of this type the OWNING SERVICE cannot take back OFF a resource that already
 /// exists: a declaration that DROPS one asks for a resource the one in force cannot become — no

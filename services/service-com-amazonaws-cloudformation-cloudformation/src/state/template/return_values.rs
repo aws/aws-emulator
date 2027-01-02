@@ -203,6 +203,27 @@ pub fn list_attribute(
     (!elements.is_empty()).then_some(elements)
 }
 
+/// Which of the attributes a type publishes are BOOLEAN-valued: a WAF logging configuration's
+/// `ManagedByFirewallManager` ("indicates whether the logging configuration was created by
+/// Firewall Manager", `LoggingConfiguration$ManagedByFirewallManager` in that service's own
+/// model, and a boolean in the resource type's schema too).
+///
+/// A resource's record holds every attribute as TEXT — one string per attribute — but "Fn::GetAtt
+/// returns the value of an attribute from a resource in the template", and what a property of
+/// another resource receives is that value with the TYPE the publishing type declares for it: a
+/// boolean attribute fed into a boolean property is a boolean, not the text it is stored as, so
+/// the owning service's own request validator takes it. This is the catalogue that typing is
+/// keyed on ([`resolved_value`]); a type with no entry publishes no boolean return value, so
+/// every attribute of it resolves as the text it is stored as.
+pub fn published_boolean_attribute_names(resource_type: &str) -> &'static [&'static str] {
+    match resource_type {
+        crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_CONFIGURATION => {
+            crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_BOOLEAN_ATTRIBUTES
+        }
+        _ => &[],
+    }
+}
+
 /// Whether a resource publishes `attribute` at all: as a value of its own, or as the
 /// list-valued attribute its elements make up.
 pub fn publishes_attribute(attributes: &BTreeMap<String, String>, attribute: &str) -> bool {
@@ -4037,7 +4058,13 @@ pub(super) fn resolved_value(
                 // evaluating an output cannot.
                 let resolved = intrinsic(name, argument, scope, depth, budget)?;
                 return match bounded(resolved, budget)? {
-                    Resolved::Text(text) => Some(Value::String(text)),
+                    // An attribute the publishing type declares BOOLEAN carries the boolean
+                    // rather than the text the record stores it as, so a property typed boolean
+                    // receives one ([`typed_boolean_attribute`]).
+                    Resolved::Text(text) => Some(
+                        typed_boolean_attribute(name, argument, scope, &text)
+                            .map_or(Value::String(text), Value::Bool),
+                    ),
                     Resolved::List(items) => {
                         Some(Value::Array(items.into_iter().map(Value::String).collect()))
                     }
@@ -4071,6 +4098,31 @@ pub(super) fn resolved_value(
             Some(scalar.clone())
         }
     }
+}
+
+/// The BOOLEAN one resolved `Fn::GetAtt` carries, where the type publishing the attribute
+/// declares that return value a boolean ([`published_boolean_attribute_names`]); `None` for
+/// every other expression and every other attribute, which carry the text they resolved to.
+///
+/// The attribute's value is read back from the text the resource's record stores it as, in the
+/// one spelling a boolean has in a property document (`true`/`false`), so what is published is
+/// what the owning service reported and never a value computed here: a record carrying anything
+/// else under such an attribute is not a boolean, and the expression resolves as the text it is.
+fn typed_boolean_attribute(
+    name: &str,
+    argument: &Value,
+    scope: &Scope<'_>,
+    text: &str,
+) -> Option<bool> {
+    if name != FN_GET_ATT {
+        return None;
+    }
+    let (logical_id, attribute) = named_attribute(argument)?;
+    let resource = scope.resources.get(&logical_id)?;
+    published_boolean_attribute_names(&resource.resource_type)
+        .contains(&attribute.as_str())
+        .then(|| text.parse::<bool>().ok())
+        .flatten()
 }
 
 /// The intrinsic function a single-member object names, if it names one: `Ref`, or one of

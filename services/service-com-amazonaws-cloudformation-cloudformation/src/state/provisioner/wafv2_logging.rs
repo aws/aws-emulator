@@ -69,6 +69,14 @@ const WAFV2_LOG_SCOPE: &str = "LogScope";
 /// value — so it is reported as an attribute of the resource rather than sent.
 const WAFV2_MANAGED_BY_FIREWALL_MANAGER: &str = "ManagedByFirewallManager";
 
+/// The return values this type publishes that are BOOLEAN-valued, which is that one member:
+/// `LoggingConfiguration$ManagedByFirewallManager` is a boolean in AWS WAF's own model and in
+/// the resource type's schema alike, so a declaration that feeds it into a boolean property of
+/// another resource feeds a boolean
+/// ([`crate::state::template::published_boolean_attribute_names`] keys the typing on this).
+pub(in crate::state) const WAFV2_LOGGING_BOOLEAN_ATTRIBUTES: &[&str] =
+    &[WAFV2_MANAGED_BY_FIREWALL_MANAGER];
+
 /// Every property the type publishes, which is what a declaration may state: a property no arm
 /// here maps onto the put's own request is refused rather than dropped silently.
 pub(in crate::state) const WAFV2_LOGGING_CONFIGURATION_PROPERTIES: &[&str] = &[

@@ -158,6 +158,54 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // Each of the four WAFv2 ENTITY types has an `Update…` of its own that "completely
+            // replaces the mutable specifications that you already have" for the entity with the
+            // ones the call provides, taking the type's properties as its own members together
+            // with the triple the entity is addressed by and the lock token the entity stands
+            // at — so a changed declaration of one reaches the entity where it stands rather
+            // than replacing it, and the entity keeps the `Id` and the ARN AWS WAF minted for
+            // it. Its name and its scope are parts of that triple, so a declaration restating
+            // either asks for a different entity and is a replacement
+            // ([`super::template::composite_identity_properties`]); its `Tags` travel
+            // separately ([`Self::retag`]), none of these updates carrying the member at all.
+            // The arms differ only in the operation names ([`Wafv2Calls`]). Boxed, as the arms
+            // that reach a service through another of this emulator's own are.
+            Self::Wafv2WebAcl => Box::pin(update_wafv2_entity(
+                ctx,
+                region,
+                resource,
+                declared,
+                WAFV2_WEB_ACL_CALLS,
+            ))
+            .await
+            .map(Some),
+            Self::Wafv2RuleGroup => Box::pin(update_wafv2_entity(
+                ctx,
+                region,
+                resource,
+                declared,
+                WAFV2_RULE_GROUP_CALLS,
+            ))
+            .await
+            .map(Some),
+            Self::Wafv2IpSet => Box::pin(update_wafv2_entity(
+                ctx,
+                region,
+                resource,
+                declared,
+                WAFV2_IP_SET_CALLS,
+            ))
+            .await
+            .map(Some),
+            Self::Wafv2RegexPatternSet => Box::pin(update_wafv2_entity(
+                ctx,
+                region,
+                resource,
+                declared,
+                WAFV2_REGEX_PATTERN_SET_CALLS,
+            ))
+            .await
+            .map(Some),
             // `PutLoggingConfiguration` "completely replaces any mutable specifications that
             // you already have for a logging configuration with the ones that you provide to
             // this call", so it is this type's update as well as its create, addressed by the

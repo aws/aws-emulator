@@ -1190,6 +1190,9 @@ pub(super) fn read_only_reason(resource_type: &str, property: &str) -> String {
         crate::state::template::ReadOnlyWording::Clause => {
             format!("{property} is a read only property")
         }
+        crate::state::template::ReadOnlyWording::Capitalised => {
+            format!("{property} is a Read-Only property")
+        }
     }
 }
 

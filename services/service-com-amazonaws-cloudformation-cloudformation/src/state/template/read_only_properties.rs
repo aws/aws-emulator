@@ -99,6 +99,16 @@ pub const READ_ONLY_PROPERTIES: &[ReadOnlyProperties] = &[
         resource_type: super::ACM_ACME_ENDPOINT,
         read_only: &[crate::state::provisioner::acm_resources::ACME_ENDPOINT_URL_ATTRIBUTE],
     },
+    // `AWS::WAFv2::LoggingConfiguration`: the `ManagedByFirewallManager` flag, which says whether
+    // Firewall Manager created the configuration. `PutLoggingConfiguration` takes the
+    // `LoggingConfiguration` the type's other properties ARE and nothing else
+    // (`smithy_query(query="operation",operation="PutLoggingConfiguration")`), so the flag is no
+    // input to any call the type makes: it is that service's own to report, which
+    // `GetLoggingConfiguration` is what does ([`crate::state::provisioner::wafv2_logging`]).
+    ReadOnlyProperties {
+        resource_type: crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_CONFIGURATION,
+        read_only: crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_BOOLEAN_ATTRIBUTES,
+    },
     // `AWS::ApplicationInsights::Application`: the `ApplicationARN` Application Insights
     // addresses the application by, which that service builds from the resource group the
     // application monitors and no member of `CreateApplication` accepts.
@@ -613,6 +623,11 @@ pub const REFUSED_READ_ONLY_PROPERTIES: &[RefusedReadOnlyProperties] = &[
         refused: &[SQS_QUEUE_URL],
         wording: ReadOnlyWording::Sentence,
     },
+    RefusedReadOnlyProperties {
+        resource_type: crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_CONFIGURATION,
+        refused: crate::state::provisioner::wafv2_logging::WAFV2_LOGGING_BOOLEAN_ATTRIBUTES,
+        wording: ReadOnlyWording::Capitalised,
+    },
 ];
 
 /// One type's read-only properties its own handler refuses a declaration for, and the text it
@@ -642,6 +657,9 @@ pub enum ReadOnlyWording {
     /// The same statement as a CLAUSE, unhyphenated and closed by nothing:
     /// `<Property> is a read only property`
     Clause,
+    /// The same clause with the classification CAPITALISED as the schema spells it, hyphenated
+    /// and closed by nothing: `<Property> is a Read-Only property`
+    Capitalised,
 }
 
 /// The properties of `resource_type` its schema marks read-only ([`READ_ONLY_PROPERTIES`]),

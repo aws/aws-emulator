@@ -22,6 +22,16 @@ pub(crate) const WAFV2_TARGET_PREFIX: &str = "AWSWAF_20190729";
 /// couldn't perform the operation because your resource doesn't exist").
 pub(crate) const WAFV2_NONEXISTENT_ITEM: &str = "WAFNonexistentItemException";
 
+/// The code an answer of this service carries when the request could not be MADE at all — one
+/// that left out a member the call cannot address or mint the entity without, the namespace it
+/// lives in above all, which every one of these calls declares `@required`.
+///
+/// It is not one of AWS WAF's own modelled exceptions: the call never got as far as the entity,
+/// so what the answer names is the REQUEST. Which `HandlerErrorCode` class the providers of
+/// these types file such a refusal under is stated beside the rest of the per-type reporting
+/// ([`Provisioner::handler_error_class`]), this being the code that decides it.
+pub(crate) const WAFV2_UNMAKEABLE_CALL: &str = "ValidationException";
+
 /// The member every WAFv2 create answers the created entity's high-level information under:
 /// its name, the `Id` WAF assigned and the `ARN` WAF built, "that you provide to operations
 /// like `AssociateWebACL`" (`WebACLSummary`, and the same shape per entity kind).
@@ -79,18 +89,21 @@ pub(crate) enum Wafv2Spelling {
     Template,
 }
 
-/// The calls one KIND of WAFv2 entity is created, read and deleted through.
+/// The calls one KIND of WAFv2 entity is created, read, CHANGED and deleted through.
 ///
 /// The four types this emulator provisions differ only in these names: each `Create…` takes
 /// the type's properties as its own members and answers a [`WAFV2_SUMMARY`], each `Get…`
 /// answers the entity under its own member beside the `LockToken` that read marks its state
-/// at, and each `Delete…` takes `Name`, `Scope`, `Id` and that `LockToken`. So one create,
-/// read and delete serve all four, and adding a WAFv2 type is a table entry.
+/// at, each `Update…` takes those same properties together with `Name`, `Scope`, `Id` and that
+/// token, and each `Delete…` takes `Name`, `Scope`, `Id` and the token. So one create, read,
+/// update and delete serve all four, and adding a WAFv2 type is a table entry.
 pub(crate) struct Wafv2Calls {
     /// The operation that creates one.
     pub(crate) create: &'static str,
     /// The operation that reads one back.
     pub(crate) get: &'static str,
+    /// The operation that applies a changed configuration to one that already exists.
+    pub(crate) update: &'static str,
     /// The member `get` answers the entity under (`WebACL`, `IPSet`, …).
     pub(crate) entity: &'static str,
     /// The operation that deletes one.
@@ -114,6 +127,7 @@ const WAFV2_LABEL_NAMESPACE: &str = "LabelNamespace";
 pub(crate) const WAFV2_WEB_ACL_CALLS: &Wafv2Calls = &Wafv2Calls {
     create: "CreateWebACL",
     get: "GetWebACL",
+    update: "UpdateWebACL",
     entity: "WebACL",
     delete: "DeleteWebACL",
     published: &[WAFV2_CAPACITY, WAFV2_LABEL_NAMESPACE],
@@ -122,6 +136,7 @@ pub(crate) const WAFV2_WEB_ACL_CALLS: &Wafv2Calls = &Wafv2Calls {
 pub(crate) const WAFV2_RULE_GROUP_CALLS: &Wafv2Calls = &Wafv2Calls {
     create: "CreateRuleGroup",
     get: "GetRuleGroup",
+    update: "UpdateRuleGroup",
     entity: "RuleGroup",
     delete: "DeleteRuleGroup",
     published: &[WAFV2_LABEL_NAMESPACE],
@@ -130,6 +145,7 @@ pub(crate) const WAFV2_RULE_GROUP_CALLS: &Wafv2Calls = &Wafv2Calls {
 pub(crate) const WAFV2_IP_SET_CALLS: &Wafv2Calls = &Wafv2Calls {
     create: "CreateIPSet",
     get: "GetIPSet",
+    update: "UpdateIPSet",
     entity: "IPSet",
     delete: "DeleteIPSet",
     published: &[],
@@ -138,6 +154,7 @@ pub(crate) const WAFV2_IP_SET_CALLS: &Wafv2Calls = &Wafv2Calls {
 pub(crate) const WAFV2_REGEX_PATTERN_SET_CALLS: &Wafv2Calls = &Wafv2Calls {
     create: "CreateRegexPatternSet",
     get: "GetRegexPatternSet",
+    update: "UpdateRegexPatternSet",
     entity: "RegexPatternSet",
     delete: "DeleteRegexPatternSet",
     published: &[],
@@ -247,6 +264,77 @@ async fn wafv2_published_attributes(
         .map(|member| (*member, *member))
         .collect();
     Ok(reported_attributes(&entity, &published))
+}
+
+/// The member every WAFv2 update and delete carries the state the entity was last read at
+/// under: "WAF uses the token to ensure that no changes have been made to the entity since you
+/// last retrieved it" (`UpdateWebACLRequest$LockToken`, `@required`, and the same member on
+/// every one of these types' updates and deletes).
+const WAFV2_LOCK_TOKEN: &str = "LockToken";
+/// Apply a CHANGED declaration to the WAFv2 entity the stack already created, through that
+/// type's own `Update…` ([`Wafv2Calls::update`]), and answer the values the entity publishes
+/// now that the change is in force.
+///
+/// Each of these updates "completely replaces the mutable specifications that you already have
+/// for the [entity] with the ones that you provide to this call", taking the type's properties
+/// as its own members under exactly the names the template writes them in — so the evaluated
+/// property document goes through as it stands, with the three members that ADDRESS the entity
+/// (its name, the scope it lives in and the `Id` AWS WAF assigned) taken from the identity that
+/// service really minted ([`wafv2_entity_key`]) rather than from the declaration, and the
+/// members whose spelling differs between the two sides put in the API's spelling
+/// ([`wafv2_spelled`]).
+///
+/// The call carries the `LockToken` of the entity AS IT STANDS — "you provide the token to
+/// operations like update and delete. WAF uses the token to ensure that no changes have been
+/// made to the entity since you last retrieved it" — so the entity is read first and the token
+/// that read answered is what the update is made with. An entity WAF no longer holds answers
+/// that read with its own not-found refusal, which is what the stack reports: there is nothing
+/// under that triple for an update to act on.
+///
+/// `Tags` travel separately, through that service's own tagging calls, because none of these
+/// updates carries the member at all.
+///
+/// Nothing here judges the declared document: two rules claiming one name, a reference naming
+/// no entity of the scope, a rule list past the per-web-ACL capacity ceiling are each AWS WAF's
+/// own refusal of the call, and that refusal is what fails the resource — so what the stack
+/// reports is the message and the code that service answered rather than an account of this
+/// emulator.
+pub(crate) async fn update_wafv2_entity(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    calls: &'static Wafv2Calls,
+) -> Result<Created, Refusal> {
+    let key = wafv2_entity_key(resource);
+    // Read through the call itself rather than through [`read_wafv2_entity`], so an entity
+    // that service no longer holds stays ITS refusal: an update addressed at a triple nothing
+    // holds has no resource to act on, and there is no lock token to make the call with either.
+    let answered = call_wafv2(ctx, region, calls.get, &key).await?;
+    let Some(lock_token) = answered.get(WAFV2_LOCK_TOKEN).and_then(scalar_text) else {
+        return Err(Refusal {
+            code: UNIDENTIFIED_FAILURE.to_string(),
+            message: format!("{} answered no LockToken", calls.get),
+        });
+    };
+    let spelled = wafv2_spelled(declared, 0, Wafv2Spelling::Wire)?;
+    let mut request = spelled.as_object().cloned().unwrap_or_default();
+    request.remove("Tags");
+    if let Some(members) = key.as_object() {
+        for (member, value) in members {
+            request.insert(member.clone(), value.clone());
+        }
+    }
+    request.insert(WAFV2_LOCK_TOKEN.to_string(), Value::String(lock_token));
+    call_wafv2(ctx, region, calls.update, &Value::Object(request)).await?;
+    // The values only AWS WAF holds follow from the document it now stores — a web ACL's
+    // `Capacity` is DERIVED from the rules that service kept — so they are read off the entity
+    // again, exactly as the create reads them.
+    let name = key.get("Name").and_then(scalar_text).unwrap_or_default();
+    let id = key.get("Id").and_then(scalar_text).unwrap_or_default();
+    let attributes =
+        wafv2_published_attributes(ctx, region, &name, &id, resource, calls).await?;
+    Ok(Created::attributes(attributes))
 }
 
 /// The physical resource id of one WAFv2 entity: the triple its type's primary identifier is —

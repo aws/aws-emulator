@@ -748,6 +748,29 @@ impl Provisioner {
         if matches!(self, Self::EventsRule) {
             return super::provisioning::HANDLER_ERROR_SERVICE_FAILED;
         }
+        // The providers of the four AWS WAF (WAFv2) ENTITY types map none of the refusals that
+        // service answers a call it will NOT ACT ON AT ALL — one whose declaration left out a
+        // member the call cannot address or mint the entity without, the namespace it lives in
+        // above all — so such a refusal is filed under the not-found class rather than under the
+        // one a refused REQUEST falls in. Recorded behaviour, read from the reason of the failed
+        // resource of a stack declaring an entity with no `Scope` (in the behavioral corpus
+        // `simparity-behavioral-aws-v1`, check `cloudformation__wafv2.deploy-regexpatternset-\
+        // without-scope-rejected`, whose reason closes `HandlerErrorCode: NotFound`), and
+        // decided — as everywhere here — by the CODE that service answered rather than by its
+        // message, so every refusal it answers under that code is reported this way whichever
+        // member the declaration left out. Every OTHER refusal of these types keeps the class
+        // its own code falls in: an illegal rule list, a dangling reference and an exhausted
+        // quota are each an answer about a call that WAS made.
+        if matches!(
+            self,
+            Self::Wafv2WebAcl
+                | Self::Wafv2RuleGroup
+                | Self::Wafv2IpSet
+                | Self::Wafv2RegexPatternSet
+        ) && code == WAFV2_UNMAKEABLE_CALL
+        {
+            return super::provisioning::HANDLER_ERROR_NOT_FOUND;
+        }
         let references_another_resource = match self {
             // A record set is written INSIDE a hosted zone its declaration names
             // (`HostedZoneId`/`HostedZoneName`), and the record set itself is the resource

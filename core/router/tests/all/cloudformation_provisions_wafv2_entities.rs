@@ -42,7 +42,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // The awsQuery wire helpers this test crate publishes ONCE, in `query_wire`: a suite that
 // writes its own percent-encoder or element reader drifts from the others.
-use crate::query_wire::{elements, form_encode, is_waf_entity_id, opt_element};
+use crate::query_wire::{elements, form_encode, is_waf_entity_id, members_of, opt_element};
 
 /// The region every request here is signed for, and so the region the stack's entities
 /// belong to.
@@ -701,6 +701,603 @@ async fn deleting_the_stack_deletes_the_wafv2_entities_it_created() {
              WAFNonexistentItemException, got {status} with {answer}",
             entity.get,
             entity.name
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A CHANGED declaration of a WAFv2 entity: a stack UPDATE is carried out by that type's own
+// `Update…`, and a change that service refuses is relayed as its own refusal.
+// ---------------------------------------------------------------------------
+
+/// How long a poll of a stack's status keeps looking before giving up. Generous by design:
+/// the condition is what the test waits for, never a fixed span, so a loaded host only takes
+/// more turns of the loop.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// How long a poll waits before looking again.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(20);
+
+/// The status a stack RESTS in, with the `DescribeStacks` body it was read from: looked at
+/// again until the reported status is no longer an in-progress one, or [`PATIENCE`] passes.
+async fn settled(router: &MultiServiceRouter, case: &str, stack_name: &str) -> (String, String) {
+    let giving_up_at = std::time::Instant::now() + PATIENCE;
+    loop {
+        let (status, body) =
+            cloudformation(router, "DescribeStacks", &[("StackName", stack_name)]).await;
+        assert!(
+            status == 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body {body}"
+        );
+        let reported = opt_element(&body, "StackStatus").unwrap_or_default();
+        if !reported.is_empty() && !reported.ends_with("_IN_PROGRESS") {
+            return (reported, body);
+        }
+        assert!(
+            std::time::Instant::now() < giving_up_at,
+            "case {case:?}: the stack never rested, last reported {reported:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN_AFTER).await;
+    }
+}
+
+/// Every `ResourceStatusReason` the stack recorded for `logical_id` at `resource_status`, in
+/// the order `DescribeStackEvents` reports them.
+async fn failure_reasons(
+    router: &MultiServiceRouter,
+    case: &str,
+    stack_name: &str,
+    logical_id: &str,
+    resource_status: &str,
+) -> Vec<String> {
+    let (status, body) =
+        cloudformation(router, "DescribeStackEvents", &[("StackName", stack_name)]).await;
+    assert!(
+        status == 200,
+        "case {case:?}: expected HTTP 200 from DescribeStackEvents, got {status} with {body}"
+    );
+    members_of(&body)
+        .into_iter()
+        .filter(|event| {
+            opt_element(event, "LogicalResourceId").as_deref() == Some(logical_id)
+                && opt_element(event, "ResourceStatus").as_deref() == Some(resource_status)
+        })
+        .filter_map(|event| elements(event, "ResourceStatusReason").into_iter().next())
+        .collect()
+}
+
+/// The `HandlerErrorCode` a resource-handler failure reason closes with, which is the
+/// machine-readable classification a client branches on:
+/// `… (RequestToken: <id>, HandlerErrorCode: <code>)`.
+fn handler_error_code(reason: &str) -> Option<&str> {
+    reason
+        .rsplit_once("HandlerErrorCode: ")
+        .map(|(_, tail)| tail.trim_end_matches(')'))
+}
+
+/// The rules an entity carries, each as `<name>@<priority>`, in the order that service
+/// reports them — which is the order `Priority` puts them in.
+fn rule_order(entity: &Value) -> Value {
+    let rules = entity
+        .get("Rules")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Value::Array(
+        rules
+            .iter()
+            .map(|rule| {
+                Value::String(format!(
+                    "{}@{}",
+                    rule.get("Name").and_then(Value::as_str).unwrap_or("<none>"),
+                    rule.get("Priority")
+                        .map_or("<none>".to_string(), ToString::to_string),
+                ))
+            })
+            .collect(),
+    )
+}
+
+/// The addresses an IP set carries, as that service reports them.
+fn addresses(entity: &Value) -> Value {
+    entity.get("Addresses").cloned().unwrap_or(Value::Null)
+}
+
+/// The patterns a regex pattern set carries, as that service reports them — each a `Regex`
+/// structure whose `RegexString` is the expression itself.
+fn patterns(entity: &Value) -> Value {
+    entity
+        .get("RegularExpressionList")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// One entity of the updated stack: how it is read back, what the change shows in, and what
+/// that has to read as once the change is in force.
+struct Changed {
+    logical_id: &'static str,
+    get: &'static str,
+    entity_member: &'static str,
+    name: &'static str,
+    id_output: &'static str,
+    arn_output: &'static str,
+    /// What the change shows in, projected off the entity that service reports.
+    reads: fn(&Value) -> Value,
+    /// What that projection must be after the update, as JSON text.
+    expected: &'static str,
+}
+
+/// The entities the updated stack declares, one per WAFv2 ENTITY kind — the class the rule
+/// generalises over — each with a DIFFERENT kind of change: a rule added at a priority ahead
+/// of the rule that was there (a web ACL and a rule group), a whole new address list (an IP
+/// set) and a whole new pattern list (a regex pattern set).
+const CHANGED: &[Changed] = &[
+    Changed {
+        logical_id: "Acl",
+        get: "GetWebACL",
+        entity_member: "WebACL",
+        name: "changed-stack-acl",
+        id_output: "AclId",
+        arn_output: "AclArn",
+        reads: rule_order,
+        expected: r#"["deny-first-path@0","deny-second-path@5"]"#,
+    },
+    Changed {
+        logical_id: "Guard",
+        get: "GetRuleGroup",
+        entity_member: "RuleGroup",
+        name: "changed-stack-group",
+        id_output: "GuardId",
+        arn_output: "GuardArn",
+        reads: rule_order,
+        expected: r#"["count-probes@2","count-scans@7"]"#,
+    },
+    Changed {
+        logical_id: "Blocked",
+        get: "GetIPSet",
+        entity_member: "IPSet",
+        name: "changed-stack-addresses",
+        id_output: "BlockedId",
+        arn_output: "BlockedArn",
+        reads: addresses,
+        expected: r#"["198.51.100.0/24","192.0.2.5/32"]"#,
+    },
+    Changed {
+        logical_id: "Patterns",
+        get: "GetRegexPatternSet",
+        entity_member: "RegexPatternSet",
+        name: "changed-stack-patterns",
+        id_output: "PatternsId",
+        arn_output: "PatternsArn",
+        reads: patterns,
+        expected: r#"[{"RegexString":"^/second"},{"RegexString":"\\.json$"}]"#,
+    },
+];
+
+/// The stack the in-place-change test deploys, in its FIRST form.
+const BEFORE_THE_CHANGE: &str = r#"{"Resources":{
+       "Acl":{"Type":"AWS::WAFv2::WebACL","Properties":{
+         "Name":"changed-stack-acl","Scope":"REGIONAL","DefaultAction":{"Allow":{}},
+         "VisibilityConfig":{"SampledRequestsEnabled":true,
+           "CloudWatchMetricsEnabled":true,"MetricName":"changedStackAcl"},
+         "Rules":[{"Name":"deny-second-path","Priority":5,"Action":{"Block":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":true,
+             "CloudWatchMetricsEnabled":true,"MetricName":"denySecond"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/second",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}}]}},
+       "Guard":{"Type":"AWS::WAFv2::RuleGroup","Properties":{
+         "Name":"changed-stack-group","Scope":"REGIONAL","Capacity":100,
+         "VisibilityConfig":{"SampledRequestsEnabled":false,
+           "CloudWatchMetricsEnabled":false,"MetricName":"changedStackGuard"},
+         "Rules":[{"Name":"count-scans","Priority":7,"Action":{"Count":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":false,
+             "CloudWatchMetricsEnabled":false,"MetricName":"countScans"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/scan",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}}]}},
+       "Blocked":{"Type":"AWS::WAFv2::IPSet","Properties":{
+         "Name":"changed-stack-addresses","Scope":"REGIONAL",
+         "IPAddressVersion":"IPV4","Addresses":["203.0.113.0/24"]}},
+       "Patterns":{"Type":"AWS::WAFv2::RegexPatternSet","Properties":{
+         "Name":"changed-stack-patterns","Scope":"REGIONAL",
+         "RegularExpressionList":[{"RegexString":"^/first"}]}}},
+     "Outputs":{"AclId":{"Value":{"Fn::GetAtt":["Acl","Id"]}},
+       "AclArn":{"Value":{"Fn::GetAtt":["Acl","Arn"]}},
+       "GuardId":{"Value":{"Fn::GetAtt":["Guard","Id"]}},
+       "GuardArn":{"Value":{"Fn::GetAtt":["Guard","Arn"]}},
+       "BlockedId":{"Value":{"Fn::GetAtt":["Blocked","Id"]}},
+       "BlockedArn":{"Value":{"Fn::GetAtt":["Blocked","Arn"]}},
+       "PatternsId":{"Value":{"Fn::GetAtt":["Patterns","Id"]}},
+       "PatternsArn":{"Value":{"Fn::GetAtt":["Patterns","Arn"]}}}}"#;
+
+/// The same stack with every entity's MUTABLE configuration changed — and every create-only
+/// property (each name, each scope, the rule group's capacity, the IP set's address version)
+/// stated exactly as before, so nothing here asks for a replacement.
+const AFTER_THE_CHANGE: &str = r#"{"Resources":{
+       "Acl":{"Type":"AWS::WAFv2::WebACL","Properties":{
+         "Name":"changed-stack-acl","Scope":"REGIONAL","DefaultAction":{"Block":{}},
+         "VisibilityConfig":{"SampledRequestsEnabled":true,
+           "CloudWatchMetricsEnabled":true,"MetricName":"changedStackAcl"},
+         "Rules":[{"Name":"deny-second-path","Priority":5,"Action":{"Block":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":true,
+             "CloudWatchMetricsEnabled":true,"MetricName":"denySecond"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/second",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}},
+          {"Name":"deny-first-path","Priority":0,"Action":{"Block":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":true,
+             "CloudWatchMetricsEnabled":true,"MetricName":"denyFirst"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/first",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}}]}},
+       "Guard":{"Type":"AWS::WAFv2::RuleGroup","Properties":{
+         "Name":"changed-stack-group","Scope":"REGIONAL","Capacity":100,
+         "VisibilityConfig":{"SampledRequestsEnabled":false,
+           "CloudWatchMetricsEnabled":false,"MetricName":"changedStackGuard"},
+         "Rules":[{"Name":"count-scans","Priority":7,"Action":{"Count":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":false,
+             "CloudWatchMetricsEnabled":false,"MetricName":"countScans"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/scan",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}},
+          {"Name":"count-probes","Priority":2,"Action":{"Count":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":false,
+             "CloudWatchMetricsEnabled":false,"MetricName":"countProbes"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/probe",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}}]}},
+       "Blocked":{"Type":"AWS::WAFv2::IPSet","Properties":{
+         "Name":"changed-stack-addresses","Scope":"REGIONAL",
+         "IPAddressVersion":"IPV4","Addresses":["198.51.100.0/24","192.0.2.5/32"]}},
+       "Patterns":{"Type":"AWS::WAFv2::RegexPatternSet","Properties":{
+         "Name":"changed-stack-patterns","Scope":"REGIONAL",
+         "RegularExpressionList":[{"RegexString":"^/second"},{"RegexString":"\\.json$"}]}}},
+     "Outputs":{"AclId":{"Value":{"Fn::GetAtt":["Acl","Id"]}},
+       "AclArn":{"Value":{"Fn::GetAtt":["Acl","Arn"]}},
+       "GuardId":{"Value":{"Fn::GetAtt":["Guard","Id"]}},
+       "GuardArn":{"Value":{"Fn::GetAtt":["Guard","Arn"]}},
+       "BlockedId":{"Value":{"Fn::GetAtt":["Blocked","Id"]}},
+       "BlockedArn":{"Value":{"Fn::GetAtt":["Blocked","Arn"]}},
+       "PatternsId":{"Value":{"Fn::GetAtt":["Patterns","Id"]}},
+       "PatternsArn":{"Value":{"Fn::GetAtt":["Patterns","Arn"]}}}}"#;
+
+/// RULE: a stack UPDATE over a changed declaration of a WAFv2 entity is carried out by that
+/// type's own `Update…`, which "completely replaces the mutable specifications that you
+/// already have" — so the entity KEEPS the identity AWS WAF minted for it (its `Id` and its
+/// ARN), the stack settles `UPDATE_COMPLETE`, and that service reports the configuration the
+/// new declaration states.
+///
+/// The rows span the class the rule generalises over: each of the four WAFv2 ENTITY kinds, and
+/// a different kind of change in each — a rule added at a priority AHEAD of the one that was
+/// there (a web ACL and a rule group, which is also what pins that the rules read back in
+/// `Priority` order rather than in the order the template wrote them), a whole new address
+/// list, and a whole new pattern list. The web ACL's default action changes too, so a change
+/// to a member that is not a list is covered beside the lists.
+#[tokio::test]
+async fn a_changed_wafv2_declaration_is_applied_to_the_entity_the_stack_already_has() {
+    let router = build_router();
+    let case = "one stack of all four WAFv2 entity kinds, every one of them changed";
+    let stack_name = "wafv2-changed-stack";
+
+    let (status, body) = cloudformation(
+        &router,
+        "CreateStack",
+        &[
+            ("StackName", stack_name),
+            ("TemplateBody", BEFORE_THE_CHANGE),
+        ],
+    )
+    .await;
+    assert!(
+        status == 200,
+        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+    );
+    let (reported, body) = settled(&router, case, stack_name).await;
+    assert!(
+        reported == "CREATE_COMPLETE",
+        "case {case:?}: expected the stack to complete, got {reported:?} with {body}"
+    );
+    let before = outputs_of(&body);
+
+    let (status, body) = cloudformation(
+        &router,
+        "UpdateStack",
+        &[
+            ("StackName", stack_name),
+            ("TemplateBody", AFTER_THE_CHANGE),
+        ],
+    )
+    .await;
+    assert!(
+        status == 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {body}"
+    );
+    let (reported, body) = settled(&router, case, stack_name).await;
+    assert!(
+        reported == "UPDATE_COMPLETE",
+        "case {case:?}: expected the update to complete, got {reported:?} with {body}"
+    );
+    let after = outputs_of(&body);
+
+    for changed in CHANGED {
+        let id = before.get(changed.id_output).cloned().unwrap_or_default();
+        let arn = before.get(changed.arn_output).cloned().unwrap_or_default();
+        assert!(
+            is_waf_entity_id(&id),
+            "case {case:?}: expected {} to be an entity id WAF minted, got {id:?}",
+            changed.logical_id
+        );
+        assert!(
+            after.get(changed.id_output) == Some(&id)
+                && after.get(changed.arn_output) == Some(&arn),
+            "case {case:?}: expected {} to keep the identity {id:?}/{arn:?} across the update, \
+             got {:?}/{:?}",
+            changed.logical_id,
+            after.get(changed.id_output),
+            after.get(changed.arn_output)
+        );
+        let read = waf_ok(
+            &router,
+            case,
+            changed.get,
+            json!({"Name": changed.name, "Scope": SCOPE_REGIONAL, "Id": id}),
+        )
+        .await;
+        let entity = read
+            .get(changed.entity_member)
+            .cloned()
+            .unwrap_or(Value::Null);
+        let expected: Value =
+            serde_json::from_str(changed.expected).expect("the row's expectation parses");
+        let actual = (changed.reads)(&entity);
+        assert!(
+            actual == expected,
+            "case {case:?}: expected {} to report {expected} after the change, got {actual} \
+             (whole entity {entity})",
+            changed.logical_id
+        );
+    }
+
+    // The member that is not a list: the web ACL's default action, which the changed
+    // declaration moved from `Allow` to `Block`.
+    let id = before.get("AclId").cloned().unwrap_or_default();
+    let read = waf_ok(
+        &router,
+        case,
+        "GetWebACL",
+        json!({"Name": "changed-stack-acl", "Scope": SCOPE_REGIONAL, "Id": id}),
+    )
+    .await;
+    let default_action = read
+        .get("WebACL")
+        .and_then(|acl| acl.get("DefaultAction"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    assert!(
+        default_action.get("Block").is_some(),
+        "case {case:?}: expected the changed default action to be Block, got {default_action}"
+    );
+}
+
+/// The stack the refusal half creates.
+const BEFORE_THE_DUPLICATE: &str = r#"{"Resources":{
+       "Acl":{"Type":"AWS::WAFv2::WebACL","Properties":{
+         "Name":"duplicate-stack-acl","Scope":"REGIONAL","DefaultAction":{"Allow":{}},
+         "VisibilityConfig":{"SampledRequestsEnabled":true,
+           "CloudWatchMetricsEnabled":true,"MetricName":"duplicateStackAcl"},
+         "Rules":[{"Name":"deny-first-path","Priority":0,"Action":{"Block":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":true,
+             "CloudWatchMetricsEnabled":true,"MetricName":"denyFirst"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/first",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}}]}}},
+     "Outputs":{"AclId":{"Value":{"Fn::GetAtt":["Acl","Id"]}}}}"#;
+
+/// The change it then asks for: a second rule whose `Name` duplicates the rule already there.
+const WITH_THE_DUPLICATE: &str = r#"{"Resources":{
+       "Acl":{"Type":"AWS::WAFv2::WebACL","Properties":{
+         "Name":"duplicate-stack-acl","Scope":"REGIONAL","DefaultAction":{"Allow":{}},
+         "VisibilityConfig":{"SampledRequestsEnabled":true,
+           "CloudWatchMetricsEnabled":true,"MetricName":"duplicateStackAcl"},
+         "Rules":[{"Name":"deny-first-path","Priority":0,"Action":{"Block":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":true,
+             "CloudWatchMetricsEnabled":true,"MetricName":"denyFirst"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/first",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}},
+          {"Name":"deny-first-path","Priority":1,"Action":{"Block":{}},
+           "VisibilityConfig":{"SampledRequestsEnabled":true,
+             "CloudWatchMetricsEnabled":true,"MetricName":"denyAgain"},
+           "Statement":{"ByteMatchStatement":{"SearchString":"/again",
+             "FieldToMatch":{"UriPath":{}},
+             "TextTransformations":[{"Priority":0,"Type":"NONE"}],
+             "PositionalConstraint":"STARTS_WITH"}}}]}}},
+     "Outputs":{"AclId":{"Value":{"Fn::GetAtt":["Acl","Id"]}}}}"#;
+
+/// RULE: a change the OWNING SERVICE refuses fails the resource with THAT service's own
+/// refusal relayed — the provider quotes the message and the SDK's diagnostic of the call it
+/// made, and CloudFormation files it under the `HandlerErrorCode` class the refused code falls
+/// in — rather than with an account of this emulator; and the entity keeps the configuration
+/// it already had.
+///
+/// The case: an update that adds a rule whose `Name` duplicates the rule already in the web
+/// ACL, which AWS WAF refuses with its own duplicated-parameter sentence naming the field
+/// `RULE` and the repeated rule name.
+#[tokio::test]
+async fn a_wafv2_change_that_service_refuses_is_relayed_as_its_own_refusal() {
+    let router = build_router();
+    let case = "an update adding a rule whose name duplicates the one already there";
+    let stack_name = "wafv2-duplicate-rule-stack";
+
+    let (status, body) = cloudformation(
+        &router,
+        "CreateStack",
+        &[
+            ("StackName", stack_name),
+            ("TemplateBody", BEFORE_THE_DUPLICATE),
+        ],
+    )
+    .await;
+    assert!(
+        status == 200,
+        "case {case:?}: expected HTTP 200 from CreateStack, got {status} with body {body}"
+    );
+    let (reported, body) = settled(&router, case, stack_name).await;
+    assert!(
+        reported == "CREATE_COMPLETE",
+        "case {case:?}: expected the stack to complete, got {reported:?} with {body}"
+    );
+    let id = outputs_of(&body).get("AclId").cloned().unwrap_or_default();
+
+    let (status, body) = cloudformation(
+        &router,
+        "UpdateStack",
+        &[
+            ("StackName", stack_name),
+            ("TemplateBody", WITH_THE_DUPLICATE),
+        ],
+    )
+    .await;
+    assert!(
+        status == 200,
+        "case {case:?}: expected HTTP 200 from UpdateStack, got {status} with body {body}"
+    );
+    let (reported, body) = settled(&router, case, stack_name).await;
+    assert!(
+        reported == "UPDATE_ROLLBACK_COMPLETE",
+        "case {case:?}: expected the refused change to roll the stack back, got {reported:?} \
+         with {body}"
+    );
+
+    let reasons = failure_reasons(&router, case, stack_name, "Acl", "UPDATE_FAILED").await;
+    assert!(
+        reasons.len() == 1,
+        "case {case:?}: expected exactly one UPDATE_FAILED reason, got {reasons:?}"
+    );
+    let reason = &reasons[0];
+    let quoted = "Resource handler returned message: \"Error reason: You have duplicated some \
+                  of the information in the parameter., field: RULE, parameter: \
+                  deny-first-path (Service: Wafv2, Status Code: 400, Request ID: ";
+    assert!(
+        reason.starts_with(quoted),
+        "case {case:?}: expected the relayed WAFv2 refusal, got {reason:?}"
+    );
+    assert!(
+        handler_error_code(reason) == Some("InvalidRequest"),
+        "case {case:?}: expected HandlerErrorCode InvalidRequest, got {reason:?}"
+    );
+
+    // Nothing of the refused change reached the web ACL: it still carries the one rule it was
+    // created with.
+    let read = waf_ok(
+        &router,
+        case,
+        "GetWebACL",
+        json!({"Name": "duplicate-stack-acl", "Scope": SCOPE_REGIONAL, "Id": id}),
+    )
+    .await;
+    let entity = read.get("WebACL").cloned().unwrap_or(Value::Null);
+    let order = rule_order(&entity);
+    assert!(
+        order == json!(["deny-first-path@0"]),
+        "case {case:?}: expected the stored rules to be untouched, got {order} (whole entity \
+         {entity})"
+    );
+}
+
+/// One WAFv2 entity a stack declares with no `Scope` at all.
+struct WithoutScope {
+    case: &'static str,
+    stack_name: &'static str,
+    template: &'static str,
+}
+
+/// The four kinds, each declared without the `Scope` every one of their creates requires.
+const WITHOUT_SCOPE: &[WithoutScope] = &[
+    WithoutScope {
+        case: "a regex pattern set declared with no Scope",
+        stack_name: "wafv2-scopeless-patterns",
+        template: r#"{"Resources":{"Declared":{"Type":"AWS::WAFv2::RegexPatternSet",
+               "Properties":{"Name":"scopeless-patterns",
+                 "RegularExpressionList":[{"RegexString":"^/admin"}]}}}}"#,
+    },
+    WithoutScope {
+        case: "an IP set declared with no Scope",
+        stack_name: "wafv2-scopeless-addresses",
+        template: r#"{"Resources":{"Declared":{"Type":"AWS::WAFv2::IPSet",
+               "Properties":{"Name":"scopeless-addresses","IPAddressVersion":"IPV4",
+                 "Addresses":["203.0.113.0/24"]}}}}"#,
+    },
+    WithoutScope {
+        case: "a web ACL declared with no Scope",
+        stack_name: "wafv2-scopeless-acl",
+        template: r#"{"Resources":{"Declared":{"Type":"AWS::WAFv2::WebACL",
+               "Properties":{"Name":"scopeless-acl","DefaultAction":{"Allow":{}},
+                 "VisibilityConfig":{"SampledRequestsEnabled":false,
+                   "CloudWatchMetricsEnabled":false,"MetricName":"scopelessAcl"}}}}}"#,
+    },
+    WithoutScope {
+        case: "a rule group declared with no Scope",
+        stack_name: "wafv2-scopeless-group",
+        template: r#"{"Resources":{"Declared":{"Type":"AWS::WAFv2::RuleGroup",
+               "Properties":{"Name":"scopeless-group","Capacity":50,
+                 "VisibilityConfig":{"SampledRequestsEnabled":false,
+                   "CloudWatchMetricsEnabled":false,"MetricName":"scopelessGroup"}}}}}"#,
+    },
+];
+
+/// RULE: a refusal AWS WAF answers because the call could not be MADE at all — the declaration
+/// left out a member that create cannot address or mint the entity without — is filed by the
+/// `AWS::WAFv2::*` providers under the NOT-FOUND `HandlerErrorCode` class, which is what a
+/// client (and any registry-handler consumer) branches on.
+///
+/// The rows span the four entity kinds, each declared without the `Scope` every one of their
+/// creates requires — the member that names the namespace the entity would live in.
+#[tokio::test]
+async fn a_wafv2_declaration_missing_what_its_create_needs_is_filed_as_not_found() {
+    let router = build_router();
+    for row in WITHOUT_SCOPE {
+        let (status, body) = cloudformation(
+            &router,
+            "CreateStack",
+            &[
+                ("StackName", row.stack_name),
+                ("TemplateBody", row.template),
+            ],
+        )
+        .await;
+        assert!(
+            status == 200,
+            "case {:?}: expected HTTP 200 from CreateStack, got {status} with body {body}",
+            row.case
+        );
+        let (reported, body) = settled(&router, row.case, row.stack_name).await;
+        assert!(
+            reported == "ROLLBACK_COMPLETE",
+            "case {:?}: expected the stack to roll back, got {reported:?} with {body}",
+            row.case
+        );
+        let reasons =
+            failure_reasons(&router, row.case, row.stack_name, "Declared", "CREATE_FAILED").await;
+        assert!(
+            reasons.len() == 1,
+            "case {:?}: expected exactly one CREATE_FAILED reason, got {reasons:?}",
+            row.case
+        );
+        assert!(
+            handler_error_code(&reasons[0]) == Some("NotFound"),
+            "case {:?}: expected HandlerErrorCode NotFound, got {:?}",
+            row.case,
+            reasons[0]
         );
     }
 }
