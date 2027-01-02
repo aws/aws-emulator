@@ -122,6 +122,10 @@ const SERVICE_MODELS: &[(&str, &str)] = &[
         "IOT_DATA_MODEL",
         "com-amazonaws-iotdataplane-iotmoonrakerservice",
     ),
+    (
+        "IOT_MANAGED_INTEGRATIONS_MODEL",
+        "com-amazonaws-iotmanagedintegrations-iotmanagedintegrations",
+    ),
     ("S3VECTORS_MODEL", "com-amazonaws-s3vectors-s3vectors"),
     ("TRANSFER_MODEL", "com-amazonaws-transfer-transferservice"),
     ("EC2_MODEL", "com-amazonaws-ec2-amazonec2"),

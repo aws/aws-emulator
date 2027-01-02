@@ -1370,6 +1370,27 @@ pub const APIS: &[Api] = &[
         protocol: Protocol::RestJson(&IOT_DATA),
         answer_model: Some(&IOT_DATA_ANSWERS),
     },
+    // `services/service-com-amazonaws-iotmanagedintegrations-iotmanagedintegrations/smithy-model/
+    // com-amazonaws-iotmanagedintegrations-iotmanagedintegrations.json`: restJson1, sigv4Name
+    // `iotmanagedintegrations`, endpointPrefix `api.iotmanagedintegrations`, sdkId `IoT Managed
+    // Integrations`. Its requests are bound per operation out of that same model
+    // ([`IOT_MANAGED_INTEGRATIONS`]).
+    //
+    // A CLOUD-TO-CLOUD CONNECTOR *is* a function: managed integrations reaches a third-party
+    // cloud by invoking the connector's Lambda, and the connector answers by calling this
+    // service back — `SendConnectorEvent` is how it reports the devices a discovery found and
+    // the events a device raised, and reading the managed things, discoveries and account
+    // associations the event is about is the rest of what such a handler does. So a connector
+    // function that cannot reach this service can be invoked and can report nothing, which
+    // leaves every discovery it was asked for with no devices at all.
+    Api {
+        sdk_token: "iot-managed-integrations",
+        signing_name: "iotmanagedintegrations",
+        endpoint_prefix: "api.iotmanagedintegrations",
+        model: Some(IOT_MANAGED_INTEGRATIONS_MODEL),
+        protocol: Protocol::RestJson(&IOT_MANAGED_INTEGRATIONS),
+        answer_model: Some(&IOT_MANAGED_INTEGRATIONS_ANSWERS),
+    },
     // `services/service-com-amazonaws-transfer-transferservice/smithy-model/
     // com-amazonaws-transfer-transferservice.json`: awsJson1_1, sigv4Name `transfer`,
     // endpointPrefix `transfer`, sdkId `Transfer`, service shape `TransferService`.
@@ -1735,6 +1756,11 @@ static IOT_DATA_ANSWERS: super::blob_members::ServiceModel = super::blob_members
     source: IOT_DATA_MODEL,
     plan: ::std::sync::OnceLock::new(),
 };
+static IOT_MANAGED_INTEGRATIONS_ANSWERS: super::blob_members::ServiceModel =
+    super::blob_members::ServiceModel {
+        source: IOT_MANAGED_INTEGRATIONS_MODEL,
+        plan: ::std::sync::OnceLock::new(),
+    };
 static TRANSFER: super::blob_members::ServiceModel = super::blob_members::ServiceModel {
     source: TRANSFER_MODEL,
     plan: ::std::sync::OnceLock::new(),
@@ -1883,6 +1909,15 @@ static IOT: super::rest_json::RestApi = super::rest_json::RestApi {
 static IOT_DATA: super::rest_json::RestApi = super::rest_json::RestApi {
     model: IOT_DATA_MODEL,
     namespace: "com.amazonaws.iotdataplane",
+    parsed: ::std::sync::OnceLock::new(),
+};
+
+/// AWS IoT managed integrations' own model, embedded the same way and for the same reason:
+/// the wire facts of each of its operations are that model's, so this seam states none of
+/// them.
+static IOT_MANAGED_INTEGRATIONS: super::rest_json::RestApi = super::rest_json::RestApi {
+    model: IOT_MANAGED_INTEGRATIONS_MODEL,
+    namespace: "com.amazonaws.iotmanagedintegrations",
     parsed: ::std::sync::OnceLock::new(),
 };
 
@@ -2564,12 +2599,23 @@ impl AwsAccess {
         // seam, so the two futures name each other, and one indirection both makes the pair finite
         // and keeps THIS future — the one every caller of this seam holds across its own await —
         // the size it was before the interface existed.
-        if let Some(answered) = Box::pin(self.through_the_extension_interface(
-            api, &operation, region, body, within,
-        ))
+        //
+        // And bounded here, not only in the callee: the access that interface is handed carries NO
+        // client endpoint, so a call it makes cannot match this interface again however a guest
+        // addressed its client, and the whole path is held to what the run has left of its
+        // deadline, exactly as the dispatched path below is — so no answer of this seam can outlast
+        // the invocation that asked for it.
+        match ::tokio::time::timeout(
+            within,
+            Box::pin(self.through_the_extension_interface(api, &operation, region, body, within)),
+        )
         .await
         {
-            return answered;
+            Ok(Some(answered)) => return answered,
+            // Not addressed at that interface, or nothing of this environment serves it: the call
+            // is left to the dispatch every other call of this seam takes.
+            Ok(None) => {}
+            Err(_elapsed) => return Err(Refusal::TimedOut),
         }
         // Whether the NETWORK the run happens in carries this call at all: a control the
         // account wrote on that network — the policy of a VPC endpoint the traffic travels
@@ -2684,8 +2730,14 @@ impl AwsAccess {
             body: &request.body,
             sandbox: Some(sandbox),
         };
+        // The access the interface performs ITS call through carries no client endpoint: that
+        // call is the RUNTIME's call to the called service, not this client's call to the
+        // interface, so it is addressed at the service's own endpoint — and, because nothing on
+        // it can match this interface again, a call served here cannot re-enter this seam's
+        // interface branch however deep a guest tries to drive it.
+        let serving_access = self.clone().addressed_by_client(None);
         let serving = super::cloud_extensions_interface::Serving {
-            access: self,
+            access: &serving_access,
             request: &requested,
             within,
         };

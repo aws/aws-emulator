@@ -1,15 +1,32 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SendConnectorEvent
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SendConnectorEvent`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SendConnectorEvent::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Relays one event a third-party cloud's connector reports, and records what that event
+//! CHANGES in `crate::state`.
+//!
+//! The event is addressed at the connector it comes from (`ConnectorId`, on the URI), which
+//! is resolved against this region's cloud connectors before anything is recorded: an id no
+//! connector of this region is held under is the modelled `ResourceNotFoundException`, the
+//! way every reference of this service is resolved.
+//!
+//! ## What a `DEVICE_DISCOVERY` event records
+//!
+//! Searching a third-party cloud for an end user's devices is the connector's work, and this
+//! is how the connector reports what it found: the event names the device discovery it is
+//! answering (`DeviceDiscoveryId`) and the devices it discovered (`Devices`), and each of
+//! those devices becomes one `DiscoveredDeviceSummary` of that discovery — which is exactly
+//! what `ListDiscoveredDevices` then pages over
+//! ([`crate::state::ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState::record_connector_report`]).
+//! An event of this operation that names no discovery is refused as the request it is, and
+//! one naming a discovery this region does not hold is the modelled 404.
+//!
+//! Every other `ConnectorEventOperation` the model declares is a connector reporting on a
+//! MANAGED THING — a device state change, or the answer to a command this service sent — and
+//! the operations that read back what those events move (`GetManagedThingState`,
+//! `SendManagedThingCommand`) are still scaffolded in this crate, so such an event is
+//! relayed and answered the way the model declares without this store recording anything
+//! from it: there is no state here for it to change yet. Nothing of an event is invented.
 //!
 //! ## Shape of an operation
 //!
@@ -178,18 +195,137 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SendConnectorEvent` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SendConnectorEventErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SendConnectorEvent"))
+        // The credential scope's access key id is read only to ATTRIBUTE the change
+        // ([`audit`]); the region it names is the region the event is relayed in.
+        let akid = ::emulator_server::extract_akid(&ctx.parts().headers);
+        let region = crate::state::request_region(ctx.parts());
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            audit(&akid, &region, &input.operation, "unavailable");
+            SendConnectorEventErrorModeled::InternalServerException(InternalServerException {
+                message: Some("the device-discovery store is unavailable".to_string()),
+            })
+        })?;
+
+        // `Operation` is a modelled enum, so a value outside `CONNECTOR_EVENT_OPERATION_VALUES`
+        // is a client error rather than a relayed event. The model's own constraint walk
+        // refuses one before this handler runs; this second line states it through the SAME
+        // formatter, so the two cannot word one refusal two ways.
+        if !CONNECTOR_EVENT_OPERATION_VALUES.contains(&input.operation.as_str()) {
+            audit(&akid, &region, &input.operation, "refused");
+            return Err(SendConnectorEventErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::service::enum_value_set_refusal(
+                        "operation",
+                        CONNECTOR_EVENT_OPERATION_VALUES,
+                        &input.operation,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        // A `DEVICE_DISCOVERY` event reports the devices of ONE discovery, so the discovery
+        // it answers has to be named: an event of this operation carrying no
+        // `DeviceDiscoveryId` names nothing for its devices to be recorded against, which is
+        // refused as the request it is — through this service's own sentence for a field its
+        // backend requires — rather than recorded against a discovery chosen here.
+        if input.operation == DEVICE_DISCOVERY_OPERATION
+            && input
+                .device_discovery_id
+                .as_deref()
+                .is_none_or(str::is_empty)
+        {
+            audit(&akid, &region, &input.operation, "refused");
+            return Err(SendConnectorEventErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(crate::state::cannot_be_null_or_empty_message(
+                        DEVICE_DISCOVERY_ID_FIELD,
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let reported_at = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+
+        // The discoveries the clock already retired are retired before one of them is
+        // resolved, so an event naming a discovery whose retention has passed is answered the
+        // way one naming a discovery nobody started is.
+        store.retire_expired_device_discoveries(reported_at);
+
+        // The connector the event comes FROM: a cloud connector of this region, resolved
+        // before anything is recorded. An id this region holds no connector under is this
+        // resource's own modelled 404, worded the way every cloud-connector absence of this
+        // service is (`crate::state::cloud_connector_not_found`).
+        if store
+            .cloud_connector_in(&region, &input.connector_id)
+            .is_none()
+        {
+            drop(store);
+            audit(&akid, &region, &input.operation, "refused");
+            return Err(SendConnectorEventErrorModeled::ResourceNotFoundException(
+                crate::state::cloud_connector_not_found(&input.connector_id),
+            )
+            .into());
+        }
+
+        if input.operation == DEVICE_DISCOVERY_OPERATION {
+            // Checked above, so this is the discovery the event names.
+            let discovery_id = input.device_discovery_id.clone().unwrap_or_default();
+            let devices = input.devices.clone().unwrap_or_default();
+            // Every device the connector named becomes one discovered device of that
+            // discovery. A discovery this region does not hold is the modelled 404, worded
+            // the way this service states an absent discovery
+            // (`crate::state::device_discovery_not_found_on_read`), and nothing is recorded
+            // for it.
+            if store
+                .record_connector_report(&region, &discovery_id, &devices, reported_at)
+                .is_none()
+            {
+                drop(store);
+                audit(&akid, &region, &input.operation, "refused");
+                return Err(SendConnectorEventErrorModeled::ResourceNotFoundException(
+                    crate::state::device_discovery_not_found_on_read(&discovery_id),
+                )
+                .into());
+            }
+        }
+        drop(store);
+
+        audit(&akid, &region, &input.operation, "relayed");
+        // The answer names the connector the event was relayed for, which is the one member
+        // the output shape declares.
+        Ok(SendConnectorEventOutput {
+            connector_id: input.connector_id,
+        })
     }
 }
+
+/// Record this relayed event for attribution: the access key id the caller presented (a
+/// public identifier, never a secret), the region the event was relayed in, the connector
+/// operation it carried and how the call ended. No connector or discovery id and no device
+/// the event named: a log sink needs none of them to attribute the change, and every one of
+/// them is `@sensitive` or names a resource.
+fn audit(akid: &str, region: &str, operation: &str, outcome: &str) {
+    ::tracing::info!(
+        target: "emulator::audit",
+        operation = "SendConnectorEvent",
+        akid = %akid,
+        region = %region,
+        connector_event_operation = %operation,
+        outcome = %outcome,
+        "state-changing operation"
+    );
+}
+
+/// The `ConnectorEventOperation` a connector reports DISCOVERED DEVICES under — the one
+/// operation of that enum whose event carries a device discovery's own devices
+/// (`smithy_query(query="shape",shape="ConnectorEventOperation")`).
+const DEVICE_DISCOVERY_OPERATION: &str = "DEVICE_DISCOVERY";
+
+/// The device discovery an event of that operation answers, as the backend names the field
+/// in a refusal: the modelled member's own name, the way every field this service requires is
+/// named in that sentence (`crate::state::SECRETS_MANAGER_ARN_FIELD`).
+const DEVICE_DISCOVERY_ID_FIELD: &str = "DeviceDiscoveryId";

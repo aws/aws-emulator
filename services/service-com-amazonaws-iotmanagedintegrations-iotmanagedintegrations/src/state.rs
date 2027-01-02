@@ -10,6 +10,11 @@ pub mod references;
 pub mod connector_activation;
 pub use connector_activation::*;
 
+/// The cloud connector a third-party-connected device discovery is carried OUT by, and the
+/// devices it reports back. Re-exported on the same terms as [`connector_activation`].
+pub mod connector_discovery;
+pub use connector_discovery::*;
+
 /// WHICH address the account's dedicated custom endpoint is announced at. Re-exported, so a
 /// handler reaches it as `crate::state::…` like every other reading of this service.
 pub mod custom_endpoint_addressing;
@@ -678,11 +683,18 @@ pub struct DeviceDiscovery {
     pub account_association_id: Option<String>,
     pub started_at: SystemTime,
     /// The instant the job's run is over. Before it the job reports
-    /// [`DEVICE_DISCOVERY_STATUS_RUNNING`] and no `FinishedAt`, from it
-    /// [`DEVICE_DISCOVERY_STATUS_SUCCEEDED`] and this instant — see [`Self::status_at`].
+    /// [`DEVICE_DISCOVERY_STATUS_RUNNING`] and no `FinishedAt`, from it [`Self::outcome`] and
+    /// this instant — see [`Self::status_at`].
     /// Storing the due instant is what keeps a read a pure read: the status is DERIVED
     /// from the clock, so nothing is written when the job becomes due.
     pub finishes_at: SystemTime,
+    /// The `DeviceDiscoveryStatus` this job's run CAME TO, which it reports from
+    /// [`Self::finishes_at`] on: [`DEVICE_DISCOVERY_STATUS_SUCCEEDED`] for a job that was
+    /// carried out, and [`DEVICE_DISCOVERY_STATUS_FAILED`] for one whose cloud connector did
+    /// not carry it out ([`ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState::fail_device_discovery`]).
+    /// Held on the record rather than derived, because what the connector answered is not
+    /// something a later read can work out.
+    pub outcome: String,
     pub tags: HashMap<String, String>,
     /// The devices this job found, as a SNAPSHOT taken when it started: a discovery
     /// reports what was on the searched surface at that moment, so a managed thing
@@ -695,16 +707,16 @@ pub struct DeviceDiscovery {
 
 impl DeviceDiscovery {
     /// The `DeviceDiscoveryStatus` this job is in at `now`: running until its run is over,
-    /// and succeeded from then on.
+    /// and what that run came to ([`Self::outcome`]) from then on.
     ///
-    /// `FAILED` and `TIMED_OUT` are the other values the model declares, and no discovery
-    /// this emulator runs fails or times out: the job searches this store, which is always
-    /// reachable.
-    pub fn status_at(&self, now: SystemTime) -> &'static str {
+    /// `TIMED_OUT` is the other value the model declares, and no discovery this emulator runs
+    /// times out: a job searches this store, which is always reachable, and the one hop it
+    /// makes outside it is bounded and reported as a failure rather than as a timeout.
+    pub fn status_at(&self, now: SystemTime) -> &str {
         if now < self.finishes_at {
             DEVICE_DISCOVERY_STATUS_RUNNING
         } else {
-            DEVICE_DISCOVERY_STATUS_SUCCEEDED
+            &self.outcome
         }
     }
 
@@ -731,6 +743,12 @@ pub const DEVICE_DISCOVERY_STATUS_RUNNING: &str = "RUNNING";
 
 /// The `DeviceDiscoveryStatus` a job carries once its run is over.
 pub const DEVICE_DISCOVERY_STATUS_SUCCEEDED: &str = "SUCCEEDED";
+
+/// The `DeviceDiscoveryStatus` a job whose run the connector ANSWERED it did not carry out
+/// reports once its run is over. A job the connector reported as not run did not succeed, so it
+/// reports this rather than a success with no device. A hop that established nothing at all is
+/// not such an answer (see [`connector_discovery::ConnectorDiscovery`]).
+pub const DEVICE_DISCOVERY_STATUS_FAILED: &str = "FAILED";
 
 /// How long after `StartDeviceDiscovery` the job it started is over.
 ///
@@ -1310,6 +1328,15 @@ pub struct ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState {
     /// none installed, which is what its read reports as the modelled 404 and what
     /// `ResetRuntimeLogConfiguration` returns it to.
     pub runtime_log_configurations: HashMap<RegionalName, RuntimeLogConfigurations>,
+    /// What a discovery of each region has REPORTED about each connector device: the region
+    /// and the `ConnectorDeviceId` ([`RegionalName`]) -> what the latest report named about
+    /// it ([`ReportedConnectorDevice`]). Maintained when a connector's report enters the
+    /// store ([`Self::record_connector_report`]) so classifying a reported device
+    /// ([`Self::connector_device_modification`]) is one lookup instead of a scan over every
+    /// stored discovery. It outlives the discovery that wrote it — a device an earlier
+    /// discovery reported stays one it reported — and is bounded by
+    /// [`MAX_CONNECTOR_DEVICE_REPORTS`].
+    pub connector_device_reports: HashMap<RegionalName, ReportedConnectorDevice>,
     /// The dedicated custom endpoint a `RegisterCustomEndpoint` has registered in each
     /// region: the region -> the `EndpointAddress` that call answered, which is the address
     /// this emulator is served at ([`announced_custom_endpoint_address`]) rather than a name
@@ -1868,6 +1895,23 @@ impl ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState {
         }
         self.make_room_for_discovery_last_seen();
         self.device_discoveries.insert(discovery.id.clone(), discovery);
+    }
+
+    /// Record that the discovery `id` of `region` was NOT carried out, so its run comes to
+    /// [`DEVICE_DISCOVERY_STATUS_FAILED`] rather than to a success reporting no device.
+    ///
+    /// Written by the start that asked the cloud connector, once the connector has ANSWERED
+    /// that it did not carry the discovery out: it is the OUTCOME of that one hop, which no
+    /// later read could work out for itself. It does not move the due instant, so when the job
+    /// leaves `RUNNING` is unchanged.
+    pub fn fail_device_discovery(&mut self, region: &str, id: &str) {
+        if let Some(discovery) = self
+            .device_discoveries
+            .get_mut(id)
+            .filter(|discovery| discovery.region == region)
+        {
+            discovery.outcome = DEVICE_DISCOVERY_STATUS_FAILED.to_string();
+        }
     }
 
     /// Retire the device discovery jobs the clock already made due — the ones whose run

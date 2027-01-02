@@ -6,22 +6,28 @@
 //! freshly generated `DeviceDiscoveryId`, after resolving the managed thing its
 //! `ControllerIdentifier` names, and answers with that id and the instant the job
 //! started. The job runs for [`crate::state::DEVICE_DISCOVERY_DURATION`] — the clock
-//! completes it — so `GetDeviceDiscovery` reports it `RUNNING` straight after this call and
-//! `SUCCEEDED` from its due instant.
+//! completes it — so `GetDeviceDiscovery` reports it `RUNNING` straight after this call and,
+//! from its due instant, what its run came to: `SUCCEEDED`, or `FAILED` for a job whose cloud
+//! connector ANSWERED that it did not carry the discovery out.
 //!
 //! ## What a discovery finds
 //!
 //! The real service tells the controller to search its network, or queries the third-party
-//! cloud the account association names. This emulator has neither a radio nor a third-party
-//! cloud, so a job searches the only surface it has: the managed things this store already
-//! holds for the surface the request names — for a hub-connected discovery (`ZWAVE`,
+//! cloud the account association names — and for the third-party cloud, the connector is
+//! what queries it, so a third-party-connected discovery (`CLOUD`, `CUSTOM`) is CARRIED OUT
+//! BY the cloud connector of the destination the named account association points at: the
+//! function its `LAMBDA` endpoint names is invoked with this job's id, and the devices that
+//! connector reports back through `SendConnectorEvent` are the devices this job found
+//! ([`crate::state::connector_discovery`]).
+//!
+//! Beside that, the job searches the surface this store itself holds: the managed things
+//! attached to the surface the request names — for a hub-connected discovery (`ZWAVE`,
 //! `ZIGBEE`, `CONTROLLER_CAPABILITY_REDISCOVERY`) the things whose stored
 //! `ParentControllerId` is the request's `ControllerIdentifier`, and for a
-//! third-party-connected one (`CLOUD`, `CUSTOM`) the things whose stored
-//! `ConnectorDestinationId` is the destination the named account association points at.
-//! `ConnectorDeviceIdList` narrows that set, as the model says ("Used as a filter"). A
-//! request that names no surface, or one nothing is attached to, discovers nothing: no
-//! device is invented for it.
+//! third-party-connected one the things whose stored `ConnectorDestinationId` is that same
+//! destination. `ConnectorDeviceIdList` narrows that set, as the model says ("Used as a
+//! filter"). A request that names no surface, and one whose connector reports nothing,
+//! discovers nothing: no device is invented for it.
 //!
 //! ## What one start costs
 //!
@@ -271,152 +277,257 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let started_at = ::std::time::SystemTime::now();
-        let mut store = state.lock();
 
-        // Retire the idempotency records the clock already made due, before anything reads
-        // them: a token past its TTL neither replays nor occupies the map. The discovery
-        // jobs the clock retired go the same way, so their snapshots stop occupying memory.
-        store.retire_expired_idempotency_tokens(started_at);
-        store.retire_expired_device_discoveries(started_at);
-
-        // A retry with the same `ClientToken` answers with the job the first call started,
-        // performing no further action — so it starts no second discovery of the same
-        // surface.
-        let replayed = input.client_token.as_deref().and_then(|token| {
-            store.replayed_resource_id(crate::state::DEVICE_DISCOVERY_RESOURCE_TYPE, token)
-        });
-        if let Some(started) = replayed.and_then(|id| store.device_discovery_in(&region, &id)) {
-            let (id, started_at) = (started.id.clone(), started.started_at);
-            drop(store);
-            audit(&akid, &region, &input.discovery_type, "replayed");
-            return Ok(StartDeviceDiscoveryOutput {
-                id: Some(id),
-                started_at: Some(crate::state::timestamp(started_at)),
-            });
-        }
-
-        // `ControllerIdentifier` names the end-user's IoT hub this job is run from, which is
-        // a MANAGED THING of this service, so the reference is RESOLVED before a job is
-        // started: an id this region holds no managed thing under names no hub to search
-        // from, and the discovery is refused rather than recorded against nothing. The
-        // refusal is the modelled `ResourceNotFoundException` this operation declares,
-        // worded the way this service states an absent controller reference
-        // (`crate::state::controller_managed_thing_not_found`).
-        if let Some(controller) = input.controller_identifier.as_deref() {
-            if store.managed_thing_in(&region, controller).is_none() {
-                drop(store);
-                audit(&akid, &region, &input.discovery_type, "refused");
-                return Err(StartDeviceDiscoveryErrorModeled::ResourceNotFoundException(
-                    crate::state::controller_managed_thing_not_found(controller),
-                )
-                .into());
-            }
-        }
-
-        // The store is bounded: at its maximum the OLDEST job is evicted rather than the
-        // store grown into, so a caller that keeps starting jobs cannot make this
-        // emulator's memory grow without end, and a start is never refused for it.
-        store.make_room_for_device_discovery();
-
-        // The surface this job searches, as the module docs state it: a controller's own
-        // network, or the connector destination the named account association points at.
-        // An account association this region does not hold names no destination, so the
-        // job searches nothing — it is not refused, because a destination this store does
-        // not hold is not evidence that the account has no such devices (the same rule
-        // `CreateAccountAssociation` states for its own reference).
-        let controller = input
-            .controller_identifier
-            .as_deref()
-            .filter(|_| HUB_DISCOVERY_TYPES.contains(&input.discovery_type.as_str()))
-            .map(str::to_string);
-        let destination = input
-            .account_association_id
-            .as_deref()
-            .filter(|_| CLOUD_DISCOVERY_TYPES.contains(&input.discovery_type.as_str()))
-            .and_then(|id| store.account_association_in(&region, id))
-            .map(|association| association.connector_destination_id.clone());
-
-        // The devices on that surface, in the order the store holds them, so the pages
-        // `ListDiscoveredDevices` hands out are deterministic. Each one is projected from
-        // its STORED record ([`crate::state::discovered_device_summary`]) and carries the
-        // modification an earlier discovery of the same device makes it, which is ONE
-        // index lookup per candidate ([`crate::state::ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState::discovery_modification`])
-        // rather than a scan over the stored jobs.
-        //
-        // The scan is linear in the managed-thing store, which is itself capped
-        // ([`crate::state::MAX_MANAGED_THINGS`]), and at most
-        // [`crate::state::MAX_DISCOVERED_DEVICES_PER_DISCOVERY`] summaries are materialised
-        // and retained: a job whose surface carries more devices than that reports the
-        // first ones it found, so neither the work this call does nor the memory it retains
-        // grows with the product of the two stores.
-        let found: Vec<DiscoveredDeviceSummary> = store
-            .managed_thing_order
-            .iter()
-            .filter_map(|id| store.managed_things.get(id))
-            .filter(|thing| thing.region == region)
-            .filter(|thing| match (&controller, &destination) {
-                (Some(controller), _) => {
-                    crate::state::PARENT_CONTROLLER_ID.of(thing).as_deref() == Some(controller)
-                }
-                (None, Some(destination)) => {
-                    crate::state::CONNECTOR_DESTINATION_ID.of(thing).as_deref()
-                        == Some(destination)
-                }
-                // No surface named, nothing to search.
-                (None, None) => false,
-            })
-            // `ConnectorDeviceIdList` is a FILTER: a list that names ids keeps only the
-            // devices carrying one of them, and an absent list keeps them all.
-            .filter(|thing| {
-                input.connector_device_id_list.as_ref().is_none_or(|wanted| {
-                    crate::state::CONNECTOR_DEVICE_ID
-                        .of(thing)
-                        .is_some_and(|id| wanted.contains(&id))
-                })
-            })
-            .take(crate::state::MAX_DISCOVERED_DEVICES_PER_DISCOVERY)
-            .map(|thing| {
-                let modification = store.discovery_modification(&region, thing);
-                crate::state::discovered_device_summary(thing, modification, started_at)
-            })
-            .collect();
-
-        let sequence = store.take_sequence();
-        // `DeviceDiscoveryId` is `^[A-Za-z0-9]+$`, len 1..200, which the lowercase-hex
-        // opaque id satisfies.
-        let id = crate::state::opaque_id();
-        let discovery = crate::state::DeviceDiscovery {
-            id: id.clone(),
-            arn: crate::state::device_discovery_arn(&region, &id),
-            region: region.clone(),
-            discovery_type: input.discovery_type.clone(),
-            controller_id: input.controller_identifier,
-            connector_association_id: input.connector_association_identifier,
-            account_association_id: input.account_association_id,
-            started_at,
-            finishes_at: started_at + crate::state::DEVICE_DISCOVERY_DURATION,
-            tags: input.tags.unwrap_or_default(),
-            discovered_devices: found,
-            sequence,
+        // What this service's OWN store decides about the start, and the record it writes
+        // for it, under ONE guard of it — released before the connector is asked anything,
+        // because the hop to the connector is an in-process call into this same emulator and
+        // no handler makes one holding this service's lock.
+        let started = {
+            let mut store = state.lock();
+            record_start(&mut store, &akid, &region, &input, started_at)?
+        };
+        let Started {
+            id,
+            connector_endpoint,
+            account_association_id,
+        } = match started {
+            StartAnswer::Replay(replayed) => return Ok(replayed),
+            StartAnswer::Started(started) => started,
         };
 
-        if let Some(token) = input.client_token {
-            store.record_idempotency_token(
-                crate::state::DEVICE_DISCOVERY_RESOURCE_TYPE,
-                &token,
-                &id,
-                started_at,
-            );
-        }
-        // The insert also records, for every device the job reported, that this region's
-        // discoveries have now seen it, so the next job classifies it in one lookup.
-        store.insert_device_discovery(discovery);
-        drop(store);
+        // Searching the third-party cloud is the CONNECTOR's work, so a job against an
+        // account association whose destination has a connector function asks that function
+        // to discover the end user's devices, naming this job
+        // (`crate::state::connector_discovery`). The devices it reports arrive on its own
+        // `SendConnectorEvent` call and are recorded against this job there; the answer is
+        // read only for what it says about whether the connector carried the operation out.
+        let asked = match &connector_endpoint {
+            Some((connector_id, lambda_arn)) => Some(
+                crate::state::discover_devices(
+                    ctx,
+                    &region,
+                    lambda_arn,
+                    &crate::state::DiscoveryEvent {
+                        discovery_id: &id,
+                        connector_id,
+                        account_association_id: account_association_id.as_deref(),
+                    },
+                )
+                .await,
+            ),
+            // No connector to ask — a hub-connected job, or one whose destination configures
+            // no connector function — searches only this store's own surface.
+            None => None,
+        };
 
-        audit(&akid, &region, &input.discovery_type, "started");
+        let outcome = match asked {
+            None | Some(crate::state::ConnectorDiscovery::Accepted) => "started",
+            Some(crate::state::ConnectorDiscovery::Unhandled) => "connector unhandled",
+            Some(crate::state::ConnectorDiscovery::NotAsked) => "connector unreachable",
+        };
+        // A connector that ANSWERED reporting it did not carry the discovery out is a job that
+        // did not succeed: its run comes to the modelled failure rather than to a success
+        // reporting no device. The due instant is untouched, so it still leaves `RUNNING` when
+        // the clock says so. A hop that established NOTHING — no function to ask, a function
+        // that could not be invoked or that answered nothing this service can read — is not
+        // evidence that the discovery failed, exactly as it is not evidence about an end-user
+        // activation (`crate::state::connector_activation`), so such a job stands as the job it
+        // is and reports the devices, if any, the connector managed to send.
+        if asked == Some(crate::state::ConnectorDiscovery::Unhandled) {
+            state.lock().fail_device_discovery(&region, &id);
+        }
+        audit(&akid, &region, &input.discovery_type, outcome);
         Ok(StartDeviceDiscoveryOutput {
             id: Some(id),
             started_at: Some(crate::state::timestamp(started_at)),
         })
     }
+}
+
+/// The job [`record_start`] recorded, and what is left to do for it.
+struct Started {
+    /// The `DeviceDiscoveryId` the job was recorded under.
+    id: String,
+    /// The connector that is to CARRY the job out, where the job has one: its
+    /// `CloudConnectorId` and the `arn` of its `LAMBDA` endpoint.
+    connector_endpoint: Option<(String, String)>,
+    /// The `AccountAssociationId` the job is for, which the connector is told whose devices
+    /// it is discovering.
+    account_association_id: Option<String>,
+}
+
+/// What this service's own store said about one `StartDeviceDiscovery`.
+enum StartAnswer {
+    /// The request's `ClientToken` replays the job an earlier call started, which is answered
+    /// as it was then and performs no further action.
+    Replay(StartDeviceDiscoveryOutput),
+    /// The job was recorded.
+    Started(Started),
+}
+
+/// Decide the start against `store` and record the job it starts, all under the one guard
+/// the caller holds — so the connector hop that follows is made with that guard released.
+fn record_start(
+    store: &mut crate::state::ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState,
+    akid: &str,
+    region: &str,
+    input: &StartDeviceDiscoveryInput,
+    started_at: ::std::time::SystemTime,
+) -> Result<StartAnswer, StartDeviceDiscoveryError> {
+    // Retire the idempotency records the clock already made due, before anything reads
+    // them: a token past its TTL neither replays nor occupies the map. The discovery
+    // jobs the clock retired go the same way, so their snapshots stop occupying memory.
+    store.retire_expired_idempotency_tokens(started_at);
+    store.retire_expired_device_discoveries(started_at);
+
+    // A retry with the same `ClientToken` answers with the job the first call started,
+    // performing no further action — so it starts no second discovery of the same
+    // surface, and asks the connector nothing a second time.
+    let replayed = input.client_token.as_deref().and_then(|token| {
+        store.replayed_resource_id(crate::state::DEVICE_DISCOVERY_RESOURCE_TYPE, token)
+    });
+    if let Some(started) = replayed.and_then(|id| store.device_discovery_in(region, &id)) {
+        let (id, started_at) = (started.id.clone(), started.started_at);
+        audit(akid, region, &input.discovery_type, "replayed");
+        return Ok(StartAnswer::Replay(StartDeviceDiscoveryOutput {
+            id: Some(id),
+            started_at: Some(crate::state::timestamp(started_at)),
+        }));
+    }
+
+    // `ControllerIdentifier` names the end-user's IoT hub this job is run from, which is
+    // a MANAGED THING of this service, so the reference is RESOLVED before a job is
+    // started: an id this region holds no managed thing under names no hub to search
+    // from, and the discovery is refused rather than recorded against nothing. The
+    // refusal is the modelled `ResourceNotFoundException` this operation declares,
+    // worded the way this service states an absent controller reference
+    // (`crate::state::controller_managed_thing_not_found`).
+    if let Some(controller) = input.controller_identifier.as_deref() {
+        if store.managed_thing_in(region, controller).is_none() {
+            audit(akid, region, &input.discovery_type, "refused");
+            return Err(StartDeviceDiscoveryErrorModeled::ResourceNotFoundException(
+                crate::state::controller_managed_thing_not_found(controller),
+            )
+            .into());
+        }
+    }
+
+    // The store is bounded: at its maximum the OLDEST job is evicted rather than the
+    // store grown into, so a caller that keeps starting jobs cannot make this
+    // emulator's memory grow without end, and a start is never refused for it.
+    store.make_room_for_device_discovery();
+
+    // The surface this job searches, as the module docs state it: a controller's own
+    // network, or the connector destination the named account association points at.
+    // An account association this region does not hold names no destination, so the
+    // job searches nothing — it is not refused, because a destination this store does
+    // not hold is not evidence that the account has no such devices (the same rule
+    // `CreateAccountAssociation` states for its own reference).
+    let controller = input
+        .controller_identifier
+        .as_deref()
+        .filter(|_| HUB_DISCOVERY_TYPES.contains(&input.discovery_type.as_str()))
+        .map(str::to_string);
+    let destination = input
+        .account_association_id
+        .as_deref()
+        .filter(|_| CLOUD_DISCOVERY_TYPES.contains(&input.discovery_type.as_str()))
+        .and_then(|id| store.account_association_in(region, id))
+        .map(|association| association.connector_destination_id.clone());
+
+    // The CONNECTOR a third-party-connected job is CARRIED OUT BY: the C2C connector of
+    // that same destination, and the function its `LAMBDA` endpoint names. Read here, so
+    // the hop the caller makes needs nothing of this store.
+    let connector_endpoint = input
+        .account_association_id
+        .as_deref()
+        .filter(|_| CLOUD_DISCOVERY_TYPES.contains(&input.discovery_type.as_str()))
+        .and_then(|id| store.association_connector_endpoint(region, id));
+
+    // The devices on that surface, in the order the store holds them, so the pages
+    // `ListDiscoveredDevices` hands out are deterministic. Each one is projected from
+    // its STORED record ([`crate::state::discovered_device_summary`]) and carries the
+    // modification an earlier discovery of the same device makes it, which is ONE
+    // index lookup per candidate ([`crate::state::ComAmazonawsIotmanagedintegrationsIotmanagedintegrationsState::discovery_modification`])
+    // rather than a scan over the stored jobs.
+    //
+    // The scan is linear in the managed-thing store, which is itself capped
+    // ([`crate::state::MAX_MANAGED_THINGS`]), and at most
+    // [`crate::state::MAX_DISCOVERED_DEVICES_PER_DISCOVERY`] summaries are materialised
+    // and retained: a job whose surface carries more devices than that reports the
+    // first ones it found, so neither the work this call does nor the memory it retains
+    // grows with the product of the two stores.
+    let found: Vec<DiscoveredDeviceSummary> = store
+        .managed_thing_order
+        .iter()
+        .filter_map(|id| store.managed_things.get(id))
+        .filter(|thing| thing.region == region)
+        .filter(|thing| match (&controller, &destination) {
+            (Some(controller), _) => {
+                crate::state::PARENT_CONTROLLER_ID.of(thing).as_deref() == Some(controller)
+            }
+            (None, Some(destination)) => {
+                crate::state::CONNECTOR_DESTINATION_ID.of(thing).as_deref() == Some(destination)
+            }
+            // No surface named, nothing to search.
+            (None, None) => false,
+        })
+        // `ConnectorDeviceIdList` is a FILTER: a list that names ids keeps only the
+        // devices carrying one of them, and an absent list keeps them all.
+        .filter(|thing| {
+            input.connector_device_id_list.as_ref().is_none_or(|wanted| {
+                crate::state::CONNECTOR_DEVICE_ID
+                    .of(thing)
+                    .is_some_and(|id| wanted.contains(&id))
+            })
+        })
+        .take(crate::state::MAX_DISCOVERED_DEVICES_PER_DISCOVERY)
+        .map(|thing| {
+            let modification = store.discovery_modification(region, thing);
+            crate::state::discovered_device_summary(thing, modification, started_at)
+        })
+        .collect();
+
+    let sequence = store.take_sequence();
+    // `DeviceDiscoveryId` is `^[A-Za-z0-9]+$`, len 1..200, which the lowercase-hex
+    // opaque id satisfies.
+    let id = crate::state::opaque_id();
+    let discovery = crate::state::DeviceDiscovery {
+        id: id.clone(),
+        arn: crate::state::device_discovery_arn(region, &id),
+        region: region.to_string(),
+        discovery_type: input.discovery_type.clone(),
+        controller_id: input.controller_identifier.clone(),
+        connector_association_id: input.connector_association_identifier.clone(),
+        account_association_id: input.account_association_id.clone(),
+        started_at,
+        finishes_at: started_at + crate::state::DEVICE_DISCOVERY_DURATION,
+        // What the run comes to unless the connector this job is handed to answers that it
+        // did not carry it out (`crate::state::fail_device_discovery`).
+        outcome: crate::state::DEVICE_DISCOVERY_STATUS_SUCCEEDED.to_string(),
+        tags: input.tags.clone().unwrap_or_default(),
+        discovered_devices: found,
+        sequence,
+    };
+
+    if let Some(token) = input.client_token.as_deref() {
+        store.record_idempotency_token(
+            crate::state::DEVICE_DISCOVERY_RESOURCE_TYPE,
+            token,
+            &id,
+            started_at,
+        );
+    }
+    // The insert also records, for every device the job reported, that this region's
+    // discoveries have now seen it, so the next job classifies it in one lookup. It
+    // happens BEFORE the connector is asked anything: the connector reports the devices
+    // it finds by calling `SendConnectorEvent` back under this job's id while it runs, so
+    // the job has to be in the store by then.
+    store.insert_device_discovery(discovery);
+
+    Ok(StartAnswer::Started(Started {
+        id,
+        connector_endpoint,
+        account_association_id: input.account_association_id.clone(),
+    }))
 }

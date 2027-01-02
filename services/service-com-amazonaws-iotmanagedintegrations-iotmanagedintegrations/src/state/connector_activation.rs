@@ -25,6 +25,11 @@
 //!   never assumed, exactly as the reference resolutions beside this one are
 //!   ([`super::references`]).
 //!
+//! The connector surface the hop travels on — the envelope's members, how long one hop is
+//! given and what a response code other than the handled one establishes — is shared with the
+//! other hop this service makes to a connector ([`super::connector_discovery`]), so the two
+//! cannot address one connector two ways.
+//!
 //! The invocation is made THROUGH THIS EMULATOR, over the in-process transport the framework
 //! hands this crate ([`smithy_server_runtime::OperationContext::callback`]) and through the
 //! one Lambda client this crate builds ([`super::references`]): nothing is dialled and no
@@ -49,17 +54,17 @@ pub const BLANK_ACTIVATION_MESSAGE: &str = "ActivateUser on the connector return
 /// This emulator's own ceiling rather than a duration AWS publishes: it is held generous —
 /// the function's own `Timeout` is what bounds the run — and exists so a connector that never
 /// answers cannot hold a create open for ever.
-const CONNECTOR_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(30);
+pub(super) const CONNECTOR_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(30);
 
 /// The member the connector event carries its operation under, and the member the answer's
 /// envelope carries. Both halves of a connector exchange are a `payload` beside a `header`,
 /// as the recorded exchange of this operation shows: the request names the operation on
 /// `payload.operationName`, and the answer reports its outcome on `header.responseCode` with
 /// the operation's own result on `payload`.
-const PAYLOAD_MEMBER: &str = "payload";
-const HEADER_MEMBER: &str = "header";
-const OPERATION_NAME_MEMBER: &str = "operationName";
-const RESPONSE_CODE_MEMBER: &str = "responseCode";
+pub(super) const PAYLOAD_MEMBER: &str = "payload";
+pub(super) const HEADER_MEMBER: &str = "header";
+pub(super) const OPERATION_NAME_MEMBER: &str = "operationName";
+pub(super) const RESPONSE_CODE_MEMBER: &str = "responseCode";
 
 /// The member of the answer's payload that names the end user the connector activated.
 const USER_ID_MEMBER: &str = "userId";
@@ -67,7 +72,7 @@ const USER_ID_MEMBER: &str = "userId";
 /// The `header.responseCode` of a connector answer that HANDLED the operation it was sent.
 /// Any other code is a connector that did not carry the operation out at all, which says
 /// nothing about the end user's account.
-const HANDLED_RESPONSE_CODE: i64 = 200;
+pub(super) const HANDLED_RESPONSE_CODE: i64 = 200;
 
 /// What a connector's answer to [`ACTIVATE_USER_OPERATION`] establishes about the end user's
 /// account.
