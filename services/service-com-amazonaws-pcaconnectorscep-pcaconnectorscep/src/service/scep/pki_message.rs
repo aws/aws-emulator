@@ -81,6 +81,15 @@ pub(super) const ID_RSA_ENCRYPTION: ObjectIdentifier =
 pub(super) const ID_SHA256_WITH_RSA_ENCRYPTION: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 
+/// `sha384WithRSAEncryption` (RFC 8017 appendix A.2.4), one of the other two identifiers a
+/// device's own RSA signature is read under.
+const ID_SHA384_WITH_RSA_ENCRYPTION: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12");
+
+/// `sha512WithRSAEncryption`, the third.
+const ID_SHA512_WITH_RSA_ENCRYPTION: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
+
 /// `id-sha256` (RFC 5754 section 2.2), the digest algorithm it signs under.
 pub(super) const ID_SHA256: ObjectIdentifier =
     ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
@@ -240,9 +249,11 @@ pub(super) fn read_pki_message(der: &[u8]) -> Option<PkiMessage> {
 /// Both halves of what RFC 5652 section 5 states a signature on a `SignedData` covers: the
 /// `messageDigest` attribute has to be the digest of the enclosed content (section 11.2), and
 /// the signature has to verify over the DER of the signed attributes AS a SET OF (section
-/// 5.4). A digest or signature algorithm this plane does not implement is `badAlg` — the
-/// digests it implements are the ones it advertises; anything that does not check out is
-/// `badMessageCheck`, which is that failure's own `failInfo` (RFC 8894 section 3.2.4).
+/// 5.4). A digest or signature algorithm this plane does not implement is `badAlg` — BOTH
+/// halves of the pair the signer names are read ([`content_digest`],
+/// [`verification_algorithm`]) before anything is checked under them; anything that does not
+/// check out is `badMessageCheck`, which is that failure's own `failInfo` (RFC 8894 section
+/// 3.2.4).
 fn verified_signature(
     signer: &SignerInfo,
     certificates: &[Certificate],
@@ -252,8 +263,15 @@ fn verified_signature(
         .signed_attrs
         .as_ref()
         .ok_or(FailInfo::FailedMessageCheck)?;
+    // BOTH algorithms the signer names are read before anything is checked against them: an
+    // algorithm this plane does not implement is that answer's `failInfo` whatever else the
+    // message carries, because nothing about the message can be checked under an algorithm
+    // that was never applied to it.
     let digest = content_digest(&signer.digest_alg.oid, content)
         .ok_or(FailInfo::UnsupportedAlgorithm)?;
+    let algorithm =
+        verification_algorithm(&signer.signature_algorithm.oid, &signer.digest_alg.oid)
+            .ok_or(FailInfo::UnsupportedAlgorithm)?;
     let stated = attribute_value(attributes, &ID_MESSAGE_DIGEST)
         .map(|value| value.value().to_vec())
         .ok_or(FailInfo::FailedMessageCheck)?;
@@ -262,8 +280,6 @@ fn verified_signature(
     }
     let certificate =
         signer_certificate(signer, certificates).ok_or(FailInfo::FailedMessageCheck)?;
-    let algorithm =
-        verification_algorithm(&signer.digest_alg.oid).ok_or(FailInfo::UnsupportedAlgorithm)?;
     let signed_attributes = attributes.to_der().map_err(|_| FailInfo::FailedMessageCheck)?;
     UnparsedPublicKey::new(
         algorithm,
@@ -309,16 +325,31 @@ fn content_digest(oid: &ObjectIdentifier, content: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
-/// The signature verification a digest algorithm names for an RSA signer, or `None` for one
-/// this plane does not implement. A device's key has to transport a content-encryption key to
-/// it for the answer to reach the device at all, so RSA is the family this wire carries.
-fn verification_algorithm(oid: &ObjectIdentifier) -> Option<&'static dyn VerificationAlgorithm> {
-    match *oid {
-        ID_SHA256 => Some(&RSA_PKCS1_2048_8192_SHA256),
-        ID_SHA384 => Some(&RSA_PKCS1_2048_8192_SHA384),
-        ID_SHA512 => Some(&RSA_PKCS1_2048_8192_SHA512),
-        _ => None,
-    }
+/// The signature verification a `SignerInfo` naming `signature_oid` as its signature algorithm
+/// and `digest_oid` as its digest algorithm states, or `None` for a pair this plane does not
+/// implement.
+///
+/// RSA PKCS#1 v1.5 is the family this wire carries: a device's key has to transport a
+/// content-encryption key to it for the answer to reach the device at all. The digest is the
+/// one the signer's `digestAlgorithm` names, which is the digest the signed attributes are
+/// reduced under (RFC 5652 section 5.4), so the signature algorithms this plane verifies are
+/// `rsaEncryption` — the identifier RFC 5754 section 3.2 states for an RSA PKCS#1 v1.5
+/// signature, which names no digest of its own — and the `sha*WithRSAEncryption` identifier
+/// that names that same digest. Anything else, a signature algorithm of another family or a
+/// combined identifier naming another digest than the signer stated, names a signature this
+/// plane cannot verify rather than one that fails to verify.
+fn verification_algorithm(
+    signature_oid: &ObjectIdentifier,
+    digest_oid: &ObjectIdentifier,
+) -> Option<&'static dyn VerificationAlgorithm> {
+    let (algorithm, combined): (&'static dyn VerificationAlgorithm, ObjectIdentifier) =
+        match *digest_oid {
+            ID_SHA256 => (&RSA_PKCS1_2048_8192_SHA256, ID_SHA256_WITH_RSA_ENCRYPTION),
+            ID_SHA384 => (&RSA_PKCS1_2048_8192_SHA384, ID_SHA384_WITH_RSA_ENCRYPTION),
+            ID_SHA512 => (&RSA_PKCS1_2048_8192_SHA512, ID_SHA512_WITH_RSA_ENCRYPTION),
+            _ => return None,
+        };
+    (*signature_oid == ID_RSA_ENCRYPTION || *signature_oid == combined).then_some(algorithm)
 }
 
 /// The `SignedData` a CMS `ContentInfo` of that type encloses.

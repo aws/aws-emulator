@@ -45,7 +45,8 @@ use aws_lc_rs::rsa::{
     PublicEncryptingKey,
 };
 use aws_lc_rs::signature::{
-    KeyPair as _, RsaKeyPair, UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_SHA256,
+    KeyPair as _, RsaEncoding, RsaKeyPair, UnparsedPublicKey, RSA_PKCS1_2048_8192_SHA256,
+    RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512,
 };
 use cms::cert::CertificateChoices;
 use cms::content_info::{CmsVersion, ContentInfo};
@@ -95,6 +96,25 @@ const ID_RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.84
 const ID_SHA256_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.11");
 /// `id-sha256` (RFC 5754 section 2.2).
 const ID_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+/// `id-sha384` (RFC 5754 section 2.3).
+const ID_SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
+/// `id-sha512` (RFC 5754 section 2.4).
+const ID_SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
+/// `id-sha1` (RFC 3279 section 2.1), a digest of the generation before these three.
+const ID_SHA1: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.14.3.2.26");
+/// `sha384WithRSAEncryption` (RFC 8017 appendix A.2.4).
+const ID_SHA384_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.12");
+/// `sha512WithRSAEncryption` (RFC 8017 appendix A.2.4).
+const ID_SHA512_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.13");
+/// `sha1WithRSAEncryption` (RFC 8017 appendix A.2.4).
+const ID_SHA1_WITH_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.5");
+/// `id-RSASSA-PSS` (RFC 8017 appendix A.2.3), an RSA signature of another scheme than PKCS#1
+/// v1.5.
+const ID_RSASSA_PSS: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10");
+/// `ecdsa-with-SHA256` (RFC 5758 section 3.2), a signature of another key family.
+const ID_ECDSA_WITH_SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.4.3.2");
+/// `id-Ed25519` (RFC 8410 section 3), a third family.
+const ID_ED25519: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112");
 /// `aes128-CBC` (RFC 3565 section 2.2).
 const ID_AES_128_CBC: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.1.2");
 /// `aes256-CBC`.
@@ -134,6 +154,8 @@ const MESSAGE_TYPE_CERT_POLL: &str = "20";
 const PKI_STATUS_SUCCESS: &str = "0";
 /// `pkiStatus` FAILURE.
 const PKI_STATUS_FAILURE: &str = "2";
+/// `failInfo` badAlg (section 3.2.4): "Unrecognized or unsupported algorithm".
+const FAIL_INFO_BAD_ALG: &str = "0";
 /// `failInfo` badMessageCheck (section 3.2.4).
 const FAIL_INFO_BAD_MESSAGE_CHECK: &str = "1";
 /// `failInfo` badRequest.
@@ -334,6 +356,12 @@ impl Device {
         signature_of(&self.key_pair, message)
     }
 
+    /// The signature this device's key makes over `message` under `encoding`, for a message
+    /// whose signer names a digest other than SHA-256.
+    fn sign_under(&self, encoding: &'static dyn RsaEncoding, message: &[u8]) -> Vec<u8> {
+        signature_under(&self.key_pair, encoding, message)
+    }
+
     /// The `SubjectPublicKeyInfo` of this device's public key.
     fn public_key(&self) -> SubjectPublicKeyInfoOwned {
         SubjectPublicKeyInfoOwned::from_der(&self.public_key_der)
@@ -391,14 +419,20 @@ impl Device {
 /// The signature `key_pair` makes over `message`: PKCS#1 v1.5 over SHA-256, which is what the
 /// device's own certificate and messages name.
 fn signature_of(key_pair: &RsaKeyPair, message: &[u8]) -> Vec<u8> {
+    signature_under(key_pair, &RSA_PKCS1_SHA256, message)
+}
+
+/// The signature `key_pair` makes over `message` under `encoding` — the scheme and digest the
+/// signature is really made with, which a case states apart from the identifiers its
+/// `SignerInfo` names.
+fn signature_under(
+    key_pair: &RsaKeyPair,
+    encoding: &'static dyn RsaEncoding,
+    message: &[u8],
+) -> Vec<u8> {
     let mut signature = vec![0u8; key_pair.public_modulus_len()];
     key_pair
-        .sign(
-            &RSA_PKCS1_SHA256,
-            &SystemRandom::new(),
-            message,
-            &mut signature,
-        )
+        .sign(encoding, &SystemRandom::new(), message, &mut signature)
         .expect("the device signs");
     signature
 }
@@ -492,12 +526,40 @@ fn pki_message_signed_by(
             signed_by,
             named: &device.certificate,
             enclosed: &enclosed,
+            algorithms: SignerAlgorithms::sha256_with_rsa(),
         },
         recipient,
         certification_request,
         message_type,
         transaction_id,
         content_encryption,
+    )
+}
+
+/// The same message, with the `SignerInfo` naming `algorithms` rather than the pair the other
+/// cases send — which is how a case sends a message whose signer names an algorithm this plane
+/// does not implement.
+fn pki_message_with_algorithms(
+    device: &Device,
+    signed_by: &Device,
+    recipient: &Certificate,
+    certification_request: &[u8],
+    transaction_id: &str,
+    algorithms: SignerAlgorithms,
+) -> Enrolment {
+    let enclosed = [device.certificate.clone()];
+    pki_message_signed(
+        Signing {
+            signed_by,
+            named: &device.certificate,
+            enclosed: &enclosed,
+            algorithms,
+        },
+        recipient,
+        certification_request,
+        MESSAGE_TYPE_PKCS_REQ,
+        transaction_id,
+        ContentEncryption::Aes256Cbc,
     )
 }
 
@@ -517,6 +579,7 @@ fn pki_message_enclosing(
             signed_by: device,
             named: &device.certificate,
             enclosed,
+            algorithms: SignerAlgorithms::sha256_with_rsa(),
         },
         recipient,
         certification_request,
@@ -535,6 +598,34 @@ struct Signing<'a> {
     named: &'a Certificate,
     /// The certificates the message encloses, which DER carries as a SET.
     enclosed: &'a [Certificate],
+    /// The algorithms its `SignerInfo` names, and the scheme its key really signed under.
+    algorithms: SignerAlgorithms,
+}
+
+/// The algorithms one `pkiMessage`'s `SignerInfo` states, and the scheme the device's key
+/// really signed it under.
+///
+/// A `SignerInfo` states the two apart (RFC 5652 section 5.3): `digestAlgorithm`, the digest
+/// the `messageDigest` attribute and the signature are taken under, and `signatureAlgorithm`,
+/// the signature scheme itself. `encoding` is what the key in this suite really signs with, so
+/// a case can name one algorithm and sign under another.
+#[derive(Clone, Copy)]
+struct SignerAlgorithms {
+    digest: ObjectIdentifier,
+    signature: ObjectIdentifier,
+    encoding: &'static dyn RsaEncoding,
+}
+
+impl SignerAlgorithms {
+    /// SHA-256 digested and signed RSA PKCS#1 v1.5 under `sha256WithRSAEncryption`: what every
+    /// other case of this suite sends.
+    const fn sha256_with_rsa() -> Self {
+        Self {
+            digest: ID_SHA256,
+            signature: ID_SHA256_WITH_RSA,
+            encoding: &RSA_PKCS1_SHA256,
+        }
+    }
 }
 
 /// The `pkiMessage` `signing` describes.
@@ -550,18 +641,23 @@ fn pki_message_signed(
     let sender_nonce = random_bytes(16);
     let attributes = SetOfVec::try_from(vec![
         attribute(ID_CONTENT_TYPE, Any::encode_from(&ID_DATA).expect("content type")),
-        attribute(ID_MESSAGE_DIGEST, octets(&sha256(&enveloped))),
+        attribute(
+            ID_MESSAGE_DIGEST,
+            octets(&digest_of(&signing.algorithms.digest, &enveloped)),
+        ),
         attribute(ID_SCEP_TRANSACTION_ID, printable(transaction_id)),
         attribute(ID_SCEP_MESSAGE_TYPE, printable(message_type)),
         attribute(ID_SCEP_SENDER_NONCE, octets(&sender_nonce)),
     ])
     .expect("the signed attributes");
-    let signature = signing
-        .signed_by
-        .sign(&attributes.to_der().expect("the attributes encode"));
+    let signature = signing.signed_by.sign_under(
+        signing.algorithms.encoding,
+        &attributes.to_der().expect("the attributes encode"),
+    );
     let signed = SignedData {
         version: CmsVersion::V1,
-        digest_algorithms: SetOfVec::try_from(vec![digest_algorithm()]).expect("one digest"),
+        digest_algorithms: SetOfVec::try_from(vec![digest_algorithm(signing.algorithms.digest)])
+            .expect("one digest"),
         encap_content_info: EncapsulatedContentInfo {
             econtent_type: ID_DATA,
             econtent: Some(
@@ -584,12 +680,9 @@ fn pki_message_signed(
             SetOfVec::try_from(vec![SignerInfo {
                 version: CmsVersion::V1,
                 sid: SignerIdentifier::IssuerAndSerialNumber(issuer_and_serial(signing.named)),
-                digest_alg: digest_algorithm(),
+                digest_alg: digest_algorithm(signing.algorithms.digest),
                 signed_attrs: Some(attributes),
-                signature_algorithm: AlgorithmIdentifier {
-                    oid: ID_SHA256_WITH_RSA,
-                    parameters: Some(Any::from(Null)),
-                },
+                signature_algorithm: signature_algorithm(signing.algorithms.signature),
                 signature: OctetString::new(signature).expect("the signature"),
                 unsigned_attrs: None,
             }])
@@ -979,18 +1072,38 @@ fn issuer_and_serial(certificate: &Certificate) -> cms::cert::IssuerAndSerialNum
     }
 }
 
-/// The SHA-256 digest algorithm identifier.
-fn digest_algorithm() -> x509_cert::spki::AlgorithmIdentifierOwned {
+/// The digest algorithm identifier naming `oid`, whose parameters RFC 5754 section 2 states
+/// are absent for every SHA algorithm.
+fn digest_algorithm(oid: ObjectIdentifier) -> x509_cert::spki::AlgorithmIdentifierOwned {
     AlgorithmIdentifier {
-        oid: ID_SHA256,
+        oid,
         parameters: None,
     }
 }
 
-/// The SHA-256 digest of `bytes`.
-fn sha256(bytes: &[u8]) -> Vec<u8> {
-    use sha2::Digest as _;
-    sha2::Sha256::digest(bytes).to_vec()
+/// The signature algorithm identifier naming `oid`, with the parameters the document defining
+/// it states: NULL for the RSA PKCS#1 v1.5 identifiers (RFC 4055 section 5), absent for ECDSA
+/// (RFC 5758 section 3.2), Ed25519 (RFC 8410 section 3) and RSASSA-PSS, whose absent
+/// parameters are read as that scheme's own defaults (RFC 4055 section 3.1).
+fn signature_algorithm(oid: ObjectIdentifier) -> x509_cert::spki::AlgorithmIdentifierOwned {
+    let parameters = match oid {
+        ID_ECDSA_WITH_SHA256 | ID_ED25519 | ID_RSASSA_PSS => None,
+        _ => Some(Any::from(Null)),
+    };
+    AlgorithmIdentifier { oid, parameters }
+}
+
+/// The digest of `bytes` under the algorithm `oid` names — every digest a `SignerInfo` of this
+/// suite states, which includes one this plane implements no signature under.
+fn digest_of(oid: &ObjectIdentifier, bytes: &[u8]) -> Vec<u8> {
+    let algorithm: &'static aws_lc_rs::digest::Algorithm = match *oid {
+        ID_SHA256 => &aws_lc_rs::digest::SHA256,
+        ID_SHA384 => &aws_lc_rs::digest::SHA384,
+        ID_SHA512 => &aws_lc_rs::digest::SHA512,
+        ID_SHA1 => &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY,
+        _ => panic!("this suite digests only the algorithms it names, not {oid:?}"),
+    };
+    aws_lc_rs::digest::digest(algorithm, bytes).as_ref().to_vec()
 }
 
 /// `length` bytes from the system's randomness.
@@ -1495,6 +1608,237 @@ async fn an_enrolment_no_challenge_password_authenticates_is_rejected() {
             cert_rep.transaction_id, enrolment.transaction_id,
             "case {case:?}: expected the device's own transactionID echoed, got {:?}",
             cert_rep.transaction_id
+        );
+    }
+}
+
+/// One row of the signer-algorithm table: the pair of identifiers a device's `SignerInfo`
+/// names, what it really signed under, and the outcome this plane reports for it.
+struct AlgorithmRow {
+    name: &'static str,
+    algorithms: SignerAlgorithms,
+    /// Whether the signature was made by a key other than the one the enclosed certificate is
+    /// for: the contrast, where every algorithm named IS implemented and the check itself is
+    /// what fails.
+    signed_by_another_key: bool,
+    pki_status: &'static str,
+    fail_info: Option<&'static str>,
+}
+
+/// The table: the algorithm pairs a `SignerInfo` can name, implemented and not.
+///
+/// The implemented ones are RSA PKCS#1 v1.5 over SHA-256, SHA-384 or SHA-512, named either by
+/// `rsaEncryption` — the signature algorithm RFC 5754 section 3.2 states for that scheme,
+/// whose digest is the one `digestAlgorithm` names — or by the `sha*WithRSAEncryption`
+/// identifier naming that same digest. The rest, a signature scheme or key family this plane
+/// implements no verification for, a digest it computes none of, and a combined identifier
+/// naming a digest other than the signer's, are algorithms it does not implement.
+fn algorithm_rows() -> Vec<AlgorithmRow> {
+    vec![
+        AlgorithmRow {
+            name: "rsaEncryption over id-sha256, the pair RFC 5754 section 3.2 states",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA256,
+                signature: ID_RSA_ENCRYPTION,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_SUCCESS,
+            fail_info: None,
+        },
+        AlgorithmRow {
+            name: "sha256WithRSAEncryption over id-sha256",
+            algorithms: SignerAlgorithms::sha256_with_rsa(),
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_SUCCESS,
+            fail_info: None,
+        },
+        AlgorithmRow {
+            name: "sha384WithRSAEncryption over id-sha384",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA384,
+                signature: ID_SHA384_WITH_RSA,
+                encoding: &RSA_PKCS1_SHA384,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_SUCCESS,
+            fail_info: None,
+        },
+        AlgorithmRow {
+            name: "sha512WithRSAEncryption over id-sha512",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA512,
+                signature: ID_SHA512_WITH_RSA,
+                encoding: &RSA_PKCS1_SHA512,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_SUCCESS,
+            fail_info: None,
+        },
+        AlgorithmRow {
+            name: "rsaEncryption over id-sha512, the digest stated apart from the scheme",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA512,
+                signature: ID_RSA_ENCRYPTION,
+                encoding: &RSA_PKCS1_SHA512,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_SUCCESS,
+            fail_info: None,
+        },
+        AlgorithmRow {
+            name: "ecdsa-with-SHA256, a signature of another key family",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA256,
+                signature: ID_ECDSA_WITH_SHA256,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_ALG),
+        },
+        AlgorithmRow {
+            name: "id-RSASSA-PSS, an RSA signature of another scheme",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA256,
+                signature: ID_RSASSA_PSS,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_ALG),
+        },
+        AlgorithmRow {
+            name: "id-Ed25519, a third family",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA256,
+                signature: ID_ED25519,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_ALG),
+        },
+        AlgorithmRow {
+            name: "sha1WithRSAEncryption over id-sha1, neither half implemented",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA1,
+                signature: ID_SHA1_WITH_RSA,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_ALG),
+        },
+        AlgorithmRow {
+            name: "sha256WithRSAEncryption over id-sha1, a digest this plane computes none of",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA1,
+                signature: ID_SHA256_WITH_RSA,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_ALG),
+        },
+        AlgorithmRow {
+            name: "sha512WithRSAEncryption over id-sha256, a combined identifier naming \
+                   another digest than the signer's",
+            algorithms: SignerAlgorithms {
+                digest: ID_SHA256,
+                signature: ID_SHA512_WITH_RSA,
+                encoding: &RSA_PKCS1_SHA256,
+            },
+            signed_by_another_key: false,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_ALG),
+        },
+        AlgorithmRow {
+            name: "sha256WithRSAEncryption over id-sha256, signed by another key",
+            algorithms: SignerAlgorithms::sha256_with_rsa(),
+            signed_by_another_key: true,
+            pki_status: PKI_STATUS_FAILURE,
+            fail_info: Some(FAIL_INFO_BAD_MESSAGE_CHECK),
+        },
+    ]
+}
+
+/// A `pkiMessage` whose `SignerInfo` names a digest or a signature algorithm this plane does
+/// not implement is answered the `failInfo` badAlg, "Unrecognized or unsupported algorithm"
+/// (RFC 8894 section 3.2.4) — badMessageCheck is for a message whose named algorithms it DOES
+/// implement and whose integrity check then fails.
+#[tokio::test]
+async fn an_enrolment_naming_an_algorithm_this_plane_does_not_implement_is_answered_bad_alg() {
+    let region = "ca-central-1";
+    let emulator = Emulator::new();
+    let (ca_arn, ca_certificate) = emulator
+        .active_private_ca(region, "scep-algorithm-root")
+        .await;
+    let authority_certificate = certificate_of_pem(&ca_certificate, "the fixture");
+    let (connector_arn, endpoint) = emulator.active_connector(region, &ca_arn).await;
+    let password = emulator.challenge_password(region, &connector_arn).await;
+    let device = Device::new("device-algorithms");
+    let impostor = Device::new("device-impostor-algorithms");
+    // One certification request, so what differs between rows is only the algorithms its
+    // signer names: the enrolment itself is authenticated in every row.
+    let certification_request = device.certification_request(Some(&password));
+
+    for (index, row) in algorithm_rows().into_iter().enumerate() {
+        let case = row.name;
+        let signed_by = if row.signed_by_another_key {
+            &impostor
+        } else {
+            &device
+        };
+        let enrolment = pki_message_with_algorithms(
+            &device,
+            signed_by,
+            &authority_certificate,
+            &certification_request,
+            &format!("algorithm-transaction-{index}"),
+            row.algorithms,
+        );
+        let answer = send(&emulator, &endpoint, &enrolment, Transport::Post).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: the outcome is reported in the protocol, got {} / {:?}",
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let cert_rep = read_cert_rep(&answer.body, &device, &authority_certificate, case);
+        assert_eq!(
+            (
+                cert_rep.message_type.as_str(),
+                cert_rep.pki_status.as_str(),
+                cert_rep.fail_info.as_deref(),
+            ),
+            (MESSAGE_TYPE_CERT_REP, row.pki_status, row.fail_info),
+            "case {case:?}: expected a CertRep reporting pkiStatus {:?} with failInfo {:?}, \
+             got {:?}",
+            row.pki_status,
+            row.fail_info,
+            (
+                &cert_rep.message_type,
+                &cert_rep.pki_status,
+                &cert_rep.fail_info
+            )
+        );
+        assert!(
+            cert_rep.signature_verifies,
+            "case {case:?}: the answer is signed by the CA whatever the device named, so the \
+             device can trust what it says"
+        );
+        assert_eq!(
+            cert_rep.transaction_id, enrolment.transaction_id,
+            "case {case:?}: expected the device's own transactionID echoed, got {:?}",
+            cert_rep.transaction_id
+        );
+        assert_eq!(
+            cert_rep.enclosed_content,
+            row.pki_status == PKI_STATUS_SUCCESS,
+            "case {case:?}: a FAILURE carries no pkcsPKIEnvelope and a SUCCESS carries one, \
+             got enclosed content {:?}",
+            cert_rep.enclosed_content
         );
     }
 }
