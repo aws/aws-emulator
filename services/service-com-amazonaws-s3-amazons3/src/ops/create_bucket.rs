@@ -740,6 +740,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .unwrap_or(crate::state::DEFAULT_OBJECT_OWNERSHIP);
 
+        // An ACL arrives in ONE of the two header forms this create offers: "specify a canned
+        // ACL with the x-amz-acl request header" or "specify access permissions explicitly with
+        // the x-amz-grant-read, x-amz-grant-write, x-amz-grant-read-acp, x-amz-grant-write-acp,
+        // and x-amz-grant-full-control headers" (this operation's own documentation). A create
+        // doing both describes two different ACLs for one bucket, which S3 refuses with the
+        // sentence naming the two forms — the same refusal every call of this service that takes
+        // an ACL answers it with ([`crate::scaffolded::Scaffolded::both_acl_forms`]). Judged on
+        // the request alone, so it is answered ahead of the ownership/ACL conflict below and
+        // nothing is recorded (recorded response).
+        if input.acl.is_some()
+            && [
+                input.grant_full_control.as_deref(),
+                input.grant_read.as_deref(),
+                input.grant_read_acp.as_deref(),
+                input.grant_write.as_deref(),
+                input.grant_write_acp.as_deref(),
+            ]
+            .iter()
+            .any(Option::is_some)
+        {
+            return Err(crate::scaffolded::Scaffolded::both_acl_forms());
+        }
+
         // The ACL the request names, if any, and the refusal naming one earns when the
         // bucket's Object Ownership setting disables ACLs — both decided BEFORE the bucket
         // is recorded, so a refused create leaves nothing behind.

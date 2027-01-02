@@ -1308,18 +1308,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         // reader derives. A write REPLACES the whole object, so the ACL of the object it
         // replaces goes with it, exactly as its tag set does.
         let acl = requested_acl(&input)?;
+        // A bucket whose Object Ownership setting disables ACLs accepts only that bucket
+        // owner's own full control ACL, through the one gate every object write of this
+        // service shares ([`crate::service::object_write::disabled_acl_refusal`] carries the
+        // rule), asked whichever of the two forms named it.
+        if let Some(refusal) = crate::service::object_write::disabled_acl_refusal(
+            bucket_record,
+            input.acl.as_deref(),
+            acl.as_deref(),
+        ) {
+            return Err(refusal);
+        }
         if let Some(grants) = acl.as_deref() {
-            // A bucket whose Object Ownership setting disables ACLs accepts only an ACL that
-            // reaches no further than its owner, through the one gate every object write of
-            // this service shares
-            // ([`crate::service::object_write::disabled_acl_refusal`] carries the rule).
-            if let Some(refusal) = crate::service::object_write::disabled_acl_refusal(
-                bucket_record,
-                input.acl.as_deref(),
-                Some(grants),
-            ) {
-                return Err(refusal);
-            }
             // The store reports WHICH published rule the ACL breaks and owns the code, status
             // and sentence each one is answered with, rendered through the one seam every
             // ACL-judging operation of this service renders it through

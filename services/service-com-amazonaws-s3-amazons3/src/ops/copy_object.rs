@@ -525,6 +525,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             return Err(refusal.scaffolded());
         }
 
+        // And the user-defined metadata this copy carries for the destination object, judged on
+        // the REQUEST's own headers through the one measure every write that carries them is
+        // judged by ([`crate::state::submitted_metadata_bytes`]) and before every argument this
+        // copy states about the object's ACL — the same place `PutObject` and
+        // `CreateMultipartUpload` judge their own, so one header cannot mean two different
+        // things across the three writes. Past the published 2 KB nothing is written, and the
+        // refusal names the request's own total beside the ceiling
+        // ([`crate::scaffolded::Scaffolded::metadata_too_large`]).
+        let submitted_metadata = crate::state::submitted_metadata_bytes(ctx.parts());
+        if crate::state::metadata_is_too_large(submitted_metadata) {
+            return Err(crate::scaffolded::Scaffolded::metadata_too_large(
+                submitted_metadata,
+            ));
+        }
+
         // The canned ACL this copy asks the destination object to be stored with is judged
         // with the other arguments it states, in the order this service judges them in
         // ([`crate::service::object_write`]'s own header) — below, after the tag set.
@@ -804,6 +819,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             super::types::COPY_OBJECT_INPUT_SCHEMA,
         )?;
 
+        // The ACL this copy asks the DESTINATION object to be stored with: "when you copy an
+        // object, the ACL metadata is not preserved and is set to private by default … to
+        // override the default ACL setting, specify a new ACL when you generate a copy request"
+        // (`CopyObjectRequest$ACL`). So the grants the REQUEST describes are what the copy stores
+        // on the version it writes, read through the one reading every object write of this
+        // service shares ([`requested_acl_grants`]) — settled here, once, because the gate below
+        // and the version recorded further down are both about that one ACL.
+        let requested_grants = requested_acl_grants(&input);
+        // That ACL is judged against the destination bucket's Object Ownership setting exactly as
+        // `PutObject` judges its own, through the one gate every object write shares
+        // ([`crate::service::object_write::disabled_acl_refusal`] carries the rule): a bucket
+        // whose ACLs are disabled refuses a copy naming any ACL but that bucket owner's own full
+        // control, before anything is written, so a request S3 would not serve cannot leave an
+        // object behind here.
+        //
+        // Asked HERE, after the values this copy states and the encryption it asks for, and ahead
+        // of what the copy says about the object LOCK below: a copy that is both ACL-bearing
+        // against such a bucket and naming a legal hold outside the published set is answered for
+        // the ACL (recorded response). A bucket this emulator does not hold is answered by the
+        // read below; the guard is taken for this one decision and released again, the way the
+        // reads further down take their own.
+        {
+            let store = state.lock();
+            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::disabled_acl_refusal(
+                    bucket,
+                    input.acl.as_deref(),
+                    requested_grants.as_deref(),
+                )
+            }) {
+                return Err(refusal);
+            }
+        }
+
         // The Object Lock this copy asks for the DESTINATION version to be stored with — the
         // LAST argument a write states, so a value no mode or hold names is answered here, in
         // the envelope the boundary would have worded it with
@@ -960,35 +1009,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
             .clone()
             .unwrap_or_else(|| destination.default_storage_class().to_string());
         let effective_sse_algorithm = encryption.sse_algorithm.clone();
-        // The ACL this copy asks the DESTINATION object to be stored with: "when you copy an
-        // object, the ACL metadata is not preserved and is set to private by default … to
-        // override the default ACL setting, specify a new ACL when you generate a copy request"
-        // (`CopyObjectRequest$ACL`). So the grants the REQUEST describes are what the copy stores
-        // on the version it writes, read through the one reading every object write of this
-        // service shares ([`requested_acl_grants`]) — settled here, once, because the gates below
-        // and the version recorded further down are all about that one ACL.
-        let requested_grants = requested_acl_grants(&input);
-        // The grants themselves are judged the way `PutObject` judges its own, through the one
-        // seam every ACL-judging operation renders a rejection through, so a copy stores no ACL a
-        // write of the same object could not.
+        // The grants this copy describes are judged the way `PutObject` judges its own, through
+        // the one seam every ACL-judging operation renders a rejection through, so a copy stores
+        // no ACL a write of the same object could not.
         if let Some(grants) = requested_grants.as_deref() {
             crate::state::validate_acl_grants(grants, &destination.region)
                 .map_err(crate::scaffolded::Scaffolded::acl_rejection)?;
-        }
-        // That ACL is judged against the destination bucket's ownership exactly as `PutObject`
-        // judges its own, through the one gate
-        // every object write shares
-        // ([`crate::service::object_write::disabled_acl_refusal`] carries the rule): a bucket
-        // whose ACLs are disabled refuses a copy naming an ACL that reaches beyond its owner,
-        // before anything is written, so a request S3 would not serve cannot leave an object
-        // behind here — while an owner-only ACL, which grants nobody but that owner anything,
-        // is accepted and stored.
-        if let Some(refusal) = crate::service::object_write::disabled_acl_refusal(
-            destination,
-            input.acl.as_deref(),
-            requested_grants.as_deref(),
-        ) {
-            return Err(refusal);
         }
         // And the Block Public Access setting that prevents a PUBLIC ACL, the guardrail beside
         // the ownership one: with `BlockPublicAcls` in force on the destination bucket, a write

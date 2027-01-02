@@ -44,8 +44,19 @@
 //! value outside the published set ([`rejected_checksum_type_header`]) and a type the algorithm
 //! beside it does not admit (`crate::state::settle_multipart_checksum_type`) — between the two:
 //! that is what the recorded responses pairing a tag-set header outside its grammar with either
-//! of them answer. Its statement 8 stays where it is, after both, because what that one reports
-//! is a header MISSING rather than a value the request got wrong.
+//! of them answer. It judges the ALGORITHM its checksum is computed under (the other half of 4)
+//! after that encryption too, because the ownership gate below sits between them. Its statement
+//! 8 stays where it is, after both, because what that one reports is a header MISSING rather
+//! than a value the request got wrong.
+//!
+//! Beside the ARGUMENTS comes the one question a write asks of the BUCKET it is addressed to
+//! about the ACL it names: whether that bucket's Object Ownership setting admits it
+//! ([`disabled_acl_refusal`]). Every write asks it AFTER the encryption it asked for, and all
+//! three before anything is stored; where it falls among the statements around that is each
+//! write's own, as the rest of this order is — a copy and an initiation ask it before what they
+//! say about the object lock (9), an initiation before its checksum ALGORITHM as well (which is
+//! what a recorded initiation carrying both answers), and a one-shot write with the rest of what
+//! it settles about the ACL it stores.
 //!
 //! Only after all of them come the statements a write makes about its PAYLOAD and about the
 //! state it writes into: the comparison of a declared digest against the bytes received
@@ -1116,21 +1127,55 @@ pub fn append_extends_its_encryption(
     algorithm(stored) == algorithm(writing)
 }
 
-/// Whether the access control list `grants` describes reaches NOBODY but the bucket owner: every
-/// grant of it names that one account as its grantee, whichever permission it carries.
+/// Whether the access control list `grants` describes is a BUCKET OWNER FULL CONTROL ACL as the
+/// explicit `x-amz-grant-*` headers can state one: exactly that owner's `FULL_CONTROL`, and
+/// nothing for anybody else.
 ///
-/// This emulator serves ONE account ([`state::canonical_user_id`]), which owns every bucket in it
-/// and every object of them, so a grant to that canonical user grants to the bucket owner and a
-/// grant to any other grantee — another account's canonical user, a predefined group, an account
-/// named by email address — reaches past it. An ACL with no grants at all reaches nobody, so it
-/// reaches nobody but the owner either.
+/// The ACL a bucket whose Object Ownership setting disables ACLs still takes — "buckets that use
+/// this setting only accept PUT requests that don't specify an ACL or PUT requests that specify
+/// bucket owner full control ACLs, such as the `bucket-owner-full-control` canned ACL or an
+/// equivalent form of this ACL" (`PutObjectRequest$ACL`) — so both halves are asked:
 ///
-/// What decides whether a bucket whose Object Ownership setting disables ACLs takes the ACL a
-/// write names ([`disabled_acl_refusal`]), in whichever of the member's two forms it arrived: a
-/// canned value expanded through the one table every write stores its grants from
-/// ([`state::object_canned_acl_grants`]), or the explicit `x-amz-grant-*` headers.
+/// * every grant names the bucket owner. This emulator serves ONE account
+///   ([`state::canonical_user_id`]), which owns every bucket in it and every object of them, so a
+///   grant to that canonical user grants to the bucket owner and a grant to any other grantee —
+///   another account's canonical user, a predefined group, an account named by email address —
+///   reaches past it;
+/// * and every grant carries that owner's `FULL_CONTROL`, the permission the admitted ACL is
+///   named for. These headers state the grants they name LITERALLY — they "grant access
+///   permissions to specific Amazon Web Services accounts or groups"
+///   (`PutObjectRequest$GrantRead`), with no canned row behind them — so a header set leaving
+///   the owner anything less than full control (the owner's `READ` alone, a lesser grant beside
+///   the owner's `FULL_CONTROL`, or no grantee at all) states one of the "other ACLs (for
+///   example, custom grants to certain Amazon Web Services accounts)" the same member says such a
+///   bucket refuses.
+///
+/// One of the two readings [`disabled_acl_refusal`] judges by; a CANNED value names a row of the
+/// published *Canned ACL* table instead of stating grants, and is read through that row
+/// ([`canned_acl_reaches_only_the_bucket_owner`]).
 #[must_use]
-pub fn acl_reaches_only_the_bucket_owner(grants: &[state::AclGrant]) -> bool {
+pub fn acl_is_the_bucket_owners_full_control(grants: &[state::AclGrant]) -> bool {
+    let owner = state::canonical_user_id();
+    !grants.is_empty()
+        && grants.iter().all(|grant| {
+            grant.grantee.id.as_deref() == Some(owner.as_str())
+                && grant.permission == state::PERMISSION_FULL_CONTROL
+        })
+}
+
+/// Whether the grants a CANNED ACL stands for reach nobody but the bucket owner — every grant of
+/// the published row names that one account, whichever permission it carries.
+///
+/// The other reading [`disabled_acl_refusal`] judges by. A canned value does not STATE grants: it
+/// names a row of the published *Canned ACL* table, which S3 composes around the object's own
+/// owner — and disabling ACLs is exactly what makes the BUCKET owner that object owner, so a row
+/// naming nobody else leaves that owner in control of the object and permissions exactly as the
+/// setting already has them, which is the bucket owner full control ACL such a bucket accepts
+/// ("such as the `bucket-owner-full-control` canned ACL or an equivalent form of this ACL",
+/// `PutObjectRequest$ACL`). A row naming anyone else — a predefined group, another account —
+/// grants past that owner, which is the ACL it refuses.
+#[must_use]
+pub fn canned_acl_reaches_only_the_bucket_owner(grants: &[state::AclGrant]) -> bool {
     let owner = state::canonical_user_id();
     grants
         .iter()
@@ -1192,22 +1237,23 @@ pub fn grants_from_headers(
 /// contain other ACLs … fail and return a 400 error with the error code
 /// `AccessControlListNotSupported`" (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says
 /// the same of a copy). Disabling ACLs is what makes the bucket owner the owner of every object
-/// written into the bucket, so what such a bucket refuses is an ACL that would give somebody
-/// ELSE something: an ACL reaching no further than that owner leaves permissions exactly as the
-/// setting already has them, and the write is served and stored with the owner's `FULL_CONTROL`
-/// alone — which is what a read of such an object reports whatever the version holds
-/// ([`state::Bucket::object_acl_grants`]).
+/// written into the bucket, so what such a bucket still takes is the ACL that leaves permissions
+/// exactly as the setting already has them — that owner's `FULL_CONTROL` and nothing for anybody
+/// else — and the write is served and stored with it, which is what a read of such an object
+/// reports whatever the version holds ([`state::Bucket::object_acl_grants`]).
 ///
-/// So the ACL the request DESCRIBES decides it, in whichever of the member's two forms it was
-/// spelled ([`acl_reaches_only_the_bucket_owner`] is the judgement): a CANNED value through the
-/// published *Canned ACL* table every write stores its grants from — which admits `private`
-/// ("owner gets FULL_CONTROL, no one else has access rights"), `bucket-owner-read` and
-/// `bucket-owner-full-control`, whose grants name nobody but that owner, and refuses
-/// `public-read`, `public-read-write`, `authenticated-read` (a predefined group) and
-/// `aws-exec-read` (another account) — and the explicit `x-amz-grant-*` headers, each judged by
-/// the grantees it names rather than by the permission it carries. A canned value the member
-/// does not publish describes no ACL at all and is refused for being outside that set, by the
-/// one place every write judges the value itself
+/// So the ACL the request DESCRIBES decides it, read as the form it arrived in describes one
+/// (the two readings are [`canned_acl_reaches_only_the_bucket_owner`] and
+/// [`acl_is_the_bucket_owners_full_control`]): a CANNED value through the published *Canned ACL*
+/// row it NAMES, which admits `private` ("owner gets FULL_CONTROL. No one else has access
+/// rights"), `bucket-owner-read` and `bucket-owner-full-control`, whose rows name nobody but that
+/// owner — on a bucket where that owner owns every object, each leaves it in control and
+/// permissions as the setting already has them — and refuses `public-read`, `public-read-write`,
+/// `authenticated-read` (a predefined group) and `aws-exec-read` (another account); and the
+/// explicit `x-amz-grant-*` headers by the grants they STATE, which are that ACL only when they
+/// are exactly the owner's `FULL_CONTROL`, since those headers carry no canned row behind them.
+/// A canned value the member does not publish describes no ACL at all and is refused for being
+/// outside that set, by the one place every write judges the value itself
 /// ([`crate::service::wire::rejected_canned_acl`]).
 ///
 /// The ONE place that gate lives for every write that can carry the member, so `PutObject`,
@@ -1217,6 +1263,10 @@ pub fn grants_from_headers(
 /// `PutBucketAcl`) are refused by such a bucket whatever ACL they name — "requests to set ACLs
 /// or update ACLs fail and return the AccessControlListNotSupported error code"
 /// (`PutBucketAcl`'s own documentation) — which each of those operations answers itself.
+///
+/// WHERE in a write's order it is asked is that write's own, as every other header judgement is:
+/// a handler whose recorded responses answer the two FORMS at different points asks it twice,
+/// once with the canned value and once with the grants (`crate::ops::copy_object`).
 pub fn disabled_acl_refusal<E>(
     bucket: &Bucket,
     canned: Option<&str>,
@@ -1226,17 +1276,21 @@ pub fn disabled_acl_refusal<E>(
         return None;
     }
     let admitted = match (canned, grants) {
-        // A canned value is judged by the grants it stands for, so every published value whose
-        // row reaches nobody but the bucket owner is admitted and every other refused.
-        (Some(canned), _) => state::object_canned_acl_grants(canned)
-            .as_deref()
-            .is_some_and(acl_reaches_only_the_bucket_owner),
-        // A request naming no ACL at all is admitted …
-        (None, None) => true,
-        // … and one naming an ACL through the grant headers is judged by the grantees those
-        // headers name, the same question asked of the canned row.
-        (None, Some(grants)) => acl_reaches_only_the_bucket_owner(grants),
-    };
+            // A request naming no ACL at all is admitted …
+            (None, None) => true,
+            // A canned value is judged by the grants its published row stands for, so every
+            // value whose row reaches nobody but the bucket owner is admitted and every other
+            // refused.
+            (Some(canned), _) => state::object_canned_acl_grants(canned)
+                .as_deref()
+                .is_some_and(canned_acl_reaches_only_the_bucket_owner),
+            // … and one naming an ACL through the explicit grant headers is judged by the grants
+            // those headers state LITERALLY, so the owner's own full control is admitted and
+            // every other set they can describe is one of the "other ACLs (for example, custom
+            // grants to certain Amazon Web Services accounts)" the member says such a bucket
+            // refuses.
+            (None, Some(grants)) => acl_is_the_bucket_owners_full_control(grants),
+        };
     (!admitted).then(|| {
         crate::scaffolded::Scaffolded::unmodeled(
             state::ACL_NOT_SUPPORTED_CODE,
@@ -1383,13 +1437,13 @@ mod tests {
     }
 
     /// The canned-ACL classification this module judges by, over the model's own enum: which
-    /// published `ObjectCannedACL` values stand for an ACL reaching nobody but the bucket owner
-    /// — the ones a bucket that allows no ACLs still takes — and which reach past it.
+    /// published `ObjectCannedACL` values stand for a row reaching nobody but the bucket owner —
+    /// the ones a bucket that allows no ACLs still takes — and which reach past it.
     ///
     /// The expectations are the published *Canned ACL* table's own rows
     /// (`smithy_query(query="shape",shape="ObjectCannedACL")` for the value set): `private`
     /// ("owner gets FULL_CONTROL. No one else has access rights"), `bucket-owner-read` and
-    /// `bucket-owner-full-control` name the owner alone, while `public-read`,
+    /// `bucket-owner-full-control` name nobody but that owner, while `public-read`,
     /// `public-read-write` and `authenticated-read` name a predefined group and `aws-exec-read`
     /// names the Amazon EC2 account.
     #[test]
@@ -1406,7 +1460,7 @@ mod tests {
         for (canned, owner_only) in rows {
             let expanded = state::object_canned_acl_grants(canned)
                 .unwrap_or_else(|| panic!("case {canned:?}: the published row must expand"));
-            let actual = acl_reaches_only_the_bucket_owner(&expanded);
+            let actual = canned_acl_reaches_only_the_bucket_owner(&expanded);
             assert_eq!(
                 actual, owner_only,
                 "case {canned:?}: expected reaching only the owner to be {owner_only}, got \
@@ -1420,12 +1474,23 @@ mod tests {
                  whether it reaches past the bucket owner, and {rows:?} has none"
             );
         }
-        // And an ACL named through the grant headers is judged by its GRANTEES: the owner's own
-        // grants reach nobody else whichever permission they carry, and a grantee that is not
-        // that one account reaches past it whichever member names it.
+        // And the canned row the member names as the ACL such a bucket takes is a value that enum
+        // publishes, so the expansion table's arm for it cannot name a token no write could send.
+        assert!(
+            crate::ops::types::OBJECT_CANNED_A_C_L_VALUES
+                .contains(&state::BUCKET_OWNER_FULL_CONTROL_ACL),
+            "the canned ACL the member names as the one an ACL-disabled bucket takes must be a \
+             published ObjectCannedACL value, and {:?} does not hold {:?}",
+            crate::ops::types::OBJECT_CANNED_A_C_L_VALUES,
+            state::BUCKET_OWNER_FULL_CONTROL_ACL
+        );
+        // And an ACL named through the grant headers is judged by the grants it states
+        // LITERALLY: the owner's own `FULL_CONTROL` is the one such a bucket takes, while a set
+        // leaving that owner anything less and a set naming anybody else are both ACLs it does
+        // not take.
         let owner = state::canonical_user_id();
         let foreign = "f".repeat(state::CANONICAL_USER_ID_DIGITS);
-        let reaching: [(&str, Vec<state::AclGrant>, bool); 6] = [
+        let reaching: [(&str, Vec<state::AclGrant>, bool); 7] = [
             (
                 "the owner's FULL_CONTROL alone",
                 vec![state::AclGrant::to_canonical_user(
@@ -1435,14 +1500,25 @@ mod tests {
                 true,
             ),
             (
+                "the owner's FULL_CONTROL beside the owner's READ",
+                vec![
+                    state::AclGrant::to_canonical_user(
+                        owner.clone(),
+                        state::PERMISSION_FULL_CONTROL,
+                    ),
+                    state::AclGrant::to_canonical_user(owner.clone(), state::PERMISSION_READ),
+                ],
+                false,
+            ),
+            (
                 "the owner's READ alone",
                 vec![state::AclGrant::to_canonical_user(
                     owner.clone(),
                     state::PERMISSION_READ,
                 )],
-                true,
+                false,
             ),
-            ("no grant at all", Vec::new(), true),
+            ("no grant at all", Vec::new(), false),
             (
                 "another account's READ",
                 vec![state::AclGrant::to_canonical_user(
@@ -1472,10 +1548,11 @@ mod tests {
             ),
         ];
         for (case, grants, owner_only) in reaching {
-            let actual = acl_reaches_only_the_bucket_owner(&grants);
+            let actual = acl_is_the_bucket_owners_full_control(&grants);
             assert_eq!(
                 actual, owner_only,
-                "case {case:?}: expected reaching only the owner to be {owner_only}, got {actual}"
+                "case {case:?}: expected being the owner's full control ACL to be {owner_only}, \
+                 got {actual}"
             );
         }
     }

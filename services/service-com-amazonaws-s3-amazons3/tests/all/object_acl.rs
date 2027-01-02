@@ -1458,11 +1458,12 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
     // bucket-owner-full-control canned ACL or an equivalent form of this ACL expressed in the
     // XML format … PUT requests that contain other ACLs … fail and return a 400 error with the
     // error code AccessControlListNotSupported" (`PutObjectRequest$ACL`). Disabling ACLs makes
-    // the bucket owner the owner of every object written into the bucket, so what such a bucket
-    // refuses is an ACL that would give somebody ELSE something: a write naming NO ACL and one
-    // naming an ACL that reaches no further than that owner — a canned value whose published row
-    // names the owner alone, or the owner's own grant in an explicit header — are served, and
-    // every ACL naming a group or another account is refused.
+    // the bucket owner the owner of every object written into the bucket, so the ACL such a
+    // bucket still takes is the one that leaves permissions exactly as the setting already has
+    // them: a write naming NO ACL and one naming a canned value whose published row names nobody
+    // but that owner are served, while the explicit grant headers — which state their grants
+    // rather than naming a row — are served only for that owner's own FULL_CONTROL, and every
+    // ACL naming a group or another account is refused.
     let enforced = "object-acl-write-enforced";
     bucket_holding(&router, enforced, key).await;
     let disabled = put_ownership_controls(&router, enforced, &["BucketOwnerEnforced"]).await;
@@ -1486,10 +1487,10 @@ async fn a_write_naming_an_acl_is_refused_the_way_an_acl_write_is() {
             true,
         ),
         (
-            "a write naming the owner's READ in an explicit grant header, which reaches nobody \
-             else either",
+            "a write naming the owner's READ in an explicit grant header, which leaves that \
+             owner less than full control",
             vec![("x-amz-grant-read", format!("id={owner}"))],
-            true,
+            false,
         ),
         (
             "a write naming the private canned ACL, whose row names the owner alone",

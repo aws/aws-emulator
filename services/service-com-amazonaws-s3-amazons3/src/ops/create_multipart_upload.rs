@@ -374,6 +374,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // An ACL arrives in ONE of the two header forms: "you can specify a canned ACL … or
+        // specify access permissions explicitly" (`CreateMultipartUploadRequest$ACL`). An
+        // initiation doing both describes two different ACLs for one object, which S3 refuses
+        // with the sentence naming the two forms — the same refusal every write that takes an
+        // ACL answers it with ([`crate::scaffolded::Scaffolded::both_acl_forms`]), judged on the
+        // request alone, so it is answered before anything about the bucket is read and no
+        // upload is registered.
+        if input.acl.is_some()
+            && [
+                input.grant_full_control.as_deref(),
+                input.grant_read.as_deref(),
+                input.grant_read_acp.as_deref(),
+                input.grant_write_acp.as_deref(),
+            ]
+            .iter()
+            .any(Option::is_some)
+        {
+            return Err(crate::scaffolded::Scaffolded::both_acl_forms());
+        }
+
         // Every member of this initiation is served. The SSE / SSE-KMS members name the
         // encryption CONFIGURATION the upload is initiated under, which is recorded with it
         // below and reported back by this response and by `ListParts`; the SSE-C members carry
@@ -465,19 +485,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The CHECKSUM ALGORITHM header this initiation states for the finished object's own
-        // checksum has to name a value the model publishes: one outside the set names an
-        // algorithm S3 does not implement, refused through the one reading every write that
-        // binds the header shares
-        // ([`crate::service::object_write::rejected_checksum_algorithm_header`], which is also
-        // what withholds such a value from the codec so that it is answered HERE rather than
-        // ahead of the arguments above). Everything this initiation states about the checksum
-        // TYPE is judged further down, after the encryption it asks for.
-        if let Some(refusal) = crate::service::object_write::rejected_checksum_algorithm_header(
-            ctx.parts(),
-            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
-        ) {
-            return Err(refusal);
-        }
+        // checksum, and the ACL it asks that object to be stored with, are judged below: both
+        // come after the encryption asks this initiation makes, which is the one header fault it
+        // is answered for ahead of either (recorded responses).
 
         // `ServerSideEncryption` is an enum member whose value is withheld from the codec when
         // it is outside the published set, so such a value is read back off the request itself
@@ -485,8 +495,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // initiation carrying BOTH an encryption fault and a tag-set header outside its grammar
         // — or a checksum TYPE its own value refuses — is answered for the ENCRYPTION, which is
         // what the recorded initiation carrying the two answers, so those asks are judged before
-        // the checksum type and the tag set below and after the class and the checksum ALGORITHM
-        // above.
+        // the checksum type and the tag set below and after the class above. They are judged
+        // before the checksum ALGORITHM and the ACL below for the same reason: a recorded
+        // initiation carrying an encryption fault beside either is answered for the encryption.
 
         // WHETHER the bucket this upload addresses serves a CUSTOMER-PROVIDED key at all, asked
         // before the key's own members are judged: a DIRECTORY bucket does not serve that
@@ -545,6 +556,57 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx.parts(),
             super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
         )?;
+
+        // And the ACL this initiation asks the finished object to be stored with has to be one
+        // the addressed bucket's Object Ownership setting admits — the same rule a one-shot
+        // write of that object is judged by, through the one gate every object write of this
+        // service shares ([`crate::service::object_write::disabled_acl_refusal`] carries it):
+        // "when you initiate a multipart upload, you specify the options you want on the
+        // finished object", and a bucket whose ACLs are disabled accepts only the bucket
+        // owner's own full control ACL. Asked before the upload is registered, so an initiation
+        // S3 would not serve leaves no upload behind for `ListMultipartUploads` to report, while
+        // that owner's ACL — which leaves permissions exactly as the setting already has them —
+        // is admitted. A bucket this emulator does not hold is answered by the initiation below.
+        //
+        // What this gate answers for is a property of the BUCKET the initiation is addressed to
+        // rather than one of the arguments the request states, so it is asked AHEAD of everything
+        // this initiation says about its CHECKSUM, its tag set and its lock: an initiation that
+        // is both ACL-bearing against such a bucket and carrying a checksum algorithm outside the
+        // published set is answered for the ACL (recorded response). The encryption asks above
+        // are the one fault answered ahead of it (recorded response).
+        {
+            let store = state.lock();
+            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
+                crate::service::object_write::disabled_acl_refusal(
+                    bucket,
+                    input.acl.as_deref(),
+                    crate::service::object_write::grants_from_headers(
+                        input.grant_full_control.as_deref(),
+                        input.grant_read.as_deref(),
+                        input.grant_read_acp.as_deref(),
+                        input.grant_write_acp.as_deref(),
+                    )
+                    .as_deref(),
+                )
+            }) {
+                return Err(refusal);
+            }
+        }
+
+        // The CHECKSUM ALGORITHM header this initiation states for the finished object's own
+        // checksum has to name a value the model publishes: one outside the set names an
+        // algorithm S3 does not implement, refused through the one reading every write that
+        // binds the header shares
+        // ([`crate::service::object_write::rejected_checksum_algorithm_header`], which is also
+        // what withholds such a value from the codec so that it is answered HERE rather than
+        // ahead of the arguments above). Everything this initiation states about the checksum
+        // TYPE is judged below.
+        if let Some(refusal) = crate::service::object_write::rejected_checksum_algorithm_header(
+            ctx.parts(),
+            super::types::CREATE_MULTIPART_UPLOAD_INPUT_SCHEMA,
+        ) {
+            return Err(refusal);
+        }
 
         // What this initiation states about the checksum TYPE'S OWN VALUE, judged HERE: after
         // every encryption ask above — the method, the members that qualify an SSE-KMS write
@@ -791,34 +853,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // cannot be stored with. The CLASS the finished object will be stored in was judged
         // with the other arguments this initiation states, above.
 
-        // And the ACL this initiation asks the finished object to be stored with has to be one
-        // the addressed bucket's Object Ownership setting admits — the same rule a one-shot
-        // write of that object is judged by, through the one gate every object write of this
-        // service shares ([`crate::service::object_write::disabled_acl_refusal`] carries it):
-        // "when you initiate a multipart upload, you specify the options you want on the
-        // finished object", and a bucket whose ACLs are disabled accepts only an ACL that
-        // reaches no further than its owner. Asked before the upload is registered, so an
-        // initiation S3 would not serve leaves no upload behind for `ListMultipartUploads` to
-        // report, while an owner-only ACL — which grants nobody but that owner anything — is
-        // admitted. A bucket this emulator does not hold is answered by the initiation below.
-        {
-            let store = state.lock();
-            if let Some(refusal) = store.bucket(&input.bucket).and_then(|bucket| {
-                crate::service::object_write::disabled_acl_refusal(
-                    bucket,
-                    input.acl.as_deref(),
-                    crate::service::object_write::grants_from_headers(
-                        input.grant_full_control.as_deref(),
-                        input.grant_read.as_deref(),
-                        input.grant_read_acp.as_deref(),
-                        input.grant_write_acp.as_deref(),
-                    )
-                    .as_deref(),
-                )
-            }) {
-                return Err(refusal);
-            }
-        }
         let committed = {
             let store = state.lock();
             match store

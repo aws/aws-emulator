@@ -1297,6 +1297,17 @@ pub fn canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
     Some(grants)
 }
 
+/// The canned ACL a bucket whose Object Ownership setting DISABLES ACLs still accepts on an
+/// object write: "buckets that use this setting only accept PUT requests that don't specify an
+/// ACL or PUT requests that specify bucket owner full control ACLs, such as the
+/// `bucket-owner-full-control` canned ACL or an equivalent form of this ACL"
+/// (`PutObjectRequest$ACL`, and `CopyObjectRequest$ACL` says the same of a copy).
+///
+/// One of the values `ObjectCannedACL` publishes
+/// ([`crate::ops::types::OBJECT_CANNED_A_C_L_VALUES`]), named here so the row the table expands
+/// and the row that gate admits cannot part.
+pub const BUCKET_OWNER_FULL_CONTROL_ACL: &str = "bucket-owner-full-control";
+
 /// The grants an `ObjectCannedACL` value stands for, or `None` for a value outside
 /// [`OBJECT_CANNED_A_C_L_VALUES`].
 ///
@@ -1325,7 +1336,7 @@ pub fn object_canned_acl_grants(canned: &str) -> Option<Vec<AclGrant>> {
             owner,
             AclGrant::to_canonical_user(canonical_user_id(), PERMISSION_READ),
         ],
-        "bucket-owner-full-control" => vec![owner],
+        BUCKET_OWNER_FULL_CONTROL_ACL => vec![owner],
         "aws-exec-read" => vec![
             owner,
             AclGrant::to_canonical_user(ec2_canonical_user_id(), PERMISSION_READ),
