@@ -8,31 +8,42 @@
 //! missing for the call it tried:
 //!
 //! * the resource above every method is resolved first and reported as the resource;
-//! * a call that needs the INTEGRATION to stand (its own read and patch, and every call on one
-//!   of its integration responses) is refused with the integration ([`NO_SUCH_INTEGRATION`])
-//!   whenever no integration stands at the address — whether the method's slot is empty or the
-//!   verb names no method of the resource at all, since the integration is the record it could
-//!   not produce either way;
 //! * a call whose own target IS the method (the method record, one of its method responses, a
 //!   simulated invocation) and a call that WRITES the method's integration slot
 //!   (`PutIntegration` attaches one, `DeleteIntegration` clears it) need the METHOD and not the
 //!   integration, so a verb that names no method of the resource is reported as the method
 //!   ([`NO_SUCH_METHOD`]);
+//! * a call that needs the INTEGRATION to stand (its own read and patch, and every call on one
+//!   of its integration responses) reports whichever of the two the ADDRESS left it unable to
+//!   produce, and that turns on what the verb it carries can name. A method's integration is
+//!   keyed by the HTTP method it serves, so an address spelled with an HTTP verb
+//!   ([`crate::ops::put_method::names_an_http_verb`]) keys an integration whether or not a
+//!   method stands under it, and the integration is the record such a call could not produce
+//!   ([`NO_SUCH_INTEGRATION`]) — the method's slot being empty and the resource holding no
+//!   method under that verb alike. A verb that is NOT an HTTP method — API Gateway's `ANY`
+//!   catch-all, which names a resource's catch-all METHOD rather than a verb, or a spelling no
+//!   method can be stored under — keys no integration by itself, so it reaches one only
+//!   through the method record it names: where that method stands the integration is reported
+//!   as before, and where none stands the identifier that resolved to nothing is the METHOD;
 //! * and the `statusCode` half below the integration is reported as the status code once the
 //!   integration stands.
 //!
 //! Shared by every call addressed at a method, at an integration or at one of its integration
 //! responses, so each one resolves the chain the same way and states the same sentence for the
 //! same unresolvable record.
-//!
-//! TWO RECORDINGS DISAGREE about the rows where the method is ABSENT, and this module follows
-//! the behavioral one: see
-//! `issues/things-that-do-not-work/20261226T000000Z-apigateway-getintegration-404-wording-on-an-imported-api-conflicts.md`
-//! for both citations, the open question and what would settle it. Until a recording pins the
-//! CONDITION the two differ on rather than the operation, this wording is not to be flipped:
-//! the reverse choice re-files three behavioral checks and closes nothing.
 
 use super::*;
+
+/// The sentence an address below a method reports when NO method stands under the verb it
+/// carries and the CALL needed the method's integration: which record such a call could not
+/// produce is what the verb itself can name — see this module's header.
+fn no_integration_under(http_method: &str) -> String {
+    if crate::ops::put_method::names_an_http_verb(http_method) {
+        NO_SUCH_INTEGRATION.to_string()
+    } else {
+        NO_SUCH_METHOD.to_string()
+    }
+}
 
 impl ResourceEntry {
     /// The method stored under the verb the request spelled, however the caller's own call is
@@ -59,7 +70,8 @@ impl ResourceEntry {
     /// For a call that needs THE METHOD: its own target is the method record, one of that
     /// method's responses or a simulated invocation of it. A call that needs the method's
     /// INTEGRATION to stand resolves the same verb through
-    /// [`Self::method_of_an_integration`], which reports the integration instead.
+    /// [`Self::method_of_an_integration`], which reports the integration for every verb that
+    /// keys one.
     pub fn method(&self, http_method: &str) -> Result<&MethodEntry, String> {
         self.stored_method(http_method)
             .ok_or_else(|| NO_SUCH_METHOD.to_string())
@@ -76,15 +88,16 @@ impl ResourceEntry {
     /// The method a `.../methods/{httpMethod}/integration[/responses/{statusCode}]` address
     /// names, for a call that needs that method's INTEGRATION to already stand.
     ///
-    /// The record such a call had to find is the integration, so a verb naming no method of
-    /// the resource is reported as the INTEGRATION and not as the method: the slot being
-    /// empty and the method being absent leave the caller the same record to create, and the
-    /// method is named only by the calls that need the method itself ([`Self::method`]).
-    /// The empty slot below a method that does stand says the same sentence
-    /// ([`MethodEntry::integration`]), so one unreadable integration is reported one way.
+    /// An integration is keyed by the HTTP method it serves, so an HTTP VERB addresses one
+    /// whether or not a method stands under it: the record such a call could not produce is
+    /// the integration ([`NO_SUCH_INTEGRATION`]), which is the same sentence the empty slot
+    /// below a method that DOES stand says ([`MethodEntry::integration`]). A verb that is not
+    /// an HTTP method keys no integration of its own — it can only name a stored method — so
+    /// where no method stands under it the identifier reported is the METHOD, as it is for the
+    /// calls that need the method itself ([`Self::method`]). See this module's header.
     pub fn method_of_an_integration(&self, http_method: &str) -> Result<&MethodEntry, String> {
         self.stored_method(http_method)
-            .ok_or_else(|| NO_SUCH_INTEGRATION.to_string())
+            .ok_or_else(|| no_integration_under(http_method))
     }
 
     /// The same lookup as [`Self::method_of_an_integration`], for a call that WRITES through
@@ -94,8 +107,8 @@ impl ResourceEntry {
         &mut self,
         http_method: &str,
     ) -> Result<&mut MethodEntry, String> {
-        self.stored_method_mut(http_method)
-            .ok_or_else(|| NO_SUCH_INTEGRATION.to_string())
+        let refusal = no_integration_under(http_method);
+        self.stored_method_mut(http_method).ok_or(refusal)
     }
 }
 
@@ -105,8 +118,8 @@ impl MethodEntry {
     ///
     /// An integration carries no identifier of its own — it is the ONE record the method
     /// holds — so the slot being empty is what makes it absent, and a call that needs it
-    /// reports exactly that, the same sentence it reports for a verb that names no method at
-    /// all ([`ResourceEntry::method_of_an_integration`]).
+    /// reports exactly that, the same sentence it reports for an HTTP verb that keys no
+    /// standing integration at all ([`ResourceEntry::method_of_an_integration`]).
     pub fn integration(&self) -> Result<&GetIntegrationOutput, String> {
         self.integration
             .as_ref()

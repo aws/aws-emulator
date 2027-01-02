@@ -11,13 +11,17 @@
 //! `method_integration` and `base_path_mapping`.
 //!
 //! The RULE under test: the `NotFoundException` names the RECORD THE CALL ITSELF HAD TO FIND.
-//! A call that needs the integration to stand — the integration's own read and patch, and
-//! every call on one of its integration responses — is refused with the integration
+//! A method's integration is keyed by the HTTP METHOD it serves, so a call that needs the
+//! integration to stand — the integration's own read and patch, and every call on one of its
+//! integration responses — addressed by an HTTP verb is refused with the integration
 //! ("Invalid Integration identifier specified") whenever no integration stands at the address,
-//! whether the method's slot is empty or the verb names no method of the resource at all; the
-//! method ("Invalid Method identifier specified") is what the calls needing the METHOD report —
-//! the ones whose own target IS the method, and the two that write the method's integration
-//! slot (`PutIntegration` attaches one, `DeleteIntegration` clears it).
+//! whether the method's slot is empty or the resource holds no method under that verb; an
+//! address spelled with `ANY`, API Gateway's catch-all, keys no integration of its own and so
+//! reaches one only through the catch-all METHOD, which is the record reported
+//! ("Invalid Method identifier specified") where none stands. That same method sentence is what
+//! the calls needing the METHOD report — the ones whose own target IS the method, and the two
+//! that write the method's integration slot (`PutIntegration` attaches one,
+//! `DeleteIntegration` clears it).
 //!
 //! The rows span every operation whose URI carries the verb below the integration — the
 //! integration's own read, patch and delete, and all four calls on an integration
@@ -96,8 +100,7 @@ pub(crate) fn calls_needing_the_integration() -> Vec<AddressedCall<'static>> {
 }
 
 #[tokio::test]
-async fn a_verb_the_resource_holds_no_method_under_reports_the_integration_to_the_calls_that_need_it(
-) {
+async fn a_verb_the_resource_holds_no_method_under_reports_what_that_verb_could_key() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-address-no-method").await;
     // The resource carries a GET method, so the rows address a verb of the catalog that
@@ -112,8 +115,13 @@ async fn a_verb_the_resource_holds_no_method_under_reports_the_integration_to_th
     );
 
     // Rows also differ in the unresolvable verb, so the refusal is shown to be the
-    // identifier's and not one verb's.
-    for verb in ["POST", "DELETE", "ANY"] {
+    // identifier's and not one verb's: an HTTP verb keys the integration the call needed,
+    // while the `ANY` catch-all keys none and names the method it could not find.
+    for (verb, expected) in [
+        ("POST", NO_SUCH_INTEGRATION),
+        ("DELETE", NO_SUCH_INTEGRATION),
+        ("ANY", NO_SUCH_METHOD),
+    ] {
         for (operation, method, suffix, body) in calls_needing_the_integration() {
             let case = format!("{operation} on the {verb} method, which was never created");
             let answer = gateway
@@ -123,7 +131,7 @@ async fn a_verb_the_resource_holds_no_method_under_reports_the_integration_to_th
                     body,
                 )
                 .await;
-            assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
+            assert_refusal(&answer, NOT_FOUND, expected, &case);
         }
 
         // The two calls that WRITE the method's integration slot need the METHOD to attach

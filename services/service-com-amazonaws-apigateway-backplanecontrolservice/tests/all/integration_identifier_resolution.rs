@@ -12,14 +12,17 @@
 //! harness, reused from `rest_api_lifecycle`, `method_integration`, `integration_response`
 //! and `base_path_mapping`.
 //!
-//! THE RULE UNDER TEST: a `NotFoundException` names THE RECORD THE CALL ITSELF HAD TO FIND. A
-//! verb that never named a method and a method REMOVED with its integration (`DeleteMethod`
-//! takes it along) both leave no integration standing, so every call that NEEDS the
+//! THE RULE UNDER TEST: a `NotFoundException` names THE RECORD THE CALL ITSELF HAD TO FIND. An
+//! integration is keyed by the HTTP method it serves, so a verb that never named a method and a
+//! method REMOVED with its integration (`DeleteMethod` takes it along) both leave no
+//! integration standing at an address an HTTP VERB keys, and every call that NEEDS the
 //! integration reports the integration — its own read and patch, and every call on one of its
-//! integration responses — exactly as it does for a method standing with an empty slot, while
-//! the calls whose own target IS the method, and the two that write the method's integration
-//! slot, report the METHOD; and a `statusCode` the caller names that a STANDING integration
-//! holds no response under is reported as the status code.
+//! integration responses — exactly as it does for a method standing with an empty slot. An
+//! address carrying the `ANY` catch-all keys no integration of its own, so once its method is
+//! gone the record reported is the METHOD, which is also what the calls whose own target IS the
+//! method, and the two that write the method's integration slot, report; and a `statusCode` the
+//! caller names that a STANDING integration holds no response under is reported as the status
+//! code.
 //!
 //! The tables span what the rule generalises over: the condition that leaves no integration
 //! standing (never created, removed with its method, an empty slot), every operation that
@@ -101,8 +104,14 @@ async fn a_method_removed_with_its_integration_leaves_no_integration_standing() 
     let (api, root) = create_api(&gateway, "integration-after-method-removal").await;
 
     // Rows differ in the verb the removed method was addressed by, so the refusal is shown
-    // to be the method identifier's and not one verb's.
-    for verb in ["GET", "POST", "ANY"] {
+    // to be the method identifier's and not one verb's — and with it what each verb can key
+    // once the method is gone: an HTTP verb still keys the integration the call needed, the
+    // `ANY` catch-all keys none and names the method that is no longer there.
+    for (verb, expected) in [
+        ("GET", NO_SUCH_INTEGRATION),
+        ("POST", NO_SUCH_INTEGRATION),
+        ("ANY", NO_SUCH_METHOD),
+    ] {
         let resource = wired_resource(&gateway, &api, &root, &format!("pets-{verb}"), verb).await;
         // The integration stands before the removal, which is what makes the rows below
         // about the removal rather than about a method that never carried one.
@@ -129,7 +138,7 @@ async fn a_method_removed_with_its_integration_leaves_no_integration_standing() 
                     body,
                 )
                 .await;
-            assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
+            assert_refusal(&answer, NOT_FOUND, expected, &case);
         }
 
         // The calls whose own target IS the method, and the two that WRITE the method's

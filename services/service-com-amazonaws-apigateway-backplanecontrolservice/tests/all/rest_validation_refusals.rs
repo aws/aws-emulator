@@ -70,9 +70,10 @@ const AWS_URI_WITHOUT_PATH_OR_ACTION: &str = "AWS ARN for integration must conta
 /// of the resource's methods: the method is the record such a call had to find.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The message a call that needs the INTEGRATION earns when none stands at the address — the
-/// method's slot is empty, or the verb names no method of the resource at all; see
-/// [`NO_SUCH_METHOD`] for the calls that need the method itself.
+/// The message a call that needs the INTEGRATION earns when none stands at an address an HTTP
+/// VERB keys — the method's slot is empty, or the resource holds no method under that verb; see
+/// [`NO_SUCH_METHOD`] for the calls that need the method itself and for an address whose
+/// spelling keys no integration of its own.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The sentence a `stageName` outside its alphabet is refused with: fixed text naming the
@@ -202,11 +203,11 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
     }
 
     // The rule is the method IDENTIFIER's, not one operation's: every call that resolves a
-    // method addressed by its `httpMethod` label resolves it the same way, and a verb that
-    // names no method of the resource leaves nothing standing at the address — so each such
-    // call is refused with the record IT had to find: the calls whose target IS the method
-    // with the method, and the ones reaching THROUGH it for its integration or one of that
-    // integration's responses with the integration.
+    // method addressed by its `httpMethod` label resolves it the same way, and a spelling no
+    // method can be stored under is no HTTP method token either — so it keys no integration of
+    // its own and leaves every such call, the ones whose target IS the method and the ones
+    // reaching THROUGH it for its integration or one of that integration's responses, with the
+    // METHOD as the record it had to find.
     // One row per such call, each sent with a spelling the resource holds no method under.
     let unresolved: Vec<(&str, &str, String, &str)> = vec![
         (
@@ -219,7 +220,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             "GetIntegration",
             "GET",
             format!("/restapis/{api}/resources/{resource}/methods/get/integration"),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "DeleteIntegration",
@@ -233,7 +234,7 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
             format!(
                 "/restapis/{api}/resources/{resource}/methods/get/integration/responses/200"
             ),
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "PutMethodResponse",
@@ -272,8 +273,8 @@ async fn a_method_is_addressed_only_by_the_verb_it_was_created_with() {
     }
 
     // The contrast: the SAME read on a verb the resource DOES hold a method under, whose
-    // integration slot is empty, reports the INTEGRATION too — the one record the caller
-    // still has to create, which is what that read has to find either way.
+    // integration slot is empty, reports the INTEGRATION — the one record the caller still has
+    // to create, which an HTTP verb keys whether or not a method stands under it.
     let resolved_method = gateway
         .call(
             "GET",

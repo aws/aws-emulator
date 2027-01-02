@@ -68,3 +68,16 @@ integration, in one run. A rule keyed on how the API was provisioned is not a ru
 can be following, so the distinction — if there is one — has to be something the request or
 the stored records carry. Until such a recording exists, do not flip the wording back: that
 re-files the three behavioral checks without closing this one.
+
+## Resolution
+The distinction was in the request after all: the VERB the address carries. The wire step is
+addressed at the `ANY` catch-all, which is not an HTTP method but the name of a resource's
+catch-all method, while every behavioral row above is addressed at a plain HTTP verb (`GET`,
+`DELETE`). A method's integration is the record it holds for the HTTP method it serves, so an
+address spelled with an HTTP verb keys an integration whether or not a method stands under it
+— and the integration is what the call could not produce — whereas an address spelled with the
+catch-all (or any spelling no method can be stored under) keys none on its own and reaches an
+integration only through the method record it names, so where no such method stands the METHOD
+is what resolved to nothing. Both corpora are served by that one rule: no wording was flipped,
+and the wire step and the three behavioral checks now agree.
+

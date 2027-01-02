@@ -3358,21 +3358,28 @@ pub const NO_SUCH_RESOURCE: &str = "Invalid Resource identifier specified";
 /// ones whose own target IS the method (the method record, one of its method responses, a
 /// simulated invocation of it) and the two that write the method's integration slot
 /// (`PutIntegration`, `DeleteIntegration`) — see
-/// [`ResourceEntry::method`](crate::state::ResourceEntry::method). A call that needs the
-/// method's INTEGRATION reports that instead ([`NO_SUCH_INTEGRATION`]), whether the slot is
-/// empty or the verb names no method at all.
+/// [`ResourceEntry::method`](crate::state::ResourceEntry::method). It also answers a call that
+/// needs the method's INTEGRATION when the address carries a verb that keys no integration of
+/// its own — the `ANY` catch-all, which names a method rather than an HTTP method, or a
+/// spelling no method can be stored under — and no method stands under it, because then the
+/// method is the record that call had to find; a verb that DOES key an integration reports the
+/// integration ([`NO_SUCH_INTEGRATION`]) instead. See
+/// [`crate::state::integration_address`].
 pub const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
 /// The `NotFoundException` message for an `Integration` a call needs and cannot read.
 ///
 /// Fixed text in full: nothing from the request is quoted back. An integration carries no
-/// identifier of its own — it is the ONE record the method holds — so this sentence answers
-/// every call that needs that record and finds none standing at the address: a method that
-/// STANDS with an empty slot and a verb the resource holds no method under alike, since the
-/// integration is what such a call could not produce either way, and `PutMethod` followed by
-/// `PutIntegration` is what makes the address readable. The METHOD is reported for the calls
-/// that need the method itself ([`NO_SUCH_METHOD`]): `PutIntegration` fills the slot and
-/// `DeleteIntegration` clears it, so neither needs an integration to be there at all.
+/// identifier of its own — it is the ONE record the method holds, keyed by the HTTP method it
+/// serves — so this sentence answers every call that needs that record and finds none standing
+/// at an address an HTTP VERB keys: a method that STANDS with an empty slot and a verb the
+/// resource holds no method under alike, since the integration is what such a call could not
+/// produce either way, and `PutMethod` followed by `PutIntegration` is what makes the address
+/// readable. The METHOD is reported for the calls that need the method itself
+/// ([`NO_SUCH_METHOD`]) — `PutIntegration` fills the slot and `DeleteIntegration` clears it, so
+/// neither needs an integration to be there at all — and for an address whose verb keys no
+/// integration of its own (the `ANY` catch-all, or a spelling no method can be stored under)
+/// while no method stands under it. See [`crate::state::integration_address`].
 pub const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The `BadRequestException` message for a SIMULATED invocation of a method that carries

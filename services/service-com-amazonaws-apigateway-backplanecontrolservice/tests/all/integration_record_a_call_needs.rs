@@ -13,12 +13,15 @@
 //! `absent_integration_read_refusal`, `integration_address_refusals` and `base_path_mapping`.
 //!
 //! THE RULE UNDER TEST: a `NotFoundException` names THE RECORD THE CALL ITSELF HAD TO FIND. A
-//! call that needs the INTEGRATION to stand is refused with the integration whenever none
-//! stands at the addressed method — the method's slot being empty and the verb naming no
-//! method of the resource at all leave the caller the same record to create — while the calls
-//! that need the METHOD (the method's own read, and the two that write its integration slot)
-//! report the method, and a `statusCode` naming no response of an integration that DOES stand
-//! reports the status code.
+//! method's integration is keyed by the HTTP METHOD it serves, so a call that needs the
+//! INTEGRATION to stand is refused with the integration whenever none stands at an address an
+//! HTTP verb keys — the method's slot being empty and the resource holding no method under
+//! that verb leave the caller the same record to create. A spelling that is not an HTTP method
+//! (API Gateway's `ANY` catch-all, a verb outside the catalog or one of them in another letter
+//! case) keys no integration of its own, so where it names no standing method the METHOD is
+//! the record reported, as it is to the calls that need the method itself (the method's own
+//! read, and the two that write its integration slot); and a `statusCode` naming no response
+//! of an integration that DOES stand reports the status code.
 //!
 //! The rows span what the rule generalises over: the way the address comes to carry no
 //! integration (a resource with no method at all, a catalog verb the resource holds no method
@@ -60,7 +63,7 @@ const NO_SUCH_RESPONSE_CODE: &str = "Invalid Response status code specified";
 const NOT_FOUND: (u16, &str) = (404, "NotFoundException");
 
 #[tokio::test]
-async fn a_call_that_needs_the_integration_is_refused_with_the_integration() {
+async fn a_call_that_needs_the_integration_reports_the_record_the_verb_left_unresolvable() {
     let gateway = Gateway::new();
     let (api, root) = create_api(&gateway, "integration-record-needed").await;
 
@@ -96,45 +99,64 @@ async fn a_call_that_needs_the_integration_is_refused_with_the_integration() {
         dropped.status, dropped.body
     );
 
-    // (the condition, the resource, the verb, whether a method stands at that address)
-    let conditions: Vec<(&str, &str, &str, bool)> = vec![
-        ("a resource that carries no method at all", orphan.as_str(), "GET", false),
+    // (the condition, the resource, the verb, whether a method stands at that address, the
+    // record a call needing the integration could not produce there)
+    let conditions: Vec<(&str, &str, &str, bool, &str)> = vec![
+        (
+            "a resource that carries no method at all",
+            orphan.as_str(),
+            "GET",
+            false,
+            NO_SUCH_INTEGRATION,
+        ),
         (
             "a catalog verb the resource holds no method under",
             other_verb.as_str(),
             "PATCH",
             false,
+            NO_SUCH_INTEGRATION,
         ),
         (
             "the ANY catch-all, which names no method of the resource",
             other_verb.as_str(),
             "ANY",
             false,
+            NO_SUCH_METHOD,
         ),
         (
             "a standing method addressed outside the catalog spelling",
             other_verb.as_str(),
             "get",
             false,
+            NO_SUCH_METHOD,
         ),
         (
             "a method removed with the integration it carried",
             removed.as_str(),
             "POST",
             false,
+            NO_SUCH_INTEGRATION,
         ),
-        ("a method that never carried an integration", bare.as_str(), "PUT", true),
+        (
+            "a method that never carried an integration",
+            bare.as_str(),
+            "PUT",
+            true,
+            NO_SUCH_INTEGRATION,
+        ),
         (
             "a method whose integration was cleared",
             cleared.as_str(),
             "DELETE",
             true,
+            NO_SUCH_INTEGRATION,
         ),
     ];
 
-    for (condition, resource, verb, method_stands) in &conditions {
-        // Every call that needs the integration record states the SAME sentence for every one
-        // of these conditions: the integration is the record it had to find and could not.
+    for (condition, resource, verb, method_stands, expected) in &conditions {
+        // Every call that needs the integration record states the SAME sentence for one of
+        // these conditions: the record it had to find and could not — the integration wherever
+        // the verb keys one, and the method where the verb can only name a method record.
         for (operation, http_method, suffix, body) in calls_needing_the_integration() {
             let case = format!("{operation} on {condition}");
             let answer = gateway
@@ -144,7 +166,7 @@ async fn a_call_that_needs_the_integration_is_refused_with_the_integration() {
                     body,
                 )
                 .await;
-            assert_refusal(&answer, NOT_FOUND, NO_SUCH_INTEGRATION, &case);
+            assert_refusal(&answer, NOT_FOUND, expected, &case);
         }
 
         // The contrast on the SAME address: the method's own read and the two calls that

@@ -13,12 +13,14 @@
 //! and `base_path_mapping`.
 //!
 //! THE RULE UNDER TEST: a `NotFoundException` names THE RECORD THE CALL ITSELF HAD TO FIND on
-//! the `.../methods/{httpMethod}/integration[/responses/{statusCode}]` address. A read that
-//! needs the integration — the integration's own read and the read of one of its responses —
-//! is refused with the INTEGRATION whenever none stands at the address: a method standing with
-//! an empty slot and a verb the resource holds no method under alike, because the integration
-//! is the record the read could not produce either way. The METHOD is what the calls needing
-//! the method itself report, and once the integration stands, a `statusCode` it holds no
+//! the `.../methods/{httpMethod}/integration[/responses/{statusCode}]` address. An integration
+//! is keyed by the HTTP METHOD it serves, so a read that needs it — the integration's own read
+//! and the read of one of its responses — addressed by an HTTP verb is refused with the
+//! INTEGRATION whenever none stands at the address: a method standing with an empty slot and a
+//! verb the resource holds no method under alike, because the integration is the record the
+//! read could not produce either way. A spelling that is no HTTP method keys no integration of
+//! its own, so where it names no standing method the METHOD is reported, as it is to the calls
+//! needing the method itself; and once the integration stands, a `statusCode` it holds no
 //! response under is reported as the status code.
 //!
 //! The rows span what the rule generalises over: the way the address comes to be
@@ -182,11 +184,13 @@ async fn a_read_below_an_unresolvable_address_names_the_integration_it_could_not
             "ANY",
             NO_SUCH_INTEGRATION,
         ),
+        // A letter case no method can be stored under is no HTTP method token either, so it
+        // keys no integration: the record the read had to find is the method it names none of.
         (
             "a standing method addressed in another letter case",
             spelling.as_str(),
             "delete",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
     ];
 

@@ -503,9 +503,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(|message| not_found(&message))?;
         // An integration response belongs to the INTEGRATION of the method keyed by the
         // verb in the URI, and this call needs that record to add the response to — so the
-        // refusal names the integration it could not produce, whether the method stands with
-        // an empty slot or the verb names no method of the resource at all
-        // (`crate::state::integration_address`).
+        // refusal names the record it could not produce: the integration wherever the address
+        // keys one (the method standing with an empty slot and an HTTP verb the resource holds
+        // no method under alike), and the method where the verb keys no integration of its own
+        // and names none either (`crate::state::integration_address`).
         let method = resource
             .method_of_an_integration_mut(&input.http_method)
             .map_err(|message| not_found(&message))?;

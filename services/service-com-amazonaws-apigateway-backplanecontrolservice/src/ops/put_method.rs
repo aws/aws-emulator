@@ -153,6 +153,25 @@ pub const HTTP_METHODS: &[&str] = &[
     "ANY", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT",
 ];
 
+/// The one member of [`HTTP_METHODS`] that is NOT an HTTP method: the name API Gateway
+/// configures a resource's catch-all method under, which matches whatever verb arrives
+/// rather than naming one.
+pub const ANY_METHOD: &str = "ANY";
+
+/// Whether `http_method` spells an HTTP METHOD — a verb a request can arrive with, which is
+/// every member of [`HTTP_METHODS`] except the [`ANY_METHOD`] catch-all, in the catalog's own
+/// spelling ([`method_key`] resolves a verb exactly as the request spelled it, and HTTP
+/// method tokens are upper case).
+///
+/// `pub` because it is what tells an address KEYED BY A VERB from one that can only name a
+/// stored method record: a method's integration is keyed by the HTTP method it serves, so an
+/// address carrying the catch-all — or a spelling no method can be stored under — reaches an
+/// integration only through the method record itself (see
+/// [`crate::state::integration_address`]).
+pub fn names_an_http_verb(http_method: &str) -> bool {
+    http_method != ANY_METHOD && HTTP_METHODS.contains(&http_method)
+}
+
 /// The same catalog in the order API Gateway LISTS it in when it refuses a verb outside
 /// it, which is the order the developer guide publishes the verbs in rather than the
 /// alphabetical order [`HTTP_METHODS`] is written in.

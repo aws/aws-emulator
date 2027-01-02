@@ -14,17 +14,14 @@
 //! `base_path_mapping`.
 //!
 //! THE RULE UNDER TEST: a `NotFoundException` names THE RECORD THE CALL ITSELF HAD TO FIND. A
-//! call addressed at a method's integration, or at one of that integration's responses, needs
-//! the INTEGRATION, so it is refused with the integration whenever none stands — a verb the
-//! imported document left the resource no method under and a method the document DID declare
-//! with no integration extension alike. The METHOD is what the calls needing the method itself
-//! report, because it is the record a client has to create before an integration can be
-//! attached.
-//!
-//! TWO RECORDINGS DISAGREE about the rows where the method is ABSENT, and this suite follows
-//! the behavioral one; see [`NO_SUCH_METHOD`] for both citations and
-//! `issues/things-that-do-not-work/20261226T000000Z-apigateway-getintegration-404-wording-on-an-imported-api-conflicts.md`
-//! for the open question and what would settle it.
+//! method's integration is keyed by the HTTP METHOD it serves, so a call addressed at one, or
+//! at one of its integration responses, by an HTTP verb needs the INTEGRATION and is refused
+//! with the integration whenever none stands — a verb the imported document left the resource
+//! no method under and a method the document DID declare with no integration extension alike.
+//! API Gateway's `ANY` catch-all is no HTTP method: it names a resource's catch-all METHOD, so
+//! an address carrying it keys an integration only while that method stands, and where none
+//! does the method is the record reported — the same record the calls needing the method itself
+//! report, because it is what a client has to create before an integration can be attached.
 //!
 //! The rows span what the rule generalises over: the condition that leaves no integration
 //! standing (a resource the document left with no method at all, a verb the document does
@@ -44,33 +41,21 @@ use crate::rest_api_create_from_import::import_created;
 use crate::rest_api_import_integrations::resource_at;
 use crate::rest_api_lifecycle::{create_api, string_member, Gateway};
 
-/// The sentence a call that needs the METHOD earns when the verb names none of the resource,
-/// spelled out here rather than imported from the crate so a change of wording is
-/// caught rather than followed. Source: API Gateway's recorded refusal of a
-/// `PutIntegration` addressed at a verb no method of the resource stands under.
-///
-/// A SECOND RECORDING NAMES THIS SENTENCE for a call that needs the integration, and the rows
-/// below do not follow it: corpus `simparity-wire-aws-v1`, fixture
-/// `apigateway-import-rest-api-greedy-proxy-any-method-extension`, step `task#3` — a
-/// `GetIntegration` for a method that import did not materialise, answered
-/// `Invalid Method identifier specified`. The behavioral corpus records the opposite sentence
-/// for the same condition on a hand-built API (`simparity-behavioral-aws-v1`, checks
-/// `apigateway.delete-method-removes-integration`,
-/// `apigateway.put-integration-without-method-not-found` and
-/// `apigateway.get-integration-response-not-found-vs-badrequest`: `GetIntegration` /
-/// `GetIntegrationResponse` on a method never created or removed by `DeleteMethod`, answered
-/// `Invalid Integration identifier specified`, while `PutIntegration` on the same method-less
-/// resource keeps this sentence). No condition reconciles the two that the service could be
-/// keying on — how an API was provisioned is not one — so the rows follow the behavioral
-/// corpus, which records both conditions of the pair and the contrast between the two classes
-/// of call. That leaves the wire fixture's step diverging again, recorded as the open issue
-/// named in this module's header.
+/// The sentence a call earns when the record it had to find is the METHOD: the calls whose own
+/// target IS the method and those that write its integration slot wherever the verb names no
+/// method of the resource, and a call needing the integration where the address carries a
+/// spelling that keys no integration of its own — API Gateway's `ANY` catch-all — and no
+/// catch-all method stands under it. Spelled out here rather than imported from the crate so a
+/// change of wording is caught rather than followed. Source: API Gateway's recorded refusal of
+/// a `PutIntegration` addressed at a verb no method of the resource stands under, and of a
+/// `GetIntegration` reading the integration of an `ANY` method an import left no resource
+/// carrying.
 const NO_SUCH_METHOD: &str = "Invalid Method identifier specified";
 
-/// The sentence a call that needs the INTEGRATION earns when none stands at the address; see
-/// [`NO_SUCH_METHOD`]. Source: API Gateway's recorded refusals of `GetIntegration` on a method
-/// whose integration had been deleted and on a resource carrying no method under the
-/// addressed verb.
+/// The sentence a call that needs the INTEGRATION earns when none stands at an address an HTTP
+/// VERB keys; see [`NO_SUCH_METHOD`]. Source: API Gateway's recorded refusals of
+/// `GetIntegration` on a method whose integration had been deleted and on a resource carrying
+/// no method under the addressed verb.
 const NO_SUCH_INTEGRATION: &str = "Invalid Integration identifier specified";
 
 /// The modelled failure every row is answered with.
@@ -141,17 +126,15 @@ async fn an_imported_api_reports_the_record_each_call_had_to_find() {
     let root = resource_at(&gateway, &api, "/", case).await;
 
     // One row per address that carries no standing integration: the resource it lands on,
-    // the verb it carries and the record a call needing the integration could not produce.
-    //
-    // The four rows whose METHOD is absent are the ones the wire fixture cited on
-    // [`NO_SUCH_METHOD`] records the other sentence for; they follow the behavioral corpus,
-    // for the reason given there.
+    // the verb it carries and the record a call needing the integration could not produce —
+    // the integration wherever an HTTP verb keys one, the catch-all method where the `ANY`
+    // spelling names none.
     let rows: Vec<(&str, &str, &str, &str)> = vec![
         (
             "the root resource, which the greedy route left with no method",
             root.as_str(),
             "ANY",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "the root resource addressed by a verb of the catalog",
@@ -196,8 +179,10 @@ async fn an_imported_api_reports_the_record_each_call_had_to_find() {
         }
     }
 
-    // The calls whose own target IS the method report the METHOD for the same address: what
-    // the two sentences tell a client apart is which record the call it made had to find.
+    // The calls whose own target IS the method report the METHOD wherever the verb names none
+    // of the resource, the catch-all and a verb of the catalog alike: on the catch-all they say
+    // what the reads above said, and on a catalog verb they are what tells a client the method
+    // is what it still has to create.
     assert_refusal(
         &put_integration(&gateway, &api, &root, "ANY", json!({ "type": "MOCK" })).await,
         NOT_FOUND,
@@ -209,6 +194,18 @@ async fn an_imported_api_reports_the_record_each_call_had_to_find() {
         NOT_FOUND,
         NO_SUCH_METHOD,
         "GetMethod on the root resource the greedy route left with no method",
+    );
+    assert_refusal(
+        &put_integration(&gateway, &api, &root, "GET", json!({ "type": "MOCK" })).await,
+        NOT_FOUND,
+        NO_SUCH_METHOD,
+        "PutIntegration on the root resource addressed by a verb of the catalog",
+    );
+    assert_refusal(
+        &get_method(&gateway, &api, &root, "GET").await,
+        NOT_FOUND,
+        NO_SUCH_METHOD,
+        "GetMethod on the root resource addressed by a verb of the catalog",
     );
 }
 
@@ -239,17 +236,13 @@ async fn one_unreadable_integration_is_named_the_same_way_however_the_api_was_bu
         resource_with_a_method(&gateway, &built, &built_root, "pets", "GET", json!({})).await;
 
     // (case, the api, the resource, the verb, the record the read could not produce)
-    //
-    // The rows whose METHOD is absent are the ones the wire fixture cited on
-    // [`NO_SUCH_METHOD`] records the other sentence for; they follow the behavioral corpus,
-    // for the reason given there.
     let rows: Vec<(&str, &str, &str, &str, &str)> = vec![
         (
-            "an imported API, a resource with no method",
+            "an imported API, a resource with no method, addressed by the catch-all",
             imported.as_str(),
             imported_root.as_str(),
             "ANY",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "an imported API, a verb the document declares no operation for",
@@ -266,11 +259,11 @@ async fn one_unreadable_integration_is_named_the_same_way_however_the_api_was_bu
             NO_SUCH_INTEGRATION,
         ),
         (
-            "a hand-built API, a resource with no method under the verb",
+            "a hand-built API, a resource with no method under the catch-all",
             built.as_str(),
             built_root.as_str(),
             "ANY",
-            NO_SUCH_INTEGRATION,
+            NO_SUCH_METHOD,
         ),
         (
             "a hand-built API, a verb no PutMethod created",
