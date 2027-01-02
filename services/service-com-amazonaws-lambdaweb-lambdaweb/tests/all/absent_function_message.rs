@@ -524,7 +524,9 @@ fn endpoint_addressing_calls(function: &str, identifier: &str) -> Vec<Call> {
 }
 
 /// The sentence an `endpointName` past that bound is refused with, naming the member that
-/// carried it — the sentence the create paths state for the same clause of the same rule. The
+/// carried it — the member a request ADDRESSES a stored endpoint by, which is the value this
+/// suite drives. A create that NAMES the endpoint it is making states its own sentence for
+/// the same bound, because there the name is assembled into the endpoint's ARN. The
 /// `functionName` sentence is its own ([`too_long_message`]): that member is the one a client
 /// addresses a function by in either form, and the service states one sentence for a value
 /// that is neither.

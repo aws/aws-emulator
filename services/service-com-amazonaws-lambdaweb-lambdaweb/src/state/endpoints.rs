@@ -22,8 +22,8 @@ use crate::ops::types::{
 };
 
 use super::{
-    resource_name_violation, ComAmazonawsLambdawebLambdawebState, FunctionKey, Revision,
-    RevisionState, WebFunction, PROVISIONING_DELAY,
+    ComAmazonawsLambdawebLambdawebState, FunctionKey, Revision, RevisionState, WebFunction,
+    PROVISIONING_DELAY,
 };
 
 /// The longest `endpointName` the service accepts.
@@ -723,6 +723,62 @@ pub fn addressed_endpoint_name_violation(identifier: &str) -> Option<String> {
     super::addressed_name_violation("endpointName", identifier, ENDPOINT_NAME_MAX_CHARS)
 }
 
+/// AWS's sentence for an endpoint name the service cannot build an endpoint ARN from:
+/// the name, the function the endpoint would belong to, that function's Region and the
+/// account that holds it — the four parts of the identity being assembled
+/// ([`endpoint_arn`] derives the last three from the function's own ARN).
+///
+/// Fixed text apart from those four, every one of them read off the request being served
+/// and the Region and account the call acts in.
+pub fn invalid_endpoint_arn_message(
+    endpoint_name: &str,
+    function_name: &str,
+    region: &str,
+    account_id: &str,
+) -> String {
+    format!(
+        "The endpoint ARN {endpoint_name} with the function name {function_name}, the region \
+         {region} and the account id {account_id} is invalid."
+    )
+}
+
+/// Why this service cannot create an endpoint NAMED `endpoint_name` on the function
+/// `function_name` in `home_region`, or `None` when it can.
+///
+/// The model bounds `EndpointName`'s length at 1..256 and carries nothing else, while the
+/// member's own documentation states the service's rule beside that bound: "The name can
+/// contain letters, numbers, hyphens (-), and underscores (_), and can't begin or end with
+/// a hyphen or an underscore. The name is limited to 64 characters in length." (source:
+/// `smithy_query(query="doc", shape="EndpointConfig", member="endpointName")`). So a name
+/// is judged in two stages, and they earn DIFFERENT refusals:
+///
+/// * the form clauses — the alphabet, and the first and last character — are clauses of
+///   the member, reported as such ([`super::resource_name_form_violation`]);
+/// * the 64-character limit is not a member constraint at all: the modelled bound a value
+///   past it broke is the boundary validator's 256, and this narrower limit is the point
+///   past which the identity the service assembles from the name — the endpoint's ARN
+///   under the function's own ([`endpoint_arn`]) — is not a well-formed one. The refusal
+///   therefore reports that invalid ARN together with the function, Region and account it
+///   was assembled from ([`invalid_endpoint_arn_message`]), never a length clause naming
+///   the member.
+pub fn endpoint_name_violation(
+    endpoint_name: &str,
+    function_name: &str,
+    home_region: &str,
+) -> Option<String> {
+    if let Some(message) = super::resource_name_form_violation("endpointName", endpoint_name) {
+        return Some(message);
+    }
+    (endpoint_name.chars().count() > ENDPOINT_NAME_MAX_CHARS).then(|| {
+        invalid_endpoint_arn_message(
+            endpoint_name,
+            function_name,
+            home_region,
+            ::engine::emulator_account_id(),
+        )
+    })
+}
+
 /// AWS's `ResourceNotFoundException` message for an endpoint a web function does not
 /// carry, naming it by `identifier` — the value the request addressed it by, verbatim,
 /// whether that was the name or the ARN.
@@ -858,7 +914,8 @@ pub fn endpoint_filters(filters: &[Filter]) -> Result<Vec<EndpointFilter<'_>>, S
 /// endpoint's type with the revisions it serves and [`throttle_config_violation`] judges
 /// its requested rate, both of them decided on values this function is not handed):
 ///
-/// * the `endpointName` naming rule its member documentation states, and
+/// * the `endpointName` naming rule its member documentation states, in the two stages
+///   that rule is judged in ([`endpoint_name_violation`]), and
 /// * the `regions` rule: "Required when the endpoint type is `MultiRegion` or
 ///   `PerRegion`: specify at least one Region other than the Region where you
 ///   create the endpoint (the home Region). The home Region is added automatically
@@ -871,13 +928,12 @@ pub fn endpoint_filters(filters: &[Filter]) -> Result<Vec<EndpointFilter<'_>>, S
 ///   member the request carried.
 pub fn endpoint_config_violation(
     endpoint_name: &str,
+    function_name: &str,
     endpoint_type: &str,
     regions: Option<&[String]>,
     home_region: &str,
 ) -> Option<String> {
-    if let Some(message) =
-        resource_name_violation("endpointName", endpoint_name, ENDPOINT_NAME_MAX_CHARS)
-    {
+    if let Some(message) = endpoint_name_violation(endpoint_name, function_name, home_region) {
         return Some(message);
     }
     let named: Vec<&String> = regions.unwrap_or_default().iter().collect();
@@ -1414,7 +1470,8 @@ mod tests {
             ),
         ];
         for (case, endpoint_type, named, served) in rows {
-            let violation = endpoint_config_violation("ep", endpoint_type, Some(&named), HOME);
+            let violation =
+                endpoint_config_violation("ep", "fn", endpoint_type, Some(&named), HOME);
             match served {
                 Some(expected) => {
                     assert!(

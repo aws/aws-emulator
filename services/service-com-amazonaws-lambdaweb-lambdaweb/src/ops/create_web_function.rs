@@ -355,6 +355,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             if let Some(message) = crate::state::endpoint_config_violation(
                 &config.endpoint_name,
+                &input.function_name,
                 &config.endpoint_type,
                 config.regions.as_deref(),
                 &region,

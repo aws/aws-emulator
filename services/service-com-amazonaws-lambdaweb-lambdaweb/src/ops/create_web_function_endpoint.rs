@@ -426,6 +426,7 @@ fn decide(
     let region = home_region(function, signed_for);
     if let Some(message) = crate::state::endpoint_config_violation(
         &input.endpoint_name,
+        &function.function_name,
         &input.endpoint_type,
         input.regions.as_deref(),
         &region,

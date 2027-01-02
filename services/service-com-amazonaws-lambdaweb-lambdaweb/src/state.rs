@@ -977,14 +977,32 @@ pub fn addressed_function_name_violation(identifier: &str) -> Option<String> {
 /// underscore, at most `max_chars` characters. The model gives those members a
 /// length bound only, so the boundary validator cannot enforce it and every create
 /// path checks it here.
+///
+/// The length clause is reported as a clause of the MEMBER, which is what a create
+/// that states one sentence for the whole rule needs
+/// ([`invalid_function_name_message`]). A create whose refusal for the length clause
+/// alone is its OWN sentence takes the two stages apart instead
+/// ([`resource_name_form_violation`]).
 pub fn resource_name_violation(member: &str, name: &str, max_chars: usize) -> Option<String> {
+    resource_name_form_violation(member, name).or_else(|| {
+        (name.chars().count() > max_chars).then(|| max_length_message(member, max_chars))
+    })
+}
+
+/// Every clause of that rule EXCEPT the length bound: the alphabet a name is drawn
+/// from and the characters it may not begin or end with.
+///
+/// Stated on its own because the length clause is not always a constraint on the
+/// member that carried the name. Where the service builds a resource's ARN from the
+/// name, a name past the documented bound is an ARN the service cannot build rather
+/// than a member too long (see [`endpoint_name_violation`]), and that stage is taken
+/// AFTER this one: what a name may BE is decided before it is assembled into an
+/// identity.
+pub fn resource_name_form_violation(member: &str, name: &str) -> Option<String> {
     if name.is_empty() {
         return Some(format!(
             "Member must have length greater than or equal to 1: {member}"
         ));
-    }
-    if name.chars().count() > max_chars {
-        return Some(max_length_message(member, max_chars));
     }
     if !name
         .chars()
