@@ -26,8 +26,12 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::state::MAX_I
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// An epoch second the data points in these bodies are written at.
-const T0: i64 = 1_700_000_000;
+/// An epoch second the data points in these bodies are written at: inside the window the
+/// ingest side holds a point to (`crate::ingestion_window`), so every case is judged on what
+/// it varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The Region every call below is signed for, and so the Region of the resource ARNs the
 /// decisions are taken against.
@@ -351,7 +355,7 @@ pub(crate) fn denial(
 fn point(step: i32) -> Value {
     json!({
         "MetricName": "loss",
-        "Timestamp": T0 + i64::from(step),
+        "Timestamp": t0() + i64::from(step),
         "Step": step,
         "Value": 7.5,
     })
@@ -526,7 +530,7 @@ fn rows() -> Vec<Row> {
                 "TrialComponentName": COMPONENT,
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": "not-a-number",
                 }],

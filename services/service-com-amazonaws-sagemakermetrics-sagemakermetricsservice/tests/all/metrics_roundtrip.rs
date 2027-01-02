@@ -17,16 +17,37 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedServ
 use smithy_server_runtime::MultiServiceRouter;
 
 /// An instant 20 seconds into a minute, 200 seconds into a five-minute window and 800
-/// seconds into an hour, so each `Period` puts it in a different bucket.
-const T0: i64 = 1_700_000_000;
+/// seconds into an hour, so each `Period` puts it in a different bucket — and inside the
+/// window the ingest side holds a point to (`crate::ingestion_window`), so what a row varies
+/// is the aggregation rather than whether its points are ingested.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
-/// The bucket keys `T0`, `T0 + 60` and `T0 + 3600` fall in, per `Period`. Hand-computed
-/// as `floor(epoch_second / width) * width`.
-const MINUTE_BUCKETS: [i64; 3] = [1_699_999_980, 1_700_000_040, 1_700_003_580];
-/// `T0` and `T0 + 60` share a five-minute window; `T0 + 3600` starts another.
-const FIVE_MINUTE_BUCKETS: [i64; 2] = [1_699_999_800, 1_700_003_400];
-/// `T0` and `T0 + 60` share an hour; `T0 + 3600` starts another.
-const HOUR_BUCKETS: [i64; 2] = [1_699_999_200, 1_700_002_800];
+/// The first second of the hour [`t0`] falls in: every bucket key below is stated as an
+/// offset from it, since that instant is 800 seconds into an hour whose first second is a
+/// multiple of every period width this suite groups by.
+fn t0_hour() -> i64 {
+    crate::ingestion_window::recent_hour_start()
+}
+
+/// The bucket keys `t0()`, `t0() + 60` and `t0() + 3600` fall in, per `Period`. Hand-computed
+/// as `floor(epoch_second / width) * width`, which for an instant 800 seconds into its hour
+/// is 780, 840 and 4380 seconds into it.
+fn minute_buckets() -> [i64; 3] {
+    let hour = t0_hour();
+    [hour + 780, hour + 840, hour + 4_380]
+}
+/// `t0()` and `t0() + 60` share a five-minute window; `t0() + 3600` starts another.
+fn five_minute_buckets() -> [i64; 2] {
+    let hour = t0_hour();
+    [hour + 600, hour + 4_200]
+}
+/// `t0()` and `t0() + 60` share an hour; `t0() + 3600` starts another.
+fn hour_buckets() -> [i64; 2] {
+    let hour = t0_hour();
+    [hour, hour + 3_600]
+}
 
 /// Floats compared with a tolerance: the aggregates are computed, not echoed.
 const EPSILON: f64 = 1e-9;
@@ -376,34 +397,61 @@ fn assert_failed_result(case: &str, got: &QueryResult, status: &str) -> String {
 /// lists, over series that differ in bucket spread, step presence and epoch sign.
 #[tokio::test]
 async fn get_metrics_aggregates_the_points_put_for_the_resource() {
-    let router = emulator();
+    use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::state::MetricDatum;
+    use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ComAmazonawsSagemakermetricsSagemakermetricsserviceState as MetricsState;
+
+    let (router, engine) = emulator_with_engine();
     let component = "tc-aggregate";
 
     // Three points one second apart: one bucket on every timestamp period, three on
     // IterationNumber.
     let dense: &[RawPoint] = &[
-        ("loss", T0, Some(0), 1.0),
-        ("loss", T0 + 1, Some(1), 0.5),
-        ("loss", T0 + 2, Some(2), 0.25),
+        ("loss", t0(), Some(0), 1.0),
+        ("loss", t0() + 1, Some(1), 0.5),
+        ("loss", t0() + 2, Some(2), 0.25),
     ];
     // Three points spread a minute and an hour apart: the periods disagree about how
     // many buckets there are.
     let spread: &[RawPoint] = &[
-        ("wide", T0, Some(0), 2.0),
-        ("wide", T0 + 60, Some(1), 4.0),
-        ("wide", T0 + 3600, Some(2), 6.0),
+        ("wide", t0(), Some(0), 2.0),
+        ("wide", t0() + 60, Some(1), 4.0),
+        ("wide", t0() + 3600, Some(2), 6.0),
     ];
     // A point written without a Step has no iteration number.
-    let stepless: &[RawPoint] = &[("partial", T0, None, 5.0), ("partial", T0 + 1, Some(0), 7.0)];
-    // Pre-1970 instants: bucket keys must floor towards negative infinity.
-    let pre_epoch: &[RawPoint] = &[("old", -90, Some(0), 1.5), ("old", -30, Some(1), 3.5)];
+    let stepless: &[RawPoint] = &[
+        ("partial", t0(), None, 5.0),
+        ("partial", t0() + 1, Some(0), 7.0),
+    ];
+    // Pre-1970 instants: bucket keys must floor towards negative infinity. The ingest side
+    // holds a point to the window it is written in (`crate::ingestion_window`), so such a
+    // point reaches the store only through the store's own API — which is what the read side
+    // has to aggregate all the same.
+    let pre_epoch: [(i64, i32, f64); 2] = [(-90, 0, 1.5), (-30, 1, 3.5)];
 
-    for batch in [dense, spread, stepless, pre_epoch] {
+    for batch in [dense, spread, stepless] {
         let errors = put_metrics(&router, component, batch).await;
         assert!(
             errors.is_empty(),
             "a well-formed batch is accepted whole, got errors {errors:?}"
         );
+    }
+    for (epoch_second, step, value) in pre_epoch {
+        engine
+            .state::<MetricsState>()
+            .lock()
+            .record(
+                component,
+                "old",
+                MetricDatum {
+                    epoch_second,
+                    subsec_millis: 0,
+                    step: Some(step),
+                    value,
+                },
+            )
+            .unwrap_or_else(|rejection| {
+                panic!("the store must hold the seeded pre-1970 point, got {rejection:?}")
+            });
     }
 
     // case, query, expected status, expected XAxisValues, expected MetricValues.
@@ -422,35 +470,35 @@ async fn get_metrics_aggregates_the_points_put_for_the_resource() {
             "min-one-hour",
             Query::new("loss", component).aggregate("Min", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             vec![0.25],
         ),
         (
             "max-one-hour",
             Query::new("loss", component).aggregate("Max", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             vec![1.0],
         ),
         (
             "avg-one-hour",
             Query::new("loss", component).aggregate("Avg", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             vec![(1.0 + 0.5 + 0.25) / 3.0],
         ),
         (
             "count-one-hour",
             Query::new("loss", component).aggregate("Count", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             vec![3.0],
         ),
         (
             "stddev-one-hour",
             Query::new("loss", component).aggregate("StdDev", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             // Population standard deviation of {1.0, 0.5, 0.25} about its mean.
             vec![{
                 let mean = (1.0 + 0.5 + 0.25) / 3.0;
@@ -466,42 +514,42 @@ async fn get_metrics_aggregates_the_points_put_for_the_resource() {
             "last-one-hour",
             Query::new("loss", component).aggregate("Last", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             vec![0.25],
         ),
         (
             "spread-one-minute",
             Query::new("wide", component).aggregate("Avg", "OneMinute", ts),
             "Complete",
-            MINUTE_BUCKETS.to_vec(),
+            minute_buckets().to_vec(),
             vec![2.0, 4.0, 6.0],
         ),
         (
             "spread-five-minute-avg",
             Query::new("wide", component).aggregate("Avg", "FiveMinute", ts),
             "Complete",
-            FIVE_MINUTE_BUCKETS.to_vec(),
+            five_minute_buckets().to_vec(),
             vec![3.0, 6.0],
         ),
         (
             "spread-five-minute-count",
             Query::new("wide", component).aggregate("Count", "FiveMinute", ts),
             "Complete",
-            FIVE_MINUTE_BUCKETS.to_vec(),
+            five_minute_buckets().to_vec(),
             vec![2.0, 1.0],
         ),
         (
             "spread-five-minute-stddev",
             Query::new("wide", component).aggregate("StdDev", "FiveMinute", ts),
             "Complete",
-            FIVE_MINUTE_BUCKETS.to_vec(),
+            five_minute_buckets().to_vec(),
             vec![1.0, 0.0],
         ),
         (
             "spread-one-hour-min",
             Query::new("wide", component).aggregate("Min", hour, ts),
             "Complete",
-            HOUR_BUCKETS.to_vec(),
+            hour_buckets().to_vec(),
             vec![2.0, 6.0],
         ),
         (
@@ -515,9 +563,9 @@ async fn get_metrics_aggregates_the_points_put_for_the_resource() {
             "spread-window-from-second",
             Query::new("wide", component)
                 .aggregate("Avg", "OneMinute", ts)
-                .window(Some(T0 + 1), None),
+                .window(Some(t0() + 1), None),
             "Complete",
-            vec![MINUTE_BUCKETS[1], MINUTE_BUCKETS[2]],
+            vec![minute_buckets()[1], minute_buckets()[2]],
             vec![4.0, 6.0],
         ),
         (
@@ -551,7 +599,7 @@ async fn get_metrics_aggregates_the_points_put_for_the_resource() {
             "stepless-by-timestamp",
             Query::new("partial", component).aggregate("Avg", hour, ts),
             "Complete",
-            vec![HOUR_BUCKETS[0]],
+            vec![hour_buckets()[0]],
             vec![6.0],
         ),
         (
@@ -569,9 +617,9 @@ async fn get_metrics_aggregates_the_points_put_for_the_resource() {
             "spread-window-to-second",
             Query::new("wide", component)
                 .aggregate("Avg", "OneMinute", ts)
-                .window(None, Some(T0 + 60)),
+                .window(None, Some(t0() + 60)),
             "Complete",
-            vec![MINUTE_BUCKETS[0], MINUTE_BUCKETS[1]],
+            vec![minute_buckets()[0], minute_buckets()[1]],
             vec![2.0, 4.0],
         ),
         (
@@ -608,7 +656,7 @@ async fn a_failing_query_does_not_fail_its_siblings() {
     let errors = put_metrics(
         &router,
         component,
-        &[("loss", T0, Some(0), 1.0), ("loss", T0 + 1, Some(1), 0.5)],
+        &[("loss", t0(), Some(0), 1.0), ("loss", t0() + 1, Some(1), 0.5)],
     )
     .await;
     assert!(errors.is_empty(), "batch must be accepted, got {errors:?}");
@@ -660,19 +708,19 @@ async fn put_metrics_reports_per_index_failures_and_persists_the_rest() {
     let component = "tc-partial";
 
     // The baseline the conflict and the idempotent re-write are measured against.
-    let errors = put_metrics(&router, component, &[("loss", T0, Some(0), 1.0)]).await;
+    let errors = put_metrics(&router, component, &[("loss", t0(), Some(0), 1.0)]).await;
     assert!(errors.is_empty(), "baseline must be accepted, got {errors:?}");
 
     let batch: &[RawPoint] = &[
         // A point whose name carries no character at all addresses no series.
-        ("", T0 + 5, Some(5), 9.0),
+        ("", t0() + 5, Some(5), 9.0),
         // A new coordinate: stored.
-        ("loss", T0 + 1, Some(1), 0.5),
+        ("loss", t0() + 1, Some(1), 0.5),
         // The baseline's coordinate with a different value: a conflict, and the stored
         // value must not change.
-        ("loss", T0, Some(0), 42.0),
+        ("loss", t0(), Some(0), 42.0),
         // The baseline's coordinate with the SAME value: idempotent, not an error.
-        ("loss", T0, Some(0), 1.0),
+        ("loss", t0(), Some(0), 1.0),
     ];
     let errors = put_metrics(&router, component, batch).await;
     assert_eq!(
@@ -707,9 +755,12 @@ async fn points_accumulate_across_requests_in_timestamp_order() {
 
     // Deliberately out of order within and across calls.
     for batch in [
-        &[("loss", T0 + 2, Some(2), 0.25)] as &[RawPoint],
-        &[("loss", T0, Some(0), 1.0)],
-        &[("loss", T0 + 3, Some(3), 0.125), ("loss", T0 + 1, Some(1), 0.5)],
+        &[("loss", t0() + 2, Some(2), 0.25)] as &[RawPoint],
+        &[("loss", t0(), Some(0), 1.0)],
+        &[
+            ("loss", t0() + 3, Some(3), 0.125),
+            ("loss", t0() + 1, Some(1), 0.5),
+        ],
     ] {
         let errors = put_metrics(&router, component, batch).await;
         assert!(errors.is_empty(), "batch must be accepted, got {errors:?}");
@@ -739,7 +790,7 @@ async fn points_accumulate_across_requests_in_timestamp_order() {
         "last-is-the-latest-point",
         &results[0],
         "Complete",
-        &[HOUR_BUCKETS[0]],
+        &[hour_buckets()[0]],
         &[0.125],
     );
 }
@@ -760,7 +811,7 @@ async fn a_result_past_the_point_cap_is_truncated() {
         let batch: Vec<RawPoint> = (0..10)
             .map(|offset| {
                 let step = step + offset;
-                ("loss", T0 + i64::from(step), Some(step), f64::from(step))
+                ("loss", t0() + i64::from(step), Some(step), f64::from(step))
             })
             .collect();
         let errors = put_metrics(&router, component, &batch).await;
@@ -828,7 +879,7 @@ async fn a_metric_name_past_the_cap_is_refused_for_that_index() {
     for chunk in NAMES[..MAX_METRIC_NAMES_PER_TRIAL_COMPONENT].chunks(10) {
         let batch: Vec<RawPoint> = chunk
             .iter()
-            .map(|name| (*name, T0, Some(0), 1.0))
+            .map(|name| (*name, t0(), Some(0), 1.0))
             .collect();
         let errors = put_metrics(&router, component, &batch).await;
         assert!(
@@ -842,7 +893,10 @@ async fn a_metric_name_past_the_cap_is_refused_for_that_index() {
     let errors = put_metrics(
         &router,
         component,
-        &[(past_cap, T0, Some(0), 1.0), (NAMES[0], T0 + 1, Some(1), 2.0)],
+        &[
+            (past_cap, t0(), Some(0), 1.0),
+            (NAMES[0], t0() + 1, Some(1), 2.0),
+        ],
     )
     .await;
     assert_eq!(
@@ -880,14 +934,14 @@ async fn a_trial_component_past_the_cap_is_refused_and_leaves_no_entry() {
     let (router, engine) = emulator_with_engine();
     for nth in 0..MAX_TRIAL_COMPONENTS {
         let component = format!("tc-cap-{nth}");
-        let errors = put_metrics(&router, &component, &[("loss", T0, Some(0), 1.0)]).await;
+        let errors = put_metrics(&router, &component, &[("loss", t0(), Some(0), 1.0)]).await;
         assert!(
             errors.is_empty(),
             "component {nth} is within the cap and must be accepted, got {errors:?}"
         );
     }
 
-    let errors = put_metrics(&router, "tc-cap-over", &[("loss", T0, Some(0), 1.0)]).await;
+    let errors = put_metrics(&router, "tc-cap-over", &[("loss", t0(), Some(0), 1.0)]).await;
     assert_eq!(
         errors,
         vec![(0, "METRIC_LIMIT_EXCEEDED".to_string())],
@@ -900,7 +954,7 @@ async fn a_trial_component_past_the_cap_is_refused_and_leaves_no_entry() {
     );
 
     // A component already in the store still accepts points.
-    let errors = put_metrics(&router, "tc-cap-0", &[("loss", T0 + 1, Some(1), 2.0)]).await;
+    let errors = put_metrics(&router, "tc-cap-0", &[("loss", t0() + 1, Some(1), 2.0)]).await;
     assert!(
         errors.is_empty(),
         "a component within the cap keeps working, got {errors:?}"
@@ -1022,7 +1076,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             "/BatchPutMetrics",
             json!({
                 "TrialComponentName": "TC-Boundary",
-                "MetricData": raw_metric_data(&[("loss", T0, Some(0), 1.0)]),
+                "MetricData": raw_metric_data(&[("loss", t0(), Some(0), 1.0)]),
             }),
             ServedAs::Ingested,
         ),
@@ -1035,7 +1089,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             "/BatchPutMetrics",
             json!({
                 "TrialComponentName": "",
-                "MetricData": raw_metric_data(&[("loss", T0, Some(0), 1.0)]),
+                "MetricData": raw_metric_data(&[("loss", t0(), Some(0), 1.0)]),
             }),
             ServedAs::Refused(400, "Invalid resource."),
         ),
@@ -1047,7 +1101,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
             "/BatchPutMetrics",
             json!({
                 "TrialComponentName": "tc-boundary",
-                "MetricData": raw_metric_data(&[("loss", T0, Some(-1), 1.0)]),
+                "MetricData": raw_metric_data(&[("loss", t0(), Some(-1), 1.0)]),
             }),
             ServedAs::Ingested,
         ),
@@ -1059,7 +1113,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "TrialComponentName": "tc-boundary",
                 "MetricData": [{
                     "MetricName": long_name,
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": 1.0,
                 }],
@@ -1077,7 +1131,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                 "TrialComponentName": "tc-boundary",
                 "MetricData": [{
                     "MetricName": "",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": 1.0,
                 }],
@@ -1096,7 +1150,7 @@ async fn a_modelled_constraint_violation_is_reported_per_item_inside_a_200() {
                     (0..11)
                         .map(|step| json!({
                             "MetricName": "many",
-                            "Timestamp": T0 + i64::from(step),
+                            "Timestamp": t0() + i64::from(step),
                             "Step": step,
                             "Value": f64::from(step),
                         }))
@@ -1310,7 +1364,7 @@ async fn aggregating_unbounded_values_answers_a_number_for_every_statistic() {
             "tc-unbounded-hour",
             "OneHour",
             "Timestamp",
-            HOUR_BUCKETS[0],
+            hour_buckets()[0],
         ),
         (
             "per iteration",
@@ -1337,7 +1391,7 @@ async fn aggregating_unbounded_values_answers_a_number_for_every_statistic() {
                     };
                     (
                         *case,
-                        T0 + i64::try_from(at).expect("a row holds a handful of points"),
+                        t0() + i64::try_from(at).expect("a row holds a handful of points"),
                         Some(step),
                         *value,
                     )
@@ -1404,7 +1458,7 @@ async fn every_write_order_reads_back_ascending_and_is_idempotent() {
             .iter()
             .map(|&at| {
                 let (step, value) = ORDER_POINTS[at];
-                ("loss", T0 + i64::from(step), Some(step), value)
+                ("loss", t0() + i64::from(step), Some(step), value)
             })
             .collect();
         let query = Query::new("loss", &component)

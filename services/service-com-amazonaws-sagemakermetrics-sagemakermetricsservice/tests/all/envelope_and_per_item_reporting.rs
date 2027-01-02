@@ -26,8 +26,12 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ops::types::
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// An epoch second the points in these tests are written at.
-const T0: i64 = 1_700_000_000;
+/// An epoch second the points in these tests are written at: inside the window the ingest
+/// side holds a point to (`crate::ingestion_window`), so every case is judged on what it
+/// varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The `Period` and `XAxisType` member that keys a query to the iteration axis — the one
 /// value the two enumerated types share (`PERIOD_VALUES`, `X_AXIS_TYPE_VALUES`).
@@ -126,7 +130,7 @@ async fn send(router: &MultiServiceRouter, method: &str, path: &str, body: &Valu
 fn point(metric: &str, step: i32, value: f64) -> Value {
     json!({
         "MetricName": metric,
-        "Timestamp": T0 + i64::from(step),
+        "Timestamp": t0() + i64::from(step),
         "Step": step,
         "Value": value,
     })
@@ -369,7 +373,7 @@ async fn a_member_of_the_wrong_json_type_is_refused_as_a_deserialization_failure
                 "TrialComponentName": "tc-types",
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": "not-a-number",
                 }],
@@ -550,8 +554,9 @@ async fn a_period_and_axis_that_disagree_about_iterations_fail_that_query_alone(
 async fn every_put_reports_errors_even_when_nothing_failed() {
     let router = emulator();
 
-    // case, the batch as sent — one point, several points, and a point that leaves out
-    // everything the request need not state.
+    // case, the batch as sent — one point, several points, a point that leaves out
+    // everything the request need not state, and one at the far edge of the window this
+    // service ingests at.
     let batches: Vec<(&str, Value)> = vec![
         ("one point", json!([point("loss", 0, 1.0)])),
         (
@@ -560,15 +565,15 @@ async fn every_put_reports_errors_even_when_nothing_failed() {
         ),
         (
             "a point with no step",
-            json!([{"MetricName": "loss", "Timestamp": T0 + 9, "Value": 4.0}]),
+            json!([{"MetricName": "loss", "Timestamp": t0() + 9, "Value": 4.0}]),
         ),
         (
-            "a point that states only a name and a value",
-            json!([{"MetricName": "loss", "Value": 5.0}]),
+            "a point stamped inside the far edge of the ingestion window",
+            json!([{"MetricName": "loss", "Timestamp": t0() - 13 * 24 * 60 * 60, "Value": 5.0}]),
         ),
         (
             "a point whose value is infinite",
-            json!([{"MetricName": "loss", "Timestamp": T0 + 11, "Value": "Infinity"}]),
+            json!([{"MetricName": "loss", "Timestamp": t0() + 11, "Value": "Infinity"}]),
         ),
     ];
 
@@ -630,10 +635,11 @@ async fn a_point_that_cannot_be_stored_is_reported_at_its_index() {
         } else {
             name.to_string()
         };
+        let at = t0();
         let body = format!(
             r#"{{"TrialComponentName":"{component}","MetricData":[
-                 {{"MetricName":"{metric}","Timestamp":{T0},"Step":0,"Value":1.5}},
-                 {{"MetricName":"{offending_name}","Timestamp":{T0},"Step":1,"Value":{value}}}
+                 {{"MetricName":"{metric}","Timestamp":{at},"Step":0,"Value":1.5}},
+                 {{"MetricName":"{offending_name}","Timestamp":{at},"Step":1,"Value":{value}}}
                ]}}"#
         );
         let answer = call(&router, "PUT", "/BatchPutMetrics", &body).await;
@@ -772,7 +778,7 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
             "TrialComponentName": component,
             "MetricData": [point("short", 0, 1.0), {
                 "MetricName": long_name,
-                "Timestamp": T0,
+                "Timestamp": t0(),
                 "Step": 1,
                 "Value": 2.0,
             }],
@@ -886,16 +892,17 @@ async fn the_bounds_this_emulator_sets_for_itself_are_enforced() {
 
 /// RULE: an item that states less than the model requires is an item with those members
 /// UNSET — a query that names no series selects nothing, a point is stored from what it did
-/// say — rather than a refusal of the whole call. A point that states no MEASUREMENT is the
-/// one exception, reported at its own index with the code of a point whose ingestion failed
-/// though nothing it carries breaks a modelled constraint.
+/// say — rather than a refusal of the whole call. What such a point is then reported for is
+/// its own per-index verdict: a point that states no MEASUREMENT never became one, and a
+/// point that states no INSTANT holds the epoch, which is outside the window this service
+/// ingests at (`crate::ingestion_window`).
 #[tokio::test]
 async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
     let router = emulator();
     let component = "tc-partial-items";
 
-    // A point that states only a name and a value: the instant it did not state is the
-    // epoch, so it is stored and reads back there.
+    // A point that states no step is stored from what it did say and reads back on the
+    // timestamp axis; the two below it each leave out a member that decides its own fate.
     let put = send(
         &router,
         "PUT",
@@ -903,31 +910,35 @@ async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
         &json!({
             "TrialComponentName": component,
             "MetricData": [
-                {"MetricName": "sparse", "Value": 2.5},
-                // ...while a point that states no value at all never became a measurement.
-                {"MetricName": "valueless", "Timestamp": T0},
+                {"MetricName": "sparse", "Timestamp": t0(), "Value": 2.5},
+                // A point that states no value at all never became a measurement.
+                {"MetricName": "valueless", "Timestamp": t0()},
+                // A point that states no instant holds the epoch, which this service does
+                // not ingest at.
+                {"MetricName": "instantless", "Value": 3.5},
             ],
         }),
     )
     .await;
     assert_eq!(
         put.status, 200,
-        "a point that states less is still ingested, got {} ({:?})",
+        "a point that states less is still answered inside a 200, got {} ({:?})",
         put.status, put.body
     );
+    let reported: Vec<(Option<&str>, Option<i64>)> = put.body["Errors"]
+        .as_array()
+        .unwrap_or_else(|| panic!("Errors is on every answer, got {:?}", put.body))
+        .iter()
+        .map(|entry| (entry["Code"].as_str(), entry["MetricIndex"].as_i64()))
+        .collect();
     assert_eq!(
-        (
-            put.body["Errors"][0]["Code"].as_str(),
-            put.body["Errors"][0]["MetricIndex"].as_i64()
-        ),
-        (Some("INTERNAL_ERROR"), Some(1)),
-        "the point that states no measurement is reported at its index, got {:?}",
-        put.body
-    );
-    assert_eq!(
-        put.body["Errors"].as_array().map(Vec::len),
-        Some(1),
-        "only the point that states no measurement is reported, got {:?}",
+        reported,
+        vec![
+            (Some("INTERNAL_ERROR"), Some(1)),
+            (Some("VALIDATION_ERROR"), Some(2)),
+        ],
+        "each point that left out a member deciding its fate is reported at its own index, \
+         got {:?}",
         put.body
     );
     let read = send(
@@ -936,6 +947,7 @@ async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
         "/BatchGetMetrics",
         &json!({"MetricQueries": [
             query("sparse", component, "OneHour", "Timestamp"),
+            query("instantless", component, "OneHour", "Timestamp"),
         ]}),
     )
     .await;
@@ -947,8 +959,17 @@ async fn an_item_that_states_less_than_the_model_requires_is_still_served() {
     );
     assert_eq!(
         result["XAxisValues"][0].as_i64(),
-        Some(0),
-        "the instant it did not state is the epoch, got {result:?}"
+        Some(crate::ingestion_window::recent_hour_start()),
+        "it reads back in the hour it was written in, got {result:?}"
+    );
+    let refused = &read.body["MetricQueryResults"][1];
+    assert_eq!(
+        (
+            refused["XAxisValues"].as_array().map(Vec::len),
+            refused["MetricValues"].as_array().map(Vec::len),
+        ),
+        (Some(0), Some(0)),
+        "the point that stated no instant stored nothing, got {refused:?}"
     );
 
     // case, the query as sent — each leaving out one of the members that say what to read.
@@ -1048,19 +1069,35 @@ async fn a_points_instant_reads_from_text_only_in_the_format_bound_to_the_member
     let component = "tc-instant-text";
 
     // case, the text a point states its instant as, the epoch second that text names —
-    // `None` for text the bound format does not parse.
-    let rows: [(&str, &str, Option<i64>); 7] = [
-        ("epoch seconds", "1700000000", Some(1_700_000_000)),
-        ("the epoch itself", "0", Some(0)),
+    // `None` for text the bound format does not parse. Every instant the format DOES parse
+    // here sits inside the window the ingest side holds a point to
+    // (`crate::ingestion_window`), so what a row varies is the spelling rather than whether
+    // the point is ingested.
+    let at = t0();
+    let rows: [(&str, String, Option<i64>); 7] = [
+        ("epoch seconds", at.to_string(), Some(at)),
+        (
+            "an epoch second an hour earlier",
+            (at - 3_600).to_string(),
+            Some(at - 3_600),
+        ),
         (
             "a fraction of a second past an epoch second",
-            "1700000000.5",
-            Some(1_700_000_000),
+            format!("{at}.5"),
+            Some(at),
         ),
-        ("an ISO-8601 date-time", "2023-11-14T22:13:20Z", None),
-        ("an HTTP date", "Tue, 14 Nov 2023 22:13:20 GMT", None),
-        ("text that is no instant at all", "not-a-time", None),
-        ("text with nothing in it", "", None),
+        (
+            "an ISO-8601 date-time",
+            "2023-11-14T22:13:20Z".to_string(),
+            None,
+        ),
+        (
+            "an HTTP date",
+            "Tue, 14 Nov 2023 22:13:20 GMT".to_string(),
+            None,
+        ),
+        ("text that is no instant at all", "not-a-time".to_string(), None),
+        ("text with nothing in it", String::new(), None),
     ];
 
     for (index, (case, text, instant)) in rows.into_iter().enumerate() {

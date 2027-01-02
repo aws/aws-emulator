@@ -21,8 +21,12 @@ use serde_json::Value;
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// An epoch second the points in these tests are written at.
-const T0: i64 = 1_700_000_000;
+/// An epoch second the points in these tests are written at: inside the window the ingest
+/// side holds a point to (`crate::ingestion_window`), so every case is judged on what it
+/// varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The sentence a value whose JSON type its member cannot be read from is refused with, for
 /// a number: the class of value that arrived, then the fixed half.
@@ -80,15 +84,16 @@ async fn call(router: &MultiServiceRouter, method: &str, path: &str, body: &str)
 /// One `BatchPutMetrics` carrying a single point whose `Step` is spelled `step`, with the
 /// rest of the point written out so only the spelling differs between rows.
 fn one_point_body(trial_component: &str, metric: &str, step: &str) -> String {
+    let at = t0();
     format!(
         r#"{{"TrialComponentName":"{trial_component}",
-            "MetricData":[{{"MetricName":"{metric}","Timestamp":{T0},"Step":{step},"Value":2.5}}]}}"#
+            "MetricData":[{{"MetricName":"{metric}","Timestamp":{at},"Step":{step},"Value":2.5}}]}}"#
     )
 }
 
 /// One row of the window table: the case, the two bounds as the body spells them, the whole
 /// numbers those spellings hold, and the bucket keys the window admits.
-type WindowCase = (&'static str, &'static str, &'static str, i64, i64, Vec<i64>);
+type WindowCase = (&'static str, String, String, i64, i64, Vec<i64>);
 
 /// One `BatchGetMetrics` carrying a single query over the ITERATION axis, so the x values it
 /// answers are the steps the points were stored at.
@@ -236,7 +241,8 @@ async fn a_window_bound_in_float_form_selects_what_the_integer_form_selects() {
     let metric = "loss";
 
     // Two points an hour apart, so a window can admit both, one or neither.
-    for (step, at) in [(0, T0), (1, T0 + 3_600)] {
+    let at = t0();
+    for (step, at) in [(0, at), (1, at + 3_600)] {
         let body = format!(
             r#"{{"TrialComponentName":"{trial_component}",
                 "MetricData":[{{"MetricName":"{metric}","Timestamp":{at},"Step":{step},
@@ -250,49 +256,52 @@ async fn a_window_bound_in_float_form_selects_what_the_integer_form_selects() {
         );
     }
 
-    // The hour buckets the two points fall in, as `floor(epoch_second / 3600) * 3600`.
-    let first_hour = 1_699_999_200;
-    let second_hour = 1_700_002_800;
+    // The hour buckets the two points fall in, as `floor(epoch_second / 3600) * 3600`: the
+    // instant the points are written at is 800 seconds into its own hour
+    // (`crate::ingestion_window::recent_epoch_second`), so the first bucket is that hour and
+    // the second is the one after it.
+    let first_hour = crate::ingestion_window::recent_hour_start();
+    let second_hour = first_hour + 3_600;
 
     // (case, Start as spelled, End as spelled, Start as an integer, End as an integer, the
     // bucket keys the window admits)
     let rows: [WindowCase; 5] = [
         (
             "both bounds as float literals",
-            "1700000000.0",
-            "1700003600.0",
-            T0,
-            T0 + 3_600,
+            format!("{at}.0"),
+            format!("{}.0", at + 3_600),
+            at,
+            at + 3_600,
             vec![first_hour, second_hour],
         ),
         (
             "both bounds in exponent form",
-            "1.7e9",
-            "1.70000006e9",
-            T0,
-            T0 + 60,
+            format!("{at}e0"),
+            format!("{}.0e0", at + 60),
+            at,
+            at + 60,
             vec![first_hour],
         ),
         (
             "a lower bound of zero as a float",
-            "0.0",
-            "1700000060.0",
+            "0.0".to_string(),
+            format!("{}.0", at + 60),
             0,
-            T0 + 60,
+            at + 60,
             vec![first_hour],
         ),
         (
             "a negative lower bound as a float",
-            "-5.0",
-            "1700003600.0",
+            "-5.0".to_string(),
+            format!("{}.0", at + 3_600),
             -5,
-            T0 + 3_600,
+            at + 3_600,
             vec![first_hour, second_hour],
         ),
         (
             "a window no point falls in",
-            "1.0",
-            "2.0",
+            "1.0".to_string(),
+            "2.0".to_string(),
             1,
             2,
             Vec::new(),
@@ -304,7 +313,7 @@ async fn a_window_bound_in_float_form_selects_what_the_integer_form_selects() {
             &router,
             "POST",
             "/BatchGetMetrics",
-            &window_body(trial_component, metric, start, end),
+            &window_body(trial_component, metric, &start, &end),
         )
         .await;
         assert_eq!(

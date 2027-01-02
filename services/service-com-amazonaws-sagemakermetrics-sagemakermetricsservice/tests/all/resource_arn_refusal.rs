@@ -32,8 +32,12 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ops::batch_g
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// An epoch second the metric points in these tests are written at.
-const T0: i64 = 1_700_000_000;
+/// An epoch second the metric points in these tests are written at: inside the window the
+/// ingest side holds a point to (`crate::ingestion_window`), so every case is judged on what
+/// it varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// How the framework opens its own per-member constraint clause: the envelope every
 /// refusal this service does NOT word itself keeps.
@@ -209,8 +213,10 @@ fn assert_refused_as_invalid_arn(case: &str, answer: &Answer, submitted: &[&str]
 /// Values the modelled `SageMakerResourceArn` `@pattern`
 /// (`^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:[a-z\-].*/`, from
 /// `smithy_query(query="shape",shape="SageMakerResourceArn")`) REJECTS, one per way of
-/// being malformed. Every one is inside the member's `@length 0..2048`, so the pattern is
-/// the only constraint any of them breaks.
+/// being malformed. Every one is inside both lengths a reference is held to — the member's
+/// `@length 0..2048` and the length this service resolves a reference within
+/// (`resource_arn_length_bound.rs`) — so the pattern is the only constraint any of them
+/// breaks.
 fn malformed_arns() -> Vec<(&'static str, String)> {
     vec![
         ("not-an-arn-at-all", "not-an-arn".to_string()),
@@ -242,8 +248,10 @@ fn malformed_arns() -> Vec<(&'static str, String)> {
             "partition-separator-missing",
             "arn-aws-sagemaker-us-east-1-123456789012-experiment-trial-component/tc".to_string(),
         ),
-        // Long, but well inside @length max 2048: length is not what refuses it.
-        ("long-but-not-an-arn", "x".repeat(2_000)),
+        // Long, but inside the length a reference is resolved within
+        // (`resource_arn_length_bound.rs` covers that bound): the expression is what refuses
+        // this one.
+        ("long-but-not-an-arn", "x".repeat(500)),
     ]
 }
 
@@ -462,7 +470,7 @@ async fn other_constraint_violations_are_not_this_refusal() {
                 "TrialComponentName": "TC-Arn-Rules",
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": 1.0,
                 }],
@@ -480,7 +488,7 @@ async fn other_constraint_violations_are_not_this_refusal() {
                 "TrialComponentName": "",
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": 1.0,
                 }],
@@ -496,7 +504,7 @@ async fn other_constraint_violations_are_not_this_refusal() {
                 "TrialComponentName": "tc-arn-rules",
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": -1,
                     "Value": 1.0,
                 }],
@@ -578,7 +586,7 @@ async fn a_reference_the_expression_accepts_is_answered_in_band() {
             "TrialComponentName": component,
             "MetricData": [{
                 "MetricName": "loss",
-                "Timestamp": T0,
+                "Timestamp": t0(),
                 "Step": 0,
                 "Value": 4.0,
             }],
@@ -767,7 +775,7 @@ async fn a_reference_stating_nothing_does_not_hide_its_siblings_answer() {
             "TrialComponentName": component,
             "MetricData": [{
                 "MetricName": "loss",
-                "Timestamp": T0,
+                "Timestamp": t0(),
                 "Step": 0,
                 "Value": 9.5,
             }],
@@ -1051,7 +1059,7 @@ const CALLS: &[Call] = &[
                 "TrialComponentName": component,
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": 7.5,
                 }],

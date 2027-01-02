@@ -58,11 +58,13 @@ fn emulator_with_store() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     (router, engine)
 }
 
-/// One well-formed data point, as the body's own text.
+/// One well-formed data point, as the body's own text. Its instant sits inside the window
+/// the ingest side holds a point to (`crate::ingestion_window`), so a row is judged on the
+/// key it repeats rather than on the instant it writes at.
 fn point_text(step: i32) -> String {
     format!(
         r#"{{"MetricName":"loss","Timestamp":{},"Step":{step},"Value":2.5}}"#,
-        1_700_000_000 + i64::from(step)
+        crate::ingestion_window::recent_epoch_second() + i64::from(step)
     )
 }
 

@@ -23,8 +23,12 @@ use serde_json::{json, Value};
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The epoch second every point in this suite is written at.
-const T0: i64 = 1_700_000_000;
+/// The epoch second every point in this suite is written at: inside the window the ingest
+/// side holds a point to (`crate::ingestion_window`), so every case is judged on what it
+/// varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The `Period`/`XAxisType` pair that keys a query to the iteration axis.
 const ITERATION_NUMBER: &str = "IterationNumber";
@@ -80,7 +84,7 @@ async fn send(router: &MultiServiceRouter, method: &str, path: &str, body: &Valu
 fn point(metric_name: &str, step: i32, value: f64) -> Value {
     json!({
         "MetricName": metric_name,
-        "Timestamp": T0 + i64::from(step),
+        "Timestamp": t0() + i64::from(step),
         "Step": step,
         "Value": value,
     })

@@ -32,7 +32,10 @@
 //!   ([`crate::service::member_text`]), so it is answered the same way.
 //! * a DATA POINT that states no `MetricName` to store its value under at all failed
 //!   validation, so it is reported at its own index as `VALIDATION_ERROR` and stores
-//!   nothing, while every other point of the same batch is ingested. Nothing else a point
+//!   nothing, while every other point of the same batch is ingested. The same goes for a
+//!   point stamped outside the window this service ingests at
+//!   ([`outside_ingestion_window`]), which is a fault in the instant the point states rather
+//!   than in a constraint its shape declares — the member declares none. Nothing else a point
 //!   carries is judged against the constraints its modelled shape declares: those bounds
 //!   report no point of this partial-success batch ([`crate::service::metric_name`] for
 //!   what a name IS held to, and [`names_no_series`]). A point whose `Value` is no
@@ -52,10 +55,12 @@
 //! it for, since a client branches on the code it is handed:
 //!
 //! * `VALIDATION_ERROR` — "The metric data failed validation.": the point states nothing to
-//!   store its value under ([`names_no_series`]), or names something longer than the store
+//!   store its value under ([`names_no_series`]), names something longer than the store
 //!   holds ([`crate::state::MAX_NAME_BYTES`]), in the series name or in the trial component
-//!   the batch is associated with — a name's SIZE being a fault in what was sent. The point
-//!   stores nothing and every sibling of the same batch is ingested.
+//!   the batch is associated with — a name's SIZE being a fault in what was sent — or names
+//!   an instant outside the window this service ingests at
+//!   ([`outside_ingestion_window`]). The point stores nothing and every sibling of the same
+//!   batch is ingested.
 //! * `CONFLICT_ERROR` — a different `Value` at a `(MetricName, Timestamp, Step)`
 //!   coordinate the series already holds. Writing the SAME value there again is accepted
 //!   and stores nothing new, so a retried batch is idempotent.
@@ -79,13 +84,12 @@
 //! but blanks and a name past the member's modelled `@length` maximum included — and read
 //! back under that same name; a `Step` is the iteration the point names, whatever whole
 //! number the member's width holds, including one below the member's modelled `@range`
-//! minimum; and every instant the modelled `Timestamp` can hold is storable, so no
-//! point is refused for the instant it names — at the resolution the store keeps, which is
-//! that instant quantised DOWN to the millisecond (`instant` below, and
-//! [`crate::state::MetricDatum`] for why that is the stored resolution). Two points of one
-//! series that differ only BELOW the millisecond therefore share a coordinate, so the
-//! second is a re-write of the first (identical `Value`, accepted and storing nothing new)
-//! or the `CONFLICT_ERROR` above (a different one).
+//! minimum; and an instant inside the ingestion window is stored whatever instant it is — at
+//! the resolution the store keeps, which is that instant quantised DOWN to the millisecond
+//! (`instant` below, and [`crate::state::MetricDatum`] for why that is the stored
+//! resolution). Two points of one series that differ only BELOW the millisecond therefore
+//! share a coordinate, so the second is a re-write of the first (identical `Value`, accepted
+//! and storing nothing new) or the `CONFLICT_ERROR` above (a different one).
 //!
 //! ## Reaching this service's state
 //!
@@ -205,11 +209,61 @@ fn failure(code: &str, index: usize) -> BatchPutMetricsError2 {
 /// within that second.
 ///
 /// `aws_smithy_types::DateTime` owns both parts (`secs`, `subsec_nanos`), so every instant
-/// it can hold is storable and no point is ever refused for the instant it names. The
-/// nanosecond remainder is quantised DOWN to the millisecond, which is the resolution this
-/// store keeps ([`crate::state::MetricDatum`]).
+/// it can hold is representable here; whether the point is INGESTED at that instant is
+/// [`outside_ingestion_window`]'s question. The nanosecond remainder is quantised DOWN to
+/// the millisecond, which is the resolution this store keeps
+/// ([`crate::state::MetricDatum`]).
 fn instant(timestamp: &::aws_smithy_types::DateTime) -> (i64, u32) {
     (timestamp.secs(), timestamp.subsec_nanos() / 1_000_000)
+}
+
+/// How far BEHIND the call a point's instant may sit and still be ingested.
+///
+/// `RawMetricData.Timestamp` models no range at all
+/// (`smithy_query(query="shape",shape="RawMetricData")`), and the member's own type holds
+/// instants thousands of years either side of the call, but a metric store ingests a point
+/// for the series it is CURRENTLY recording: a point stamped long before the call belongs
+/// to no window such a store still accepts writes into, so it fails validation for the
+/// instant it names rather than being stored where no reader expects a point at all. AWS
+/// publishes no number for this operation, so the span is chosen by this emulator, taken
+/// from the ingestion window the metric store these points are visualised from publishes:
+/// two weeks back, and [`INGESTION_WINDOW_AHEAD`] forward.
+pub const INGESTION_WINDOW_BEHIND: ::std::time::Duration =
+    ::std::time::Duration::from_secs(14 * 24 * 60 * 60);
+
+/// How far AHEAD of the call a point's instant may sit and still be ingested: the small
+/// tolerance a metric store keeps for a writer whose clock runs ahead of the service's, so
+/// a point stamped moments in the future is still the measurement it claims to be. Chosen
+/// by this emulator for the same reason and from the same window as
+/// [`INGESTION_WINDOW_BEHIND`].
+pub const INGESTION_WINDOW_AHEAD: ::std::time::Duration =
+    ::std::time::Duration::from_secs(2 * 60 * 60);
+
+/// The epoch second this call is being served at: the instant the batch's window is
+/// measured from, read ONCE per call so every point of one batch is judged against one
+/// reading of the clock.
+fn call_epoch_second() -> i64 {
+    ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now()).secs()
+}
+
+/// Whether one data point names an instant this service does not ingest at: further behind
+/// `call_second` than [`INGESTION_WINDOW_BEHIND`], or further ahead of it than
+/// [`INGESTION_WINDOW_AHEAD`].
+///
+/// The window is a span around the CALL, not a fixed pair of instants, so the same request
+/// replayed a year later is judged the same way. A point this answers `true` for is
+/// reported at its own index ([`CODE_VALIDATION_ERROR`]) and stores nothing, so it is not
+/// merely delayed: nothing of it is held for a later read, while every sibling of the same
+/// batch inside the window is ingested.
+///
+/// The comparison is in whole seconds — the sub-second remainder cannot carry a point
+/// across a window bounded in hours — and saturates, so an instant at the far end of what
+/// the modelled timestamp holds is outside the window rather than wrapping into it.
+fn outside_ingestion_window(raw: &RawMetricData, call_second: i64) -> bool {
+    let at = raw.timestamp.secs();
+    let behind = i64::try_from(INGESTION_WINDOW_BEHIND.as_secs()).unwrap_or(i64::MAX);
+    let ahead = i64::try_from(INGESTION_WINDOW_AHEAD.as_secs()).unwrap_or(i64::MAX);
+    at < call_second.saturating_sub(behind) || at > call_second.saturating_add(ahead)
 }
 
 /// Whether `name` names a trial component this service can associate metrics with: text
@@ -230,12 +284,13 @@ fn names_a_trial_component(name: &str) -> bool {
 /// addresses none ([`crate::service::metric_name`], this service's one reading of what that
 /// member is held to, which the sibling read side selects a query's series by).
 ///
-/// That is the ONE thing a point's own values are held to. The bounds the members of a point
-/// model — `MetricName`'s `@length 1..255` and `@pattern ^.+$`, `Step`'s `@range min 0` —
-/// report no point of this batch: a point is reported for what this service cannot STORE,
-/// and a name past that maximum or a step below that minimum is stored and read back like
-/// any other, so a point carrying one is ingested as sent. `Timestamp` carries no modelled
-/// constraint at all, so it is not judged either.
+/// The bounds the members of a point model — `MetricName`'s `@length 1..255` and
+/// `@pattern ^.+$`, `Step`'s `@range min 0` — report no point of this batch: a point is
+/// reported for what this service cannot STORE, and a name past that maximum or a step below
+/// that minimum is stored and read back like any other, so a point carrying one is ingested
+/// as sent. `Timestamp` carries no modelled constraint at all, so nothing about the instant
+/// is judged HERE either — what it is held to instead is the window this service ingests at
+/// ([`outside_ingestion_window`]), which is not one of its member's bounds.
 ///
 /// A point this answers `true` for is reported at its own index ([`CODE_VALIDATION_ERROR`])
 /// and stores nothing: there is no series for its value to belong to. Every other name is an
@@ -317,6 +372,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let mut errors: Vec<BatchPutMetricsError2> = Vec::new();
+        // One reading of the clock for the whole batch: the window every point's instant is
+        // judged against is a span around THIS call.
+        let call_second = call_epoch_second();
         let mut state = state.lock();
         for (index, raw) in input.metric_data.iter().enumerate() {
             // What the point itself SAYS is judged first, and the only thing it is held to
@@ -326,6 +384,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the step's range, and the instant, which models none — reports no point of
             // this batch: such a point is stored and read back like any other.
             if names_no_series(raw) {
+                errors.push(failure(CODE_VALIDATION_ERROR, index));
+                continue;
+            }
+            // Then the instant it claims to be a measurement at: a point stamped outside
+            // the window this service ingests at is reported at its own index and stores
+            // nothing, so it stays unreadable however long a caller waits.
+            if outside_ingestion_window(raw, call_second) {
                 errors.push(failure(CODE_VALIDATION_ERROR, index));
                 continue;
             }

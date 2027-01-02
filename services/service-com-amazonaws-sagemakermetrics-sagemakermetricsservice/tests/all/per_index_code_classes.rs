@@ -34,8 +34,12 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ComAmazonaws
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The epoch second every point in this suite is written at.
-const T0: i64 = 1_700_000_000;
+/// The epoch second every point in this suite is written at: inside the window the ingest
+/// side holds a point to (`crate::ingestion_window`), so every case is judged on what it
+/// varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The `Period`/`XAxisType` pair that keys a read to the iteration axis, so a point reads
 /// back at the step it was written with.
@@ -156,7 +160,7 @@ async fn put(
 fn point(metric_name: &str, step: i32, value: f64) -> Value {
     json!({
         "MetricName": metric_name,
-        "Timestamp": T0,
+        "Timestamp": t0(),
         "Step": step,
         "Value": value,
     })
@@ -265,7 +269,7 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
         (
             "a value unbounded above",
             "unbounded",
-            json!({"MetricName": "unbounded", "Timestamp": T0, "Step": 0, "Value": "Infinity"}),
+            json!({"MetricName": "unbounded", "Timestamp": t0(), "Step": 0, "Value": "Infinity"}),
             Fate::Ingested(f64::INFINITY),
         ),
         (
@@ -303,13 +307,13 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
         (
             "a value that is not a number",
             "not-a-number",
-            json!({"MetricName": "not-a-number", "Timestamp": T0, "Step": 0, "Value": "NaN"}),
+            json!({"MetricName": "not-a-number", "Timestamp": t0(), "Step": 0, "Value": "NaN"}),
             Fate::Reported(INTERNAL_ERROR),
         ),
         (
             "a point stating no value at all",
             "valueless",
-            json!({"MetricName": "valueless", "Timestamp": T0, "Step": 0}),
+            json!({"MetricName": "valueless", "Timestamp": t0(), "Step": 0}),
             Fate::Reported(INTERNAL_ERROR),
         ),
         // Both at once: nothing about the name keeps the point from being stored, so what is
@@ -319,7 +323,7 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
             &long_valueless_name,
             json!({
                 "MetricName": long_valueless_name,
-                "Timestamp": T0,
+                "Timestamp": t0(),
                 "Step": 0,
                 "Value": "NaN",
             }),
@@ -333,7 +337,7 @@ async fn metric_data_at_fault_earns_the_modelled_code_of_its_class() {
             &past_the_store_cap,
             json!({
                 "MetricName": past_the_store_cap,
-                "Timestamp": T0,
+                "Timestamp": t0(),
                 "Step": 0,
                 "Value": "NaN",
             }),

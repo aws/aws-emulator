@@ -31,8 +31,12 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ops::batch_g
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// An epoch second the data points in these bodies are stamped with.
-const T0: i64 = 1_700_000_000;
+/// An epoch second the data points in these bodies are stamped with: inside the window the
+/// ingest side holds a point to (`crate::ingestion_window`), so every case is judged on what
+/// it varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The code a value whose JSON type its member's shape cannot be read from carries, spelled
 /// here rather than read off the crate under test: the framework's own name for a JSON body
@@ -136,7 +140,7 @@ fn trial_component_arn(name: &str) -> String {
 fn point(step: i32) -> Value {
     json!({
         "MetricName": "loss",
-        "Timestamp": T0 + i64::from(step),
+        "Timestamp": t0() + i64::from(step),
         "Step": step,
         "Value": 7.5,
     })
@@ -278,7 +282,7 @@ fn rows() -> Vec<Row> {
                 "TrialComponentName": "tc-refusal-codes",
                 "MetricData": [{
                     "MetricName": "loss",
-                    "Timestamp": T0,
+                    "Timestamp": t0(),
                     "Step": 0,
                     "Value": "not-a-number",
                 }],

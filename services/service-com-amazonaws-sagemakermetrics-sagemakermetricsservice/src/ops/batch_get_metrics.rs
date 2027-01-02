@@ -28,7 +28,8 @@
 //! * `Complete` — every matching bucket is in the result. A query that SELECTS NOTHING is
 //!   `Complete` with two empty lists, which covers every way of selecting nothing: a
 //!   resource or a metric name this store holds no point under, a member the request left
-//!   unset or sent a value this service cannot read as that member's type, a reference
+//!   unset (or carrying blank text, which states no more) or sent a value this service
+//!   cannot read as that member's type and that contradicts no other member, a reference
 //!   naming no resource, and a window no point falls in. Nothing was stored for what it
 //!   asked for, which is not a failure. A `MetricName` is a key and nothing else here: the
 //!   bounds that member models (`@length 1..255`, `@pattern ^.+$`) fail no query, so a name
@@ -41,7 +42,12 @@
 //!   the query CONTRADICTS itself, its `Period` and its `XAxisType` disagreeing about the
 //!   iteration axis, so there is no one axis to bucket and report on, and the sentence
 //!   names whichever of the two has to change for the pair to agree
-//!   ([`PERIOD_PAIRING_MESSAGE`], [`X_AXIS_TYPE_PAIRING_MESSAGE`]).
+//!   ([`PERIOD_PAIRING_MESSAGE`], [`X_AXIS_TYPE_PAIRING_MESSAGE`]). That requirement is
+//!   judged on the two members AS SENT ([`pairing_message`]): only the value
+//!   [`ITERATION_NUMBER`] keys either member to the iteration axis, so a value the model
+//!   enumerates for neither member is one that does NOT key it there, and a query asking
+//!   for the iteration axis in one member while the other states anything else is as
+//!   contradictory as one stating two enumerated values that disagree.
 //! * `InternalError` — the shared store is unreachable.
 //!
 //! A result that reports a FAILING status carries NO value lists at all: `XAxisValues` and
@@ -62,13 +68,15 @@
 //! no value any more than an absent member does
 //! ([`crate::service::member_text`]), so it is answered the same way.
 //!
-//! The member's OTHER modelled constraint, its `@length` maximum, is not judged in any
-//! layer, and that is this service's own reading rather than an omission: a reference is how
-//! a stored series is addressed, and the name a series is stored under is an opaque key held
-//! only to what the store itself holds ([`crate::state::MAX_NAME_BYTES`], which is wider
-//! than that maximum leaves room for), so holding a reference to it would make points this
-//! service ACCEPTED unreadable — no accepted point may be written where no reference
-//! resolves ([`trial_component_of`]).
+//! A reference is refused for its LENGTH by the same check and with the same sentence: a
+//! reference longer than this service resolves one ([`MAX_RESOURCE_ARN_CHARS`]) is not a
+//! reference it can resolve, whatever expression it matches, so the whole call is refused
+//! exactly as a malformed one is. That bound and the store's own key width are reconciled
+//! rather than left to disagree: the width is what a reference has to carry
+//! ([`crate::state::MAX_NAME_BYTES`]) and the bound leaves room for it plus the longest
+//! prefix that addresses it ([`MAX_REFERENCE_PREFIX_CHARS`]), so every name this store
+//! holds stays addressable — no accepted point is written where no reference resolves
+//! ([`trial_component_of`]) — and nothing longer than that is served.
 //!
 //! The refusals this service words for a request its envelope cannot serve at all — no
 //! queries, a member whose JSON type its shape cannot hold — are
@@ -145,6 +153,28 @@ pub const MAX_RESULT_POINTS_PER_QUERY: usize = 1_000;
 pub const SAGEMAKER_RESOURCE_ARN_PATTERN: &str =
     r"^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:[a-z\-].*/";
 
+/// How much of a reference is its PREFIX: everything that addresses a name rather than
+/// being one — the partition, the service, the region, the account and the resource type
+/// the identifier follows. A trial-component reference spends under a hundred characters
+/// on it, so this is room enough for any prefix the modelled expression admits, and it is
+/// what [`MAX_RESOURCE_ARN_CHARS`] leaves for it beside the name itself.
+pub const MAX_REFERENCE_PREFIX_CHARS: usize = 512;
+
+/// How long a reference this service resolves, in characters.
+///
+/// AWS resolves a SageMaker reference well BELOW the 2048 characters the member models
+/// (`SageMakerResourceArn`'s `@length`, as
+/// `smithy_query(query="shape",shape="SageMakerResourceArn")` reports it) and publishes no
+/// number for where, so the bound is this emulator's: it is the width of the names this
+/// store keys a series by ([`crate::state::MAX_NAME_BYTES`]) plus
+/// [`MAX_REFERENCE_PREFIX_CHARS`] for the part of a reference that addresses one. Stating
+/// it that way is what keeps the two from disagreeing — every name the ingest side accepts
+/// is addressable by a reference within this bound, and a longer reference resolves
+/// nothing this store could hold, so it is refused with the rest
+/// ([`INVALID_RESOURCE_ARN_MESSAGE`]) rather than served as an empty series.
+pub const MAX_RESOURCE_ARN_CHARS: usize =
+    crate::state::MAX_NAME_BYTES + MAX_REFERENCE_PREFIX_CHARS;
+
 /// The error code a value outside [`SAGEMAKER_RESOURCE_ARN_PATTERN`] is refused under:
 /// this service's code for a constraint-style 4xx refusal, which is stated ONCE, beside
 /// the other codes this service answers, rather than restated here —
@@ -158,6 +188,12 @@ pub const INVALID_RESOURCE_ARN_CODE: &str = crate::service::envelope::VALIDATION
 /// or expression is quoted back, so the sentence is the same for every malformed
 /// reference.
 pub const INVALID_RESOURCE_ARN_MESSAGE: &str = "Invalid SageMaker ARN";
+
+/// The one value that keys either of the two axis members to the ITERATION axis:
+/// `Period`'s and `XAxisType`'s shared enumerated member (`types::PERIOD_VALUES`,
+/// `types::X_AXIS_TYPE_VALUES`). A query agrees with itself about that axis only when both
+/// members carry this value, so it is what [`pairing_message`] compares each against.
+pub const ITERATION_NUMBER: &str = "IterationNumber";
 
 /// What a query reports when its `XAxisType` is the iteration-keyed one and its `Period`
 /// is not. All fixed text: nothing of the request is interpolated, so the sentence is the
@@ -339,7 +375,7 @@ impl Grouping {
             "OneMinute" => Some(Self::Seconds(60)),
             "FiveMinute" => Some(Self::Seconds(5 * 60)),
             "OneHour" => Some(Self::Seconds(60 * 60)),
-            "IterationNumber" => Some(Self::PerIteration),
+            ITERATION_NUMBER => Some(Self::PerIteration),
             _ => None,
         }
     }
@@ -369,7 +405,7 @@ impl Axis {
     fn parse(wire: &str) -> Option<Self> {
         match wire {
             "Timestamp" => Some(Self::Timestamp),
-            "IterationNumber" => Some(Self::IterationNumber),
+            ITERATION_NUMBER => Some(Self::IterationNumber),
             _ => None,
         }
     }
@@ -450,7 +486,8 @@ fn nothing_matched() -> MetricQueryResult {
 }
 
 /// Whether a `ResourceArn` the request carried is a SageMaker resource reference, by the
-/// member's own modelled expression.
+/// member's own modelled expression and within the length this service resolves a
+/// reference inside ([`MAX_RESOURCE_ARN_CHARS`]).
 ///
 /// A reference the request left UNSET is not judged: there is no value to be malformed, so
 /// the query it belongs to simply names no series. Whether the request stated a value at
@@ -466,12 +503,16 @@ fn nothing_matched() -> MetricQueryResult {
 /// validates with, so a reference is judged exactly as that walk judged it while the trait
 /// was on the member — and an expression no engine compiles is left satisfied there rather
 /// than failing at first use here.
+///
+/// The LENGTH is counted in characters, which is what a Smithy `@length` over a string
+/// counts and what a reference is bounded by here.
 fn names_a_sagemaker_resource(resource_arn: &str) -> bool {
     crate::service::member_text::states_no_value(resource_arn)
-        || ::service_common::unapplied_patterns::modelled_pattern_admits(
-            SAGEMAKER_RESOURCE_ARN_PATTERN,
-            resource_arn,
-        )
+        || (resource_arn.chars().count() <= MAX_RESOURCE_ARN_CHARS
+            && ::service_common::unapplied_patterns::modelled_pattern_admits(
+                SAGEMAKER_RESOURCE_ARN_PATTERN,
+                resource_arn,
+            ))
 }
 
 /// The trial component a `ResourceArn` names: the ARN's resource IDENTIFIER — the whole
@@ -506,14 +547,29 @@ fn trial_component_of(resource_arn: &str) -> Option<&str> {
 /// iteration axis can be filtered and reported on. So the two are iteration-keyed together
 /// or neither is, and the sentence names the member that has to CHANGE for them to agree —
 /// the one that is NOT iteration-keyed.
-fn pairing_message(grouping: Grouping, axis: Axis) -> Option<&'static str> {
-    match (grouping, axis) {
-        (Grouping::PerIteration, Axis::IterationNumber) => None,
+///
+/// The two are compared AS SENT, against [`ITERATION_NUMBER`], rather than after being read
+/// as the types they model: that one value is what keys a member to the iteration axis, so
+/// any other value — an enumerated one naming a different axis or period, and a value the
+/// model enumerates for neither member alike — is a member that does not key it there, and a
+/// query that asks for the iteration axis in one member while the other states something
+/// else contradicts itself whichever kind of value the other member carries. A member that
+/// STATES NO VALUE is not such a value: it states no axis or period to disagree with
+/// ([`crate::service::member_text`]), so a query leaving one unset asks for nothing that
+/// contradicts the other and selects nothing instead.
+fn pairing_message(period: &str, x_axis_type: &str) -> Option<&'static str> {
+    if crate::service::member_text::states_no_value(period)
+        || crate::service::member_text::states_no_value(x_axis_type)
+    {
+        return None;
+    }
+    match (period == ITERATION_NUMBER, x_axis_type == ITERATION_NUMBER) {
         // The period is the iteration-keyed one, so the axis is what must change.
-        (Grouping::PerIteration, _) => Some(X_AXIS_TYPE_PAIRING_MESSAGE),
+        (true, false) => Some(X_AXIS_TYPE_PAIRING_MESSAGE),
         // The axis is the iteration-keyed one, so the period is what must change.
-        (_, Axis::IterationNumber) => Some(PERIOD_PAIRING_MESSAGE),
-        _ => None,
+        (false, true) => Some(PERIOD_PAIRING_MESSAGE),
+        // Both name the iteration axis, or neither does: nothing to contradict.
+        (true, true) | (false, false) => None,
     }
 }
 
@@ -525,25 +581,25 @@ fn evaluate(
 ) -> MetricQueryResult {
     // The one failure a query reports: its two axis members contradict each other, so
     // there is no one axis to bucket and report on. Judged before what it selects, because
-    // it is a fault in what the query SAYS rather than in what it selects. What the query's
-    // own `MetricName` says is judged by nothing: that member's modelled bounds fail no
-    // query of this partial-success read, so a name past them is the series key it selects
-    // on, as the ingest side stored it (`super::batch_put_metrics`).
-    let grouping = Grouping::parse(&query.period);
-    let axis = Axis::parse(&query.x_axis_type);
-    if let (Some(grouping), Some(axis)) = (grouping, axis) {
-        if let Some(message) = pairing_message(grouping, axis) {
-            return failed(STATUS_VALIDATION_ERROR, message.to_string());
-        }
+    // it is a fault in what the query SAYS rather than in what it selects, and judged on
+    // the two values as sent — a value naming no member of either enumerated type names no
+    // iteration axis either, so it contradicts a sibling that asks for one. What the
+    // query's own `MetricName` says is judged by nothing: that member's modelled bounds
+    // fail no query of this partial-success read, so a name past them is the series key it
+    // selects on, as the ingest side stored it (`super::batch_put_metrics`).
+    if let Some(message) = pairing_message(&query.period, &query.x_axis_type) {
+        return failed(STATUS_VALIDATION_ERROR, message.to_string());
     }
 
     // Everything else about a query decides WHICH points it selects, and selecting none is
     // not a failure: a member the request left unset, or sent a value this service cannot
-    // read as that member's enumerated type, names no statistic, period or axis, so the
-    // query selects nothing at all.
-    let (Some(statistic), Some(grouping), Some(axis)) =
-        (Statistic::parse(&query.metric_stat), grouping, axis)
-    else {
+    // read as that member's enumerated type and that contradicts no sibling member, names
+    // no statistic, period or axis, so the query selects nothing at all.
+    let (Some(statistic), Some(grouping), Some(axis)) = (
+        Statistic::parse(&query.metric_stat),
+        Grouping::parse(&query.period),
+        Axis::parse(&query.x_axis_type),
+    ) else {
         return nothing_matched();
     };
     // A reference naming no resource selects nothing, exactly as a reference naming one
@@ -646,8 +702,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The resource reference is resolved before anything else in the request is read,
-        // and a value that is not a SageMaker ARN fails the WHOLE call — whichever query
-        // carried it, at whatever position — with one constant sentence.
+        // and a value this service cannot resolve a reference from fails the WHOLE call —
+        // whichever query carried it, at whatever position — with one constant sentence.
+        // That is a value outside the member's modelled expression and a value longer than
+        // a reference this service resolves alike: neither addresses anything this store
+        // can hold, so neither is served as an empty series.
         if input
             .metric_queries
             .iter()

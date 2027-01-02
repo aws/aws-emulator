@@ -3,13 +3,16 @@
 //! The resolution `BatchPutMetrics` stores a data point's `Timestamp` at, over the class of
 //! instants a request can name.
 //!
-//! RULE: every instant the modelled `Timestamp` can hold is storable — no point is refused
-//! for the instant it names — and the coordinate it is stored at is that instant quantised
-//! DOWN to the millisecond, so two points of one series and one `Step` that differ only
-//! BELOW the millisecond share a coordinate: the second is a re-write of the first when it
-//! carries the same `Value` (accepted, storing nothing new) and `CONFLICT_ERROR` at its own
-//! index when it carries a different one, while points differing at or above the
-//! millisecond, or in the second, or in the `Step`, are distinct points that are all stored.
+//! RULE: a point the ingest side accepts is stored at the instant it names quantised DOWN to
+//! the millisecond, so two points of one series and one `Step` that differ only BELOW the
+//! millisecond share a coordinate: the second is a re-write of the first when it carries the
+//! same `Value` (accepted, storing nothing new) and `CONFLICT_ERROR` at its own index when it
+//! carries a different one, while points differing at or above the millisecond, or in the
+//! second, or in the `Step`, are distinct points that are all stored.
+//!
+//! Which instants are accepted at all is the ingestion window's question, not this suite's
+//! (`crate::ingestion_window`): every instant below sits inside that window, so what a row
+//! varies is the REMAINDER it carries rather than whether the point is ingested.
 //!
 //! The suite drives the real wire path (`MultiServiceRouter::dispatch` with a restJson1
 //! request) through `BatchPutMetrics`, reads what was stored back through `BatchGetMetrics`,
@@ -23,11 +26,19 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ComAmazonaws
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The epoch second the instants of this suite sit in.
-const T0: i64 = 1_700_000_000;
+/// The epoch second the instants of this suite sit in: inside the window the ingest side
+/// holds a point to (`crate::ingestion_window`), so every row is judged on the remainder it
+/// carries rather than on whether the point is ingested at all.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
-/// [`T0`] as the number a request states its instant as.
-const T0_SECONDS: f64 = 1_700_000_000.0;
+/// [`t0`] as the number a request states its instant as.
+fn t0_seconds() -> f64 {
+    // An epoch second of this era needs 31 of the double's 53 mantissa bits, which leaves
+    // every sub-second offset below exactly representable beside it.
+    t0() as f64
+}
 
 /// The `Period`/`XAxisType` pair that keys a read to the iteration axis, so one point per
 /// `Step` reads back at the step it was written with.
@@ -222,45 +233,51 @@ async fn read_series(
 }
 
 /// RULE: a point is stored at the instant it names quantised DOWN to the millisecond — the
-/// epoch second it falls in, plus the whole milliseconds of its remainder — and no instant
-/// the modelled `Timestamp` can hold is refused for the instant it names.
+/// epoch second it falls in, plus the whole milliseconds of its remainder.
 #[tokio::test]
 async fn an_instant_is_stored_as_its_second_and_the_millisecond_within_it() {
     let (router, engine) = emulator_with_engine();
     let component = "tc-instant-resolution";
+    let t0 = t0();
+    let t0_seconds = t0_seconds();
 
     // case, the instant the point names, the (epoch second, millisecond) it must be stored
     // at.
     let rows: [(&str, f64, i64, u32); 9] = [
-        ("a whole epoch second", T0_SECONDS, T0, 0),
-        ("half a second past it", T0_SECONDS + 0.5, T0, 500),
-        ("a quarter second past it", T0_SECONDS + 0.25, T0, 250),
+        ("a whole epoch second", t0_seconds, t0, 0),
+        ("half a second past it", t0_seconds + 0.5, t0, 500),
+        ("a quarter second past it", t0_seconds + 0.25, t0, 250),
         (
             "a remainder past the first millisecond, short of the second",
-            T0_SECONDS + MS_1_953125,
-            T0,
+            t0_seconds + MS_1_953125,
+            t0,
             1,
         ),
         (
             "a remainder inside the last millisecond of the second",
-            T0_SECONDS + MS_999_0234375,
-            T0,
+            t0_seconds + MS_999_0234375,
+            t0,
             999,
         ),
         (
             "a remainder shorter than one millisecond",
-            T0_SECONDS + MS_0_244140625,
-            T0,
+            t0_seconds + MS_0_244140625,
+            t0,
             0,
         ),
         (
             "a remainder far below one millisecond",
-            T0_SECONDS + MS_0_00095,
-            T0,
+            t0_seconds + MS_0_00095,
+            t0,
             0,
         ),
-        ("the epoch itself", 0.0, 0, 0),
-        ("a whole second before 1970", -1.0, -1, 0),
+        ("a whole second earlier", t0_seconds - 1.0, t0 - 1, 0),
+        (
+            "an hour earlier, still inside the window",
+            t0_seconds - 3_600.0,
+            t0 - 3_600,
+            0,
+        ),
     ];
 
     for (index, (case, timestamp, epoch_second, subsec_millis)) in rows.into_iter().enumerate() {
@@ -270,7 +287,7 @@ async fn an_instant_is_stored_as_its_second_and_the_millisecond_within_it() {
         let errors = put_point(&router, case, component, &metric, timestamp, 0, value).await;
         assert!(
             errors.is_empty(),
-            "case {case:?}: every instant the modelled Timestamp can hold is storable, got \
+            "case {case:?}: an instant inside the ingestion window is storable, got \
              {errors:?}"
         );
 
@@ -320,10 +337,11 @@ async fn points_differing_only_below_the_millisecond_share_one_coordinate() {
     let (router, engine) = emulator_with_engine();
     let component = "tc-instant-coordinate";
     let metric = "loss";
+    let t0 = t0();
     // The point every row below is written against: 1.953125 ms past the second, so it is
     // stored at millisecond 1.
-    let base_timestamp = T0_SECONDS + MS_1_953125;
-    let base = (T0, 1, Some(0), 1.0);
+    let base_timestamp = t0_seconds() + MS_1_953125;
+    let base = (t0, 1, Some(0), 1.0);
     let errors =
         put_point(&router, "the first point", component, metric, base_timestamp, 0, 1.0).await;
     assert!(
@@ -365,7 +383,7 @@ async fn points_differing_only_below_the_millisecond_share_one_coordinate() {
             step: 1,
             value: 4.0,
             code: None,
-            expected: vec![base, (T0, 1, Some(1), 4.0)],
+            expected: vec![base, (t0, 1, Some(1), 4.0)],
         },
         Row {
             case: "a sibling a whole millisecond later",
@@ -373,7 +391,7 @@ async fn points_differing_only_below_the_millisecond_share_one_coordinate() {
             step: 0,
             value: 5.0,
             code: None,
-            expected: vec![base, (T0, 1, Some(1), 4.0), (T0, 2, Some(0), 5.0)],
+            expected: vec![base, (t0, 1, Some(1), 4.0), (t0, 2, Some(0), 5.0)],
         },
         Row {
             case: "a sibling with the same remainder in the next second",
@@ -383,9 +401,9 @@ async fn points_differing_only_below_the_millisecond_share_one_coordinate() {
             code: None,
             expected: vec![
                 base,
-                (T0, 1, Some(1), 4.0),
-                (T0, 2, Some(0), 5.0),
-                (T0 + 1, 1, Some(0), 6.0),
+                (t0, 1, Some(1), 4.0),
+                (t0, 2, Some(0), 5.0),
+                (t0 + 1, 1, Some(0), 6.0),
             ],
         },
     ];

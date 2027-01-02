@@ -40,8 +40,12 @@ const PUT_PATH: &str = "/BatchPutMetrics";
 /// The operation the read side's calls ask IAM about.
 const GET_OPERATION: &str = "BatchGetMetrics";
 
-/// An epoch second the data points below are written at.
-const T0: i64 = 1_700_000_000;
+/// An epoch second the data points below are written at: inside the window the ingest side
+/// holds a point to (`crate::ingestion_window`), so every row is judged on what it varies
+/// rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The trial component the write side's rows name — lowercase, as the modelled
 /// `TrialComponentName` pattern requires.
@@ -82,7 +86,7 @@ fn query(component: &str) -> Value {
 fn point(step: i32) -> Value {
     json!({
         "MetricName": "loss",
-        "Timestamp": T0 + i64::from(step),
+        "Timestamp": t0() + i64::from(step),
         "Step": step,
         "Value": 7.5,
     })

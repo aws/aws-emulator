@@ -39,8 +39,12 @@ use smithy_server_runtime::MultiServiceRouter;
 /// character — the expression this service holds no value of that member to.
 const METRIC_NAME_PATTERN: &str = "^.+$";
 
-/// The epoch second every point in this suite is written at.
-const T0: i64 = 1_700_000_000;
+/// The epoch second every point in this suite is written at: inside the window the ingest
+/// side holds a point to (`crate::ingestion_window`), so every case is judged on what it
+/// varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The trial component every point of this suite is written under, and the resource the
 /// read side addresses.
@@ -125,7 +129,7 @@ async fn put_metric(router: &MultiServiceRouter, metric_name: &str, step: i64) -
             "TrialComponentName": COMPONENT,
             "MetricData": [{
                 "MetricName": metric_name,
-                "Timestamp": T0,
+                "Timestamp": t0(),
                 "Step": step,
                 "Value": 1.5,
             }],

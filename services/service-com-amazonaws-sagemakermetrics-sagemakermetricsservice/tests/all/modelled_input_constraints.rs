@@ -33,8 +33,12 @@ use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::ComAmazonaws
 use service_com_amazonaws_sagemakermetrics_sagemakermetricsservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-/// The epoch second every point in this suite is written at.
-const T0: i64 = 1_700_000_000;
+/// The epoch second every point in this suite is written at: inside the window the ingest
+/// side holds a point to (`crate::ingestion_window`), so every case is judged on what it
+/// varies rather than on the instant it writes at.
+fn t0() -> i64 {
+    crate::ingestion_window::recent_epoch_second()
+}
 
 /// The `Period`/`XAxisType` pair that keys a read to the iteration axis, so a point reads
 /// back at the step it was written with.
@@ -48,9 +52,13 @@ const ONE_HOUR: &str = "OneHour";
 /// The `XAxisType` of that same read. See [`ONE_HOUR`].
 const TIMESTAMP: &str = "Timestamp";
 
-/// The first epoch second of the hour [`T0`] falls in, which is the bucket a timestamp-axis
-/// read reports a point of that hour under.
-const T0_HOUR: i64 = T0 - T0 % 3_600;
+/// The first epoch second of the hour [`t0`] falls in, which is the bucket a timestamp-axis
+/// read reports a point of that hour under. That instant is 800 seconds into its hour
+/// (`crate::ingestion_window::recent_epoch_second`), so the hour it falls in is the one
+/// that instant is aligned to.
+fn t0_hour() -> i64 {
+    crate::ingestion_window::recent_hour_start()
+}
 
 /// The series each per-point row writes a sibling point into: it must be ingested whatever
 /// the row's own point does.
@@ -143,7 +151,7 @@ async fn send(router: &MultiServiceRouter, method: &str, path: &str, body: &Valu
 fn point(metric_name: &str, step: Option<i32>, value: f64) -> Value {
     let mut entry = json!({
         "MetricName": metric_name,
-        "Timestamp": T0,
+        "Timestamp": t0(),
         "Value": value,
     });
     if let Some(step) = step {
@@ -524,7 +532,7 @@ async fn a_data_point_outside_its_modelled_constraints_is_reported_at_its_own_in
                 // the timestamp axis instead.
                 let (period, axis, expected_x) = match step {
                     Some(step) => (ITERATION_NUMBER, ITERATION_NUMBER, i64::from(*step)),
-                    None => (ONE_HOUR, TIMESTAMP, T0_HOUR),
+                    None => (ONE_HOUR, TIMESTAMP, t0_hour()),
                 };
                 let read = read_series(&router, case, metric_name, component, period, axis).await;
                 assert_eq!(

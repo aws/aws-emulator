@@ -44,12 +44,18 @@ pub const MAX_DATA_POINTS_PER_SERIES: usize = 2_000;
 /// own index in `crate::ops::batch_put_metrics`); for a `TrialComponentName` it is the ONLY
 /// line, since that member's modelled grammar (`ExperimentEntityName`, `@length 1..120`)
 /// refuses no call of this service and a name is an opaque key. AWS publishes no number for
-/// it, so it is chosen by this emulator, an order of magnitude above the longest name either
-/// modelled member admits; a point naming something longer is refused for its own index with
+/// it, so it is chosen by this emulator, several times the longest name either modelled
+/// member admits; a point naming something longer is refused for its own index with
 /// the modelled `PutMetricsErrorCode::VALIDATION_ERROR` — the size of a submitted name is a
 /// fault in what the caller sent, not an amount of metrics held ([`RecordRejection`]) — and
 /// stores nothing.
-pub const MAX_NAME_BYTES: usize = 4_096;
+///
+/// A stored name is also what a read's reference has to CARRY to address it, so this width
+/// is bounded in turn by how long a reference the read side resolves: it is that bound less
+/// the room a reference spends on addressing the name
+/// (`crate::ops::batch_get_metrics::MAX_RESOURCE_ARN_CHARS`, stated as this width plus that
+/// room), so no name this store accepts is one no reference can reach.
+pub const MAX_NAME_BYTES: usize = 1_024;
 
 /// How many ITEMS one request of either operation may carry: `MetricQueries` for a read,
 /// `MetricData` for a write.
