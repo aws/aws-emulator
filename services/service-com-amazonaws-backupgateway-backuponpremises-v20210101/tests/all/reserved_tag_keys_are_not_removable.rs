@@ -41,7 +41,10 @@ use crate::gateway_lifecycle::{
 use crate::gateway_server_association::{arn_of, import, message_of};
 
 /// `UntagResource` for `keys` on `arn`.
-async fn untag(router: &MultiServiceRouter, arn: &str, keys: &[&str]) -> Reply {
+///
+/// Shared with the `element_position_counts_from_one` census, which drives the same
+/// operation over `TagKeys` lists whose offending key sits at a different place.
+pub(crate) async fn untag(router: &MultiServiceRouter, arn: &str, keys: &[&str]) -> Reply {
     call(
         router,
         "UntagResource",
