@@ -750,18 +750,61 @@ impl ComAmazonawsPcaconnectorscepPcaconnectorscepState {
 ///
 /// A connector and a challenge each keep their own tag map and their own `updated_at`, so one
 /// borrow carries both halves of a tag write — the map the write lands on, and the timestamp
-/// the write moves. The timestamp is reachable only through [`Self::merge_tags`], so a tag
-/// write cannot change the record and leave the instant it reports behind.
+/// the write moves. Both halves are private, and every write goes through [`Self::apply`], the
+/// single place that decides "the map ended up different, so stamp the instant of the change",
+/// so a tag write cannot change the record and leave the instant it reports behind. What a
+/// holder needs of the map BEFORE writing — how many entries it has, whether it already
+/// carries a key — it reads through [`Self::len`] and [`Self::contains_key`], which cannot
+/// change it.
 #[derive(Debug)]
 pub struct TaggableMut<'a> {
     /// The resource's own tags: the very map [`ComAmazonawsPcaconnectorscepPcaconnectorscepState::tags_of`]
     /// reads back.
-    pub tags: &'a mut BTreeMap<String, String>,
+    tags: &'a mut BTreeMap<String, String>,
     /// The instant the record was last changed, as the resource reports it.
     updated_at: &'a mut SystemTime,
 }
 
 impl TaggableMut<'_> {
+    /// How many tags the record carries right now, for the caller that has to know what the
+    /// resource would END UP carrying: the per-resource ceiling is on the resource's own tag
+    /// set, not on what one call sends.
+    pub fn len(&self) -> usize {
+        self.tags.len()
+    }
+
+    /// Whether the record carries no tags at all.
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty()
+    }
+
+    /// Whether the record already carries a tag under `key`, for the caller that has to tell a
+    /// key that would GROW the resource's tag set from one that only takes a new value.
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.tags.contains_key(key)
+    }
+
+    /// Hand the record's own tag map to one write and, when that write reports it left the
+    /// record different from what it was, record `now` as the instant it changed. Answers
+    /// whether anything changed.
+    ///
+    /// The ONE place this service turns "the map ended up different" into the timestamp the
+    /// record reports, for every write that lands on a tag map ([`Self::merge_tags`] over the
+    /// entries it merges, [`Self::remove_tags`] over the keys it drops), so the sibling writes
+    /// cannot drift into stamping one changed record two ways. Each caller supplies only what
+    /// genuinely differs: what it does to the map, and whether that left the record different.
+    fn apply(
+        &mut self,
+        now: SystemTime,
+        write: impl FnOnce(&mut BTreeMap<String, String>) -> bool,
+    ) -> bool {
+        let changed = write(&mut *self.tags);
+        if changed {
+            *self.updated_at = now;
+        }
+        changed
+    }
+
     /// Merge `tags` into the record's own map and, when that leaves the record different from
     /// what it was, record `now` as the instant it changed. Answers whether anything changed.
     ///
@@ -774,24 +817,23 @@ impl TaggableMut<'_> {
         tags: impl IntoIterator<Item = (String, String)>,
         now: SystemTime,
     ) -> bool {
-        let mut changed = false;
-        for (key, value) in tags {
-            match self.tags.get_mut(&key) {
-                Some(existing) if *existing == value => {}
-                Some(existing) => {
-                    *existing = value;
-                    changed = true;
-                }
-                None => {
-                    self.tags.insert(key, value);
-                    changed = true;
+        self.apply(now, |map| {
+            let mut changed = false;
+            for (key, value) in tags {
+                match map.get_mut(&key) {
+                    Some(existing) if *existing == value => {}
+                    Some(existing) => {
+                        *existing = value;
+                        changed = true;
+                    }
+                    None => {
+                        map.insert(key, value);
+                        changed = true;
+                    }
                 }
             }
-        }
-        if changed {
-            *self.updated_at = now;
-        }
-        changed
+            changed
+        })
     }
 
     /// Drop the tags `keys` names from the record's own map and, when that leaves the record
@@ -807,16 +849,15 @@ impl TaggableMut<'_> {
         keys: impl IntoIterator<Item = K>,
         now: SystemTime,
     ) -> bool {
-        let mut changed = false;
-        for key in keys {
-            if self.tags.remove(key.as_ref()).is_some() {
-                changed = true;
+        self.apply(now, |map| {
+            let mut changed = false;
+            for key in keys {
+                if map.remove(key.as_ref()).is_some() {
+                    changed = true;
+                }
             }
-        }
-        if changed {
-            *self.updated_at = now;
-        }
-        changed
+            changed
+        })
     }
 }
 

@@ -237,11 +237,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ceiling rather than a modelled input constraint, so it is refused with that layer's
         // own class and its fixed sentence — and refused BEFORE the merge, so not one key of
         // the batch is applied.
-        let total = target.tags.len()
+        let total = target.len()
             + input
                 .tags
                 .keys()
-                .filter(|key| !target.tags.contains_key(key.as_str()))
+                .filter(|key| !target.contains_key(key.as_str()))
                 .count();
         if total > crate::state::MAX_TAGS_PER_RESOURCE {
             return Err(tag_limit_exceeded());
