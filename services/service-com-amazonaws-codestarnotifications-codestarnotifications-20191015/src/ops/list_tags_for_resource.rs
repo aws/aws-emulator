@@ -86,8 +86,11 @@ impl From<ListTagsForResourceErrorModeled> for ListTagsForResourceError {
 }
 
 /// HTTP 404 `ResourceNotFoundException`: no resource of this account and region matches
-/// the ARN the request named. The TAGGING paths state it over the whole submitted ARN,
-/// which is how they address the resource.
+/// the ARN the request named. This operation addresses a generic RESOURCE rather than the
+/// notification rule itself, as the other two tagging-API operations do, so it states the
+/// absence over the whole submitted ARN ([`crate::state::no_resource_with_arn`], which
+/// names that text's callers) — whether the call changes the tag map or, as here, only
+/// reports it.
 fn not_found(arn: &str) -> ListTagsForResourceError {
     ListTagsForResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::no_resource_with_arn(arn)),

@@ -777,10 +777,18 @@ pub fn rule_id_of_arn(arn: &str) -> &str {
         .map_or(arn, |(_, id)| id)
 }
 
-/// How the TAGGING paths state that no resource matches the ARN a request named: the
-/// submitted ARN, which is how those operations address the resource, held to the ceiling
-/// this service quotes a request's value under
-/// ([`crate::service::validation::quoted_submitted_value`]).
+/// How the three resource-level tagging-API operations state that no resource matches the
+/// ARN a request named: the submitted ARN, which is how an operation that addresses a
+/// generic RESOURCE names what it could not find, held to the ceiling this service quotes
+/// a request's value under ([`crate::service::validation::quoted_submitted_value`]).
+///
+/// Its callers are `TagResource`, `UntagResource` and `ListTagsForResource`, and no
+/// others. Which of this module's absence texts a handler states follows the VOCABULARY
+/// its own operation addresses the resource with, not whether the call reads or writes:
+/// those three speak of a resource ARN whether they change the tag map or only report it,
+/// while every operation that addresses the notification rule ITSELF states one of the two
+/// rule texts below ([`no_rule_with_id`], [`no_rule_with_identifier`]). The three texts are
+/// per-operation, so each one's callers are named where it is declared.
 pub fn no_resource_with_arn(arn: &str) -> String {
     let arn = crate::service::validation::quoted_submitted_value(arn);
     format!(
@@ -920,10 +928,15 @@ pub const RULE_NAME_ALREADY_IN_USE: &str =
      account. This helps prevent exceeding the maximum allowed number of notification \
      rules.";
 
-/// How the REPORTING paths state that no rule matches the ARN a request named: the rule
-/// ID that ARN carries, held to the ceiling this service quotes a request's value under
-/// ([`crate::service::validation::quoted_submitted_value`]), and the sentence telling the
-/// caller to check it.
+/// How `DescribeNotificationRule` — its ONE caller — states that no rule matches the ARN a
+/// request named: the rule ID that ARN carries, held to the ceiling this service quotes a
+/// request's value under ([`crate::service::validation::quoted_submitted_value`]), and the
+/// sentence telling the caller to check it.
+///
+/// One operation's text, not a category's: this service's other read path that answers 404,
+/// `ListTagsForResource`, addresses a resource rather than a rule and so states
+/// [`no_resource_with_arn`], and the rule-addressed paths that change a rule state
+/// [`no_rule_with_identifier`].
 ///
 /// Built from the REQUEST, which is what makes it actionable — a caller reading the
 /// message learns which rule id missed — and from nothing else: no other resource and no
@@ -936,14 +949,18 @@ pub fn no_rule_with_id(arn: &str) -> String {
     )
 }
 
-/// How the MUTATING paths state the same absence: `A notification rule with the Id
-/// <identifier> was not found.`
+/// How the rule-addressed paths that change a rule or its subscriptions state the same
+/// absence: `A notification rule with the Id <identifier> was not found.`
+///
+/// Its callers are `UpdateNotificationRule`, `Subscribe` and `Unsubscribe`, and no others:
+/// `TagResource` and `UntagResource` change a rule too, but they address a resource, so
+/// they state [`no_resource_with_arn`].
 ///
 /// `identifier` is what the calling operation names the rule by, which is the one thing
-/// that differs between them — `UpdateNotificationRule` names it by the id its ARN
-/// carries ([`rule_id_of_arn`]), `Subscribe` by the whole ARN it was given — so the slot
-/// is the caller's, not this function's, and it is held to the ceiling this service quotes
-/// a request's value under
+/// that differs between them — `UpdateNotificationRule` and `Unsubscribe` name it by the id
+/// its ARN carries ([`rule_id_of_arn`]), `Subscribe` by the whole ARN it was given — so the
+/// slot is the caller's, not this function's, and it is held to the ceiling this service
+/// quotes a request's value under
 /// ([`crate::service::validation::quoted_submitted_value`]).
 pub fn no_rule_with_identifier(identifier: &str) -> String {
     let identifier = crate::service::validation::quoted_submitted_value(identifier);
@@ -2363,7 +2380,10 @@ mod tests {
         let messages: [StatedMessage; 6] = [
             ("the authorization refusal", insufficient_permissions),
             ("the absent-resource text", no_resource_with_arn),
-            ("the mutating absent-rule text", no_rule_with_identifier),
+            (
+                "the absent-rule text the rule-changing paths state",
+                no_rule_with_identifier,
+            ),
             ("the refused page token", invalid_next_token),
             ("the unpublished target type", unsupported_target_type),
             ("the per-region rule bound", over_region_rule_limit),
@@ -2390,21 +2410,21 @@ mod tests {
                 );
             }
 
-            // The reporting absent-rule text quotes the ID the submitted ARN carries, so the
-            // value under test travels inside a well-formed rule ARN.
+            // The absent-rule text the describe path states quotes the ID the submitted ARN
+            // carries, so the value under test travels inside a well-formed rule ARN.
             let arn = notification_rule_arn("us-east-1", value);
             let stated = no_rule_with_id(&arn);
             let prose = no_rule_with_id(&notification_rule_arn("us-east-1", "")).len();
             assert!(
                 stated.contains(quoted.as_str()),
-                "case {case:?} in the reporting absent-rule text: expected the message to \
-                 quote {quoted:?}, got {stated:?}"
+                "case {case:?} in the absent-rule text the describe path states: expected \
+                 the message to quote {quoted:?}, got {stated:?}"
             );
             assert_eq!(
                 stated.len(),
                 prose + quoted.len(),
-                "case {case:?} in the reporting absent-rule text: expected the prose plus the \
-                 quote, got a message of {} bytes over an id of {} bytes",
+                "case {case:?} in the absent-rule text the describe path states: expected \
+                 the prose plus the quote, got a message of {} bytes over an id of {} bytes",
                 stated.len(),
                 value.len()
             );

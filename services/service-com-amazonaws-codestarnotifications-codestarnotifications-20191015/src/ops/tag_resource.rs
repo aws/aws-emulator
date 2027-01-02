@@ -132,8 +132,10 @@ fn refused_arn(refusal: crate::state::RuleArnRefusal) -> TagResourceError {
 }
 
 /// HTTP 404 `ResourceNotFoundException`: no resource of this account and region matches
-/// the ARN the request named. The TAGGING paths state it over the whole submitted ARN,
-/// which is how they address the resource.
+/// the ARN the request named. This operation addresses a generic RESOURCE rather than the
+/// notification rule itself, as the other two tagging-API operations do, so it states the
+/// absence over the whole submitted ARN ([`crate::state::no_resource_with_arn`], which
+/// names that text's callers).
 fn not_found(arn: &str) -> TagResourceError {
     TagResourceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(crate::state::no_resource_with_arn(arn)),

@@ -101,8 +101,8 @@ fn pattern_refusal(arn: &str) -> String {
     )
 }
 
-/// The 404 text the TAGGING paths state: the whole submitted ARN, which is how they
-/// address the resource.
+/// The 404 text the three tagging-API operations state: the whole submitted ARN, which is
+/// how an operation that addresses a generic resource names what it could not find.
 fn no_resource(arn: &str) -> String {
     format!(
         "The following resource ARN was not found: {arn}. Make sure that the resource ARN \

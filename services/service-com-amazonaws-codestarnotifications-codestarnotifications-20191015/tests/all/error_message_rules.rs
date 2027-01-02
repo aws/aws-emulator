@@ -19,11 +19,13 @@
 //! * a refusal that states a bound this service keeps carries the ONE sentence declared
 //!   beside that bound, which interpolates the bound and nothing of the request, so every
 //!   path refusing a given bound states it identically;
-//! * an absent notification rule is reported from the SUBMITTED ARN, in the form the
-//!   calling operation states — the reporting path by the rule ID the ARN carries plus
-//!   the sentence telling the caller to check it, the mutating paths as
-//!   `A notification rule with the Id <identifier> was not found.` — so the message is
-//!   per-operation rather than one string for every call;
+//! * an absent rule is reported from the SUBMITTED ARN, in the form the calling operation
+//!   states — `DescribeNotificationRule` by the rule ID the ARN carries plus the sentence
+//!   telling the caller to check it, the rule-changing paths as `A notification rule with
+//!   the Id <identifier> was not found.`, and the three tagging-API operations, which
+//!   address a generic resource rather than the rule, as `The following resource ARN was
+//!   not found: <arn>. …` whether they change the tag map or only report it — so the
+//!   message is per-operation rather than one string for every call;
 //! * every refusal this service words itself, including the refusal of a page token on each
 //!   paginated operation, holds what it quotes of a value the request carried to the ONE
 //!   ceiling this tree quotes a submitted value under, so a member the model leaves
@@ -37,6 +39,7 @@ use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 
 use crate::event_type_catalog_and_next_token::PAGINATED_PATHS;
+use crate::list_tags_for_resource::untag_path;
 use crate::notification_rule_lifecycle::{error_code, message, string, Emulator};
 use crate::rule_arn_authorization::permissions_refusal;
 use crate::tag_resource::over_tag_limit_message;
@@ -549,10 +552,11 @@ async fn a_rename_onto_a_taken_name_echoes_neither_the_name_nor_the_other_rule()
 }
 
 /// RULE: an absent notification rule is reported from the SUBMITTED ARN, in the form the
-/// calling operation states — the reporting path names the rule ID the ARN carries and
-/// tells the caller to check it; the mutating paths state
-/// `A notification rule with the Id <identifier> was not found.`, over the identifier each
-/// of them names the rule by.
+/// calling operation states — `DescribeNotificationRule` names the rule ID the ARN carries
+/// and tells the caller to check it; the paths that change a rule or its subscriptions
+/// state `A notification rule with the Id <identifier> was not found.`, over the identifier
+/// each of them names the rule by. The third form, the one the tagging-API operations
+/// state over a generic resource, is asserted by the suite below this one.
 ///
 /// The rows differ along the region the ARN is signed for and the form of the rule id it
 /// carries (a UUID, a short opaque id, a long one, and a hyphen-free one), so nothing in
@@ -655,6 +659,135 @@ async fn an_absent_rule_is_reported_from_the_submitted_arn_per_operation() {
         assert_ne!(
             by_id, by_arn,
             "case {case:?}: the two mutating forms name different identifiers"
+        );
+    }
+}
+
+/// RULE: which absence text an operation states follows the VOCABULARY that operation
+/// addresses its subject with, not whether the call reads or writes — the three
+/// resource-level tagging-API operations (`TagResource`, `UntagResource` and
+/// `ListTagsForResource`) address a generic RESOURCE, so each reports an ARN this account
+/// and region holds no rule for over the WHOLE submitted ARN, while an operation that
+/// addresses the notification rule itself states one of the two rule forms the suite above
+/// asserts.
+///
+/// This is the third form, the one neither that suite nor the absent-rule texts'
+/// declarations used to account for: the tag listing only reports and states the same text
+/// as the two tagging calls that change a rule, while `DescribeNotificationRule` reports
+/// too and states a different one.
+///
+/// The rows differ along the region the ARN is signed for and the form of the rule id it
+/// carries (a UUID, a short opaque id, a long one, and a hyphen-free one); the calls differ
+/// along the wire shape this service binds each operation to — two JSON bodies and the
+/// `@httpLabel` / `@httpQuery` request line `UntagResource` takes — so nothing in the
+/// message can be keyed to one request form.
+#[tokio::test]
+async fn the_absence_form_follows_the_vocabulary_of_the_calling_operation() {
+    // (case, region, rule id)
+    let rows: [(&str, &str, &str); 4] = [
+        ("a uuid id", "us-east-1", "22222222-2222-4222-8222-222222222222"),
+        ("a short opaque id", "us-west-2", "r2"),
+        (
+            "a long id",
+            "eu-west-1",
+            "another-notification-rule-id-of-some-length",
+        ),
+        ("an id without hyphens", "ap-south-1", "fedcba9876543210"),
+    ];
+
+    let emulator = Emulator::new();
+
+    for (case, region, id) in rows {
+        let arn = absent_rule_arn(region, id);
+
+        // The sentence an operation addressing a generic RESOURCE states, over the whole
+        // submitted ARN, and the one the path addressing the RULE states, over the id that
+        // ARN carries. Both are written out here rather than taken from the service, so the
+        // wording is asserted and not merely echoed.
+        let over_the_resource = format!(
+            "The following resource ARN was not found: {arn}. Make sure that the resource \
+             ARN is correct and then try again."
+        );
+        let over_the_rule = format!(
+            "A notification rule with the following ID cannot be found: {id}. Verify that \
+             the notification rule ID is correct, and then try again."
+        );
+
+        // (operation, request line, body, expected message)
+        let calls: [(&str, String, Value, &str); 4] = [
+            (
+                "TagResource",
+                "/tagResource".to_string(),
+                json!({ "Arn": arn, "Tags": { "env": "prod" } }),
+                over_the_resource.as_str(),
+            ),
+            (
+                "UntagResource",
+                untag_path(&arn, &["env"]),
+                json!({}),
+                over_the_resource.as_str(),
+            ),
+            (
+                "ListTagsForResource",
+                "/listTagsForResource".to_string(),
+                json!({ "Arn": arn }),
+                over_the_resource.as_str(),
+            ),
+            (
+                "DescribeNotificationRule",
+                "/describeNotificationRule".to_string(),
+                json!({ "Arn": arn }),
+                over_the_rule.as_str(),
+            ),
+        ];
+
+        let mut stated_by: Vec<(&str, String)> = Vec::new();
+        for (operation, path, request, expected_message) in &calls {
+            let (status, body) = emulator.post_in(region, path, request).await;
+            assert_eq!(
+                status, 404,
+                "case {case:?} on {operation}: expected 404, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ResourceNotFoundException",
+                "case {case:?} on {operation}: got {body}"
+            );
+            let stated = message(&body);
+            assert_eq!(
+                &stated.as_str(),
+                expected_message,
+                "case {case:?} on {operation}: expected {expected_message:?}, got {stated:?}"
+            );
+            stated_by.push((operation, stated));
+        }
+
+        let stated = |operation: &str| -> String {
+            stated_by
+                .iter()
+                .find(|(called, _)| *called == operation)
+                .map(|(_, stated)| stated.clone())
+                .unwrap_or_else(|| panic!("case {case:?}: {operation} was not called"))
+        };
+
+        // The tag listing is a read, and it states what its tagging-API siblings state
+        // rather than what the other read states: the form goes with the vocabulary, not
+        // with reading or writing.
+        for sibling in ["TagResource", "UntagResource"] {
+            assert_eq!(
+                stated("ListTagsForResource"),
+                stated(sibling),
+                "case {case:?}: the tag listing states what {sibling} states, got {:?} \
+                 against {:?}",
+                stated("ListTagsForResource"),
+                stated(sibling)
+            );
+        }
+        assert_ne!(
+            stated("ListTagsForResource"),
+            stated("DescribeNotificationRule"),
+            "case {case:?}: the rule-addressed read states its own form, got {:?} from both",
+            stated("ListTagsForResource")
         );
     }
 }
@@ -1561,8 +1694,8 @@ fn quoted(value: &str) -> String {
 /// the member marks it `skip_validation`, so nothing ahead of a handler bounds the value a
 /// caller puts there: the rows carry an `Arn` far past the ceiling and differ along which
 /// refusal the value earns (the authorization refusal, the constraint clause decided one
-/// branch later on the same string, and the absent-resource and absent-rule texts of the
-/// reporting and the mutating paths) and along where the over-long run sits — in the ARN's
+/// branch later on the same string, the absent-resource text the tagging-API paths state,
+/// and the two absent-rule texts) and along where the over-long run sits — in the ARN's
 /// own resource field, or inside the rule id a well-formed rule ARN carries.
 #[tokio::test]
 async fn a_refusal_quotes_a_submitted_value_under_the_one_ceiling_whichever_class_states_it() {
@@ -1622,7 +1755,7 @@ async fn a_refusal_quotes_a_submitted_value_under_the_one_ceiling_whichever_clas
             pattern_clause.clone(),
         ),
         (
-            "a well-formed rule ARN no rule holds, on the reporting path",
+            "a well-formed rule ARN no rule holds, on the rule-addressed read",
             "/describeNotificationRule",
             json!({ "Arn": long_id_arn }),
             &long_id_arn,
@@ -1649,7 +1782,7 @@ async fn a_refusal_quotes_a_submitted_value_under_the_one_ceiling_whichever_clas
             no_resource.clone(),
         ),
         (
-            "the same ARN on the mutating path that names the rule by the whole ARN",
+            "the same ARN on the rule-changing path that names the rule by the whole ARN",
             "/subscribe",
             json!({ "Arn": long_id_arn, "Target": target }),
             &long_id_arn,
@@ -1661,7 +1794,7 @@ async fn a_refusal_quotes_a_submitted_value_under_the_one_ceiling_whichever_clas
             ),
         ),
         (
-            "the same ARN on the mutating path that names the rule by its id",
+            "the same ARN on the rule-changing path that names the rule by its id",
             "/updateNotificationRule",
             json!({ "Arn": long_id_arn, "Status": "DISABLED" }),
             &long_id_arn,
