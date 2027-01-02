@@ -1319,11 +1319,10 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
 
     /// The stored cluster subnet group with this name, if any.
     ///
-    /// A group's name is an identifier Amazon Redshift resolves without regard to
-    /// case, so every spelling of a stored name names THAT group; the record
-    /// itself keeps the spelling the create carried, which is the name every read
-    /// reports (see [`normalized_subnet_group_name`] for the one place the
-    /// folded form is still used — the sentence a refusal carries).
+    /// A group's name is an identifier Amazon Redshift "stores as a lowercase
+    /// string", so every spelling of a stored name names THAT group and the
+    /// record itself holds the folded name, which is what every read reports
+    /// (see [`normalized_subnet_group_name`]).
     pub fn subnet_group(&self, name: &str) -> Option<&ClusterSubnetGroup> {
         self.subnet_groups.iter().find(|g| {
             g.cluster_subnet_group_name

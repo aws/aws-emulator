@@ -627,12 +627,11 @@ pub enum SubnetGroupNotFoundWording {
 ///
 /// The one variable part is the identifier, named in the FOLDED form the lookup
 /// that failed was made in ([`normalized_subnet_group_name`]): Amazon Redshift
-/// resolves a group's name without regard to case, and the recorded
-/// `ClusterSubnetGroupNotFoundFault` names the identifier it resolved with, in
-/// the documented lower-case form, rather than the spelling the request carried.
-/// A group that EXISTS still keeps the spelling its create carried and every read
-/// reports that spelling; only this refusal, which reports a lookup rather than a
-/// resource, names the folded form.
+/// "stores the value as a lowercase string", so the identifier a lookup resolves
+/// with — and the one a refusal names — is the lower-cased form, not the spelling
+/// the request carried. A group that EXISTS is held and reported under that same
+/// folded name, so the identifier this sentence names is the one a later call
+/// would address the group by.
 pub fn subnet_group_not_found_message(
     wording: SubnetGroupNotFoundWording,
     requested: &str,

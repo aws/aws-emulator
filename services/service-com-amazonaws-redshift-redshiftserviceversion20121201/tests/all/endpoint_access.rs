@@ -468,28 +468,28 @@ async fn a_created_endpoint_is_reported_exactly_as_stored_and_round_trips() {
     let cluster_port = state::DEFAULT_PORT.to_string();
 
     // (case, endpoint name, subnet group as REQUESTED, the group's STORED name
-    //  — the spelling its create carried, whatever case the request spells —
-    //  security group ids)
+    //  — the folded one, since Amazon Redshift "stores the value as a lowercase
+    //  string", whatever case the request spells — security group ids)
     let rows: Vec<(&str, &str, &str, &str, Vec<&str>)> = vec![
         (
             "no security group named, so the VPC's default one",
             "rt-default-sg",
             "Round-Trip-Subnets",
-            "Round-Trip-Subnets",
+            "round-trip-subnets",
             vec![],
         ),
         (
             "one named security group",
             "rt-one-sg",
             "round-trip-subnets",
-            "Round-Trip-Subnets",
+            "round-trip-subnets",
             vec!["sg-11111111111111111"],
         ),
         (
             "several named security groups",
             "rt-many-sg",
             "ROUND-TRIP-SUBNETS",
-            "Round-Trip-Subnets",
+            "round-trip-subnets",
             vec![
                 "sg-11111111111111111",
                 "sg-22222222222222222",
@@ -509,7 +509,7 @@ async fn a_created_endpoint_is_reported_exactly_as_stored_and_round_trips() {
             "the shortest endpoint name",
             "r",
             "round-trip-subnets",
-            "Round-Trip-Subnets",
+            "round-trip-subnets",
             vec![],
         ),
     ];
@@ -520,7 +520,7 @@ async fn a_created_endpoint_is_reported_exactly_as_stored_and_round_trips() {
         "the longest endpoint name",
         longest.as_str(),
         "round-trip-subnets",
-        "Round-Trip-Subnets",
+        "round-trip-subnets",
         vec![],
     ));
 

@@ -912,8 +912,8 @@ async fn a_subnet_group_refusal_names_the_identifier_the_lookup_was_made_with() 
     let subnets = emulator.subnet_ids("the network every row shares", 1).await;
 
     // One group the account DOES hold — created under a mixed-case name, which is
-    // the spelling it is stored under — so no refusal below can be an "every name
-    // is refused" artefact.
+    // held in its folded form — so no refusal below can be an "every name is
+    // refused" artefact.
     let created = create_group(&emulator, "Held-Subnets", &subnets).await;
     assert_eq!(
         created.status, 200,
@@ -922,8 +922,8 @@ async fn a_subnet_group_refusal_names_the_identifier_the_lookup_was_made_with() 
     );
     assert_eq!(
         created.text("ClusterSubnetGroupName").as_deref(),
-        Some("Held-Subnets"),
-        "case seed the held group: expected the requested name stored, got {:?}",
+        Some("held-subnets"),
+        "case seed the held group: expected the folded name stored, got {:?}",
         created.text("ClusterSubnetGroupName")
     );
 
@@ -1031,9 +1031,9 @@ async fn a_subnet_group_refusal_names_the_identifier_the_lookup_was_made_with() 
 
     // The other half of the same rule: because the identifier is resolved without
     // regard to case, every spelling of a stored name names THAT group, and the
-    // group reports the name it was created under.
+    // group reports the folded name it is held under.
     for (case, spelling) in [
-        ("the stored spelling", "Held-Subnets"),
+        ("the spelling its create carried", "Held-Subnets"),
         ("the stored name in upper case", "HELD-SUBNETS"),
         ("the stored name in lower case", "held-subnets"),
         ("the stored name in another mixed case", "hELD-sUBNETS"),
@@ -1046,8 +1046,8 @@ async fn a_subnet_group_refusal_names_the_identifier_the_lookup_was_made_with() 
         );
         assert_eq!(
             all_text(&described.body, "ClusterSubnetGroupName"),
-            vec!["Held-Subnets".to_string()],
-            "case {case}: expected only the held group, under its stored name, got body {}",
+            vec!["held-subnets".to_string()],
+            "case {case}: expected only the held group, under its folded name, got body {}",
             described.body
         );
     }

@@ -57,12 +57,13 @@ pub fn normalized_parameter_group_name(requested: &str) -> String {
 /// The rule for a cluster subnet group name (`ClusterSubnetGroupName`).
 ///
 /// Source: `smithy_query(query="doc", shape="CreateClusterSubnetGroupMessage",
-/// member="ClusterSubnetGroupName")` — "Must contain no more than 255
-/// alphanumeric characters or hyphens. Must not be "Default". Must be unique for
-/// all subnet groups that are created by your Amazon Web Services account."
-/// Mixed case is ACCEPTED rather than refused: a group's name is resolved
-/// without regard to case (see [`normalized_subnet_group_name`]), which is what
-/// "unique for all subnet groups" is decided on.
+/// member="ClusterSubnetGroupName")` — "The name for the subnet group. Amazon
+/// Redshift stores the value as a lowercase string. Constraints: Must contain no
+/// more than 255 alphanumeric characters or hyphens. Must not be "Default". Must
+/// be unique for all subnet groups that are created by your Amazon Web Services
+/// account." Mixed case is ACCEPTED rather than refused: the value is FOLDED on
+/// the way into the store (see [`normalized_subnet_group_name`]), which is also
+/// what "unique for all subnet groups" is decided on.
 pub const SUBNET_GROUP_NAME_RULE: IdentifierRule = IdentifierRule {
     member: "ClusterSubnetGroupName",
     max_len: 255,
@@ -76,17 +77,16 @@ pub const SUBNET_GROUP_NAME_RULE: IdentifierRule = IdentifierRule {
 /// "Default"".
 pub const RESERVED_SUBNET_GROUP_NAME: &str = "default";
 
-/// The form a cluster subnet group name is RESOLVED in — not the form it is
-/// stored in.
+/// The form a cluster subnet group name is STORED, reported and resolved in.
 ///
-/// A group keeps the spelling its create carried and every read reports that
-/// spelling, while the IDENTIFIER the service resolves a request against is
-/// case-blind: two names differing only in case are one group. This fold is what
-/// a refusal's sentence carries — the recorded
-/// `ClusterSubnetGroupNotFoundFault` names the requested identifier in the
-/// documented lower-case form ([`super::subnet_group_not_found_message`]) — and
-/// what recognises the reserved name in any spelling. The rule admits only ASCII
-/// alphanumerics and hyphens, so ASCII folding is the whole of it.
+/// Source: the same doc sentence as [`SUBNET_GROUP_NAME_RULE`] — "Amazon Redshift
+/// stores the value as a lowercase string." So a create holds the group under the
+/// folded name, every read reports that name, and two spellings differing only in
+/// case are one group: the fold is what "unique for all subnet groups" is decided
+/// on, what a refusal's sentence carries
+/// ([`super::subnet_group_not_found_message`]) and what recognises the reserved
+/// name in any spelling. The rule admits only ASCII alphanumerics and hyphens, so
+/// ASCII folding is the whole of it.
 pub fn normalized_subnet_group_name(requested: &str) -> String {
     requested.to_ascii_lowercase()
 }

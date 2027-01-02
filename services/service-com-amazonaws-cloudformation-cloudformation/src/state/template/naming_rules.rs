@@ -603,11 +603,11 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         REDSHIFT_CLUSTER => rules(63, Characters::LowercaseAlphanumeric),
         // Amazon Redshift `CreateClusterSubnetGroup.ClusterSubnetGroupName`: "Must contain
         // no more than 255 alphanumeric characters or hyphens" (that member's own doc) —
-        // Redshift's model carries no `@length` for it. Mixed case is accepted and the group
-        // keeps the spelling it was created with — only the RESOLUTION of one is case-blind —
-        // so a generated name is held as generated and only the LENGTH is a bound one could
-        // break.
-        REDSHIFT_CLUSTER_SUBNET_GROUP => rules(255, Characters::AsGenerated),
+        // Redshift's model carries no `@length` for it. That member also states "Amazon
+        // Redshift stores the value as a lowercase string", so a name carrying upper case
+        // names a group that service does not hold under it — the position the Amazon RDS
+        // group names above are in.
+        REDSHIFT_CLUSTER_SUBNET_GROUP => rules(255, Characters::LowercaseAlphanumeric),
         // Amazon Redshift `CreateClusterParameterGroup.ParameterGroupName`: "Must be 1 to 255
         // alphanumeric characters or hyphens", "First character must be a letter", "Cannot end
         // with a hyphen or contain two consecutive hyphens" (that member's own doc) —

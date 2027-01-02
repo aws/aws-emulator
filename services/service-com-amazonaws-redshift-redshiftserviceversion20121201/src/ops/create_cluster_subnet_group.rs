@@ -206,13 +206,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
         }
-        // The name is stored as the request SPELLED it: it is the identifier every
-        // read of the group reports back. What is case-BLIND is the resolution of
-        // one (`store.subnet_group`), so the name is unique without regard to case
-        // and the reserved name is recognised in any spelling, which is what the
-        // folded form below is for.
-        let name = input.cluster_subnet_group_name.clone();
-        if st::normalized_subnet_group_name(&name) == st::RESERVED_SUBNET_GROUP_NAME {
+        // "Amazon Redshift stores the value as a lowercase string": the name is
+        // FOLDED on the way into the store, so the identifier every read of the
+        // group reports back is the folded one, the name is unique without regard
+        // to case (`store.subnet_group`) and the reserved name is recognised in
+        // any spelling.
+        let name = st::normalized_subnet_group_name(&input.cluster_subnet_group_name);
+        if name == st::RESERVED_SUBNET_GROUP_NAME {
             return Err(crate::scaffolded::Scaffolded::validation(format!(
                 "Invalid value for ClusterSubnetGroupName: '{}'. The name must not be \"Default\".",
                 input.cluster_subnet_group_name

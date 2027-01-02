@@ -294,9 +294,10 @@ async fn a_completed_stack_has_created_its_subnet_group_in_redshift() {
         let group = block_of(&reported, "ClusterSubnetGroup")
             .unwrap_or_else(|| panic!("case {case:?}: no ClusterSubnetGroup in {reported}"));
         // The name the stack publishes and the name Amazon Redshift reports are ONE string:
-        // the physical name CloudFormation generated keeps the logical id's casing, and the
-        // group is held under exactly it — so a client that reads a group back by the stack's
-        // own `Ref` finds the group it names and sees that same spelling.
+        // that member "stores the value as a lowercase string", so the physical name
+        // CloudFormation generates for the group is already of that form and the group is
+        // held under exactly it — so a client that reads a group back by the stack's own
+        // `Ref` finds the group it names and sees that same spelling.
         assert_eq!(
             opt_element(group, "ClusterSubnetGroupName").as_deref(),
             Some(group_name.as_str()),
