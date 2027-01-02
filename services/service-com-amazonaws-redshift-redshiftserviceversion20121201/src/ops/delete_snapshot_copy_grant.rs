@@ -8,10 +8,17 @@
 //! of what this operation does. The key the grant named and the tags it carried
 //! leave the store with it.
 //!
+//! The PERMISSION the grant was leaves with it too: a copy grant IS a KMS grant
+//! on the key it names, so deleting it RETIRES that grant
+//! (`crate::state::snapshot_copy_grants`) and `kms:ListGrants` on the key then
+//! reports nothing for this service — an authorization outlives nothing it was
+//! taken for.
+//!
 //! A grant the account cannot drop is refused instead: a grant a cluster's
 //! `ClusterSnapshotCopyStatus` names is still what Amazon Redshift encrypts that
 //! cluster's copied snapshots with, so it answers the modelled
-//! `InvalidSnapshotCopyGrantStateFault` and stays in the store.
+//! `InvalidSnapshotCopyGrantStateFault` and stays in the store — with its KMS
+//! grant left exactly as it was.
 //!
 //! ## Shape of an operation
 //!
@@ -162,7 +169,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         use crate::state as st;
 
@@ -177,52 +184,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let mut store = state.lock();
+        // Everything the store decides, under ONE lock that is released before the
+        // awaited KMS call below — a store guard is never held across an await. The
+        // record is removed here, so the KMS grant retired afterwards is the one
+        // this delete took out of the store and no concurrent delete can retire it
+        // twice.
+        let retiring = {
+            let mut store = state.lock();
 
-        // The name is resolved exactly as the create stored it and as the read
-        // resolves it, so the two can never disagree on which names identify a
-        // grant. One that identifies none is a refusal, worded through the one
-        // function that words this fault for the whole service.
-        let Some(position) = store.snapshot_copy_grant_position(&input.snapshot_copy_grant_name)
-        else {
-            return Err(
-                DeleteSnapshotCopyGrantErrorModeled::SnapshotCopyGrantNotFoundFault(
-                    SnapshotCopyGrantNotFoundFault {
-                        message: Some(st::snapshot_copy_grant_not_found_message(
-                            st::SnapshotCopyGrantNotFoundWording::NotFoundThenName,
-                            &input.snapshot_copy_grant_name,
-                        )),
-                    },
-                )
-                .into(),
-            );
+            // The name is resolved exactly as the create stored it and as the read
+            // resolves it, so the two can never disagree on which names identify a
+            // grant. One that identifies none is a refusal, worded through the one
+            // function that words this fault for the whole service.
+            let Some(position) =
+                store.snapshot_copy_grant_position(&input.snapshot_copy_grant_name)
+            else {
+                return Err(
+                    DeleteSnapshotCopyGrantErrorModeled::SnapshotCopyGrantNotFoundFault(
+                        SnapshotCopyGrantNotFoundFault {
+                            message: Some(st::snapshot_copy_grant_not_found_message(
+                                st::SnapshotCopyGrantNotFoundWording::NotFoundThenName,
+                                &input.snapshot_copy_grant_name,
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            };
+
+            // "used by one or more clusters": a cluster whose snapshot copy is
+            // configured with this grant still encrypts its copied snapshots under
+            // the key the grant permits, so dropping the grant under it is refused
+            // and nothing is removed.
+            let in_use_by =
+                store.clusters_using_snapshot_copy_grant(&input.snapshot_copy_grant_name);
+            if !in_use_by.is_empty() {
+                return Err(
+                    DeleteSnapshotCopyGrantErrorModeled::InvalidSnapshotCopyGrantStateFault(
+                        InvalidSnapshotCopyGrantStateFault {
+                            message: Some(format!(
+                                "Snapshot copy grant {} can't be deleted because it is used by cluster(s) {}.",
+                                input.snapshot_copy_grant_name,
+                                in_use_by.join(", ")
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+
+            // The record leaves the store, which is what makes the deletion
+            // observable: every later read of this name reports it absent, and the
+            // key it named and the tags it carried are gone with it. `remove` keeps
+            // the insertion order the `Marker` cursor pages over.
+            store.snapshot_copy_grants.remove(position).kms_grant
         };
 
-        // "used by one or more clusters": a cluster whose snapshot copy is
-        // configured with this grant still encrypts its copied snapshots under
-        // the key the grant permits, so dropping the grant under it is refused
-        // and nothing is removed.
-        let in_use_by = store.clusters_using_snapshot_copy_grant(&input.snapshot_copy_grant_name);
-        if !in_use_by.is_empty() {
-            return Err(
-                DeleteSnapshotCopyGrantErrorModeled::InvalidSnapshotCopyGrantStateFault(
-                    InvalidSnapshotCopyGrantStateFault {
-                        message: Some(format!(
-                            "Snapshot copy grant {} can't be deleted because it is used by cluster(s) {}.",
-                            input.snapshot_copy_grant_name,
-                            in_use_by.join(", ")
-                        )),
-                    },
-                )
-                .into(),
-            );
+        // The authorization the grant WAS, given back: the copy grant it was placed
+        // for no longer exists, so Amazon Redshift holds nothing on that key any
+        // more — which is what `kms:ListGrants` on it then reports.
+        if let Some(grant) = &retiring {
+            let region = st::request_region(ctx);
+            st::snapshot_copy_grants::retire(ctx, &region, grant).await;
         }
-
-        // The record leaves the store, which is what makes the deletion
-        // observable: every later read of this name reports it absent, and the
-        // key it named and the tags it carried are gone with it. `remove` keeps
-        // the insertion order the `Marker` cursor pages over.
-        store.snapshot_copy_grants.remove(position);
 
         Ok(DeleteSnapshotCopyGrantOutput)
     }

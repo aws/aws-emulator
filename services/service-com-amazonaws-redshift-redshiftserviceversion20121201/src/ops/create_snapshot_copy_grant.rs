@@ -24,6 +24,14 @@
 //! names that one key, rather than the alias, which names whichever key it
 //! points at today.
 //!
+//! The PERMISSION the grant is, it takes in Key Management Service: the create
+//! places a KMS grant on the resolved key for the service principal Amazon
+//! Redshift encrypts copied snapshots as, and `DeleteSnapshotCopyGrant` retires
+//! it, so `kms:ListGrants` on the key is the record of what this service may do
+//! with it (`crate::state::snapshot_copy_grants`). A key KMS will place no grant
+//! on is therefore a key no copy grant on it could ever permit anything under:
+//! the create is refused, with nothing stored and no grant left behind.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -192,34 +200,16 @@ enum KeyLookup {
 /// `region` is the request's own signing region, so the key is resolved where the
 /// grant this call would create lives.
 ///
-/// That region is CALLER-SUPPLIED text and it ends up in the endpoint URL's
-/// AUTHORITY, so it is read as a Region LABEL first, through the workspace's one
-/// reader of that grammar (`::service_common::arn::region_label`), rather than
-/// interpolated as given: `None` for a value that would name an authority the
-/// caller chose, in which case no lookup is made at all.
+/// The tree's ONE construction of that client
+/// (`::service_common::kms_key::kms_client`), which reads that caller-supplied region
+/// as a Region LABEL first — it ends up in the endpoint URL's AUTHORITY — and answers
+/// `None` for a value that would name an authority the caller chose, in which case no
+/// lookup is made at all.
 fn kms_client(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
 ) -> Option<::aws_sdk_kms::Client> {
-    let region = ::service_common::arn::region_label(region)?;
-    let config = ::aws_sdk_kms::Config::builder()
-        .behavior_version(::aws_sdk_kms::config::BehaviorVersion::latest())
-        .region(::aws_sdk_kms::config::Region::new(region.to_string()))
-        .endpoint_url(format!("https://kms.{region}.amazonaws.com"))
-        .credentials_provider(ctx.callback().aws_credentials_provider())
-        .http_client(ctx.callback().http_client())
-        // The transport is in-process: there is nothing to retry, time out or watch
-        // for a stalled stream, and each of those would need a sleep implementation
-        // this client is not given. The same goes for caching the identity: the
-        // credentials are handed over directly.
-        .retry_config(::aws_sdk_kms::config::retry::RetryConfig::disabled())
-        .timeout_config(::aws_sdk_kms::config::timeout::TimeoutConfig::disabled())
-        .identity_cache(::aws_sdk_kms::config::IdentityCache::no_cache())
-        .stalled_stream_protection(
-            ::aws_sdk_kms::config::StalledStreamProtectionConfig::disabled(),
-        )
-        .build();
-    Some(::aws_sdk_kms::Client::from_conf(config))
+    ::service_common::kms_key::kms_client(ctx, region)
 }
 
 /// Ask Key Management Service about `kms_key_id`.
@@ -293,10 +283,11 @@ async fn describe_kms_key(
 /// caller may not read.
 ///
 /// Deliberately NOT the state codes (`DisabledException`, `KMSInvalidStateException`):
-/// those describe a key that DOES resolve, and a grant may name such a key — the key
-/// is only used later, when a snapshot is actually copied. A code outside this list,
-/// or no code at all, leaves the lookup indeterminate, so a condition nobody
-/// attributed to the key's existence never refuses a create.
+/// those describe a key that DOES resolve, and what a key in such a state means for
+/// this create is decided where the grant is actually placed
+/// (`crate::state::snapshot_copy_grants`), under the refusal that condition is worded
+/// with. A code outside this list, or no code at all, leaves the lookup indeterminate,
+/// so a condition nobody attributed to the key's existence never refuses a create.
 const KEY_NEGATIVE_KMS_ERROR_CODES: &[&str] = &[
     "AccessDeniedException",
     "InvalidArnException",
@@ -447,8 +438,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .clone()
             .unwrap_or_else(|| st::DEFAULT_SNAPSHOT_COPY_GRANT_KMS_KEY.to_string());
         let region = st::request_region(ctx);
-        let kms_key_id = match describe_kms_key(ctx, &region, &named_key).await {
-            KeyLookup::Resolved(key_arn) => input.kms_key_id.clone().unwrap_or(key_arn),
+        let (kms_key_id, kms_grant) = match describe_kms_key(ctx, &region, &named_key).await {
+            KeyLookup::Resolved(key_arn) => {
+                // The authorization the copy grant IS: the create permits Amazon
+                // Redshift to use that key, and a permission to use another
+                // principal's key is KMS's to hold rather than this service's to
+                // assert — so the grant is placed on the key KMS resolved, by the
+                // ARN that names it, and a key KMS will place no grant on is a copy
+                // grant that could never permit anything, which is refused with
+                // nothing stored (`crate::state::snapshot_copy_grants`).
+                let reported = input.kms_key_id.clone().unwrap_or(key_arn.clone());
+                match st::snapshot_copy_grants::issue(ctx, &region, &key_arn).await {
+                    st::snapshot_copy_grants::GrantIssuance::Granted(grant) => {
+                        (reported, Some(grant))
+                    }
+                    st::snapshot_copy_grants::GrantIssuance::KeyUnusable => {
+                        return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(
+                            st::snapshot_copy_grants::key_inaccessible_message(&named_key),
+                        ));
+                    }
+                    st::snapshot_copy_grants::GrantIssuance::GrantLimitReached => {
+                        return Err(CreateSnapshotCopyGrantErrorModeled::LimitExceededFault(
+                            LimitExceededFault {
+                                message: Some(
+                                    st::snapshot_copy_grants::KEY_GRANT_LIMIT_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into());
+                    }
+                    // Nothing said the key was bad, so nothing is refused; the copy
+                    // grant records no KMS grant, because none was placed.
+                    st::snapshot_copy_grants::GrantIssuance::Unknown => (reported, None),
+                }
+            }
             KeyLookup::Unresolvable(reason) => {
                 // Only a key the REQUEST named can be refused for not resolving:
                 // a caller that named none asked for whatever key the account
@@ -470,7 +493,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     error = %reason,
                     "KMS resolved no key for the account's default Redshift alias; reporting the alias"
                 );
-                named_key.clone()
+                (named_key.clone(), None)
             }
             // Visible to an operator: an indeterminate lookup is accepted, so
             // without this line it would be indistinguishable from a key KMS
@@ -481,26 +504,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     error = %reason,
                     "KMS gave no answer about this KmsKeyId; accepting it as named"
                 );
-                named_key.clone()
+                (named_key.clone(), None)
             }
         };
-
-        let mut store = state.lock();
-        if let Some(refusal) = refusal_from_state(&store, &input.snapshot_copy_grant_name) {
-            return Err(refusal);
-        }
 
         // The record every later `DescribeSnapshotCopyGrants` reports verbatim:
         // the name the request carried, the KmsKeyId it supplied for the key —
         // the account's default key when it supplied none — and the tags it
         // carried (an empty list when it carried none, which is what the grant
-        // then has).
+        // then has). Beside it, the KMS grant this create placed on that key,
+        // which is what the delete retires.
         let grant = SnapshotCopyGrant {
             snapshot_copy_grant_name: Some(input.snapshot_copy_grant_name.clone()),
             kms_key_id: Some(kms_key_id),
             tags: Some(tags),
         };
-        store.snapshot_copy_grants.push(grant.clone());
+
+        // The store can have moved while this request was asking KMS about the
+        // key, so the refusals it dictates are decided ONCE MORE — under the same
+        // lock the record is written under, so no second create can slip between
+        // the two. The guard is released before the awaited back-out below.
+        let refusal = {
+            let mut store = state.lock();
+            match refusal_from_state(&store, &input.snapshot_copy_grant_name) {
+                Some(refusal) => Some(refusal),
+                None => {
+                    store
+                        .snapshot_copy_grants
+                        .push(st::StoredSnapshotCopyGrant {
+                            grant: grant.clone(),
+                            kms_grant: kms_grant.clone(),
+                        });
+                    None
+                }
+            }
+        };
+        if let Some(refusal) = refusal {
+            // A refusal serves no grant, so the authorization placed for it is
+            // retired again rather than left on the key for a copy grant that does
+            // not exist.
+            if let Some(placed) = &kms_grant {
+                st::snapshot_copy_grants::retire(ctx, &region, placed).await;
+            }
+            return Err(refusal);
+        }
 
         Ok(CreateSnapshotCopyGrantOutput {
             snapshot_copy_grant: Some(grant),

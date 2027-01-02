@@ -222,7 +222,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                 }
             },
-            None => store.snapshot_copy_grants.iter().collect(),
+            None => store
+                .snapshot_copy_grants
+                .iter()
+                .map(|stored| &stored.grant)
+                .collect(),
         };
 
         // Selected by REFERENCE, so only the page is cloned: the work done under

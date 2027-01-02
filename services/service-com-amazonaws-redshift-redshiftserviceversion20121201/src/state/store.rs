@@ -973,9 +973,21 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     /// it: the documented syntax ([`SNAPSHOT_COPY_GRANT_NAME_RULE`]) admits only
     /// lowercase letters, digits and hyphens, so there is no folding to do.
     pub fn snapshot_copy_grant(&self, name: &str) -> Option<&SnapshotCopyGrant> {
+        self.snapshot_copy_grant_record(name)
+            .map(|stored| &stored.grant)
+    }
+
+    /// The WHOLE record of the snapshot copy grant with this
+    /// `SnapshotCopyGrantName`, if any: the modelled grant every read reports and
+    /// the KMS grant this service placed for it.
+    ///
+    /// The name is resolved exactly as [`Self::snapshot_copy_grant`] resolves it,
+    /// so the record an operation retires a KMS grant from is the one every read
+    /// reports.
+    pub fn snapshot_copy_grant_record(&self, name: &str) -> Option<&StoredSnapshotCopyGrant> {
         self.snapshot_copy_grants
             .iter()
-            .find(|grant| grant.snapshot_copy_grant_name.as_deref() == Some(name))
+            .find(|stored| stored.grant.snapshot_copy_grant_name.as_deref() == Some(name))
     }
 
     /// The authentication profile with this `AuthenticationProfileName`, if any.
@@ -1142,7 +1154,7 @@ impl ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     pub fn snapshot_copy_grant_position(&self, name: &str) -> Option<usize> {
         self.snapshot_copy_grants
             .iter()
-            .position(|grant| grant.snapshot_copy_grant_name.as_deref() == Some(name))
+            .position(|stored| stored.grant.snapshot_copy_grant_name.as_deref() == Some(name))
     }
 
     /// The identifier of every cluster this store holds whose cross-region

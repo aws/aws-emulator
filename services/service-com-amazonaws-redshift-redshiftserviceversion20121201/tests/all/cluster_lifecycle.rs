@@ -418,22 +418,80 @@ impl Emulator {
         .await
     }
 
+    /// POST one Key Management Service operation with this JSON body, signed for
+    /// [`REGION`], and answer its status and parsed body.
+    ///
+    /// That service speaks awsJson1_1, so the operation travels in `x-amz-target`
+    /// rather than in a form field, and the credential scope names `kms`, which is
+    /// what routes the call to it. A suite asserting what this service did IN KMS
+    /// — the grant a snapshot copy grant places on a key — reads it back through
+    /// KMS's own operations rather than out of this service's store. Panics
+    /// nowhere: a call made without [`Emulator::with_kms`] is the "KMS said
+    /// nothing" deployment and answers as such.
+    pub(crate) async fn call_kms(
+        &self,
+        operation: &str,
+        body: &serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        self.call_kms_in_region(REGION, operation, body).await
+    }
+
+    /// [`Emulator::call_kms`] signed for and addressed to `region`, which is the
+    /// only thing the two differ on: a key lives in ONE Region, and so does the
+    /// grant placed on it.
+    pub(crate) async fn call_kms_in_region(
+        &self,
+        region: &str,
+        operation: &str,
+        body: &serde_json::Value,
+    ) -> (u16, serde_json::Value) {
+        self.call_json_in_region(
+            JsonService {
+                endpoint_prefix: "kms",
+                signing_name: "kms",
+                content_type: "application/x-amz-json-1.1",
+                target_prefix: "TrentService",
+            },
+            region,
+            operation,
+            body,
+        )
+        .await
+    }
+
     /// POST one awsJson operation of `service` with this JSON body, signed for
     /// [`REGION`], and answer its status and parsed body.
     ///
-    /// The ONE request builder the three awsJson services this suite reaches are
-    /// driven through: they differ only in the four values [`JsonService`] carries,
-    /// so a new one is a row rather than another copy of this function.
+    /// The ONE request builder the awsJson services this suite reaches are driven
+    /// through: they differ only in the four values [`JsonService`] carries, so a
+    /// new one is a row rather than another copy of this function.
     async fn call_json(
         &self,
         service: JsonService,
         operation: &str,
         body: &serde_json::Value,
     ) -> (u16, serde_json::Value) {
+        self.call_json_in_region(service, REGION, operation, body)
+            .await
+    }
+
+    /// [`Emulator::call_json`] signed for and addressed to `region`, which is the
+    /// only thing the two differ on.
+    ///
+    /// The Region reaches a handler only through the request's SigV4 credential
+    /// scope, so a suite asserting a Region-derived value another service holds
+    /// drives the call through here.
+    async fn call_json_in_region(
+        &self,
+        service: JsonService,
+        region: &str,
+        operation: &str,
+        body: &serde_json::Value,
+    ) -> (u16, serde_json::Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri(format!(
-                "https://{}.{REGION}.amazonaws.com/",
+                "https://{}.{region}.amazonaws.com/",
                 service.endpoint_prefix
             ))
             .header("content-type", service.content_type)
@@ -444,7 +502,7 @@ impl Emulator {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/{}/aws4_request, SignedHeaders=host;x-amz-target, Signature=0",
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/{}/aws4_request, SignedHeaders=host;x-amz-target, Signature=0",
                     service.signing_name
                 ),
             )

@@ -182,7 +182,11 @@ mod node_configurations;
 pub mod cluster_metrics;
 mod usage_limits;
 mod authentication_profiles;
+/// The KMS grant a snapshot copy grant places on the key it names, and the record
+/// holding the two together.
+pub mod snapshot_copy_grants;
 pub use authentication_profiles::*;
+pub use snapshot_copy_grants::{KmsGrant, StoredSnapshotCopyGrant};
 pub use usage_limits::*;
 
 pub use cluster_metrics::*;
@@ -3286,12 +3290,12 @@ pub struct ComAmazonawsRedshiftRedshiftserviceversion20121201State {
     /// Every snapshot copy grant, keyed by `SnapshotCopyGrantName`, in creation
     /// order.
     ///
-    /// The modelled `SnapshotCopyGrant` shape IS the whole record — a grant
-    /// carries no status the clock moves and nothing the shape has no member
-    /// for — so, like
-    /// [`ComAmazonawsRedshiftRedshiftserviceversion20121201State::usage_limits`],
-    /// this collection needs no `Stored*` wrapper.
-    pub snapshot_copy_grants: Vec<SnapshotCopyGrant>,
+    /// A `Stored*` wrapper because a copy grant is not only this service's
+    /// record of it: it IS a KMS grant on the key it names, so the record holds
+    /// the modelled shape every read reports beside the grant Key Management
+    /// Service holds for it, which the delete retires (see
+    /// [`StoredSnapshotCopyGrant`]).
+    pub snapshot_copy_grants: Vec<StoredSnapshotCopyGrant>,
     /// Every snapshot schedule, keyed by `ScheduleIdentifier`, in creation
     /// order.
     ///
