@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-identitystore-awsidentitystore.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#CreateGroupRequest")]
+// `skip_validation = ["DisplayName", "Description"]`: the free TEXT of a group, held to the
+// character class this API APPLIES rather than to the one the model snapshot carries — see
+// the note on `CreateUserInput` in `create_user_types` and
+// `crate::state::unwalked_violations`, which checks the applied set in the walk's place.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#CreateGroupRequest",
+    skip_validation = ["DisplayName", "Description"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateGroupInput {
     pub identity_store_id: String,

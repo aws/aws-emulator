@@ -110,8 +110,9 @@ pub struct AttributeOperation {
 // is NOT in the list: the path is the attribute this listing searches, and its modelled
 // bounds are the boundary's, as the recorded refusal of an over-long path shows. The set
 // this API applies to the value is checked in the walk's place by
-// `crate::state::unwalked_violations` (its bounds) and `crate::state::applied_violations`
-// (the narrower class the member's own shape declares).
+// `crate::state::unwalked_violations` (its bounds and the class this API applies to text)
+// and `crate::state::applied_violations` (the narrower class the member's own shape
+// declares, which the SEARCH holds it to a second time).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.identitystore#Filter",
     skip_validation = ["AttributeValue"]
@@ -137,7 +138,21 @@ pub struct UniqueAttribute {
     pub attribute_value: ::aws_smithy_types::Document,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#Name")]
+// `skip_validation = [...]`: the free TEXT of a user's name, held to the character class
+// this API APPLIES rather than to the one the model snapshot carries — see the note on
+// `CreateUserInput` in `create_user_types` and `crate::state::unwalked_violations`, which
+// checks the applied set in the walk's place.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#Name",
+    skip_validation = [
+        "Formatted",
+        "FamilyName",
+        "GivenName",
+        "MiddleName",
+        "HonorificPrefix",
+        "HonorificSuffix",
+    ]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct Name {
     pub formatted: Option<String>,

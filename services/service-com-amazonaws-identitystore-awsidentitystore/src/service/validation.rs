@@ -90,13 +90,13 @@ const RUNTIME_PARTITION_FORM: &str = "aws(-[a-z]{1,5}){0,3}";
 /// characters the model writes literally (U+0020, U+00A0, U+3000).
 const MODEL_TEXT_CLASS: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]";
 
-/// The class the request FRAMEWORK holds those shapes to: the same characters and the
-/// Unicode FORMAT category ([`crate::state::applied_constraints`] applies it). A value
-/// outside THIS class is the framework's to refuse, and its clause states the class the
-/// framework applied; a value this class admits that the member's own modelled class does
-/// not — one whose out-of-class characters are all format characters — is refused by this
-/// service's own check, which states the modelled class as that check wrote it
-/// ([`PatternSource::Applied`]).
+/// The class this API APPLIES to those shapes: the same characters and the Unicode FORMAT
+/// category, which is the class its own refusal of such a member names
+/// ([`crate::state::applied_constraints`] applies it). A value outside THIS class is refused
+/// at the request boundary, and its clause states it; a value it admits is text this API
+/// stores, except at the one member a listing SEARCHES records by — a filter's value — where
+/// the narrower class the shape declares is applied a second time and stated as that check
+/// wrote it ([`PatternSource::Applied`]).
 const RUNTIME_TEXT_CLASS: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]";
 
 /// The member names this service's model marks `@sensitive`.
@@ -287,8 +287,8 @@ enum Clause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PatternSource {
     /// The MODEL's trait, as the framework's walk recorded it, restated as the expression
-    /// the FRAMEWORK holds the value to: the ARN partition as the partition grammar, and
-    /// the sensitive text class with the Unicode format category ([`runtime_pattern`]).
+    /// this API holds the value to: the ARN partition as the partition grammar, and the
+    /// sensitive text class with the Unicode format category ([`runtime_pattern`]).
     ModelTrait,
     /// The expression this service APPLIED itself, reported as written — the checks in
     /// [`crate::state::applied_constraints`] carry the expression they applied, so there is
@@ -739,10 +739,10 @@ fn unanchored(pattern: &str) -> String {
 ///   letters after `aws`, while this API applies — and states — the partition GRAMMAR, which
 ///   is every published partition name and nothing else
 ///   ([`crate::state::applied_constraints`]);
-/// * the sensitive TEXT class is stated with the Unicode FORMAT category, the class the
-///   framework holds that text to ([`RUNTIME_TEXT_CLASS`]); a value that class admits and
-///   the member's own modelled class does not never reaches the framework's refusal at all,
-///   because this service's own check refuses it first, stating the modelled class.
+/// * the sensitive TEXT class is stated with the Unicode FORMAT category, the class this API
+///   applies to such text ([`RUNTIME_TEXT_CLASS`]); the narrower class the model snapshot
+///   spells is applied to one member only — the value a listing SEARCHES records by — and
+///   that stage states its own expression rather than a model trait.
 ///
 /// A clause from one of THIS service's checks states the expression that check wrote
 /// ([`PatternSource::Applied`]), so neither substitution applies to it.

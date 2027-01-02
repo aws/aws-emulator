@@ -66,16 +66,17 @@ const NEXT_TOKEN_PATTERN: &str = r"[-a-zA-Z0-9+=/:_]*";
 /// turns back into those characters, and the class names keep the single backslash the model
 /// gives them.
 ///
-/// The MODEL's class, which is what this service's own check holds such a member to and
-/// states; the request framework holds it to [`SENSITIVE_TEXT_PATTERN`], the same class
-/// widened by the Unicode FORMAT category, and states that one.
+/// The MODEL SNAPSHOT's class, which this API applies to the one value it SEARCHES records
+/// by — a listing filter's — and states there; the text this API STORES is held to
+/// [`SENSITIVE_TEXT_PATTERN`], the same class widened by the Unicode FORMAT category, which
+/// is the class its refusal of such a member names.
 const MODEL_TEXT_PATTERN: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+";
 
-/// That class as the request FRAMEWORK holds a text member to it: the model's class and the
-/// Unicode FORMAT category. A value outside THIS class is the framework's to refuse, and its
-/// clause states this expression; a value it admits that the model's own class does not —
-/// one whose out-of-class characters are all format characters — is refused by this
-/// service's own check, which states [`MODEL_TEXT_PATTERN`].
+/// That class as this API APPLIES it to the text it stores: the model's class and the
+/// Unicode FORMAT category. A value outside THIS class is refused at the request boundary,
+/// and the clause states this expression; a value it admits is stored verbatim, except at
+/// the one member a listing SEARCHES by, where the narrower [`MODEL_TEXT_PATTERN`] is applied
+/// a second time.
 const SENSITIVE_TEXT_PATTERN: &str =
     "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]+";
 
@@ -2423,15 +2424,15 @@ async fn an_id_outside_the_applied_partition_grammar_is_refused_with_that_expres
     }
 }
 
-/// A filter's value is held to the two classes this API checks text with, and each refusal
-/// states the class whose layer refused it, at the path the validating walk spells for a
-/// member of a list element.
+/// A filter's value is held to the two classes this API checks a SEARCHED value with, and
+/// each refusal states the class whose stage refused it, at the path that stage names the
+/// member by.
 ///
 /// Rows span the character that puts the value outside a class — a control character and a
-/// space character the model's class omits, outside both; a format character, which only the
-/// model's own class excludes — and the space character both admit, which is searched for
-/// rather than refused, and both listings, because the rule belongs to the filter and not to
-/// one operation.
+/// space character the class omits, outside both; a format character, which only the model's
+/// own class excludes — and the space character both admit, which is searched for rather
+/// than refused, and both listings, because the rule belongs to the filter and not to one
+/// operation.
 #[tokio::test]
 async fn a_filter_value_is_refused_by_the_class_it_is_outside_of() {
     let router = emulator();
@@ -2443,16 +2444,33 @@ async fn a_filter_value_is_refused_by_the_class_it_is_outside_of() {
             "displayName"
         };
 
-        // (case, the value, the class whose layer refuses it)
-        for (case, value, expression) in [
-            ("a control character", "a\u{b}b", SENSITIVE_TEXT_PATTERN),
+        // (case, the value, the class whose stage refuses it, the member path that stage
+        // names)
+        for (case, value, expression, member) in [
+            (
+                "a control character",
+                "a\u{b}b",
+                SENSITIVE_TEXT_PATTERN,
+                BOUNDARY_FILTER_PATH,
+            ),
             (
                 "an em space",
                 "ada\u{2003}lovelace",
                 SENSITIVE_TEXT_PATTERN,
+                BOUNDARY_FILTER_PATH,
             ),
-            ("a zero-width space", "ada\u{200b}", MODEL_TEXT_PATTERN),
-            ("a zero-width joiner", "a\u{200d}b", MODEL_TEXT_PATTERN),
+            (
+                "a zero-width space",
+                "ada\u{200b}",
+                MODEL_TEXT_PATTERN,
+                SEARCH_FILTER_PATH,
+            ),
+            (
+                "a zero-width joiner",
+                "a\u{200d}b",
+                MODEL_TEXT_PATTERN,
+                SEARCH_FILTER_PATH,
+            ),
         ] {
             let case = format!("{operation}: {case}");
             let message = refusal_message(
@@ -2467,10 +2485,7 @@ async fn a_filter_value_is_refused_by_the_class_it_is_outside_of() {
                 &case,
             )
             .await;
-            let expected = one_error(&redacted_clause(
-                "filters.1.member.attributeValue",
-                &pattern_requirement(expression),
-            ));
+            let expected = one_error(&redacted_clause(member, &pattern_requirement(expression)));
             assert_eq!(
                 message, expected,
                 "case {case:?}: expected message {expected:?}, got {message:?}"
@@ -2519,6 +2534,16 @@ async fn a_filter_value_is_refused_by_the_class_it_is_outside_of() {
 /// framework's own walk collects violations under
 /// (`service_common::validation::MAX_VIOLATIONS`).
 const MAX_VIOLATIONS: usize = 100;
+
+/// The member path the request BOUNDARY names the first filter's value by: the path the
+/// validating walk spells for a member of a list element, the step from the list into the
+/// element included.
+const BOUNDARY_FILTER_PATH: &str = "filters.1.member.attributeValue";
+
+/// The member path the SEARCH stage names that same member by: the path the request forms —
+/// the list member, the element's 1-based position and the member's own name — with no step
+/// into the element in it.
+const SEARCH_FILTER_PATH: &str = "filters.1.attributeValue";
 
 #[test]
 fn the_applied_id_members_are_the_models_own_resource_ids() {
@@ -3053,32 +3078,36 @@ fn declared_shape<'a>(model: &'a Value, name: &str) -> Option<&'a Value> {
         .map(|(_, shape)| shape)
 }
 
-/// Rule 1: the expression a clause reports is the one the layer that REFUSED the value
-/// applied, and the member its text is stated in is that layer's too — the framework holds a
-/// text member to the modelled class WIDENED by the Unicode format category and states its
-/// text in the framework's own message member, while a value that class admits and the
-/// member's own modelled class does not is refused by this service's check, which states the
-/// modelled class in the member the model declares.
+/// Rule 1: the expression a clause reports is the one the stage that REFUSED the value
+/// applied, and the member its text is stated in is that stage's too — the request boundary
+/// holds a text member to the class this API names, the modelled one widened by the Unicode
+/// format category, and states its text in the framework's own message member, while a
+/// filter's value, which is matched against records rather than stored, is refused by this
+/// service's SEARCH stage against the narrower class the member's own shape declares and
+/// stated in the member the model declares.
 ///
 /// Each row's expected expression is derived from the MODEL rather than written out, so the
-/// case asserts the rule and not a transcription of it. Rows span the layer that refuses,
+/// case asserts the rule and not a transcription of it. Rows span the stage that refuses,
 /// the shape (`SensitiveStringType`, `GroupDisplayName`, `ExternalIdIssuer`), the member's
 /// position (a top-level member, a sub-attribute of a structure member, a member of a
 /// structure inside a list, a member inside a union inside a structure), the operation, and
 /// the class of character that put the value outside the expression (a control character, a
-/// space character the class omits, a format character).
+/// space character the class omits, a format character — which only a filter's value is held
+/// to a class excluding, the text this API STORES being admitted to carry one, as
+/// `update_user_attributes` and `list_groups` assert).
 #[tokio::test]
 async fn a_refused_modelled_member_reports_the_expression_that_refused_it() {
     let router = emulator();
     let model = model();
     // U+0007 BELL is a control character no class of this model admits; U+2000 EN QUAD is a
     // space character, but not one of the three the text class lists; U+200D ZERO WIDTH
-    // JOINER is a FORMAT character, which only the member's own modelled class excludes.
+    // JOINER is a FORMAT character, which only the class a filter's value is SEARCHED under
+    // excludes.
     let bell = format!("bell{}value", '\u{7}');
     let en_quad = format!("en{}quad", '\u{2000}');
     let joiner = format!("ada{}lovelace", '\u{200d}');
 
-    // (case, operation, request, the refused member's path, the shape it targets, the layer)
+    // (case, operation, request, the refused member's path, the shape it targets, the stage)
     let rows: Vec<(&str, &str, Value, &str, &str, Layer)> = vec![
         (
             "a display name holding a control character",
@@ -3162,80 +3191,24 @@ async fn a_refused_modelled_member_reports_the_expression_that_refused_it() {
             Layer::Framework,
         ),
         (
-            "a filter's value, outside the class the framework admits",
+            "a filter's value, outside the class the boundary admits",
             "ListUsers",
             json!({
                 "IdentityStoreId": STORE,
                 "Filters": [{ "AttributePath": "userName", "AttributeValue": bell.clone() }],
             }),
-            "filters.1.member.attributeValue",
+            BOUNDARY_FILTER_PATH,
             "SensitiveStringType",
             Layer::Framework,
         ),
         (
-            "a display name holding a format character",
-            "CreateUser",
-            json!({
-                "IdentityStoreId": STORE,
-                "UserName": "pattern-display-name-format",
-                "DisplayName": joiner.clone(),
-            }),
-            "displayName",
-            "SensitiveStringType",
-            Layer::Service,
-        ),
-        (
-            "a locale holding one, on the same operation",
-            "CreateUser",
-            json!({
-                "IdentityStoreId": STORE,
-                "UserName": "pattern-locale-format",
-                "Locale": joiner.clone(),
-            }),
-            "locale",
-            "SensitiveStringType",
-            Layer::Service,
-        ),
-        (
-            "a sub-attribute holding one",
-            "CreateUser",
-            json!({
-                "IdentityStoreId": STORE,
-                "UserName": "pattern-formatted-format",
-                "Name": { "Formatted": joiner.clone() },
-            }),
-            "name.formatted",
-            "SensitiveStringType",
-            Layer::Service,
-        ),
-        (
-            "a member of a list element holding one",
-            "CreateUser",
-            json!({
-                "IdentityStoreId": STORE,
-                "UserName": "pattern-email-value-format",
-                "Emails": [{ "Value": joiner.clone(), "Type": "work" }],
-            }),
-            "emails.1.member.value",
-            "SensitiveStringType",
-            Layer::Service,
-        ),
-        (
-            "a group's display name holding one",
-            "CreateGroup",
-            json!({ "IdentityStoreId": STORE, "DisplayName": joiner.clone() }),
-            "displayName",
-            "GroupDisplayName",
-            Layer::Service,
-        ),
-        (
-            "a filter's value holding one",
+            "a filter's value holding a format character, which the search stage refuses",
             "ListGroups",
             json!({
                 "IdentityStoreId": STORE,
                 "Filters": [{ "AttributePath": "displayName", "AttributeValue": joiner }],
             }),
-            "filters.1.member.attributeValue",
+            SEARCH_FILTER_PATH,
             "SensitiveStringType",
             Layer::Service,
         ),
@@ -3272,21 +3245,22 @@ async fn a_refused_modelled_member_reports_the_expression_that_refused_it() {
     }
 }
 
-/// Which layer of this service refused a value, which decides both the expression its clause
+/// Which stage of this service refused a value, which decides both the expression its clause
 /// states and the member of the exception body the text is stated in.
 #[derive(Debug, Clone, Copy)]
 enum Layer {
-    /// The request FRAMEWORK's own refusal: the class it holds a text member to is the
-    /// modelled one widened by the Unicode format category, and it states its text in the
-    /// framework's own message member.
+    /// The request BOUNDARY: the class it holds a text member to is the one this API names,
+    /// the modelled class widened by the Unicode format category, and it states its text in
+    /// the framework's own message member.
     Framework,
-    /// A check this service applies ITSELF: it holds the member to the class the member's
-    /// own shape declares and states its text in the member the model declares.
+    /// The SEARCH stage a listing applies to a filter's value after the boundary admitted
+    /// it: it holds that value to the class the member's own shape declares and states its
+    /// text in the member the model declares.
     Service,
 }
 
 impl Layer {
-    /// The member of the exception body this layer states a refusal's text in.
+    /// The member of the exception body this stage states a refusal's text in.
     fn message_member(self) -> &'static str {
         match self {
             Self::Framework => "message",
@@ -3294,7 +3268,7 @@ impl Layer {
         }
     }
 
-    /// The expression a clause from this layer states for a member targeting `shape`.
+    /// The expression a clause from this stage states for a member targeting `shape`.
     fn expression(self, model: &Value, shape: &str) -> String {
         let modeled = modeled_pattern(model, shape);
         match self {
@@ -4132,4 +4106,119 @@ async fn an_alternate_identifier_is_a_miss_whatever_its_length() {
             "case {case:?}: expected {expected:?}, got {message:?}"
         );
     }
+}
+
+/// Every member that holds the free TEXT of a user or a group is held to its whole applied
+/// set before any handler runs — the class this API applies and the `@length` the member's
+/// shape declares — whichever operation carries it and wherever in the request it sits.
+///
+/// The set is the member's, so taking such a member out of the walk that applies the model
+/// snapshot's narrower class cannot leave it unchecked: the rows below are the members the
+/// cases above do not cite, spanning the position each sits at (a top-level member, a member
+/// of a structure inside a list), the shape it targets and the constraint broken (a control
+/// character the class excludes, a value past the maximum, the empty string below the
+/// minimum) — and the same members carrying a value the set admits are stored.
+#[tokio::test]
+async fn every_text_member_is_held_to_the_set_this_api_applies_to_it() {
+    let router = emulator();
+    // A control character the applied class excludes, and a value one past the maximum.
+    let bell = format!("bell{}value", '\u{7}');
+    let over = "d".repeat(DISPLAY_NAME_MAX_LEN + 1);
+    let photo = "https://example.invalid/1.png";
+
+    // (case, the CreateUser/CreateGroup members the request carries, the operation, the
+    // message the service answers)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a profile url outside the applied class",
+            "CreateUser",
+            json!({ "ProfileUrl": bell }),
+            one_error(&redacted_clause(
+                "profileUrl",
+                &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+            )),
+        ),
+        (
+            "a birthdate past the maximum",
+            "CreateUser",
+            json!({ "Birthdate": over }),
+            attribute_size("birthdate", DISPLAY_NAME_MAX_LEN),
+        ),
+        (
+            "a photo's display text outside the applied class",
+            "CreateUser",
+            json!({ "Photos": [{ "Value": photo, "Display": bell }] }),
+            one_error(&redacted_clause(
+                "photos.1.member.display",
+                &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+            )),
+        ),
+        (
+            "an address's country below the minimum",
+            "CreateUser",
+            json!({ "Addresses": [{ "Country": "" }] }),
+            errors(&[
+                redacted_clause(
+                    "addresses.1.member.country",
+                    &min_length_requirement(TEXT_MIN_LEN),
+                ),
+                redacted_clause(
+                    "addresses.1.member.country",
+                    &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+                ),
+            ]),
+        ),
+        (
+            "a role's type past the maximum",
+            "CreateUser",
+            json!({ "Roles": [{ "Value": "Researcher", "Type": over }] }),
+            attribute_size("roles.type", DISPLAY_NAME_MAX_LEN),
+        ),
+        (
+            "a group's description outside the applied class",
+            "CreateGroup",
+            json!({ "Description": bell }),
+            one_error(&redacted_clause(
+                "description",
+                &pattern_requirement(SENSITIVE_TEXT_PATTERN),
+            )),
+        ),
+    ];
+
+    for (case, operation, members, expected) in rows {
+        let mut request = json!({ "IdentityStoreId": STORE });
+        if operation == "CreateUser" {
+            request["UserName"] = json!(row_user_name(case));
+        } else {
+            request["DisplayName"] = json!(row_user_name(case));
+        }
+        for (member, value) in members.as_object().expect("an object") {
+            request[member] = value.clone();
+        }
+        let message =
+            refusal_message(&router, operation, request, 400, "ValidationException", case).await;
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected message {expected:?}, got {message:?}"
+        );
+    }
+
+    // The same members carrying a value the applied set admits are stored: the refusals
+    // above come from the VALUE and not from the member being checked at all.
+    let case = "every one of those members, inside the applied set";
+    ok(
+        &router,
+        "CreateUser",
+        json!({
+            "IdentityStoreId": STORE,
+            "UserName": row_user_name(case),
+            "ProfileUrl": "https://example.invalid/ada",
+            "Birthdate": "1815-12-10",
+            "Photos": [{ "Value": photo, "Display": "a photo" }],
+            "Addresses": [{ "Country": "United Kingdom" }],
+            "Roles": [{ "Value": "Researcher", "Type": "work" }],
+        }),
+        case,
+    )
+    .await;
 }

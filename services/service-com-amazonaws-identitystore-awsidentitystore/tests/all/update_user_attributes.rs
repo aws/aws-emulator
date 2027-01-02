@@ -4012,3 +4012,112 @@ async fn an_unappliable_path_refusal_carries_the_wording_of_its_class() {
         "case {case:?}: expected the applied update to be reported back, got {described}"
     );
 }
+
+/// The Unicode FORMAT characters a value may carry, by General_Category=Cf: the joiner an
+/// emoji sequence and Indic text are written with, its non-joining counterpart, the soft
+/// hyphen of text pasted from a rich-text source, the word joiner, the byte-order mark as a
+/// character, and a number sign from outside the Basic Multilingual Plane.
+pub const FORMAT_CHARACTERS: [(&str, char); 6] = [
+    ("a zero-width joiner", '\u{200d}'),
+    ("a zero-width non-joiner", '\u{200c}'),
+    ("a soft hyphen", '\u{ad}'),
+    ("a word joiner", '\u{2060}'),
+    ("a zero-width no-break space", '\u{feff}'),
+    ("a Kaithi number sign, outside the BMP", '\u{110bd}'),
+];
+
+/// A Unicode format character is part of the free TEXT this API stores: an update that
+/// writes one applies, and `DescribeUser` reads the value back character for character.
+///
+/// The character class this API applies to that text is the class its own refusal of such a
+/// member NAMES, and that class lists the format category — so a value whose only
+/// out-of-class characters are format characters is a value the member admits, whichever
+/// door it arrives through: the `CreateUser` member that writes the attribute takes the very
+/// same value, because the value set belongs to the member and not to the operation.
+///
+/// The rows differ along which format character the value carries
+/// ([`FORMAT_CHARACTERS`]), where in the value it sits (inside it, at its end, at its
+/// start), and which attribute is written — a top-level one, a sub-attribute of the user's
+/// name and a member of a list element, each targeting the sensitive text shape.
+#[tokio::test]
+async fn a_format_character_is_stored_by_the_update_that_writes_it() {
+    let router = emulator();
+    let mut created_users = 0usize;
+
+    for (character_case, mark) in FORMAT_CHARACTERS {
+        let inside = format!("Jane{mark}Doe");
+        let trailing = format!("Countess{mark}");
+        let leading = format!("{mark}en-GB");
+
+        // (case, the AttributePath an update names the attribute by, the value it writes,
+        // the CreateUser members that write the same attribute, the DescribeUser member it
+        // lands in, what that member must then carry)
+        let rows: Vec<(&str, &str, Value, Value, &str, Value)> = vec![
+            (
+                "a nick name holding one",
+                "nickName",
+                json!(inside),
+                json!({ "NickName": inside }),
+                "NickName",
+                json!(inside),
+            ),
+            (
+                "a title ending in one",
+                "title",
+                json!(trailing),
+                json!({ "Title": trailing }),
+                "Title",
+                json!(trailing),
+            ),
+            (
+                "a locale starting with one",
+                "locale",
+                json!(leading),
+                json!({ "Locale": leading }),
+                "Locale",
+                json!(leading),
+            ),
+            (
+                "a sub-attribute of the user's name holding one",
+                "name.familyName",
+                json!(inside),
+                json!({ "Name": { "FamilyName": inside } }),
+                "Name",
+                json!({ "FamilyName": inside }),
+            ),
+            (
+                "a member of a list element holding one",
+                "emails",
+                json!([{ "Value": inside, "Type": "work" }]),
+                json!({ "Emails": [{ "Value": inside, "Type": "work" }] }),
+                "Emails",
+                json!([{ "Value": inside, "Type": "work" }]),
+            ),
+        ];
+
+        for (attribute_case, path, value, members, member, expected) in rows {
+            let case = format!("{character_case}: {attribute_case}");
+
+            // The update's door: a user created without the attribute, then written.
+            let user = create_user(
+                &router,
+                json!({ "UserName": user_name(&case, created_users) }),
+                &case,
+            )
+            .await;
+            created_users += 1;
+            update(&router, &user, set(path, value), &case).await;
+            let described = describe(&router, &user, &case).await;
+            assert_member(&described, member, &expected, &case);
+
+            // The create's door: the same value at the same member, which is the same value
+            // set and so is taken too.
+            let mut created = members;
+            created["UserName"] = json!(user_name(&case, created_users));
+            let other = create_user(&router, created, &case).await;
+            created_users += 1;
+            let described = describe(&router, &other, &case).await;
+            assert_member(&described, member, &expected, &case);
+        }
+    }
+}

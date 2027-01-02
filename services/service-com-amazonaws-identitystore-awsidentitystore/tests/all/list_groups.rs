@@ -19,8 +19,11 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The HTTP harness, shared with this crate's other suites rather than restated here.
-use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{assert_resource_arn, assert_uuid};
+use crate::update_user_attributes::FORMAT_CHARACTERS;
 
 /// A well-formed `IdentityStoreId` in the UUID form the modelled pattern also admits,
 /// of a store of THIS account that nothing has written to: a second FORM of a store the
@@ -692,4 +695,114 @@ async fn a_store_this_emulator_does_not_serve_is_not_found_and_an_unwritten_one_
         (200, "", Some(0)),
         "case {case:?}: expected a read to leave that store empty, got {status} {code} {body}"
     );
+}
+
+/// The character class a listing SEARCHES records by: the `@pattern` the member's own shape
+/// declares, with the anchors dropped as a refusal reports it
+/// (`smithy_query(query="shape",shape="SensitiveStringType")`) — letters, marks, symbols,
+/// numbers, punctuation, tab, newline, carriage return and the three space characters the
+/// model spells out literally, and no format character.
+const SEARCHED_CLASS: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\t\\n\\r \u{a0}\u{3000}]+";
+
+/// The class the request BOUNDARY holds the same member to, which this API names in its own
+/// refusal: [`SEARCHED_CLASS`] and the Unicode FORMAT category.
+const BOUNDARY_CLASS: &str = "[\\p{L}\\p{M}\\p{S}\\p{N}\\p{P}\\p{Cf}\\t\\n\\r \u{a0}\u{3000}]+";
+
+/// The whole message a filter's value is refused with, at `member`, for failing `class`.
+fn filter_refusal(member: &str, class: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy constraint: \
+         Member must satisfy regular expression pattern: {class}"
+    )
+}
+
+/// A display name holding a Unicode format character is stored and listed, while a FILTER
+/// naming that same value is refused — by the SEARCH, which names the member at the path the
+/// request forms.
+///
+/// Two classes, two stages. The class this API applies to the text it STORES is the one its
+/// own refusal names and it lists the format category, so such a display name is a value a
+/// group may carry and a listing reports it character for character. A filter's value is
+/// MATCHED against records rather than stored and is held to the class the member's own shape
+/// declares as well, which does not list that category: that refusal is the search's own, so
+/// it names the member by the path the request forms — the list member, the element's 1-based
+/// position and the member's name — with no `member` step in it, where a value outside the
+/// class the BOUNDARY applies keeps the step that walk writes.
+///
+/// The rows differ along which format character the value carries ([`FORMAT_CHARACTERS`],
+/// shared with the update suite) and where in the display name it sits.
+#[tokio::test]
+async fn a_format_character_is_stored_in_a_display_name_and_refused_in_a_filter() {
+    let router = emulator();
+
+    for (index, (character_case, mark)) in FORMAT_CHARACTERS.into_iter().enumerate() {
+        let display_name = format!("Team{mark}{index}");
+        let case = format!("{character_case}: stored in a display name");
+        let group = create_group(
+            &router,
+            &json!({ "IdentityStoreId": STORE, "DisplayName": display_name }),
+            &case,
+        )
+        .await;
+
+        // Stored verbatim: the listing reports the display name character for character.
+        let listed = walk_groups(&router, STORE, None, &case).await;
+        let reported = listed
+            .iter()
+            .find(|entry| entry["GroupId"].as_str() == Some(group.as_str()))
+            .unwrap_or_else(|| panic!("case {case:?}: expected the group to be listed, got {listed:?}"));
+        assert_eq!(
+            reported["DisplayName"].as_str(),
+            Some(display_name.as_str()),
+            "case {case:?}: expected the display name back unchanged, got {reported}"
+        );
+
+        // Searched for: the same value is outside the class the search applies, and the
+        // refusal names the member at the path the request forms.
+        let case = format!("{character_case}: searched for in a filter");
+        let refusal = refused(
+            &router,
+            "ListGroups",
+            json!({
+                "IdentityStoreId": STORE,
+                "Filters": [{ "AttributePath": FILTER_PATH, "AttributeValue": display_name }],
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let expected = filter_refusal("filters.1.attributeValue", SEARCHED_CLASS);
+        assert_eq!(
+            error_message(&refusal),
+            expected,
+            "case {case:?}: expected message {expected:?}, got {refusal}"
+        );
+
+        // The boundary's own refusal of the same member keeps the step its walk writes into
+        // a list element, and states the class it applied: the paths differ because the
+        // stages do.
+        let case = format!("{character_case}: a value the boundary refuses");
+        let refusal = refused(
+            &router,
+            "ListGroups",
+            json!({
+                "IdentityStoreId": STORE,
+                "Filters": [{
+                    "AttributePath": FILTER_PATH,
+                    "AttributeValue": format!("Team{}{mark}", '\u{b}'),
+                }],
+            }),
+            400,
+            "ValidationException",
+            &case,
+        )
+        .await;
+        let expected = filter_refusal("filters.1.member.attributeValue", BOUNDARY_CLASS);
+        assert_eq!(
+            error_message(&refusal),
+            expected,
+            "case {case:?}: expected message {expected:?}, got {refusal}"
+        );
+    }
 }

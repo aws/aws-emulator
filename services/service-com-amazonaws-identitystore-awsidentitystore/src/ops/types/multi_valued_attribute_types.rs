@@ -71,7 +71,14 @@ fn read_flag(d: &mut dyn ShapeDeserializer, member: &Schema) -> Result<bool, Ser
 
 /// The generated binding of `Email`, kept for the member schemas [`Email`] serializes
 /// its own members through.
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#Email")]
+// `skip_validation = ["Value", "Type"]`: the free TEXT of a user, held to the character
+// class this API APPLIES rather than to the one the model snapshot carries — see the note
+// on `CreateUserInput` in `create_user_types` and `crate::state::unwalked_violations`, which
+// checks the applied set in the walk's place.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#Email",
+    skip_validation = ["Value", "Type"]
+)]
 #[derive(Debug, Clone, Default)]
 struct ModeledEmail {
     value: Option<String>,
@@ -119,7 +126,20 @@ impl DeserializableStruct for Email {
 
 /// The generated binding of `Address`, kept for the member schemas [`Address`]
 /// serializes its own members through.
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#Address")]
+// `skip_validation`: the free TEXT of a user, held to the applied class — as `ModeledEmail`
+// above.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#Address",
+    skip_validation = [
+        "StreetAddress",
+        "Locality",
+        "Region",
+        "PostalCode",
+        "Country",
+        "Formatted",
+        "Type",
+    ]
+)]
 #[derive(Debug, Clone, Default)]
 struct ModeledAddress {
     street_address: Option<String>,
@@ -195,7 +215,12 @@ impl DeserializableStruct for Address {
 
 /// The generated binding of `PhoneNumber`, kept for the member schemas [`PhoneNumber`]
 /// serializes its own members through.
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#PhoneNumber")]
+// `skip_validation`: the free TEXT of a user, held to the applied class — as `ModeledEmail`
+// above.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#PhoneNumber",
+    skip_validation = ["Value", "Type"]
+)]
 #[derive(Debug, Clone, Default)]
 struct ModeledPhoneNumber {
     value: Option<String>,
@@ -243,7 +268,13 @@ impl DeserializableStruct for PhoneNumber {
 
 /// The generated binding of `Photo`, kept for the member schemas [`Photo`] serializes
 /// its own members through.
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#Photo")]
+// `skip_validation`: the free TEXT of a user, held to the applied class — as `ModeledEmail`
+// above. `Value` stays `@required`: an element that carries none is refused where it is
+// read (`Photo::deserialize`), which is not a constraint of the walk.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#Photo",
+    skip_validation = ["Value", "Type", "Display"]
+)]
 #[derive(Debug, Clone, Default)]
 struct ModeledPhoto {
     value: String,
@@ -298,7 +329,12 @@ impl DeserializableStruct for Photo {
 
 /// The generated binding of `Role`, kept for the member schemas [`Role`] serializes its
 /// own members through.
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#Role")]
+// `skip_validation`: the free TEXT of a user, held to the applied class — as `ModeledEmail`
+// above.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#Role",
+    skip_validation = ["Value", "Type"]
+)]
 #[derive(Debug, Clone, Default)]
 struct ModeledRole {
     value: Option<String>,

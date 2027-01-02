@@ -11,7 +11,30 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-identitystore-awsidentitystore.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.identitystore#CreateUserRequest")]
+// `skip_validation = [...]`: the character class this API applies to the free TEXT of a user
+// is WIDER than the one the model snapshot carries — that class together with the Unicode
+// FORMAT category, which is the class this API's own refusal of such a member NAMES, so a
+// value whose only out-of-class characters are format characters is stored verbatim. The
+// boundary walk applies a member's constraints as one SET, so every member that holds such
+// text is kept out of it and the applied set is checked in its place — in the same words, at
+// the same member path and in the same message member — by
+// `crate::state::unwalked_violations`. `UserName` is NOT in the list: it targets its own
+// shape, whose class this API applies as the model declares it.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.identitystore#CreateUserRequest",
+    skip_validation = [
+        "DisplayName",
+        "NickName",
+        "ProfileUrl",
+        "UserType",
+        "Title",
+        "PreferredLanguage",
+        "Locale",
+        "Timezone",
+        "Website",
+        "Birthdate",
+    ]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct CreateUserInput {
     pub identity_store_id: String,

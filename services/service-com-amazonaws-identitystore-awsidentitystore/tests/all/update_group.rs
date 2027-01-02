@@ -1419,3 +1419,54 @@ async fn a_group_revision_precondition_is_the_number_its_digits_spell() {
         }
     }
 }
+
+/// A Unicode format character is part of the free TEXT a group's attributes hold: the update
+/// that writes one applies and `DescribeGroup` reads the value back character for character.
+///
+/// The same rule the user's attributes follow, through the other operation that carries an
+/// `AttributeOperation` — the class this API applies to such text is the one its own refusal
+/// names, which lists the format category, so the value set is the member's and not the
+/// operation's. Rows span both of the group's text attributes, the two modelled shapes they
+/// target (`GroupDisplayName` and `SensitiveStringType`) and each format character
+/// (`crate::update_user_attributes::FORMAT_CHARACTERS`).
+#[tokio::test]
+async fn a_format_character_is_stored_in_a_groups_text_attributes() {
+    let router = emulator();
+
+    for (index, (character_case, mark)) in
+        crate::update_user_attributes::FORMAT_CHARACTERS.into_iter().enumerate()
+    {
+        let case = format!("{character_case}: written into a group's text");
+        let group = create(&router, STORE, &format!("group-{index}"), &case).await;
+        let display_name = format!("Team{mark}{index}");
+        let description = format!("{mark}the team that joins");
+
+        ok(
+            &router,
+            "UpdateGroup",
+            json!({
+                "IdentityStoreId": STORE,
+                "GroupId": group.group_id,
+                "Operations": [
+                    { "AttributePath": "displayName", "AttributeValue": display_name },
+                    { "AttributePath": "description", "AttributeValue": description },
+                ],
+            }),
+            &case,
+        )
+        .await;
+
+        let described = describe(&router, STORE, &group.group_id, &case).await;
+        for (member, expected) in [
+            ("DisplayName", &display_name),
+            ("Description", &description),
+        ] {
+            let reported = optional(&described, member);
+            assert_eq!(
+                reported.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?}: expected {member} to be {expected:?}, got {reported:?}"
+            );
+        }
+    }
+}
