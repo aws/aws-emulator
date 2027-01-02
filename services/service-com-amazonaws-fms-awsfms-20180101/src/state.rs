@@ -75,6 +75,14 @@ pub use policy_resource_scope::*;
 mod shield_attack_log;
 pub use shield_attack_log::*;
 
+/// What ONE item of a batch membership call is against the resource set the
+/// call names — in particular that a URI the set already HOLDS is a member
+/// rather than something to classify again: one concern of this store's own, in
+/// its own file, re-exported so a handler reaches it as `crate::state::…` like
+/// everything else here.
+mod resource_set_batch_item;
+pub use resource_set_batch_item::*;
+
 /// The store's own tests for the gate an administrative scope puts on CREATING
 /// a resource whose status that scope derives, held beside the derivation they
 /// are asserted against.

@@ -348,7 +348,14 @@ pub(crate) async fn reported_membership(
 
 /// The `UpdateToken` `GetResourceSet` reports for one set — the value a client
 /// holds on to for its next conditional write.
-async fn reported_update_token(router: &MultiServiceRouter, case_name: &str, id: &str) -> String {
+///
+/// `pub(crate)` so a sibling suite that has to rewrite a stored set's document
+/// sends the token the set currently carries through this one reader.
+pub(crate) async fn reported_update_token(
+    router: &MultiServiceRouter,
+    case_name: &str,
+    id: &str,
+) -> String {
     let (status, body) = call(router, "GetResourceSet", &json!({ "Identifier": id })).await;
     assert_eq!(
         status, 200,

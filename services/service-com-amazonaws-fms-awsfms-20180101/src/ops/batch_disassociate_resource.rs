@@ -283,11 +283,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a regional resource holding the resources of ITS Region, so what a
         // non-member item is reported as cannot depend on the Region the call was
         // signed for.
-        let crate::state::ResourceSetBatchBasis {
-            region,
-            resource_types,
-            held,
-        } = crate::state::resource_set_batch_basis(&store, &id)
+        let basis = crate::state::resource_set_batch_basis(&store, &id)
             .map_err(BatchDisassociateResourceErrorModeled::ResourceNotFoundException)?;
         let partition = crate::state::emulator_partition();
         let accounts = crate::state::organization_member_accounts(
@@ -297,29 +293,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut failed_items = Vec::new();
         let mut disassociated = Vec::new();
         for uri in &input.items {
-            // A resource the set already holds is removable whatever it is: it
-            // became a member when it was associated, and the set's
-            // `ResourceTypeList` can be rewritten afterwards, so classifying a
-            // member again could otherwise leave it stuck in the set.
-            if held.contains(uri) {
-                disassociated.push(uri.clone());
-                continue;
-            }
-            // Not a member. Either it is something that could never be one — the
-            // per-item failure this operation's output models — or it is a
-            // resource this set simply does not hold, which leaves nothing to
-            // remove.
-            if let Some(reason) = crate::state::resource_set_item_failure_reason(
-                uri,
-                &region,
-                &partition,
-                &accounts,
-                &resource_types,
-            ) {
-                failed_items.push(FailedItem {
-                    uri: Some(uri.clone()),
-                    reason: Some(reason.to_string()),
-                });
+            match crate::state::resource_set_batch_item(uri, &basis, &partition, &accounts) {
+                // A resource the set already holds is removable whatever it is:
+                // it became a member when it was associated, and the set's
+                // `ResourceTypeList` can be rewritten afterwards, so classifying
+                // a member again could otherwise leave it stuck in the set
+                // ([`crate::state::ResourceSetBatchItem::Held`], the reading the
+                // associating half makes of the same item).
+                crate::state::ResourceSetBatchItem::Held => disassociated.push(uri.clone()),
+                // Not a member, and a resource this set could hold: there is
+                // simply nothing to remove.
+                crate::state::ResourceSetBatchItem::Associable => {}
+                // Not a member, and something that could never be one — the
+                // per-item failure this operation's output models.
+                crate::state::ResourceSetBatchItem::Failed(reason) => {
+                    failed_items.push(FailedItem {
+                        uri: Some(uri.clone()),
+                        reason: Some(reason.to_string()),
+                    });
+                }
             }
         }
 
@@ -329,7 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // changed nothing — a URI the set does not hold leaves nothing to remove
         // ([`crate::state::ResourceSetRecord::set_resources`]), reached through
         // the shared writer so the write cannot be dropped silently.
-        let mut membership = held;
+        let mut membership = basis.held;
         for uri in &disassociated {
             membership.remove(uri);
         }

@@ -56,6 +56,16 @@ mod membership_bound;
 #[path = "resource_set_batch_basis/region_scope.rs"]
 mod region_scope;
 
+// The MEMBERSHIP half of what a batch membership call weighs its items against:
+// an item the set already holds is a member rather than something to classify
+// again, which is what a call has to decide before the declared types, the
+// Region or the organization's accounts are read at all. It is declared by this
+// suite for the reason `membership_bound` is — it drives the same stored set
+// through the same seam (`create_set`, `instance`, `reported_failures`) and only
+// varies what the set admits AFTER a resource joined it.
+#[path = "resource_set_batch_basis/held_member_reclassification.rs"]
+mod held_member_reclassification;
+
 
 /// A second Region, for an item whose ARN names another Region than the resource
 /// set it is offered to. The rows here sign their calls in the set's own Region;

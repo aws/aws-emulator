@@ -41,6 +41,19 @@
 //! same definition `ListMemberAccounts` reports), which is the SAME set
 //! `ListDiscoveredResources` weighs a `MemberAccountIds` account against.
 //!
+//! An item the set ALREADY holds is a member, and is classified no further: it
+//! became a member when it was associated, and what the set admits can be
+//! rewritten afterwards (`PutResourceSet` replaces the `ResourceTypeList` and
+//! keeps the membership, and which accounts belong to the organization changes
+//! on its own), so a member weighed against the current classification could be
+//! reported as having failed to associate while staying associated — a
+//! `FailedItems` entry contradicting what `GetResourceSet` and
+//! `ListResourceSetResources` report. Associating a URI the set holds is the
+//! same association, so such an item fails nothing and changes nothing. That is
+//! the reading [`crate::state::resource_set_batch_item`] makes for BOTH halves
+//! of this membership API, so the associating and the disassociating sides
+//! cannot read the same held member differently.
+//!
 //! An item is judged on the ARN fields it CARRIES, which is what keeps the
 //! resources `ListDiscoveredResources` reports as available to be associated
 //! associable: a global service's ARN carries no Region and an account-less
@@ -312,11 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a regional resource holding the resources of ITS Region, so which items
         // it can hold cannot depend on the Region the editing call was signed
         // for.
-        let crate::state::ResourceSetBatchBasis {
-            region,
-            resource_types,
-            held,
-        } = crate::state::resource_set_batch_basis(&store, &id)
+        let basis = crate::state::resource_set_batch_basis(&store, &id)
             .map_err(BatchAssociateResourceErrorModeled::ResourceNotFoundException)?;
         let partition = crate::state::emulator_partition();
         let accounts = crate::state::organization_member_accounts(
@@ -326,18 +335,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut failed_items = Vec::new();
         let mut associated = Vec::new();
         for uri in &input.items {
-            match crate::state::resource_set_item_failure_reason(
-                uri,
-                &region,
-                &partition,
-                &accounts,
-                &resource_types,
-            ) {
-                Some(reason) => failed_items.push(FailedItem {
-                    uri: Some(uri.clone()),
-                    reason: Some(reason.to_string()),
-                }),
-                None => associated.push(uri.clone()),
+            match crate::state::resource_set_batch_item(uri, &basis, &partition, &accounts) {
+                // A resource the set ALREADY holds is associated: it became a
+                // member when it was associated, and the set's
+                // `ResourceTypeList` — and the organization's accounts — can
+                // change afterwards, so re-reading a member against the current
+                // classification would report a resource this very service
+                // holds associated as one that "failed to associate" while
+                // leaving it a member. Associating it again is the same
+                // association, so the call changed nothing for it
+                // ([`crate::state::ResourceSetBatchItem::Held`], the reading the
+                // disassociating half makes of the same item).
+                crate::state::ResourceSetBatchItem::Held => {}
+                crate::state::ResourceSetBatchItem::Associable => associated.push(uri.clone()),
+                crate::state::ResourceSetBatchItem::Failed(reason) => {
+                    failed_items.push(FailedItem {
+                        uri: Some(uri.clone()),
+                        reason: Some(reason.to_string()),
+                    });
+                }
             }
         }
 
@@ -349,8 +365,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // set holds changes nothing, and naming one resource twice in one call is
         // the same association as naming it once, so neither can be refused for
         // crossing the bound.
-        let holding = held.len();
-        let mut membership = held;
+        let holding = basis.held.len();
+        let mut membership = basis.held;
         membership.extend(associated);
         let added = membership.len() - holding;
         if membership.len() > MAX_RESOURCES_PER_RESOURCE_SET {
